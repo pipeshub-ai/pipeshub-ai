@@ -234,6 +234,7 @@ class TokenRefreshService:
         self._messaging_producer = messaging_producer
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: dict[str, asyncio.Task] = {}
+        self._background_tasks: list[asyncio.Task] = []
         self._scheduled_at: dict[str, datetime] = {}  # last logged refresh time, so a re-arm of the same one is DEBUG
         self._stops = 0  # bumped by stop(), so a schedule waiting on the graph when it ran arms nothing
         self._running = False
@@ -278,15 +279,21 @@ class TokenRefreshService:
         if wait_for_initial_refresh:
             await self._refresh_all_tokens()
         else:
-            spawn_detached(self._refresh_all_tokens())
+            self._background_tasks.append(spawn_detached(self._refresh_all_tokens()))
 
         # Start periodic refresh check
-        spawn_detached(self._periodic_refresh_check())
+        self._background_tasks.append(spawn_detached(self._periodic_refresh_check()))
 
     async def stop(self) -> None:
         """Stop the token refresh service"""
         self._running = False
         self._stops += 1
+
+        # The first scan and the loops too, not only the per-connector refreshes: `_running` is read
+        # only at a loop's next turn, so one asleep or mid-scan would run on after stop() returns.
+        for task in self._background_tasks:
+            task.cancel()
+        self._background_tasks.clear()
 
         # Cancel all refresh tasks
         for task in self._refresh_tasks.values():

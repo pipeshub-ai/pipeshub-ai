@@ -112,6 +112,7 @@ class ToolsetTokenRefreshService:
         self._graph_provider: Any = None  # unused here; a subclass may read it
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
+        self._background_tasks: list[asyncio.Task] = []
         self._running = False
         self._refresh_lock = asyncio.Lock()  # Prevent concurrent refresh operations
         self._processing_toolsets: set = set()  # Track toolsets currently being processed to prevent recursion
@@ -168,17 +169,23 @@ class ToolsetTokenRefreshService:
         if wait_for_initial_refresh:
             await self._refresh_all_tokens()
         else:
-            spawn_detached(self._refresh_all_tokens())
+            self._background_tasks.append(spawn_detached(self._refresh_all_tokens()))
 
         # Start periodic refresh check
-        spawn_detached(self._periodic_refresh_check())
+        self._background_tasks.append(spawn_detached(self._periodic_refresh_check()))
 
         # Start periodic lock cleanup
-        spawn_detached(self._cleanup_old_locks())
+        self._background_tasks.append(spawn_detached(self._cleanup_old_locks()))
 
     async def stop(self) -> None:
         """Stop the toolset token refresh service"""
         self._running = False
+
+        # The first scan and the loops too, not only the per-toolset refreshes: `_running` is read
+        # only at a loop's next turn, so one asleep or mid-scan would run on after stop() returns.
+        for task in self._background_tasks:
+            task.cancel()
+        self._background_tasks.clear()
 
         # Cancel all refresh tasks
         for task in self._refresh_tasks.values():
