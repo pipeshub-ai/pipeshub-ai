@@ -54,7 +54,7 @@ async def _install() -> tuple[InMemoryKeyValueStore, ConfigurationService]:
     inner = InMemoryKeyValueStore(log)
     a = _service(inner, A)
     assert await a.create_config_if_absent(KEY, SMTP)
-    await ensure_key_fence(a.store, "test", log)
+    await ensure_key_fence(a.store, "connectors", log)
     return inner, a
 
 

@@ -872,12 +872,22 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
 KV_MATRIX = [
     *[("node", k, True, True) for k in ("/services/secretKeys", "/services/smtp", "/services/auth/google", "crawl:reconcile:c1",
                                          "/services/mcp/accessPolicy/o1", "/services/connectors/c1/config", "state:lock:x:leader")],
-    # the key fence and its leases (platform_0012): every service that writes a secret compares the fence, and writes its own lease;
-    # the recover command's audit and quarantine records: read and written by every service role but kv, so it runs with a Python login
-    *[(role, k, True, True) for role in ("node", "connectors", "query", "indexing")
-      for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/connectors-h-1", "/recovery/audit/20261117T000000Z",
-                "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
-    ("kv", "/services/keyFence", True, False), ("kv", "/services/keyFence/live/5f5342e2/x", False, False),
+    # the key fence and its leases (platform_0012): every service that writes a secret reads the fence; only connectors creates it
+    # (and node, which writes every key); each service writes only its own lease. The recover command's audit and quarantine records
+    # are node's only, so recover runs with the Node API's login.
+    *[("node", k, True, True) for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/query-h-1",
+                                        "/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    ("connectors", "/services/keyFence", True, True),
+    *[(role, "/services/keyFence", True, False) for role in ("query", "indexing", "kv")],
+    *[(role, f"/services/keyFence/live/5f5342e2/{role}-h-1", True, True) for role in ("connectors", "query", "indexing")],
+    *[(role, f"/services/keyFence/live/5f5342e2/{other}-h-1", True, False)
+      for role, other in (("connectors", "query"), ("query", "connectors"), ("query", "indexing"))],
+    *[("indexing", f"/services/keyFence/live/5f5342e2/{other}-h-1", False, False) for other in ("connectors", "query")],
+    ("indexing", "/services/keyFence/live/5f5342e2/x/indexing-h-1", False, False),   # its own name, one segment too deep
+    *[(role, k, True, False) for role in ("connectors", "query")
+      for k in ("/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    *[("indexing", k, False, False) for k in ("/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    ("kv", "/services/keyFence/live/5f5342e2/x", False, False),
     ("kv", "/recovery/audit/20261117T000000Z", False, False), ("kv", "/recovery/quarantine/20261117T000000Z/services/secretKeys", False, False),
     ("indexing", "/services/keyFencex", False, False), ("indexing", "/recoveryx", False, False),
     ("connectors", "/services/secretKeys", True, False), ("connectors", "/services/endpoints", True, False),
@@ -1107,9 +1117,12 @@ def test_platform_0012_downgrades_to_the_matrix_of_platform_0011_and_upgrades_ag
     _set_mode(cluster, name, False)
     assert run_migrate(url).returncode == 0
     _set_mode(cluster, name, True)
-    with _as(cluster, name, "query") as c:
+    with _as(cluster, name, "connectors") as c:                                 # only connectors creates the fence
         c.execute(UPSERT, (fence,))
         c.rollback()
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (fence,))
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):

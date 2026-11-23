@@ -1,6 +1,8 @@
 """Operator recovery after a lost or changed ``SECRET_KEY``: ``python -m app.config.recover_main <command>``.
 
-Run with the service environment (key-value store connection and the ``SECRET_KEY`` you want the install to use). Named
+Run with the service environment (key-value store connection and the ``SECRET_KEY`` you want the install to use); with a
+PostgreSQL key-value store, use the Node API's login (``PG_CORE_URL``): only it may write the key fence and the
+``/recovery/`` records under enforced per-service access (platform_0012). Named
 ``*_main.py`` so that compiled builds keep it as bytecode and ``python -m`` can run it.
 
 Commands (see docs/deployment/lost-secret-key-recovery.md):

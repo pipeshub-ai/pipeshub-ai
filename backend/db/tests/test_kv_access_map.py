@@ -48,6 +48,8 @@ NODE_ONLY = ("/services/smtp", "/services/slackBot", "/services/auth/", "/servic
 # the key or the constant that names it. A constant's definition is not a read; a store built at module level around the key is
 # cited by that binding. Reads only; writes are the revision's own allow-lists.
 _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
+_OWN_LEASE = "re:^/services/keyFence/live/[^/]+/indexing-"  # its own lease only (key_fence.lease_key: <fp8>/<service>-<host>-<pid>)
+_PROBE = {_META: "/services/connectors/c1/metadataSchemas/latest", _OWN_LEASE: "/services/keyFence/live/5f5342e2/indexing-h-1"}
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
@@ -91,9 +93,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
-        # the key fence: compared on every encrypted write (encrypted_store.py), established and its lease kept at start (boot_keys.py)
+        # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
         "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
-        "/services/keyFence/live/*": ("app/config/key_fence.py::live_fingerprints", "LEASE_PREFIX"),
+        _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
     },
 }
 
@@ -123,6 +125,8 @@ _COMMON_NOT_READ = {
 }
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
+                 "/services/keyFence/live/*": "other processes' leases: read by the recover command (the Node API's login); "
+                                              "indexing writes its own (READS)",
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
                  "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS"},
     "kv": {**_COMMON_NOT_READ,
@@ -363,7 +367,7 @@ def matrix(cluster):
 @pytest.mark.parametrize("role", sorted(READS))
 def test_the_role_can_read_every_key_it_reads(matrix, role):
     """Under-grant, against the matrix: every READS entry is readable in enforce (a prefix through a key under it)."""
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else ("/services/connectors/c1/metadataSchemas/latest" if e == _META else e)) for e in READS[role]}
+    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in READS[role]}
     assert [e for e, k in probe.items() if not matrix(role, k)] == []
 
 

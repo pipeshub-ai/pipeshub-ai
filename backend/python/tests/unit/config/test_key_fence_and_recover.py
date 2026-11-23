@@ -60,7 +60,7 @@ async def _install_written_with_a() -> InMemoryKeyValueStore:
     assert await a.create_config_if_absent("/services/secretKeys", SECRET_KEYS)
     assert await a.create_config_if_absent("/services/arangodb", {"url": "http://arango:8529", "password": "p"})
     assert await a.create_config_if_absent("org1/services/smtp", SMTP)
-    await ensure_key_fence(a.store, "test", log)
+    await ensure_key_fence(a.store, "connectors", log)
     return inner
 
 
@@ -82,17 +82,28 @@ def test_the_fingerprint_is_the_shared_vector() -> None:
 
 async def test_a_fresh_install_and_a_proven_key_establish_the_fence_and_a_wrong_key_does_not() -> None:
     fresh = InMemoryKeyValueStore(log)
-    assert (await ensure_key_fence(_store(fresh, A), "t", log)).state == "ok"
+    assert (await ensure_key_fence(_store(fresh, A), "connectors", log)).state == "ok"
 
     inner = InMemoryKeyValueStore(log)
     assert await _service(inner, A).create_config_if_absent("/services/smtp", SMTP)
-    assert (await ensure_key_fence(_store(inner, B), "t", log)).state == "absent"  # B proves nothing
-    record = await ensure_key_fence(_store(inner, A), "t", log)
+    assert (await ensure_key_fence(_store(inner, B), "connectors", log)).state == "absent"  # B proves nothing
+    record = await ensure_key_fence(_store(inner, A), "connectors", log)
+    assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+
+
+@pytest.mark.parametrize("service", ["query", "indexing"])
+async def test_only_the_connectors_service_creates_the_fence_the_others_read_it(service: str) -> None:
+    """Under PostgreSQL only the connectors role may write the fence (platform_0012), so the others never try."""
+    inner = InMemoryKeyValueStore(log)
+    assert (await ensure_key_fence(_store(inner, A), service, log)).state == "absent"
+    assert await inner.get_raw(FENCE_KEY) is None
+    await ensure_key_fence(_store(inner, A), "connectors", log)
+    record = await ensure_key_fence(_store(inner, A), service, log)
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
 
 
 async def test_a_template_default_key_never_establishes_the_fence() -> None:
-    assert (await ensure_key_fence(_store(InMemoryKeyValueStore(log), "my-secret"), "t", log)).state == "absent"
+    assert (await ensure_key_fence(_store(InMemoryKeyValueStore(log), "my-secret"), "connectors", log)).state == "absent"
 
 
 async def test_a_process_holding_another_key_refuses_every_secret_write_and_delete() -> None:
@@ -276,7 +287,7 @@ async def test_a_started_service_establishes_the_fence_and_keeps_a_lease() -> No
     async def ok_lifespan(app: object) -> object:
         yield
 
-    async with boot_guard("query", ok_lifespan, lambda app: a, log)(object()):
+    async with boot_guard("connectors", ok_lifespan, lambda app: a, log)(object()):
         import asyncio
 
         await asyncio.sleep(0.05)

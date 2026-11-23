@@ -45,11 +45,9 @@ With a PostgreSQL key-value store (`KV_STORE_TYPE=postgres`), run `recover` with
 per-service access rules are enforced (`PG_KV_ACCESS=enforce`), each login sees and changes only the values its service owns,
 and only the Node API's login may read and change every value `recover` handles: the start-up values (`/services/secretKeys`
 and the connection settings), the Node API's own settings (mail, chat bot, sign-in), the vector collection strategy, the key
-fence, the leases and the recovery records (`/recovery/audit/`, `/recovery/quarantine/`). A Python service's login can run
-`adopt-key`, but `list` does not see the Node API's settings with it, `regenerate` and `restore` stop at the start-up values
-("the store refused to remove ... with this login", after the audit record and with nothing removed that was not kept in
-quarantine) and `set-strategy` needs the query or indexing login; run the command again with the Node API's login. A
-dedicated recovery login is planned. In shadow mode (the default) every login may change them.
+fence, the leases and the recovery records (`/recovery/audit/`, `/recovery/quarantine/`). A Python service's login may not
+write the recovery records, so every changing command refuses with it before it changes anything (it cannot write its audit
+record); run the command again with the Node API's login. In shadow mode (the default) every login may change them.
 
 1. `list` shows what this key cannot read, grouped (start-up values that can be regenerated, start-up values only you can
    supply, values an admin replaces on a settings page, the rest), the key fence and the live processes. It changes

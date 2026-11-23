@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 _GUARDED_ATTEMPTS = 5
 FENCE_KEY = "/services/keyFence"
 LEASE_PREFIX = "/services/keyFence/live/"
+# The one service that creates the fence on a fresh install; the others read it (under PostgreSQL only its role may write it).
+FENCE_ESTABLISHER = "connectors"
 FENCE_VERSION = 1
 LEASE_TTL_SECONDS = 90
 LEASE_RENEW_SECONDS = 30
@@ -213,7 +215,8 @@ async def live_fingerprints(raw_store: Any) -> dict[str, list[str]]:  # noqa: AN
 
 
 async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logger) -> FenceRecord:  # noqa: ANN401
-    """At start: create the fence when it is absent and this key is proven, keep a lease, and say what was found.
+    """At start: create the fence when it is absent and this key is proven (``FENCE_ESTABLISHER`` only), and say what was
+    found.
 
     Proof: no secret is stored at all (a fresh install), or at least one stored secret decrypts with this key and none
     fails its tag check (legacy plaintext keys are skipped; other unreadable reasons are logged). A boot that cannot
@@ -225,7 +228,9 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
     raw_store = encrypted_store.store
     fence = KeyFence(raw_store, encrypted_store.encryption_service.secret_key)
     record = parse_fence(await raw_store.get_raw(FENCE_KEY))
-    if record.state == "absent":
+    if record.state == "absent" and service != FENCE_ESTABLISHER:
+        log.info("Key fence absent: the %s service creates it at its start", FENCE_ESTABLISHER)
+    elif record.state == "absent":
         if is_template_default(fence.fp):
             log.error("Key fence not established: SECRET_KEY is a template default. Set a random SECRET_KEY.")
         else:
