@@ -102,7 +102,9 @@ class FlatStorageMigration:
                     progress[name] = int(progress.get(name) or 0) + value
                 progress["after"] = page[-1]["_id"]
                 progress["updatedAt"] = get_epoch_timestamp_in_ms()
-                await self.config_service.set_config(_key(org_id), progress)
+                if not await self.lock.refresh():  # the lease first: a holder that lost it must not overwrite the new holder's progress
+                    return False
+                await self.config_service.update_config(_key(org_id), lambda _current: progress)
                 if not await self.lock.refresh():
                     return False
             if len(page) < _PAGE:
@@ -118,10 +120,14 @@ class FlatStorageMigration:
                 org_id, failed, passes + 1, MAX_PASSES,
             )
             # Copies that moved left the flat listing, so the next pass sees only the rest.
-            await self.config_service.set_config(_key(org_id), {"passes": passes})
+            if not await self.lock.refresh():
+                return False
+            await self.config_service.update_config(_key(org_id), lambda _current: {"passes": passes})
             return await self.run_org(org_id)
         done = {**progress, "after": None, "passes": passes, "done": True}
-        await self.config_service.set_config(_key(org_id), done)
+        if not await self.lock.refresh():
+            return False
+        await self.config_service.update_config(_key(org_id), lambda _current: done)
         log = self.logger.error if failed else self.logger.info
         log(
             "Flat storage migration for org %s finished: %d moved, %d with no record to own them, "

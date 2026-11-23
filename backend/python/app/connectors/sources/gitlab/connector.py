@@ -37,7 +37,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import IconPaths
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -65,11 +65,11 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
@@ -88,7 +88,6 @@ from .runtime import RuntimeHelper
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
 from .users import UsersSync
-
 
 _GITLAB_EXECUTOR_MAX_WORKERS = 8
 
@@ -352,6 +351,8 @@ class GitLabConnector(BaseConnector):
             await self._resolve_creator_identity()
             self.logger.info("GitLab connector initialized (instance: %s).", self._gitlab_base_url)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Failed to initialize GitLab client: %s", e, exc_info=True)
             return False

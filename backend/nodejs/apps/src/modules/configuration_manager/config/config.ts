@@ -1,7 +1,7 @@
 import { StoreType } from '../../../libs/keyValueStore/constants/KeyValueStoreType';
 import crypto from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
-import { RedisStoreConfig } from '../../../libs/keyValueStore/providers/RedisDistributedKeyValueStore';
+import type { RedisStoreConfig } from '../../../libs/keyValueStore/providers/RedisDistributedKeyValueStore';
 
 const logger = Logger.getInstance({ service: 'ConfigurationManagerConfig' });
 

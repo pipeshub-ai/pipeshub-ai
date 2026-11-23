@@ -18,22 +18,25 @@ from app.edition_services import bootstrap_guard
 from app.health.health import Health
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
-from app.migrations.service_account_kind_migration import (
-    run_service_account_kind_migration,
-)
 from app.migrations.folder_mime_type_migration import run_folder_mime_type_migration
 from app.migrations.hierarchy_backfill_migration import run_hierarchy_backfill_migration
 from app.migrations.kb_apps_migration import run_kb_apps_migration
 from app.migrations.kh_listing_state_migration import run_kh_listing_state_migration
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
-from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.migrations.redundant_group_edges_migration import (
+    run_redundant_group_edges_migration,
+)
+from app.migrations.service_account_kind_migration import (
+    run_service_account_kind_migration,
+)
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.notification.notification_service import (
     NotificationService,
 )
 from app.telemetry.modules.activity_metrics import record_service_activity
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logger import create_logger
 
 # Startup tries of ensure_schema, a second apart and then two, for a store that is briefly unavailable.
@@ -309,6 +312,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     config_node_constants.DEPLOYMENT.value, existing_deployment
                 )
                 logger.info(f"✅ Deployment config written to KV store (dataStoreType={data_store_type})")
+            except SecretUnavailable:
+                raise
             except Exception as e:
                 logger.warning(f"⚠️ Failed to write deployment config to KV store: {e}")
 

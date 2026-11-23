@@ -20,12 +20,12 @@ from fastapi.testclient import TestClient
 from app.agents.tools.factories.base import ToolsetAuthError
 from app.api.middlewares.request_log import install_request_logging
 from app.api.routes import toolsets as routes
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.connectors.core.base.token_service import oauth_service
 from app.containers.connector import ConnectorAppContainer
 from app.utils.logger import log_record_fields
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.refusing_token_endpoint import RefusingTokenEndpoint
-from tests.unit.api.routes.test_toolsets import OAUTH_APP_SAVE_FAILED
 from tests.unit.api.routes.test_toolsets_full_coverage import _make_oauth_registry
 
 if TYPE_CHECKING:
@@ -153,22 +153,24 @@ def test_a_graph_outage_on_delete_is_one_warning_with_the_toolset_id(
     assert not [r for r in caplog.records if r.name == routes.__name__]
 
 
-def test_a_failed_credentials_save_on_authenticate_is_one_error_with_the_toolset_id(
+def test_a_failed_credentials_save_on_authenticate_is_one_warning_with_the_toolset_id(
     client: TestClient, store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     store.values[INSTANCES_PATH][0].update(authType="API_TOKEN", oauthConfigId=None)
     monkeypatch.setattr(routes, "_declared_auth_fields", lambda *_: {"apiToken"})
     store.failing_writes.add(USER_AUTH_PATH)
+    before = dict(store.values[USER_AUTH_PATH])
 
     response = client.post(f"{PREFIX}/instances/i1/authenticate", json={"auth": {"apiToken": "tok"}})
 
-    assert (response.status_code, response.json()) == (500, {"detail": "Failed to save credentials."})
+    # The store did not take the write: 503, try again, never a 500, and never "authenticated".
+    assert (response.status_code, response.json()) == (503, {"detail": ConfigStoreUnavailable(USER_AUTH_PATH).detail})
     record, fields = _end(caplog)
     assert [r for r in _loud(caplog) if not r.name.startswith("app.config")] == [record]
-    assert (record.levelno, fields["error_class"], fields["cause_type"], fields["toolset_id"]) == (
-        logging.ERROR, "internal", "RuntimeError", "i1")
-    assert record.exc_text  # our bug (Q6): the stack, once
+    assert (record.levelno, fields["error_class"], fields["error_type"], fields["toolset_id"]) == (
+        logging.WARNING, "unavailable", "ConfigStoreUnavailable", "i1")
     assert not [r for r in caplog.records if r.name == routes.__name__]
+    assert store.values[USER_AUTH_PATH] == before
 
 
 _SAVE_APP = {"clientId": "cid", "clientSecret": "csec"}
@@ -180,19 +182,20 @@ _SAVE_APP = {"clientId": "cid", "clientSecret": "csec"}
     ("PUT", "/instances/i1", {"authConfig": _SAVE_APP}),
     ("PUT", "/oauth-configs/jira/oc-1", {"authConfig": _SAVE_APP}),
 ], ids=["create-instance", "update-instance", "update-oauth-app"])
-def test_a_failed_oauth_app_save_is_one_error_naming_the_store(
+def test_a_failed_oauth_app_save_is_one_warning_naming_the_store(
     client: TestClient, store: _Store, caplog: pytest.LogCaptureFixture, method: str, path: str, body: dict,
 ) -> None:
     store.failing_writes.add(OAUTH_APPS_PATH)
 
     response = client.request(method, f"{PREFIX}{path}", json=body)
 
-    assert (response.status_code, response.json()) == (500, {"detail": OAUTH_APP_SAVE_FAILED})
+    # The store being unavailable is a 503 and a warning with its own class, not a 500 "internal" error.
+    assert (response.status_code, response.json()) == (503, {"detail": ConfigStoreUnavailable(OAUTH_APPS_PATH).detail})
     record, fields = _end(caplog)
     assert _loud(caplog) == [record]
-    assert (record.levelno, fields["error_class"], fields["cause_type"]) == (logging.ERROR, "internal", "RuntimeError")
-    assert "The config store did not save" in str(fields["error_message"])
-    assert record.exc_text  # our bug (Q6): the stack, once
+    assert (record.levelno, fields["error_class"], fields["error_type"]) == (
+        logging.WARNING, "unavailable", "ConfigStoreUnavailable")
+    assert OAUTH_APPS_PATH in str(fields["error_message"])
 
 
 # --- pattern C: the OAuth callback answers 200 and marks the failure -------------------------------------------------

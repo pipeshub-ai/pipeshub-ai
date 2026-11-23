@@ -24,6 +24,7 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     ToolsetTokenRefreshService,
 )
 from tests.support import slack_oauth
+from tests.support.config_double import bridge_cas
 from tests.support.refusing_token_endpoint import (
     ENTRA_INVALID_CLIENT,
     RefusingTokenEndpoint,
@@ -50,6 +51,7 @@ def mock_config_service() -> MagicMock:
     svc = MagicMock()
     svc.get_config = AsyncMock(return_value={"isAuthenticated": True, "toolsetType": "confluence"})
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 
@@ -110,6 +112,7 @@ def _service_over(
     config_service = MagicMock()
     config_service.get_config = AsyncMock(side_effect=get_config)
     config_service.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(config_service)
     service = ToolsetTokenRefreshService(config_service)
     monkeypatch.setattr(service, "_build_complete_oauth_config", AsyncMock(return_value=oauth_config))
     if stub_scheduling:

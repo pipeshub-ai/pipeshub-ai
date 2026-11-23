@@ -25,6 +25,7 @@ from app.agent_loop_lib.core.messages import (
     ToolMessage,
     UserMessage,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 
@@ -165,6 +166,8 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
         ):
             return None
         turn = [_MESSAGE.validate_python(m) for m in raw["messages"]]
+    except SecretUnavailable:
+        raise
     except Exception as e:
         log_failure(logger, "parked_turn.read_failed", e, include_error_text=False)  # a stored message that fails validation is quoted in the error
         return None

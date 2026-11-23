@@ -872,6 +872,14 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
 KV_MATRIX = [
     *[("node", k, True, True) for k in ("/services/secretKeys", "/services/smtp", "/services/auth/google", "crawl:reconcile:c1",
                                          "/services/mcp/accessPolicy/o1", "/services/connectors/c1/config", "state:lock:x:leader")],
+    # the key fence and its leases (platform_0012): every service that writes a secret compares the fence, and writes its own lease;
+    # the recover command's audit and quarantine records: read and written by every service role but kv, so it runs with a Python login
+    *[(role, k, True, True) for role in ("node", "connectors", "query", "indexing")
+      for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/connectors-h-1", "/recovery/audit/20261117T000000Z",
+                "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    ("kv", "/services/keyFence", True, False), ("kv", "/services/keyFence/live/5f5342e2/x", False, False),
+    ("kv", "/recovery/audit/20261117T000000Z", False, False), ("kv", "/recovery/quarantine/20261117T000000Z/services/secretKeys", False, False),
+    ("indexing", "/services/keyFencex", False, False), ("indexing", "/recoveryx", False, False),
     ("connectors", "/services/secretKeys", True, False), ("connectors", "/services/endpoints", True, False),
     ("connectors", "/services/aiModels", True, False), ("connectors", "/services/redis", True, False),
     ("connectors", "/services/connectors/c1/config", True, True), ("connectors", "/services/oauth/jira", True, True),
@@ -1080,6 +1088,27 @@ def test_platform_0011_downgrades_to_the_matrix_of_platform_0010_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "query") as c:
         c.execute(UPSERT, (key,))
+        c.rollback()
+
+
+def test_platform_0012_downgrades_to_the_matrix_of_platform_0011_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    fence = "/services/keyFence"
+    claim = "/services/sandbox/alerts/org/o1/critical"
+    assert run_migrate(url, "downgrade", "platform_0011", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (fence,))
+    with _as(cluster, name, "query") as c:                                      # platform_0011's alert claims are kept
+        c.execute(UPSERT, (claim,))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        c.execute(UPSERT, (fence,))
         c.rollback()
 
 

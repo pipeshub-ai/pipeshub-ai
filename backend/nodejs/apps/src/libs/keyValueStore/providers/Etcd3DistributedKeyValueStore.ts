@@ -1,5 +1,5 @@
-import { Etcd3 } from 'etcd3';
-import { DistributedKeyValueStore } from '../keyValueStore';
+import { ComparatorBuilder, Etcd3 } from 'etcd3';
+import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore';
 import { ConfigurationManagerStoreConfig } from '../../../modules/configuration_manager/config/config';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../errors/etcd.errors';
 import { Logger } from '../../services/logger.service';
@@ -30,6 +30,16 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
       throw new KeyAlreadyExistsError(`Key "${key}" already exists.`);
     }
     await this.client.put(key).value(this.serializer(value));
+  }
+
+  async setWithExpiry(
+    key: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<void> {
+    // A fresh lease per write: it expires on its own, so a crashed writer leaves nothing behind.
+    const lease = this.client.lease(ttlSeconds, { autoKeepAlive: false });
+    await lease.put(key).value(this.serializer(value));
   }
 
   async updateValue(key: string, value: T): Promise<void> {
@@ -68,33 +78,52 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
     return await this.client.getAll().prefix(directory).keys();
   }
 
-  async compareAndSet(key: string, expectedValue: T | null, newValue: T): Promise<boolean> {
+  async compareAndSet(
+    key: string,
+    expectedValue: T | null,
+    newValue: T,
+    guard?: WriteGuard<T>,
+  ): Promise<boolean> {
     const newBuffer = this.serializer(newValue);
     const expectedBuffer = expectedValue !== null ? this.serializer(expectedValue) : null;
 
-    try {
-      // Get current value
-      const currentValue = await this.client.get(key).buffer();
+    // One transaction: compare and put are applied together or not at all. `succeeded` is false
+    // only when the compare failed; a transport or auth failure rejects and is not a conflict.
+    const compare =
+      expectedBuffer === null
+        ? this.client.if(key, 'Version', '==', 0)
+        : this.client.if(key, 'Value', '==', expectedBuffer);
+    const result = await this.withGuard(compare, guard)
+      .then(this.client.put(key).value(newBuffer))
+      .commit();
+    return result.succeeded;
+  }
 
-      // Compare buffers directly for exact match
-      const valuesMatch =
-        (expectedValue === null && currentValue === null) ||
-        (expectedBuffer !== null && currentValue !== null && expectedBuffer.equals(currentValue));
+  async compareAndDelete(
+    key: string,
+    expectedValue: T,
+    guard?: WriteGuard<T>,
+  ): Promise<boolean> {
+    const compare = this.client.if(
+      key,
+      'Value',
+      '==',
+      this.serializer(expectedValue),
+    );
+    const result = await this.withGuard(compare, guard)
+      .then(this.client.delete().key(key))
+      .commit();
+    return result.succeeded;
+  }
 
-      if (!valuesMatch) {
-        // Values don't match, CAS failed
-        return false;
-      }
-
-      await this.client.put(key).value(newBuffer);
-      
-      // Verify the update succeeded by reading back
-      const updatedValue = await this.client.get(key).buffer();
-      return updatedValue !== null && updatedValue.equals(newBuffer);
-    } catch (error) {
-      // If update fails, return false
-      return false;
-    }
+  /** The guard as one more compare of the same transaction; etcd fails a value compare on a missing key. */
+  private withGuard(
+    builder: ComparatorBuilder,
+    guard?: WriteGuard<T>,
+  ): ComparatorBuilder {
+    return guard === undefined
+      ? builder
+      : builder.and(guard.key, 'Value', '==', this.serializer(guard.value));
   }
 
   /**

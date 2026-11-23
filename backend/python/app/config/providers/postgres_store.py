@@ -12,7 +12,12 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Generic, TypeVar
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import (
+    KeyValueStore,
+    RawBytes,
+    StoredValueUnreadable,
+    WriteGuard,
+)
 from app.services.pg_runtime import KV_CHANNEL, PgListener, RuntimeDb, listen_dsn
 from app.utils.logger import create_logger
 
@@ -42,6 +47,29 @@ UPDATE platform.kv_entries SET value = $2, updated_at = now(),
 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
 _GET = """/* pipeshub:kv.get */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+_GET_RAW = """/* pipeshub:kv.getraw */
+SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+# Swap only while the stored bytes still equal $2. expires_at is left alone, as Redis KEEPTTL does.
+_CAS = """/* pipeshub:kv.cas */
+UPDATE platform.kv_entries SET value = $3, updated_at = now()
+WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
+_CAS_DELETE = """/* pipeshub:kv.casdelete */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
+# The guarded forms: the write also needs the guard key ($g) to hold exactly the guard bytes, in the same statement. The
+# statement reads the guard and writes the key under one snapshot, so a guard change committed meanwhile orders after it.
+_GUARD = """EXISTS (SELECT 1 FROM platform.kv_entries g WHERE g.key = {k} AND g.value = {v} AND (g.expires_at IS NULL OR g.expires_at > now()))"""
+_INSERT_ABSENT_GUARDED = """/* pipeshub:kv.setnx_guarded */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+SELECT $1, $2, NULL, now() WHERE """ + _GUARD.format(k="$3", v="$4") + """
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = excluded.updated_at
+WHERE platform.kv_entries.expires_at <= now()
+RETURNING true"""
+_CAS_GUARDED = """/* pipeshub:kv.cas_guarded */
+UPDATE platform.kv_entries SET value = $3, updated_at = now()
+WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) AND """ + _GUARD.format(k="$4", v="$5") + """ RETURNING true"""
+_CAS_DELETE_GUARDED = """/* pipeshub:kv.casdelete_guarded */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now())
+AND """ + _GUARD.format(k="$3", v="$4") + """ RETURNING true"""
 _DELETE = """/* pipeshub:kv.delete */
 DELETE FROM platform.kv_entries WHERE key = $1 RETURNING (expires_at IS NULL OR expires_at > now()) AS live"""
 _RANGE = """/* pipeshub:kv.range */
@@ -158,12 +186,55 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
             out = self.deserializer(bytes(data))
             if out is None and data and raise_on_error:
-                raise ValueError("Stored value could not be decoded")
+                raise StoredValueUnreadable("Failed to get key: stored value could not be decoded")
             return out
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
             if raise_on_error:
-                raise
+                raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
             return None
+
+    async def get_raw(self, key: str) -> bytes | None:
+        try:
+            db = await self._rt.db()
+            async with db.runtime_uow() as tx:
+                data = await tx.fetchval(_GET_RAW, key)
+        except Exception as e:
+            raise ConnectionError(f"Failed to get key: {e}") from e
+        return None if data is None else bytes(data)
+
+    async def compare_and_set(
+        self, key: str, expected_raw: bytes | None, new_value: T, *, guard: WriteGuard | None = None
+    ) -> bool:
+        try:
+            data = bytes(new_value) if isinstance(new_value, RawBytes) else self.serializer(new_value)
+            if guard is not None:
+                if expected_raw is None:
+                    swapped = await self._write(_INSERT_ABSENT_GUARDED, key, data, guard[0], guard[1])
+                else:
+                    swapped = await self._write(_CAS_GUARDED, key, expected_raw, data, guard[0], guard[1])
+            elif expected_raw is None:
+                swapped = await self._write(_INSERT_ABSENT, key, data, None)
+            else:
+                swapped = await self._write(_CAS, key, expected_raw, data)
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
+        if not swapped:
+            return False
+        await self._notify_watchers(key, new_value)
+        return True
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: WriteGuard | None = None) -> bool:
+        try:
+            if guard is not None:
+                deleted = await self._write(_CAS_DELETE_GUARDED, key, expected_raw, guard[0], guard[1])
+            else:
+                deleted = await self._write(_CAS_DELETE, key, expected_raw)
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-delete key: {e}") from e
+        if not deleted:
+            return False
+        await self._notify_watchers(key, None)
+        return True
 
     async def delete_key(self, key: str) -> bool:
         try:

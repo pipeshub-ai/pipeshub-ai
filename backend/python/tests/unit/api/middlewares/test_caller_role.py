@@ -221,6 +221,24 @@ class TestFetchCallerRole:
         assert result == CallerRole(CallerRoleStatus.VALID, "member")
         assert SERVICE_AUTHORIZATION_HEADER not in seen[0].headers
 
+    async def test_a_stored_secret_that_cannot_be_read_is_an_error_not_no_secret(self) -> None:
+        # A wrong SECRET_KEY: every admin gate must answer 503, never "not an administrator".
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        config_service = _config_with_secret()
+        values = config_service.get_config.side_effect
+
+        def unreadable(key: str, **kwargs: object) -> object:
+            if key == config_node_constants.SECRET_KEYS.value:
+                raise SecretUnavailable(key, "tag_failure")
+            return values(key, **kwargs)
+
+        config_service.get_config = AsyncMock(side_effect=unreadable)
+        handler = MagicMock()
+        with _node(handler), pytest.raises(SecretUnavailable):
+            await fetch_caller_role(_request(_BEARER), config_service)
+        handler.assert_not_called()
+
     @pytest.mark.parametrize(
         "headers",
         [{}, {"Cookie": "refreshToken=long-lived"}],

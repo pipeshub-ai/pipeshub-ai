@@ -39,6 +39,7 @@ from tests.unit.connectors.services.coordinator_stub import (
     installed_stub,
     spawned,
 )
+from tests.support.config_double import bridge_cas
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +69,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     return container
@@ -1643,6 +1645,7 @@ class TestHandleDelete:
             return {"success": True, "virtual_record_ids": []}
 
         config_svc.set_config = AsyncMock(side_effect=record)
+        bridge_cas(config_svc)
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
@@ -1662,6 +1665,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "rg-1"}, {"_key": "rg-2"}])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
         service.app_container.config_service.return_value = config_svc
@@ -1680,6 +1684,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=RuntimeError("timeout"))
         service.graph_provider.delete_connector_instance = AsyncMock()
         service.app_container.config_service.return_value = config_svc
@@ -1695,6 +1700,7 @@ class TestHandleDelete:
         service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
         config_svc = AsyncMock()
         config_svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_svc)
         service.app_container.config_service.return_value = config_svc
         service.graph_provider.delete_connector_instance = AsyncMock()
         with current_coordinator() as mock_stm:

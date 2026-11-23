@@ -1,4 +1,4 @@
-import { DistributedKeyValueStore } from '../keyValueStore';
+import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../errors/etcd.errors';
 import { RedisConfig } from '../../types/redis.types';
 import { Logger } from '../../services/logger.service';
@@ -25,8 +25,16 @@ const CACHE_INVALIDATION_CHANNEL = 'pipeshub:cache:invalidate';
  * empty buffer": Lua's `redis.call('GET', ...)` returns `false` for a
  * missing key, which cannot be produced any other way from a Lua string
  * comparison against `ARGV[1]`.
+ *
+ * With a write guard (`KEYS[2]`, its bytes in `ARGV[4]`) the write also needs
+ * the guard key to hold exactly those bytes, checked in the same script; it
+ * answers 2 when it does not.
  */
 const COMPARE_AND_SET_SCRIPT = `
+if #KEYS > 1 then
+  local g = redis.call('GET', KEYS[2])
+  if (not g) or g ~= ARGV[4] then return 2 end
+end
 local current = redis.call('GET', KEYS[1])
 if ARGV[3] == '1' then
   if current == false then
@@ -42,6 +50,20 @@ end
 return 0
 `;
 
+/** Compare-and-delete, with the same optional guard (`KEYS[2]`, `ARGV[2]`). */
+const COMPARE_AND_DELETE_SCRIPT = `
+if #KEYS > 1 then
+  local g = redis.call('GET', KEYS[2])
+  if (not g) or g ~= ARGV[2] then return 2 end
+end
+local current = redis.call('GET', KEYS[1])
+if (not current) or current ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`;
+
 function isNoScriptError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('NOSCRIPT');
 }
@@ -51,6 +73,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   private client: RedisClient;
   private readonly provider: IRedisConnectionProvider;
   private casSha: string | null = null;
+  private casDeleteSha: string | null = null;
   private serializer: (value: T) => Buffer;
   private deserializer: (buffer: Buffer) => T;
   private keyPrefix: string;
@@ -109,6 +132,19 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
     }
 
     this.notifyWatchers(key, value);
+  }
+
+  async setWithExpiry(
+    key: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.client.set(
+      this.buildKey(key),
+      this.serializer(value),
+      'EX',
+      ttlSeconds,
+    );
   }
 
   async updateValue(key: string, value: T): Promise<void> {
@@ -195,10 +231,74 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
     return this.casSha;
   }
 
+  private async ensureCasDeleteScriptLoaded(): Promise<string> {
+    if (this.casDeleteSha === null) {
+      this.casDeleteSha = await this.provider.loadScript(
+        COMPARE_AND_DELETE_SCRIPT,
+      );
+    }
+    return this.casDeleteSha;
+  }
+
+  /** EVALSHA, reloading the script once if a `SCRIPT FLUSH` or a MemoryDB node replacement evicted it. */
+  private async runScript(
+    which: 'set' | 'delete',
+    keys: string[],
+    args: Array<string | Buffer>,
+  ): Promise<number> {
+    const load = (): Promise<string> =>
+      which === 'set'
+        ? this.ensureCasScriptLoaded()
+        : this.ensureCasDeleteScriptLoaded();
+    try {
+      return (await this.client.evalsha(
+        await load(),
+        keys.length,
+        ...keys,
+        ...args,
+      )) as number;
+    } catch (error) {
+      if (!isNoScriptError(error)) {
+        throw error;
+      }
+      if (which === 'set') this.casSha = null;
+      else this.casDeleteSha = null;
+      return (await this.client.evalsha(
+        await load(),
+        keys.length,
+        ...keys,
+        ...args,
+      )) as number;
+    }
+  }
+
+  /**
+   * The guard's extra key and argument for the scripts, or `null` when the guard no longer holds. When the guard key
+   * hashes to another cluster slot a two-key script is refused (CROSSSLOT), so there the guard is read just before the
+   * single-key script: a window of one round trip, recorded with the key fence's limits. Standalone Redis (one slot
+   * for every key) checks it inside the script.
+   */
+  private async guardKeys(
+    fullKey: string,
+    guard: WriteGuard<T> | undefined,
+  ): Promise<{ keys: string[]; args: Buffer[] } | null> {
+    if (guard === undefined) return { keys: [], args: [] };
+    const guardKey = this.buildKey(guard.key);
+    const expected = this.serializer(guard.value);
+    if (this.provider.keySlot(guardKey) === this.provider.keySlot(fullKey)) {
+      return { keys: [guardKey], args: [expected] };
+    }
+    const current = await this.client.getBuffer(guardKey);
+    return current !== null && current.equals(expected)
+      ? { keys: [], args: [] }
+      : null;
+  }
+
   async compareAndSet(
     key: string,
     expectedValue: T | null,
     newValue: T,
+    guard?: WriteGuard<T>,
   ): Promise<boolean> {
     const fullKey = this.buildKey(key);
     const newBuffer = this.serializer(newValue);
@@ -207,35 +307,13 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
     const expectNoExisting = expectedValue === null ? '1' : '0';
 
     try {
-      let sha = await this.ensureCasScriptLoaded();
-      let result: number;
-      try {
-        result = (await this.client.evalsha(
-          sha,
-          1,
-          fullKey,
-          expectedBuffer,
-          newBuffer,
-          expectNoExisting,
-        )) as number;
-      } catch (error) {
-        if (!isNoScriptError(error)) {
-          throw error;
-        }
-        // Evicted by a `SCRIPT FLUSH` or a MemoryDB node replacement (R6):
-        // reload once and retry rather than failing the whole operation.
-        this.casSha = null;
-        sha = await this.ensureCasScriptLoaded();
-        result = (await this.client.evalsha(
-          sha,
-          1,
-          fullKey,
-          expectedBuffer,
-          newBuffer,
-          expectNoExisting,
-        )) as number;
-      }
-
+      const extra = await this.guardKeys(fullKey, guard);
+      if (extra === null) return false;
+      const result = await this.runScript(
+        'set',
+        [fullKey, ...extra.keys],
+        [expectedBuffer, newBuffer, expectNoExisting, ...extra.args],
+      );
       if (result !== 1) {
         return false;
       }
@@ -243,9 +321,36 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
       this.notifyWatchers(key, newValue);
       return true;
     } catch (error) {
+      // A failure is not a conflict: `false` means another writer changed the key, so a
+      // caller retries on it. An outage must surface as itself.
       Logger.getInstance().error(`Error in compareAndSet for key ${key}:`, error);
-      // If operation fails, return false
-      return false;
+      throw error;
+    }
+  }
+
+  async compareAndDelete(
+    key: string,
+    expectedValue: T,
+    guard?: WriteGuard<T>,
+  ): Promise<boolean> {
+    const fullKey = this.buildKey(key);
+    try {
+      const extra = await this.guardKeys(fullKey, guard);
+      if (extra === null) return false;
+      const result = await this.runScript(
+        'delete',
+        [fullKey, ...extra.keys],
+        [this.serializer(expectedValue), ...extra.args],
+      );
+      if (result !== 1) return false;
+      this.notifyWatchers(key, null);
+      return true;
+    } catch (error) {
+      Logger.getInstance().error(
+        `Error in compareAndDelete for key ${key}:`,
+        error,
+      );
+      throw error;
     }
   }
 

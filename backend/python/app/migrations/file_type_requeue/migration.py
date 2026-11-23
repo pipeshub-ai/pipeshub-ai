@@ -301,7 +301,7 @@ async def _publish(kafka_service: Any, logger: Logger, *, org_id: str, connector
 
 async def _save_entry(config_service: ConfigurationService, key: str, entry: dict[str, Any]) -> bool:
     try:
-        return bool(await config_service.set_config(key, entry))
+        return bool(await config_service.update_config(key, lambda _current: entry))
     except Exception:
         return False
 

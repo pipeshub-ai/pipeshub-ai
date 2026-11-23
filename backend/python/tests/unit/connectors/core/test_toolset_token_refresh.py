@@ -23,6 +23,7 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     ToolsetTokenRefreshService,
 )
 from app.utils.oauth_config import get_oauth_config
+from tests.support.config_double import bridge_cas
 
 
 # ---------------------------------------------------------------------------
@@ -1287,10 +1288,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token(access_token="at_new", refresh_token="rt_new")
@@ -1323,11 +1325,12 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         # First set_config returns False, second returns True
         cs.set_config = AsyncMock(side_effect=[False, True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1359,10 +1362,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=False)  # Always fails
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1398,6 +1402,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(side_effect=[Exception("etcd write error"), True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1433,6 +1438,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1467,6 +1473,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -2616,6 +2623,7 @@ class TestPersonalRefreshEndToEnd:
 
         cs.get_config = AsyncMock(side_effect=_get_config)
         cs.set_config = AsyncMock(side_effect=_set_config)
+        bridge_cas(cs)
         svc = _make_service(cs)
         new_token = _make_token(access_token="new_at", refresh_token="rt")
 

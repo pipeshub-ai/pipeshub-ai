@@ -34,6 +34,7 @@ from app.agents.mcp.errors import (
 from app.agents.mcp.models import OAuthTokens
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
@@ -812,6 +813,10 @@ class _Store:
 
     def pointers(self) -> list[str]:
         return sorted(k for k in self.values if "/pointers/" in k)
+
+bridge_cas_class(_Store)
+
+bridge_cas_class(_Store)
 
 
 _TOOLS = [{"name": "search", "inputSchema": {}}, {"name": "create_issue", "inputSchema": {}}]

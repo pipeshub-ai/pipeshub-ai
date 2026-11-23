@@ -1,4 +1,10 @@
 import {
+  CONFIG_CONFLICT,
+  CONFIG_UNREADABLE,
+  ConfigConflict,
+  SecretUnavailable,
+} from './encryption.errors';
+import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
@@ -279,6 +285,16 @@ export const handleBackendError = (
     return markClientSafe(
       new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE),
     );
+  }
+
+  // A service that cannot read a stored secret, or lost a race on one, answers with a code the UI acts on
+  // ("check SECRET_KEY", "reload"). Passed on unchanged, never folded into a generic 5xx.
+  const upstreamCode = asText(asRecord(bodyDetail)?.code);
+  if (statusCode === 503 && upstreamCode === CONFIG_UNREADABLE) {
+    return new SecretUnavailable('upstream');
+  }
+  if (statusCode === 409 && upstreamCode === CONFIG_CONFLICT) {
+    return new ConfigConflict();
   }
 
   if (statusCode === undefined) {

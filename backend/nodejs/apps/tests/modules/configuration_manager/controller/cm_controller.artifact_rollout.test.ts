@@ -30,6 +30,12 @@ function store(settings: unknown, entries: Record<string, unknown> = {}): any {
     set: sinon.stub().callsFake(async (k: string, v: unknown) => {
       data[k] = v
     }),
+    // A real compare-and-set against what is stored.
+    compareAndSet: sinon.stub().callsFake(async (k: string, expected: unknown, next: unknown) => {
+      if ((k in data ? data[k] : null) !== (expected ?? null)) return false
+      data[k] = next
+      return true
+    }),
     listKeysInDirectory: sinon.stub().callsFake(async (d: string) => Object.keys(data).filter((k) => k.startsWith(d))),
   }
   return kv

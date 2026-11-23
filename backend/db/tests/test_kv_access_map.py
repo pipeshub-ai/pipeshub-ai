@@ -58,6 +58,8 @@ READS = {
         # parsing and extraction bind the fleet breaker at start (fleet_redis.bind_service_fleet): created if absent, then read
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),  # the same: fleet_redis.py::fleet_redis_config
+        # the fleet breaker's key is an encrypted write, and every encrypted write compares the fence (encrypted_store.py)
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
     },
     "indexing": {
         "state:*": ("app/services/pg_state.py::PgState.lock_owner", "fetchval(_GET, LOCK_PREFIX"),
@@ -89,6 +91,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
+        # the key fence: compared on every encrypted write (encrypted_store.py), established and its lease kept at start (boot_keys.py)
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
+        "/services/keyFence/live/*": ("app/config/key_fence.py::live_fingerprints", "LEASE_PREFIX"),
     },
 }
 
@@ -133,6 +138,8 @@ NOT_READ = {
            "/services/kafka": _ENVFB, "/services/qdrant": _ENVFB, "/services/opensearch": _ENVFB,
            "/services/redis-vector": _ENVFB, "/services/pgvector": "the pgvector store: indexing and query",
            "/services/file_types/config": "file-type settings: read by indexing's record event handler only (record.py::RecordEventHandler._disabled_file_types)",
+           "/services/keyFence/live/*": "leases: kept by the services boot_keys.boot_guard starts (connectors, query, indexing mains); "
+                                        "the kv services compare the fence (READS) and keep none",
            "/services/indexing/spendGuard": "the pause caps of stage jobs: read by the indexing pipeline's pause judge only (modules/pipeline/runtime.py::build_pipeline_runtime)",
            "/services/indexing/parseAdmission": "the class admission's numbers: only indexing_main.py::lifespan attaches the store; elsewhere "
                                                 "the wiring's LiveAdmissionConfig(None) reads no key (parse_engine/wiring.py::_Registry)"},

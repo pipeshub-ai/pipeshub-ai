@@ -48,6 +48,7 @@ from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import ToolsetBuilder, ToolsetCategory
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -2267,6 +2268,8 @@ class StoragePatternMatch:
             storage_cfg = await config_service.get_config(
                 config_node_constants.STORAGE.value, use_cache=True
             )
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             return None, f"Error: could not read storage config: {exc}"
 

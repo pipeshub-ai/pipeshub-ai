@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { ProviderGrid, ModelRolesSection } from './components';
 import { useAiModelsManager } from './hooks/use-ai-models-manager';
 
@@ -28,19 +29,30 @@ export default function AIModelsPage() {
 
   if (!isProfileInitialized || isAdmin === false) return null;
 
+  // Models that are stored but cannot be read are not "no models": say so and offer nothing to save over them.
+  // An admin may replace them: the banner opens the provider grid, and the add dialog saves an explicit replacement.
+  if (manager.settingsError === 'unreadable' && !manager.replacing) {
+    return (
+      <ServiceGate services={['query']}>
+        <StoredSettingsBanner kind={manager.settingsError} onReplace={manager.startReplace} />
+      </ServiceGate>
+    );
+  }
+
   return (
     <ServiceGate services={['query']}>
+      <StoredSettingsBanner kind={manager.settingsError} />
       <ProviderGrid
         headerActions={
-          manager.capabilitySection === 'text_generation' ? (
+          manager.capabilitySection === 'text_generation' && !manager.replacing ? (
             <Button type="button" variant="outline" color="gray" size="2" onClick={manager.openIdentityPolicy}>
               {t('workspace.aiModels.identityPolicy.open')}
             </Button>
           ) : null
         }
         belowHeader={
-          manager.capabilitySection === 'text_generation' ? (
-            <ModelRolesSection configuredModels={manager.configuredModels} />
+            manager.capabilitySection === 'text_generation' && !manager.replacing ? (
+              <ModelRolesSection configuredModels={manager.configuredModels} />
           ) : null
         }
         providers={manager.providers}

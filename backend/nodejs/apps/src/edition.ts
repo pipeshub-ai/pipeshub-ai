@@ -48,3 +48,14 @@ export const EXTRA_AI_PUBLIC_CONFIG_KEYS: readonly string[] = [];
 export function checkStartup(): void {
   return;
 }
+
+/**
+ * Platform feature flags this build defines beyond the shared registry's
+ * `featureFlags`, each with its safe value (what enforcement uses while the
+ * stored platform settings cannot be read). Merged by `flagSafeValue` in
+ * `libs/secrets/secretKeys`; a flag the shared registry lists is refused there.
+ * Here there are none.
+ */
+export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
+  Record<string, { safe: boolean | 'refuse' }>
+> = {};

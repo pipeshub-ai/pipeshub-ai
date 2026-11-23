@@ -13,6 +13,7 @@ from app.migrations.web_browser_identity_migration import (
     backfill_sync_settings,
     run_web_browser_identity_backfill,
 )
+from tests.support.config_double import bridge_cas_class
 
 LOGGER = logging.getLogger("test-web-identity-backfill")
 
@@ -42,6 +43,12 @@ class _MemoryConfigService:
         self.writes.append(path)
         self.store[path] = copy.deepcopy(value)
         return True
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
 
 
 class _Graph:

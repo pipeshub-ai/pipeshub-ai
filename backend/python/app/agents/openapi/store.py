@@ -5,6 +5,7 @@ Secrets are encrypted at rest by the store itself, like every other credential p
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
@@ -19,10 +20,17 @@ from app.agents.constants.api_toolset_constants import (
     get_oauth_state_claim_path,
     get_oauth_state_path,
 )
+from app.agents.credential_target import purge_if_refused, stamp_if_unstamped
+from app.agents.mcp.models import OAuthTokens
 from app.agents.openapi.models import (
     ApiToolsetCredentials,
     ApiToolsetInstance,
     OAuthClient,
+)
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    update_config_changed,
 )
 from app.utils.concurrency import gather_with_concurrency
 
@@ -32,6 +40,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _READ_CONCURRENCY = 16
+
+
+def _as_record(stored: Any) -> Any:  # noqa: ANN401
+    """A stored instance as ``model_dump`` writes it, so a record saved before a field existed compares equal to its own read."""
+    try:
+        return ApiToolsetInstance.model_validate(stored).model_dump(by_alias=True, mode="json") if isinstance(stored, dict) else stored
+    except ValidationError:
+        return stored
 
 
 class ApiToolsetStore:
@@ -50,8 +66,18 @@ class ApiToolsetStore:
         # Keys carry no org, so the record's own orgId decides who may see it.
         return record if record is not None and record.org_id == org_id else None
 
-    async def save_instance(self, instance: ApiToolsetInstance) -> None:
-        if not await self._config.set_config(get_instance_path(instance.id), instance.model_dump(by_alias=True, mode="json")):
+    async def save_instance(self, instance: ApiToolsetInstance, *, replaces: Optional[ApiToolsetInstance] = None) -> None:
+        """Save an instance. ``replaces`` is the record an edit was read as: the edit is refused with ``ConfigConflict`` (409,
+        nothing written) when the stored record changed since."""
+        value = instance.model_dump(by_alias=True, mode="json")
+        before = replaces.model_dump(by_alias=True, mode="json") if replaces is not None else None
+
+        def save(current: Any) -> Any:  # noqa: ANN401
+            if before is not None and _as_record(current) != before:
+                raise ConfigConflict(get_instance_path(instance.id))
+            return value
+
+        if not await self._config.update_config(get_instance_path(instance.id), save):
             raise RuntimeError("The toolset could not be saved")
 
     async def delete_instance(self, instance_id: str) -> None:
@@ -76,10 +102,45 @@ class ApiToolsetStore:
         data = await self._config.get_config(get_credentials_path(instance_id, owner_id), default=None, use_cache=False)
         return ApiToolsetCredentials.model_validate(data) if isinstance(data, dict) else None
 
-    async def save_credentials(self, instance_id: str, owner_id: str, credentials: ApiToolsetCredentials) -> None:
+    async def stamp_credentials_target(self, instance_id: str, owner_id: str, fingerprint: str) -> None:
+        await stamp_if_unstamped(self._config, get_credentials_path(instance_id, owner_id), fingerprint)
+
+    async def purge_credentials_if_refused(self, instance_id: str, owner_id: str, fingerprint: str) -> None:
+        await purge_if_refused(self._config, get_credentials_path(instance_id, owner_id), fingerprint)
+
+    async def save_credentials(
+        self, instance_id: str, owner_id: str, credentials: ApiToolsetCredentials, *, replaces: Optional[OAuthTokens] = None,
+    ) -> bool:
+        """Save the credentials; False when ``replaces`` (the tokens a refresh started from) is given and the stored ones
+        are no longer those: a credential removed meanwhile is not restored and a newer sign-in is not overwritten."""
         path = get_credentials_path(instance_id, owner_id)
-        if not await self._config.set_config(path, credentials.model_dump(by_alias=True, mode="json", exclude_none=True)):
-            raise RuntimeError("The credentials could not be saved")
+        if replaces is None and credentials.target_fingerprint is None:
+            # New credentials: for the target the toolset has now. A refresh keeps the stored ones' stamp (below).
+            instance = await self._read_instance(get_instance_path(instance_id))
+            if instance is not None:
+                from app.agents.openapi.service import (
+                    current_target_fingerprint,  # service imports this module
+                )
+
+                credentials = credentials.model_copy(update={
+                    "target_fingerprint": await current_target_fingerprint(self, instance),
+                    "connected_at": int(time.time() * 1000),
+                })
+        value = credentials.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+        def save(current: Any) -> Any:  # noqa: ANN401
+            if replaces is not None:
+                stored = ApiToolsetCredentials.model_validate(current).oauth if isinstance(current, dict) else None
+                if stored is None or (stored.access_token, stored.refresh_token) != (replaces.access_token, replaces.refresh_token):
+                    return NO_CHANGE
+                return {**value, **{k: current[k] for k in ("targetFingerprint", "connectedAt") if current.get(k) is not None}}
+            return value
+
+        if not await update_config_changed(self._config, path, save):
+            if replaces is None:
+                raise RuntimeError("The credentials could not be saved")
+            return False
+        return True
 
     async def delete_credentials(self, instance_id: str, owner_id: str) -> None:
         await self._config.delete_config(get_credentials_path(instance_id, owner_id))
@@ -110,7 +171,7 @@ class ApiToolsetStore:
         return OAuthClient.model_validate(data) if isinstance(data, dict) else None
 
     async def save_oauth_client(self, instance_id: str, client: OAuthClient) -> None:
-        if not await self._config.set_config(get_oauth_client_path(instance_id), client.model_dump(by_alias=True)):
+        if not await self._config.update_config(get_oauth_client_path(instance_id), lambda _current: client.model_dump(by_alias=True)):
             raise RuntimeError("The OAuth app could not be saved")
 
     async def save_sign_in_state(self, state: str, record: dict[str, Any]) -> None:

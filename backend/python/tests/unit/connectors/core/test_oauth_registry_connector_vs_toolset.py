@@ -17,6 +17,7 @@ from app.connectors.core.registry.oauth_config_registry import (
     get_oauth_config_registry,
 )
 from app.connectors.core.registry.types import AuthField
+from tests.support.config_double import bridge_cas, bridge_cas_class
 
 BASE_URL = "https://pipeshub.example"
 SHARED_NAMES = ["Calendar", "Confluence", "Drive", "Gmail", "Jira", "Salesforce", "Slack", "Zoom"]
@@ -76,6 +77,7 @@ def _startup_order_registry() -> OAuthConfigRegistry:
 class _MemoryConfigService:
     def __init__(self) -> None:
         self.store: dict = {}
+        bridge_cas(self)
 
     async def get_config(
         self, path: str, default: list | dict | None = None, use_cache: bool = True, *, raise_on_error: bool = False,
@@ -85,6 +87,8 @@ class _MemoryConfigService:
     async def set_config(self, path: str, value: list | dict) -> bool:
         self.store[path] = value
         return True
+
+bridge_cas_class(_MemoryConfigService)
 
 
 class TestRegistryKeepsEachSide:

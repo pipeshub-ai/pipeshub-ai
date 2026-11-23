@@ -7,12 +7,24 @@ from typing import Callable, Dict, Generic, List, Optional, TypeVar, Union
 import dotenv  # type: ignore
 import etcd3  # type: ignore
 
-from app.config.constants.service import config_node_constants
 from app.config.constants.store_type import StoreType
-from app.config.key_value_store import KeyValueStore
+from app.config.key_fence import KeyFence, KeyFenced
+from app.config.key_value_store import KeyValueStore, StoredValueUnreadable
 from app.config.key_value_store_factory import KeyValueStoreFactory, StoreConfig
 from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
-from app.utils.encryption.encryption_service import EncryptionService
+from app.config.secret_keys import (
+    LEGACY_PLAINTEXT_KEYS,  # noqa: F401
+    UNENCRYPTED_KEYS,
+    UNENCRYPTED_PREFIXES,  # noqa: F401
+    is_secret_bearing,
+    is_unencrypted_key,
+    legacy_plaintext_allowed,
+    read_legacy_encrypted_plain,
+)
+from app.utils.encryption.encryption_service import (
+    EncryptionService,
+    SecretUnavailable,
+)
 from app.utils.logger import create_logger
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
@@ -22,19 +34,6 @@ logger = create_logger("etcd")
 # Constants
 ENCRYPTED_KEY_PARTS_COUNT = 2  # Number of colons in encrypted format: "iv:ciphertext:authTag"
 
-UNENCRYPTED_KEYS = (
-    config_node_constants.ENDPOINTS.value,
-    config_node_constants.STORAGE.value,
-    config_node_constants.MIGRATIONS.value,
-    config_node_constants.DEPLOYMENT.value,
-)
-# Directories whose keys are all plaintext: Node reads them without the Python encryption
-# (the artifact-rollout membership entries, which hold no secret).
-UNENCRYPTED_PREFIXES = ("/services/platform/artifactRollout/membership/",)
-
-
-def is_unencrypted_key(key: str) -> bool:
-    return key in UNENCRYPTED_KEYS or key.startswith(UNENCRYPTED_PREFIXES)
 
 T = TypeVar("T")
 
@@ -150,9 +149,29 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("✅ ETCD store created successfully")
         return store
 
+    def _fence(self, key: str) -> KeyFence | None:
+        """The fence a write or delete of ``key`` goes through (``app.config.key_fence``): ``None`` for a plain key (leases,
+        markers, endpoints hold nothing a wrong key can damage) or a cipher with no derived key to fingerprint."""
+        if not is_secret_bearing(key):
+            return None
+        fence = getattr(self, "_key_fence", None)
+        if fence is None:
+            hex_key = getattr(self.encryption_service, "secret_key", None)
+            if not isinstance(hex_key, str):
+                return None  # not the AES cipher the fence describes
+            fence = self._key_fence = KeyFence(self.store, hex_key)
+        return fence
+
+    async def _fence_check(self, key: str) -> None:
+        """Refuse a write or delete of a stored secret when this process's key is not the install's."""
+        fence = self._fence(key)
+        if fence is not None:
+            await fence.check()
+
     async def create_key(self, key: str, value: T, overwrite: bool = True, ttl: Optional[int] = None) -> bool:
         """Create a new key in etcd."""
         try:
+            await self._fence_check(key)
             # Check if key exists
             existing_value = await self.store.get_key(key)
             if existing_value is not None and not overwrite:
@@ -173,7 +192,13 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             self.logger.debug("🔒 Encrypted value for key %s", key)
 
             # Store the encrypted value
-            success = await self.store.create_key(key, encrypted_value, overwrite, ttl)
+            # A secret's write compares the fence in the same store operation (a TTL write, which holds no lasting secret,
+            # keeps the check above).
+            fence = self._fence(key)
+            if fence is not None and ttl is None:
+                success = await fence.put(self.store, key, encrypted_value, overwrite=overwrite)
+            else:
+                success = await self.store.create_key(key, encrypted_value, overwrite, ttl)
             if success:
                 self.logger.debug("✅ Successfully stored encrypted key: %s", key)
 
@@ -198,6 +223,8 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                 self.logger.error("❌ Failed to store key: %s", key)
                 return False
 
+        except KeyFenced:
+            raise
         except Exception as e:
             self.logger.error(
                 "❌ Failed to store config value for key %s: %s", key, str(e)
@@ -211,16 +238,19 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> Optional[T]:
         try:
-            # Forwarded, or the backend's own swallow of an unreadable value
-            # answers None here and reads as a missing key.
-            if raise_on_error:
+            # Always asked to raise on an unreadable value: the backend's own swallow of one
+            # answers None here, which would read as a missing key.
+            try:
                 encrypted_value = await self.store.get_key(key, raise_on_error=True)
-            else:
-                encrypted_value = await self.store.get_key(key)
+            except StoredValueUnreadable:
+                raise SecretUnavailable(key, "unknown_format") from None
 
             if encrypted_value is not None:
                 try:
                     return self._decode_value(key, encrypted_value)
+                except SecretUnavailable:
+                    # Present but unreadable is never "absent", whatever the caller asked for.
+                    raise
                 except Exception as e:
                     # A value came back and could not be read: not the same as
                     # no value, so a caller that asked must not see None.
@@ -234,6 +264,8 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                 self.logger.debug(f"⚠️ No value found in ETCD for key: {key}")
                 return None
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             # Raised for the caller that asked to handle it; logged only when answered as None.
             if raise_on_error:
@@ -244,18 +276,36 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
     def _decode_value(self, key: str, stored: object) -> T | None:
         """Turn what the inner store returned for ``key`` into the caller's value."""
         needs_decryption = not is_unencrypted_key(key)
+        if isinstance(stored, (dict, list, int, float)):
+            if needs_decryption and not legacy_plaintext_allowed(key):
+                raise SecretUnavailable(key, "plaintext")
+            return stored
 
-        value = (
-            self.encryption_service.decrypt(stored)
-            if needs_decryption
-            else stored
-        )
+        if needs_decryption:
+            try:
+                value = self.encryption_service.decrypt(stored)
+            except SecretUnavailable as e:
+                raise e.for_key(key) from None
+        else:
+            try:
+                legacy, legacy_value = read_legacy_encrypted_plain(key, stored, self.encryption_service.decrypt)
+            except SecretUnavailable as e:
+                raise e.for_key(key) from None
+            except ValueError as e:
+                raise SecretUnavailable(key, "unknown_format") from e
+            if legacy:
+                return legacy_value
+            value = stored
 
         # Parse value — already-deserialized types pass through
         if isinstance(value, (dict, list, int, float)):
             return value
         if needs_decryption:
-            return json.loads(value)
+            try:
+                return json.loads(value)
+            except ValueError as e:
+                # Decrypted fine but is not what this store writes.
+                raise SecretUnavailable(key, "unknown_format") from e
         try:
             return json.loads(value)
         except (json.JSONDecodeError, TypeError):
@@ -269,7 +319,52 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             except (ValueError, SyntaxError):
                 return value
 
+    async def get_raw(self, key: str) -> Optional[bytes]:
+        """What the backend holds under ``key``, undecoded and uncached; ``None`` only when nothing is stored."""
+        return await self.store.get_raw(key)
+
+    async def get_for_update(self, key: str) -> tuple[Optional[T], Optional[bytes]]:
+        """``(value, raw)`` for a read-modify-write. Raises ``SecretUnavailable`` for a value that is stored but unreadable."""
+        raw = await self.store.get_raw(key)
+        if raw is None:
+            return None, None
+        if not raw:
+            return None, raw
+        return self._decode_value(key, self._parse_raw(raw)), raw
+
+    @staticmethod
+    def _parse_raw(raw: bytes) -> object:
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw  # not text: decryption rejects it as unreadable
+        try:
+            return json.loads(decoded)
+        except json.JSONDecodeError:
+            return decoded
+
+    async def compare_and_set(self, key: str, expected_raw: Optional[bytes], value: T) -> bool:
+        """Write ``value`` (encrypted as :meth:`create_key` does) only if the stored bytes are still ``expected_raw``."""
+        value_json = json.dumps(value)
+        store_value = value_json if is_unencrypted_key(key) else self.encryption_service.encrypt(value_json)
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.cas(self.store, key, expected_raw, store_value)
+        return await self.store.compare_and_set(key, expected_raw, store_value)
+
+    def decode_raw(self, key: str, raw: bytes) -> Optional[T]:
+        return self._decode_value(key, self._parse_raw(raw)) if raw else None
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes) -> bool:
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.compare_and_delete(self.store, key, expected_raw)
+        return await self.store.compare_and_delete(key, expected_raw)
+
     async def delete_key(self, key: str) -> bool:
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.delete(self.store, key)
         return await self.store.delete_key(key)
 
     async def get_all_keys(self) -> List[str]:

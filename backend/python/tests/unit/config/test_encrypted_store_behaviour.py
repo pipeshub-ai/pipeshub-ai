@@ -11,7 +11,7 @@ import fnmatch
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from unittest.mock import patch
 
 import pytest
@@ -26,7 +26,11 @@ from app.services.vector_db.strategy_resolver import (
     StrategyConfigurationError,
     resolve_persisted_strategy_name,
 )
-from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.encryption.encryption_service import (
+    DecryptionError,
+    EncryptionService,
+    SecretUnavailable,
+)
 
 ENDPOINTS_KEY = config_node_constants.ENDPOINTS.value
 SECRET_KEY = "encstore-throwaway-test-secret"
@@ -77,6 +81,23 @@ class FakeRedisClient:
             return None
         self.server.data[key] = value
         return True
+
+    def register_script(self, script: str) -> Callable[..., Awaitable[object]]:
+        """The compare-and-set script of the Redis store: swap only if the stored bytes equal ARGV[1] (absent if ARGV[3] == "1")."""
+
+        async def run(keys: list, args: list) -> int:
+            self.server.check()
+            key, (expected, new, expect_absent) = keys[0], args
+            current = self.server.data.get(key)
+            if expect_absent == "1":
+                if current is not None:
+                    return 0
+            elif current is None or current != expected:
+                return 0
+            self.server.data[key] = new
+            return 1
+
+        return run
 
     async def delete(self, key: str) -> int:
         self.server.check()
@@ -379,37 +400,32 @@ class TestUnreadableValues:
         await h.store.create_key("/k", {"v": 1})
         _use_another_secret(h.store)
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
     async def test_plain_text_under_an_encrypted_key(self, h) -> None:
         h.put_raw("/k", b'"just text"')
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "A plain JSON object, list or number stored under a key that should be "
-            "encrypted is returned as if it were real config, skipping decryption. "
-            "The early return that does this was added on purpose in #3028 without "
-            "a stated reason, so whether anything relies on it is for the owners."
-        ),
-    )
     async def test_a_plain_json_object_under_an_encrypted_key(self, redis_harness) -> None:
         redis_harness.put_raw("/k", b'{"v": 1}')
 
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable) as raised:
             await redis_harness.store.get_key("/k", raise_on_error=True)
+        assert raised.value.reason == "plaintext"
 
     async def test_bytes_that_are_not_utf8(self, h) -> None:
         h.put_raw("/k", b"\xff\xfe\xfd")
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
     async def test_the_store_being_down(self, h) -> None:

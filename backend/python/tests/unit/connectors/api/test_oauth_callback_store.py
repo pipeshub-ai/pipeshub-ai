@@ -65,6 +65,13 @@ class FlakyKV(InMemoryKeyValueStore):
             raise ConnectionError("kv down")
         return await super().create_key(key, copy.deepcopy(value), overwrite, ttl)
 
+    async def compare_and_set(self, key: str, expected_raw: bytes | None, new_value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """The read-modify-write's write (update_config): fails as create_key does."""
+        saves_new = isinstance(new_value, dict) and (new_value.get("credentials") or {}).get("access_token") == NEW["access_token"]
+        if self.fail_credentials_save and saves_new:
+            raise ConnectionError("kv down")
+        return await super().compare_and_set(key, expected_raw, copy.deepcopy(new_value), **kwargs)
+
     def saved(self) -> dict[str, Any]:
         return self.store[CONFIG_PATH].value
 

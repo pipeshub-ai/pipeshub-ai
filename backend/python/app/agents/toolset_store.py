@@ -25,8 +25,9 @@ from app.agents.constants.toolset_constants import (
     get_toolset_user_instance_path,
     get_toolset_user_instances_prefix,
 )
-from app.config.configuration_service import delete_config_confirmed
+from app.config.configuration_service import ConfigConflict, delete_config_confirmed
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import env_int
 from app.utils.url_fetcher import FetchError, resolve_public_http_target
 
@@ -79,6 +80,8 @@ def _personal_record(record: object, org_id: str | None, owner_id: str | None = 
 async def _read(config_service: ConfigurationService, key: str) -> dict[str, Any] | None:
     try:
         data = await config_service.get_config(key, default=None, use_cache=False)
+    except SecretUnavailable:
+        raise
     except Exception as e:
         logger.warning(f"Failed to load toolset instance at {key}: {e}")
         return None
@@ -140,10 +143,21 @@ async def find_personal_instance(
     return None
 
 
-async def save_personal_instance(config_service: ConfigurationService, instance: dict[str, Any]) -> bool:
+async def save_personal_instance(
+    config_service: ConfigurationService, instance: dict[str, Any], *, replaces: dict[str, Any] | None = None,
+) -> bool:
+    """Save a personal instance. ``replaces`` is the stored record an edit was built from: the edit is refused with
+    ``ConfigConflict`` (409, nothing written) when the record changed since, so two edits by one owner do not silently
+    overwrite each other. A new instance passes none."""
     owner = {"orgId": instance["orgId"], "userId": instance["createdBy"]}
-    await config_service.set_config(get_toolset_personal_owner_path(instance["_id"]), owner)
-    return bool(await config_service.set_config(personal_instance_path(instance), instance))
+    await config_service.update_config(get_toolset_personal_owner_path(instance["_id"]), lambda _current: owner)  # a pointer to the owner: the same value however often it is set
+
+    def save(current: Any) -> Any:  # noqa: ANN401
+        if replaces is not None and current != replaces:
+            raise ConfigConflict(personal_instance_path(instance))
+        return instance
+
+    return bool(await config_service.update_config(personal_instance_path(instance), save))
 
 
 # ---------------------------------------------------------------------------

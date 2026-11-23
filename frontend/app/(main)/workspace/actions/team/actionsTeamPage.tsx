@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useMemo, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import {
+  getStoredSettingsErrorKind,
+  storedSettingsMessageKey,
+  type StoredSettingsErrorKind,
+} from '@/lib/api/stored-settings-error';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { Button, Dialog, Flex, IconButton } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -41,6 +47,7 @@ import {
 } from '../types';
 import type { ActionCardCta } from '../components/action-card';
 import { isToolsetOAuthSuccessMessageType } from '@/app/(main)/toolsets/oauth/toolset-oauth-window-messages';
+import { ReplaceTypePicker } from '../components/replace-type-picker';
 import { useActionsStore } from '../store';
 import { ApiActionsSection } from '@/app/(main)/workspace/api-toolsets/components';
 import { API_ACTION_FILTERS } from '@/app/(main)/workspace/api-toolsets/toolset-form';
@@ -79,6 +86,10 @@ function TeamActionsPageContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  /** The org's stored actions cannot be read (SECRET_KEY): the catalog says so instead of "not configured". */
+  const [catalogStoredSettingsError, setCatalogStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  /** After "Replace stored settings": the admin picks the action to set up again (there is no card to open). */
+  const [replacePickerOpen, setReplacePickerOpen] = useState(false);
   const [configureToolset, setConfigureToolset] = useState<BuilderSidebarToolset | null>(null);
   const [manageInstance, setManageInstance] = useState<BuilderSidebarToolset | null>(null);
   const { refreshKey, bumpRefreshKey, refreshToolsetLists } = useWorkspaceToolsetListRefresh();
@@ -98,6 +109,7 @@ function TeamActionsPageContent() {
     typeListPage,
     setTypeListPage,
     typeListInstances,
+    typeListStoredSettingsError,
     typeListPagination,
     typeListFilterCounts,
     typeListLoading,
@@ -172,8 +184,12 @@ function TeamActionsPageContent() {
         scope: 'org',
       });
       setCatalogRows(toolsets);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+      setCatalogStoredSettingsError(null);
+    } catch (error: unknown) {
+      const kind = getStoredSettingsErrorKind(error);
+      setCatalogStoredSettingsError(kind);
+      if (kind) setCatalogRows([]);
+      else addToast({ variant: 'error', title: t('workspace.actions.loadError') });
     } finally {
       setIsLoading(false);
     }
@@ -348,6 +364,11 @@ function TeamActionsPageContent() {
     if (typeRegistryRow) openSetupPanel(typeRegistryRow);
   }, [typeRegistryRow, openSetupPanel]);
 
+  // The instance list cannot be read: "Replace stored settings" opens the add form with every secret required.
+  const handleReplaceFromType = useCallback(() => {
+    if (typeRegistryRow) openSetupPanel(typeRegistryRow, { replaceUnreadable: true });
+  }, [typeRegistryRow, openSetupPanel]);
+
   if (toolsetTypeParam) {
     return (
       <>
@@ -355,10 +376,12 @@ function TeamActionsPageContent() {
           scope="team"
           registryRow={typeRegistryRow}
           instances={typeListInstances}
+          storedSettingsError={typeListStoredSettingsError}
           isLoading={typeListLoading}
           listRefreshing={typeListRefreshing}
           onBack={handleBackFromType}
           onAddInstance={handleAddFromType}
+          onReplaceStoredSettings={handleReplaceFromType}
           onAuthenticateInstance={(inst) => {
             setManageInstance(null);
             setConfigureToolset(inst);
@@ -483,12 +506,21 @@ function TeamActionsPageContent() {
           <NavigateButton label={t('workspace.actions.trailingYourActions')} onClick={() => router.push('/workspace/actions/personal/')} />
         }
         leadingSection={
-          <ApiActionsSection
-            manage
-            searchQuery={searchQuery}
-            // An API action exists once added, so it is never "not configured".
-            filter={activeTab === 'not_configured' ? API_ACTION_FILTERS.none : API_ACTION_FILTERS.all}
-          />
+          <>
+            <StoredSettingsBanner
+              kind={catalogStoredSettingsError}
+              onReplace={catalogStoredSettingsError === 'unreadable' ? () => setReplacePickerOpen(true) : undefined}
+            />
+            {catalogStoredSettingsError === 'unreadable' && replacePickerOpen ? (
+              <ReplaceTypePicker onPick={(row) => openSetupPanel(row, { replaceUnreadable: true })} />
+            ) : null}
+            <ApiActionsSection
+              manage
+              searchQuery={searchQuery}
+              // An API action exists once added, so it is never "not configured".
+              filter={activeTab === 'not_configured' ? API_ACTION_FILTERS.none : API_ACTION_FILTERS.all}
+            />
+          </>
         }
         itemsHeading={t('workspace.actions.appsHeading')}
         footer={
@@ -503,7 +535,7 @@ function TeamActionsPageContent() {
         onCardClick={handleCardClick}
         isLoading={isLoading}
         loadingLabel={t('workspace.actions.loading')}
-        emptyLabel={t('workspace.actions.empty')}
+        emptyLabel={t(catalogStoredSettingsError ? storedSettingsMessageKey(catalogStoredSettingsError) : 'workspace.actions.empty')}
       />
       <TeamActionSetupPanelRoot onCreated={bumpRefreshKey} onNotify={handleNotify} />
     </>
@@ -525,6 +557,7 @@ function TeamActionSetupPanelRoot({
 }) {
   const { t } = useTranslation();
   const createFor = useActionsStore((s) => s.createFor);
+  const replaceUnreadable = useActionsStore((s) => s.replaceUnreadable);
   const postCreateNoticeOpen = useActionsStore((s) => s.postCreateNoticeOpen);
   const closeSetupPanel = useActionsStore((s) => s.closeSetupPanel);
   const setPostCreateNoticeOpen = useActionsStore((s) => s.setPostCreateNoticeOpen);
@@ -540,6 +573,7 @@ function TeamActionSetupPanelRoot({
         onCreated={onCreated}
         onCreatedUserAuthNotice={() => setPostCreateNoticeOpen(true)}
         onNotify={onNotify}
+        replaceUnreadable={replaceUnreadable}
       />
       <Dialog.Root open={postCreateNoticeOpen} onOpenChange={setPostCreateNoticeOpen}>
         <Dialog.Content style={{ maxWidth: 440 }}>

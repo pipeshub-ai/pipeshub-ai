@@ -20,6 +20,7 @@ from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.services.event_service import EventService
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, RecordType
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.coordinator_stub import installed_stub, spawned
 
 # ---------------------------------------------------------------------------
@@ -59,7 +60,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     container.connector_notification_service.return_value = MagicMock()
@@ -598,7 +600,9 @@ class TestHandleDelete:
         release_may_finish = asyncio.Event()
 
         async def release(*_a):
-            from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+            from app.connectors.core.base.data_processor.storage_cleanup import (
+                StorageReleaseResult,
+            )
             await release_may_finish.wait()
             return StorageReleaseResult(completed=True)
 
@@ -620,7 +624,9 @@ class TestHandleDelete:
 
     @staticmethod
     def _helper(calls, completed=True):
-        from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+        from app.connectors.core.base.data_processor.storage_cleanup import (
+            StorageReleaseResult,
+        )
 
         helper = AsyncMock()
         helper.release_connector_storage = AsyncMock(
@@ -635,6 +641,7 @@ class TestHandleDelete:
         calls = []
         config = mock_container.config_service.return_value
         config.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(config)
         config.delete_config = AsyncMock(side_effect=lambda key: calls.append(f"clear:{key}") or True)
         service.graph_provider.delete_connector_instance = AsyncMock(
             side_effect=lambda **kw: calls.append("graph") or {"success": True}
@@ -659,6 +666,8 @@ class TestHandleDelete:
         self, service, mock_container,
     ):
         config = mock_container.config_service.return_value
+        # The release intent as stored: a failed release counts its attempt on the intent that is there now.
+        config.get_config = AsyncMock(return_value={"orgId": "org1", "connectorId": "c1"})
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True})
 
         assert await self._delete_with_helper(service, self._helper([], completed=False)) is True
@@ -681,6 +690,7 @@ class TestHandleDelete:
     async def test_no_graph_delete_without_a_recorded_storage_intent(self, service, mock_container):
         config = mock_container.config_service.return_value
         config.set_config = AsyncMock(side_effect=lambda key, _v: "storageRelease" not in key)
+        bridge_cas(config)
         helper = self._helper([])
 
         assert await self._delete_with_helper(service, helper) is False

@@ -345,6 +345,18 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     return names
 
 
+def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
+    seen: set[str] = set()
+    refs: list[dict[str, str]] = []
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid and aid not in seen:
+            seen.add(aid)
+            refs.append({"id": str(aid), "name": str(r.get("agentName") or "")})
+    return refs
+
+
 # Record-node status fields a query may select on (interpolated, so only these names).
 RECORD_STATUS_FIELDS = frozenset({"indexingStatus", "parsingStatus", "extractionStatus"})
 

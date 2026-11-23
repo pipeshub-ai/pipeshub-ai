@@ -14,6 +14,7 @@ from app.agents.constants.mcp_server_constants import (
     MCP_ROOT,
     get_mcp_instance_credentials_prefix,
     get_mcp_instance_path,
+    get_mcp_instances_prefix,
     get_mcp_logo_path,
     get_mcp_oauth_client_config_path,
     get_mcp_oauth_states_prefix,
@@ -23,8 +24,11 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_user_instances_prefix,
 )
 from app.agents.mcp import service as mcp_service
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.base.token_service.mcp_token_refresh_service import (
         MCPTokenRefreshService,
@@ -37,6 +41,7 @@ _CREDENTIALS_PREFIX = f"{MCP_ROOT}/credentials/"
 __all__ = [
     "credential_has_instance",
     "delete_instance_data",
+    "delete_unreadable_instances",
     "purge_instance_credentials",
     "remove_org_mcp_data",
     "remove_owner_credentials",
@@ -85,10 +90,61 @@ async def purge_instance_credentials(config_service: ConfigurationService, insta
     await _delete(config_service, get_mcp_shared_dcr_client_path(instance_id), removed)
 
     for key in await _list(config_service, get_mcp_oauth_states_prefix()):
-        state = await config_service.get_config(key, default=None)
+        try:
+            state = await config_service.get_config(key, default=None)
+        except SecretUnavailable:
+            # Whose sign-in it is cannot be told, so it is left alone; it expires on its own (SIGN_IN_STATE_TTL_SECONDS).
+            continue
         if isinstance(state, dict) and state.get("instanceId") == instance_id:
             await _delete(config_service, key, removed)
     return removed
+
+
+async def delete_unreadable_instances(
+    config_service: ConfigurationService,
+    org_id: str,
+    agents_using: Callable[[str], Awaitable[list[dict[str, str]]]],
+) -> list[dict[str, Any]]:
+    """Explicit recovery after a lost SECRET_KEY: `org_id`'s MCP server records (org-wide and every user's personal
+    ones) that could not be read and are now deleted, with what is stored for them, each as
+    ``{"instanceId", "referencingAgents": [{"id", "name"}]}``.
+
+    Each record goes through `delete_unreadable_config`: only under this request's replace-unreadable grant, by one
+    compare-and-delete against its unreadable bytes (409 on a concurrent change), audited. The ordinary delete's "in use
+    by agents" refusal does not apply (those agents cannot use an unreadable record either); instead `agents_using`
+    names the org's agents that reference it, before it is deleted, for the answer and the audit event. If that lookup
+    fails the record is kept. A readable record is left alone. A listing failure raises, so the admin is never told
+    nothing was unreadable when it was not checked.
+    """
+    keys = [
+        *await config_service.list_keys_in_directory(get_mcp_instances_prefix()),
+        *await config_service.list_keys_in_directory(get_mcp_org_user_instances_prefix(org_id)),
+    ]
+    deleted: list[dict[str, Any]] = []
+    for key in keys:
+        entry = await _delete_unreadable_instance(config_service, key, agents_using)
+        if entry is not None:
+            deleted.append(entry)
+    return deleted
+
+
+async def _delete_unreadable_instance(
+    config_service: ConfigurationService,
+    key: str,
+    agents_using: Callable[[str], Awaitable[list[dict[str, str]]]],
+) -> dict[str, Any] | None:
+    instance_id = key.rstrip("/").rsplit("/", 1)[-1]
+    agents: list[dict[str, str]] = []
+
+    async def impact() -> dict[str, Any]:
+        agents.extend(await agents_using(instance_id))
+        return {"instance_id": instance_id, "referencing_agents": agents}
+
+    if not await config_service.delete_unreadable_config(key, impact=impact):
+        return None
+    await purge_instance_credentials(config_service, instance_id)
+    await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), [])
+    return {"instanceId": instance_id, "referencingAgents": agents}
 
 
 async def delete_instance_data(config_service: ConfigurationService, instance: dict[str, Any]) -> list[str]:
@@ -155,6 +211,8 @@ async def credential_has_instance(config_service: ConfigurationService, credenti
         personal = await config_service.get_config(
             get_mcp_user_instance_path(org_id, owner_id, instance_id), raise_on_error=True,
         )
+    except SecretUnavailable:
+        raise
     except Exception as e:
         logger.debug(f"Could not tell whether the server of {credential_path} exists: {e}")
         return None

@@ -20,6 +20,7 @@ from app.connectors.sources.localKB.push.contract import PushRefusal
 from app.connectors.sources.localKB.push.service import KbPushService, PushResult
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
+from tests.support.config_double import bridge_cas_class
 
 from .bodies import envelope, raw
 
@@ -45,6 +46,8 @@ class FakeConfig:
     async def set_config(self, key, value, **_ttl) -> bool:
         self.data[key] = value
         return True
+
+bridge_cas_class(FakeConfig)
 
 
 class FakeKb:

@@ -35,6 +35,7 @@ from app.connectors.sources.notion.per_user import (
 )
 from app.models.entities import RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
+from tests.support.config_double import bridge_cas
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -1067,7 +1068,8 @@ class TestUserPassRefresh:
 def _session_store() -> AsyncMock:
     store = AsyncMock()
     store.get_config.return_value = {"oauth": {"state": "s1"}}
-    return store
+    # update_config runs through get_config / set_config, so a set_config that answers False is a failed save.
+    return bridge_cas(store)
 
 
 class TestSignInRoutes:

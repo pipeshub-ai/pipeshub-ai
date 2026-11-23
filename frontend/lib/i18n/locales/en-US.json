@@ -4253,7 +4253,8 @@
         "signIn": "{{name}} is added. Sign in below so its tools can run.",
         "other": "{{name}} is added, but it isn't working yet. See below for why.",
         "dismiss": "Done"
-      }
+      },
+      "unavailable": "MCP servers are temporarily unavailable because the settings store can't be reached. Nothing was changed. Try again in a moment."
     },
     "bots": {
       "subtitle": "Configure bot credentials and optionally map each bot to an agent",
@@ -6582,5 +6583,21 @@
     "fileTooLarge": "Each file must be 5 MB or smaller.",
     "tooManyFiles": "You can attach up to 5 files.",
     "filesTotalTooLarge": "Files can total up to 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "Stored settings can't be read. Check that SECRET_KEY is the one these settings were saved with. Nothing was changed.",
+    "conflict": "Someone else changed this. Reload and try again.",
+    "replace": "Replace stored settings",
+    "replaceHint": "The old values can't be decrypted, so they can't be kept. Replacing them opens the full form: enter every secret value again. The old values are overwritten and the change is recorded in the audit log.",
+    "replacing": "Replacing stored settings: enter every required secret again, because the old values can't be read.",
+    "replaceRequired": "Required to replace the stored settings",
+    "replacePickType": "Choose the action to set up again.",
+    "replacePickTypePlaceholder": "Choose an action",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
+    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "dismiss": "Dismiss"
   }
 }

@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.config_double import bridge_cas
+
 MODULE = "app.api.routes.mcp_servers"
 
 
@@ -309,6 +311,7 @@ class TestRefreshOAuthToken:
         mock_config = AsyncMock()
         mock_config.get_config = AsyncMock(return_value={"isAuthenticated": True, "instanceId": "inst-1"})
         mock_config.set_config = AsyncMock(return_value=True)
+        bridge_cas(mock_config)
 
         request = _mock_request(
             user={"userId": "u1", "orgId": "o1"},
@@ -340,6 +343,7 @@ class TestRefreshOAuthToken:
         mock_config = AsyncMock()
         mock_config.get_config = AsyncMock(return_value=None)
         mock_config.set_config = AsyncMock()
+        bridge_cas(mock_config)
 
         request = _mock_request(
             user={"userId": "u1", "orgId": "o1"},
@@ -512,6 +516,7 @@ class TestUpdateOAuthConfig:
 
         mock_config = AsyncMock()
         mock_config.set_config = AsyncMock(return_value=True)
+        bridge_cas(mock_config)
         request = _mock_request(
             user={"userId": "u1", "orgId": "o1"},
             app_state={"config_service": mock_config},
@@ -532,6 +537,7 @@ class TestUpdateOAuthConfig:
 
         mock_config = AsyncMock()
         mock_config.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config)
         request = _mock_request(
             user={"userId": "u1", "orgId": "o1"},
             app_state={"config_service": mock_config},

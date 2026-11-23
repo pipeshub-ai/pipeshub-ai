@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 @dataclass
@@ -218,6 +219,8 @@ class TrelloClient(IClient):
                 "/services/connectors/trello/config"
             )
             return config or {}
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.error(f"Failed to get Trello connector config: {e}")
             return {}

@@ -41,6 +41,7 @@ from app.connectors.sources.google.common.scopes import (
     GOOGLE_SERVICE_SCOPES,
 )
 from app.config.constants.arangodb import AppGroups, Connectors
+from tests.support.config_double import bridge_cas_class
 
 
 # ---------------------------------------------------------------------------
@@ -578,6 +579,8 @@ class _Settings:
         self.writes.append(copy.deepcopy(value))
         self.config = copy.deepcopy(value)
         return True
+
+bridge_cas_class(_Settings)
 
 
 def _oauth_client(credentials: Credentials) -> tuple[MagicMock, MagicMock]:

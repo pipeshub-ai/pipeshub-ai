@@ -4228,7 +4228,8 @@
         "signIn": "{{name}} 已添加。请在下方登录，以便运行它的工具。",
         "other": "{{name}} 已添加，但还不能使用。原因见下方。",
         "dismiss": "完成"
-      }
+      },
+      "unavailable": "无法连接到设置存储，MCP 服务器暂时不可用。未做任何更改。请稍后重试。"
     },
     "bots": {
       "subtitle": "配置机器人凭据，并可选择将每个机器人映射到一个智能体",
@@ -6538,5 +6539,21 @@
     "fileTooLarge": "每个文件不能超过 5 MB。",
     "tooManyFiles": "最多只能附加 5 个文件。",
     "filesTotalTooLarge": "文件总大小不能超过 8 MB。"
+  },
+  "storedSettings": {
+    "unreadable": "无法读取已保存的设置。请确认 SECRET_KEY 与保存这些设置时使用的相同。未做任何更改。",
+    "conflict": "其他人已更改此项。请重新加载后再试。",
+    "replace": "替换已存储的设置",
+    "replaceHint": "旧值无法解密，因此无法保留。替换会打开完整表单：请重新输入所有机密值。旧值将被覆盖，此更改会记录到审计日志中。",
+    "replacing": "正在替换已保存的设置：由于旧值无法读取，请重新输入所有必填的机密值。",
+    "replaceRequired": "替换已保存的设置时必填",
+    "replacePickType": "请选择要重新设置的操作。",
+    "replacePickTypePlaceholder": "选择操作",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
+    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "dismiss": "Dismiss"
   }
 }

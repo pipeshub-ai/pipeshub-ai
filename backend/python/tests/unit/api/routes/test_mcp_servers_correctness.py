@@ -278,7 +278,7 @@ class TestCredentialResetOnEdit:
         assert result["credentialsReset"] is True
         assert "/services/mcp/credentials/inst-1/admin-a" not in store.data
 
-    async def test_credentials_are_purged_before_the_new_target_is_saved(self) -> None:
+    async def test_credentials_are_purged_right_after_the_new_target_is_saved(self) -> None:
         store = self._store()
         order: list[str] = []
         original_set, original_delete = store.set_config, store.delete_config
@@ -294,7 +294,8 @@ class TestCredentialResetOnEdit:
         store.set_config, store.delete_config = _set, _delete
         await update_instance(route_request(store), "inst-1", _update_payload(url="https://moved.example.com/mcp"))
 
-        assert order.index("delete /services/mcp/credentials/inst-1/admin-a") < order.index(f"set {INSTANCE_PATH}")
+        # the guarded save comes first so a refused edit (409) leaves the credentials alone
+        assert order.index(f"set {INSTANCE_PATH}") < order.index("delete /services/mcp/credentials/inst-1/admin-a")
 
 
 async def test_my_mcp_servers_refreshes_an_expired_oauth_token_and_lists_tools(admin: AsyncMock) -> None:
@@ -414,9 +415,10 @@ class TestSharedCredentialSlot:
         first = await mcp_service.resolve_effective_user_auth(_instance(), "user-1", store)
 
         assert first == legacy
-        assert store.data[SHARED_PATH] == legacy
+        assert {k: v for k, v in store.data[SHARED_PATH].items() if k != "targetFingerprint"} == legacy  # stamped for the target
         assert CREATOR_PATH not in store.data
-        assert await mcp_service.resolve_effective_user_auth(_instance(), "user-2", store) == legacy
+        again = await mcp_service.resolve_effective_user_auth(_instance(), "user-2", store)
+        assert {k: v for k, v in again.items() if k != "targetFingerprint"} == legacy
 
     async def test_editing_a_legacy_shared_instance_keeps_its_shared_credential(self) -> None:
         legacy = {"isAuthenticated": True, "credentials": {"apiToken": "shared"}}

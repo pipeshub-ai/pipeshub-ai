@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 
 class InMemoryConfigService:
     def __init__(self) -> None:
@@ -27,3 +29,5 @@ class InMemoryConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.values if k.startswith(directory)]
+
+bridge_cas_class(InMemoryConfigService)

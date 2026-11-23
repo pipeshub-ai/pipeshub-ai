@@ -10,21 +10,24 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Optional
 
-from app.core.org_context import spawn_detached
-from app.core.org_jobs import for_each_org
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthToken,
+    RefreshConfigError,
+    RefreshTokenInvalidError,
+)
+from app.connectors.core.base.token_service.refresh_store import (
+    store_refreshed_credentials,
+)
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorRequestKeys,
     ConnectorStateKeys,
     OAuthConfigKeys,
 )
-from app.connectors.core.base.token_service.oauth_service import (
-    OAuthToken,
-    RefreshConfigError,
-    RefreshTokenInvalidError,
-)
+from app.core.org_context import spawn_detached
+from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.utils.credential_refresh_log import (
@@ -44,6 +47,7 @@ from app.utils.credential_refresh_log import (
     refresh_attempt,
     refresh_scope,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 from app.utils.oauth_config import (
     carry_oauth_url_settings,
@@ -192,6 +196,8 @@ class TokenRefreshService:
 
             return bool(credentials.get('refresh_token'))
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Could not check credentials for connector {connector_id}: {e}")
             return False
@@ -333,6 +339,8 @@ class TokenRefreshService:
             self.logger.warning("Referenced OAuth config not found in the list for connector type %s", connector_type)
             return {}
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(
                 "Error fetching shared OAuth config for connector type %s: %s",
@@ -397,6 +405,8 @@ class TokenRefreshService:
 
             self.logger.debug(f"Enriched OAuth config from registry for {connector_type}")
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Could not enrich OAuth config from registry: {e}")
 
@@ -669,6 +679,8 @@ class TokenRefreshService:
                 f"/services/connectors/{connector_id}/config"
             )
             return ((config or {}).get('credentials') or {}).get('refresh_token')
+        except SecretUnavailable:
+            raise
         except Exception:
             # Unknown beats wrong here: returning None makes the caller count the
             # rejection, which is the existing behaviour.
@@ -849,7 +861,7 @@ class TokenRefreshService:
         try:
             new_token = await oauth_provider.refresh_access_token(refresh_token)
 
-            await self._persist_refreshed_credentials(connector_id, config_key, config, new_token)
+            await self._persist_refreshed_credentials(connector_id, config_key, config, new_token, refresh_token)
 
             self._invalid_refresh_failures.pop(connector_id, None)
             return new_token
@@ -860,23 +872,46 @@ class TokenRefreshService:
         self,
         connector_id: str,
         config_key: str,
-        fallback_config: dict,
+        fallback_config: dict,  # noqa: ARG002 - kept for the callers; the record is the stored one, never this earlier read
         new_token: OAuthToken,
+        used_refresh_token: str | None = None,
     ) -> None:
-        """Save the new access and refresh token together, retrying a failed write.
+        """Save the new access and refresh token together, retrying a refused write.
 
-        Raises ``CredentialSaveError`` when nothing was stored.
+        One guarded write (``store_refreshed_credentials``): nothing is stored for a record removed meanwhile or one that
+        holds another refresh token than ``used_refresh_token`` (a newer sign-in). Raises ``CredentialSaveError`` when
+        the credentials are not stored.
         """
+        await self._persist_refreshed_credentials_in(
+            self.configuration_service, connector_id, config_key, fallback_config, new_token, used_refresh_token,
+        )
+
+    async def _persist_refreshed_credentials_in(
+        self,
+        kv: ConfigurationService,
+        connector_id: str,
+        config_key: str,
+        fallback_config: dict,  # noqa: ARG002
+        new_token: OAuthToken,
+        used_refresh_token: str | None = None,
+    ) -> None:
+        """``_persist_refreshed_credentials`` against ``kv`` (the org's store)."""
         for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
-            latest = await self.configuration_service.get_config(config_key) or fallback_config
-            if self._credentials_match(latest.get('credentials'), new_token):
-                self.logger.debug("Refreshed credentials already stored")
-                return
-            # A copy: get_config hands back the cached dict, and a failed write must not change it.
-            updated = {**latest, 'credentials': new_token.to_dict()}
-            if await self.configuration_service.set_config(config_key, updated) is not False:
+            try:
+                outcome = await store_refreshed_credentials(kv, config_key, new_token.to_dict(), used_refresh_token)
+            except ConnectionError:
+                outcome = "refused"  # a store outage is a failed try, retried like one
+            if outcome == "stored":
                 self.logger.debug("Stored the refreshed credentials")
                 return
+            if outcome == "already":
+                self.logger.debug("Refreshed credentials already stored")
+                return
+            if outcome == "superseded":
+                raise CredentialSaveError(
+                    f"The credentials of connector {connector_id} changed while they were refreshed (a disconnect or a "
+                    f"newer sign-in); the refreshed token was not stored."
+                )
             self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt})
             if attempt < CREDENTIAL_SAVE_ATTEMPTS:
                 await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)

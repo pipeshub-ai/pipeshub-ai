@@ -45,6 +45,7 @@ from app.agents.agent_loop.tool_approvals import (
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -90,6 +91,8 @@ class _Store:
 
     def pending(self) -> list[dict[str, Any]]:
         return [v for k, v in self.values.items() if "/tool-approvals/pending/" in k]
+
+bridge_cas_class(_Store)
 
 
 _ASK, _ALLOW, _BLOCK = "ask", "allow", "block"

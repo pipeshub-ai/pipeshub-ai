@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -27,6 +28,7 @@ function store(stored: Record<string, unknown> | null): any {
   return {
     get: sinon.stub().resolves(stored ? `encrypted:${JSON.stringify(stored)}` : null),
     set: sinon.stub().resolves(),
+    compareAndSet: casViaSet(),
   }
 }
 
@@ -144,6 +146,7 @@ describe('sign-in provider secrets', () => {
           values[path] ? `encrypted:${JSON.stringify(values[path])}` : null,
         ),
         set: sinon.stub().resolves(),
+        compareAndSet: casViaSet(),
       }
     }
 

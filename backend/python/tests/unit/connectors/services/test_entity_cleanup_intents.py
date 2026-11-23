@@ -11,6 +11,7 @@ from app.connectors.services.entity_cleanup_intents import (
     list_pending_entity_cleanups,
     record_pending_entity_cleanup,
 )
+from tests.support.config_double import bridge_cas_class
 
 
 class FakeConfig:
@@ -38,6 +39,8 @@ class FakeConfig:
         if self.fail_list:
             raise RuntimeError("kv down")
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
 
 
 async def test_an_intent_is_recorded_listed_and_cleared() -> None:

@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.utils.encryption.encryption_service import SecretUnavailable
+
 from app.config.constants.service import config_node_constants
 import logging
 
@@ -907,14 +909,15 @@ class TestFailedReadThroughTheRealStack:
         """
         svc = self._service_over_real_redis(b"\xff\xfe\xfd not utf-8")
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SecretUnavailable):
             await svc.get_config("/services/any", default={}, raise_on_error=True)
 
     @pytest.mark.asyncio
-    async def test_undecodable_bytes_still_answer_default_when_not_asked(self):
+    async def test_undecodable_bytes_raise_even_when_not_asked(self):
         svc = self._service_over_real_redis(b"\xff\xfe\xfd not utf-8")
 
-        assert await svc.get_config("/services/any", default={}) == {}
+        with pytest.raises(SecretUnavailable):
+            await svc.get_config("/services/any", default={})
 
     @pytest.mark.asyncio
     async def test_an_absent_key_through_the_real_deserializer_is_the_default(self):

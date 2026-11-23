@@ -36,6 +36,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     import pytest
@@ -815,3 +816,5 @@ class FakeConfigService:
         self.config.clear()
         self.config.update(copy.deepcopy(written))
         return True
+
+bridge_cas_class(FakeConfigService)

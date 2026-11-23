@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import {
   DecryptionError,
   EncryptionError,
-  InvalidKeyFormatError,
+  SecretUnavailable,
 } from '../errors/encryption.errors';
 import { Logger } from '../services/logger.service';
 
@@ -68,9 +68,7 @@ export class EncryptionService {
       // For AES-256-GCM, expect format "iv:ciphertext:authTag"
       const textParts = encryptedText.split(':');
       if (textParts.length !== 3) {
-        throw new InvalidKeyFormatError(
-          'Invalid encrypted text format; expected format iv:ciphertext:authTag',
-        );
+        throw new SecretUnavailable('unknown_format');
       }
       const iv = Buffer.from(textParts[0] as string, 'hex');
       const encryptedData = Buffer.from(textParts[1] as string, 'hex');
@@ -90,9 +88,15 @@ export class EncryptionService {
       ]);
       return decrypted.toString('utf8');
     } catch (exception: any) {
-      throw new DecryptionError(
-        'Decryption failed, could be due to different encryption algorithm or secret key',
-        exception.message,
+      if (exception instanceof SecretUnavailable) {
+        throw exception;
+      }
+      // GCM authentication fails in decipher.final(); anything else (bad hex, bad
+      // lengths) is a value this cipher did not write.
+      throw new SecretUnavailable(
+        /unable to authenticate/i.test(String(exception?.message))
+          ? 'tag_failure'
+          : 'unknown_format',
       );
     }
   }

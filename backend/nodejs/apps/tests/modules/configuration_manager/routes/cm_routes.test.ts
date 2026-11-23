@@ -1313,4 +1313,18 @@ describe('AI Model Registry Proxy Routes', () => {
       expect(mockRes.status.calledWith(404)).to.be.true
     })
   })
+
+  // The routes that add a model from the full form carry the explicit-recovery middleware, so an admin can replace
+  // AI models that cannot be read; the routes that edit or delete an existing entry do not (a partial edit stays refused).
+  it('wires allowReplaceUnreadable on the add-model routes only', () => {
+    const router = createConfigurationManagerRouter(container)
+    const wired = (path: string, method: string) =>
+      routeLayers(router)
+        .find((l) => l.route?.path === path && l.route.methods[method])
+        ?.route?.stack.some((s) => (s.handle as { name?: string } | undefined)?.name === 'allowReplaceUnreadable')
+    expect(wired('/ai-models/providers', 'post')).to.equal(true)
+    expect(wired('/ai-models/providers/batch', 'post')).to.equal(true)
+    expect(wired('/ai-models/providers/:modelType/:modelKey', 'put')).to.equal(false)
+    expect(wired('/ai-models/providers/:modelType/:modelKey', 'delete')).to.equal(false)
+  })
 })

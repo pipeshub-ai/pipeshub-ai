@@ -3,11 +3,13 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@radix-ui/themes';
+import { Button, Callout, Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { getStoredSettingsErrorKind, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
@@ -39,6 +41,15 @@ function TeamMcpServersPageContent() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyInstanceId, setBusyInstanceId] = useState<string | null>(null);
   const [authDialogInstance, setAuthDialogInstance] = useState<McpMyServerEntry | null>(null);
+  // A server record that cannot be read (SECRET_KEY) makes the list answer 503: the page says so instead of showing
+  // an empty catalog, and offers the one recovery, deleting the unreadable records (their ids cannot be reused).
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [confirmDeleteUnreadable, setConfirmDeleteUnreadable] = useState(false);
+  const [isDeletingUnreadable, setIsDeletingUnreadable] = useState(false);
+  // The agents that had a deleted unreadable server attached: shown until dismissed, so the admin can reattach the
+  // server once it is added again.
+  const [agentsThatLostAServer, setAgentsThatLostAServer] = useState<{ id: string; name: string }[]>([]);
 
   const serverId = searchParams.get('serverId');
   const justAdded = searchParams.get('added') === '1';
@@ -76,9 +87,15 @@ function TeamMcpServersPageContent() {
       s.setCustomStdioAllowed(catalogRes.customStdioAllowed === true);
       // The admin's own personal servers live on their personal page, not in the org catalog.
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
-    } catch {
+      setStoredSettingsError(null);
+      setStoreUnavailable(false);
+    } catch (error) {
       if (requestId !== loadRequestIdRef.current) return;
-      toast.error(t('workspace.mcpServers.toasts.loadError'));
+      const kind = getStoredSettingsErrorKind(error);
+      setStoredSettingsError(kind);
+      const outage = !kind && isStoreUnavailableError(error);
+      setStoreUnavailable(outage);
+      if (!kind && !outage) toast.error(t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -118,6 +135,26 @@ function TeamMcpServersPageContent() {
       setIsDeleting(false);
     }
   }, [store, loadData, t, serverId, router]);
+
+  const handleDeleteUnreadable = useCallback(async () => {
+    setIsDeletingUnreadable(true);
+    try {
+      const { deleted } = await McpServersApi.deleteUnreadableInstances();
+      toast.success(t('storedSettings.deletedUnreadable', { count: deleted.length }));
+      const agents = new Map<string, { id: string; name: string }>();
+      for (const entry of deleted) for (const agent of entry.referencingAgents) agents.set(agent.id, agent);
+      setAgentsThatLostAServer([...agents.values()]);
+      setConfirmDeleteUnreadable(false);
+      void loadData();
+    } catch (error) {
+      const kind = getStoredSettingsErrorKind(error);
+      if (kind) setStoredSettingsError(kind);
+      const detail = isProcessedError(error) ? error.message : undefined;
+      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+    } finally {
+      setIsDeletingUnreadable(false);
+    }
+  }, [loadData, t]);
 
   // ── Auth: OAuth popup + api_token/headers dialog (mirrors the personal page) ──
 
@@ -177,6 +214,34 @@ function TeamMcpServersPageContent() {
 
   return (
     <>
+      <StoredSettingsBanner
+        kind={storedSettingsError}
+        onReplace={isAdmin ? () => setConfirmDeleteUnreadable(true) : undefined}
+        actionLabelKey="storedSettings.deleteUnreadable"
+        actionHintKey="storedSettings.deleteUnreadableHint"
+      />
+      {storeUnavailable && (
+        <Callout.Root color="orange" role="alert" data-testid="mcp-store-unavailable">
+          <Callout.Text>{t('workspace.mcpServers.unavailable')}</Callout.Text>
+        </Callout.Root>
+      )}
+      {agentsThatLostAServer.length > 0 && (
+        <Callout.Root color="amber" role="status" data-testid="mcp-deleted-unreadable-agents">
+          <Callout.Text>
+            <Flex as="span" direction="column" gap="2" align="start">
+              <span>{t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}</span>
+              <ul>
+                {agentsThatLostAServer.map((agent) => (
+                  <li key={agent.id}>{agent.name || agent.id}</li>
+                ))}
+              </ul>
+              <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
+                {t('storedSettings.dismiss')}
+              </Button>
+            </Flex>
+          </Callout.Text>
+        </Callout.Root>
+      )}
       {selectedServer ? (
         <McpServerPage
           key={selectedServer._id}
@@ -277,6 +342,18 @@ function TeamMcpServersPageContent() {
         isLoading={isDeleting}
         confirmLoadingLabel={t('action.deleting')}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ConfirmationDialog
+        open={confirmDeleteUnreadable}
+        onOpenChange={setConfirmDeleteUnreadable}
+        title={t('storedSettings.deleteUnreadable')}
+        message={t('storedSettings.deleteUnreadableConfirm')}
+        confirmLabel={t('workspace.mcpServers.cta.delete')}
+        confirmVariant="danger"
+        isLoading={isDeletingUnreadable}
+        confirmLoadingLabel={t('action.deleting')}
+        onConfirm={() => void handleDeleteUnreadable()}
       />
     </>
   );

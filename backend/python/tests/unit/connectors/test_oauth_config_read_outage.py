@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.core.base.token_service import oauth_service
 from app.connectors.core.base.token_service.token_refresh_service import (
@@ -107,7 +107,7 @@ async def test_start_refuses_and_writes_nothing_when_the_read_fails(
     kv.fail_reads[path] = {1}
     refusal = await _refusal(_provider(config, path).start_authorization())
     assert kv.saved(path) == saved
-    assert isinstance(refusal, oauth_service.OAuthStoreUnavailableError)
+    assert isinstance(refusal, ConfigStoreUnavailable)
 
 
 async def test_start_with_nothing_saved_starts_fresh(kv: FlakyKV, config: ConfigurationService) -> None:
@@ -140,7 +140,7 @@ async def test_refresh_returns_the_token_and_writes_nothing_when_the_read_fails(
     # The connector refresh service then saves the token into the whole record.
     service = TokenRefreshService.__new__(TokenRefreshService)
     service.configuration_service, service.logger = config, LOG
-    await service._persist_refreshed_credentials("c1", CONNECTOR_PATH, copy.deepcopy(SAVED), token)
+    await service._persist_refreshed_credentials("c1", CONNECTOR_PATH, copy.deepcopy(SAVED), token, "rt-old")
     saved = kv.saved(CONNECTOR_PATH)
     assert saved["credentials"]["access_token"] == "at-new"
     assert {k: v for k, v in saved.items() if k != "credentials"} == {k: v for k, v in SAVED.items() if k != "credentials"}
@@ -167,6 +167,9 @@ async def test_refresh_saves_the_token_into_the_record(
         await kv.create_key(CONNECTOR_PATH, saved)
     await _provider(config, CONNECTOR_PATH).refresh_access_token("rt-old")
     stored = kv.saved(CONNECTOR_PATH)
+    if saved is None:
+        assert stored is None  # a record removed meanwhile is not created again
+        return
     assert stored["credentials"]["access_token"] == "at-new"
     assert {k: v for k, v in stored.items() if k != "credentials"} == {
         k: v for k, v in (saved or {}).items() if k != "credentials"}
@@ -199,4 +202,4 @@ async def test_revoke_refuses_and_writes_nothing_when_the_read_fails(kv: FlakyKV
     kv.fail_reads[CONNECTOR_PATH] = {1}
     refusal = await _refusal(_provider(config, CONNECTOR_PATH).revoke_token())
     assert kv.saved(CONNECTOR_PATH) == SAVED
-    assert isinstance(refusal, oauth_service.OAuthStoreUnavailableError)
+    assert isinstance(refusal, ConfigStoreUnavailable)

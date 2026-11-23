@@ -17,8 +17,8 @@ import asyncio
 from typing import Any
 
 from app.modules.agents.tool_domain import derive_tool_domain
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.user_messages import where_to_authenticate
-
 
 # ---------------------------------------------------------------------------
 # Connector filter fetch (route handlers only — filters only, not full config)
@@ -50,6 +50,8 @@ async def fetch_connector_configs(
                 "sync": raw.get("sync", {}).get("values", {}),
                 "indexing": raw.get("indexing", {}).get("values", {}),
             }
+        except SecretUnavailable:
+            raise
         except Exception:
             return cid, {}
 

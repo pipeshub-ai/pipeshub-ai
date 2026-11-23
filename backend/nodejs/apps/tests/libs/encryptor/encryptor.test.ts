@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor'
+import { SecretUnavailable } from '../../../src/libs/errors/encryption.errors'
 
 describe('EncryptionService', () => {
   // Generate a valid 256-bit key for AES-256-GCM
@@ -152,7 +153,8 @@ describe('EncryptionService', () => {
         service.decrypt('aabbcc:ddeeff')
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -162,7 +164,8 @@ describe('EncryptionService', () => {
         service.decrypt('notvalidencrypted')
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -178,7 +181,8 @@ describe('EncryptionService', () => {
         service.decrypt(tampered)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -194,7 +198,8 @@ describe('EncryptionService', () => {
         service.decrypt(tampered)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -211,7 +216,8 @@ describe('EncryptionService', () => {
         service2.decrypt(encrypted)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
   })

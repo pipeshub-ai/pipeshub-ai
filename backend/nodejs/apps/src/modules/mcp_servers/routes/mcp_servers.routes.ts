@@ -28,6 +28,7 @@ import {
   getMcpLogos,
   setMcpInstanceLogo,
   removeMcpInstanceLogo,
+  deleteUnreadableMcpInstances,
   authenticateMcpInstance,
   updateMcpCredentials,
   removeMcpCredentials,
@@ -93,6 +94,13 @@ export function createMcpServersRouter(container: Container): Router {
 
   router.get('/instances', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), listMcpInstances(config));
   router.post('/instances', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), createMcpInstance(config));
+  // Recovery after a lost SECRET_KEY (admin session, `replaceUnreadable: true`; Python decides the grant).
+  router.post(
+    '/instances/delete-unreadable',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.MCP_DELETE),
+    deleteUnreadableMcpInstances(config),
+  );
   router.get('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), getMcpInstance(config));
   router.put('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), updateMcpInstance(config));
   router.delete('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_DELETE), deleteMcpInstance(config));

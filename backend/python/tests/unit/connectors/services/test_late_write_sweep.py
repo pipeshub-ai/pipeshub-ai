@@ -47,6 +47,12 @@ class Config:
         self.kv[key] = value
         return True
 
+    async def update_config(self, key, mutate, *, default=None, **_kw) -> bool:
+        # As ConfigurationService: a read that fails raises, never a write over what could not be read.
+        if self.read_error is not None:
+            raise self.read_error
+        return await self.set_config(key, mutate(self.kv.get(key, default)))
+
     async def delete_config(self, key) -> bool:
         return self.kv.pop(key, None) is not None
 

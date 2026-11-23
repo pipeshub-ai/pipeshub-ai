@@ -20,7 +20,6 @@ from typing import (
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -28,7 +27,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.connectors.core.constants import IconPaths
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -43,6 +42,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -55,13 +55,12 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
     FilterField,
-    FilterOption,
     FilterOperatorType,
+    FilterOption,
     FilterOptionsResponse,
     FilterType,
     IndexingFilterKey,
@@ -92,8 +91,8 @@ from app.sources.client.bookstack.bookstack import (
     BookStackTokenConfig,
 )
 from app.sources.external.bookstack.bookstack import BookStackDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
-
 
 _AUDIT_LOG_PAGE_SIZE = 500
 _RECORD_SCAN_PAGE_SIZE = 1000
@@ -418,6 +417,8 @@ class BookStackConnector(BaseConnector):
             self.logger.info("BookStack client initialized successfully.")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize BookStack client: {e}", exc_info=True)
             return False

@@ -4066,7 +4066,8 @@
         "signIn": "{{name}} जोड़ा गया। इसके टूल चलाने के लिए नीचे साइन इन करें।",
         "other": "{{name}} जोड़ा गया, पर अभी काम नहीं कर रहा। कारण नीचे देखें।",
         "dismiss": "हो गया"
-      }
+      },
+      "unavailable": "सेटिंग स्टोर तक नहीं पहुँचा जा सकता, इसलिए MCP सर्वर अस्थायी रूप से उपलब्ध नहीं हैं। कुछ भी नहीं बदला गया। कृपया थोड़ी देर बाद फिर कोशिश करें।"
     },
     "bots": {
       "subtitle": "Configure bot credentials and optionally map each bot to an agent",
@@ -6582,5 +6583,21 @@
     "fileTooLarge": "प्रत्येक फ़ाइल 5 MB या उससे छोटी होनी चाहिए।",
     "tooManyFiles": "आप अधिकतम 5 फ़ाइलें संलग्न कर सकते हैं।",
     "filesTotalTooLarge": "फ़ाइलें कुल मिलाकर 8 MB तक हो सकती हैं।"
+  },
+  "storedSettings": {
+    "unreadable": "सहेजी गई सेटिंग्स पढ़ी नहीं जा सकतीं। जाँचें कि SECRET_KEY वही है जिससे ये सेटिंग्स सहेजी गई थीं। कुछ भी नहीं बदला गया।",
+    "conflict": "किसी और ने इसे बदल दिया है। पेज फिर से लोड करें और दोबारा कोशिश करें।",
+    "replace": "सहेजी गई सेटिंग बदलें",
+    "replaceHint": "पुराने मान डिक्रिप्ट नहीं हो सकते, इसलिए उन्हें रखा नहीं जा सकता। बदलने पर पूरा फ़ॉर्म खुलता है: सभी गुप्त मान फिर से दर्ज करें। पुराने मान ओवरराइट हो जाते हैं और बदलाव ऑडिट लॉग में दर्ज होता है।",
+    "replacing": "सहेजी गई सेटिंग बदली जा रही हैं: सभी ज़रूरी गुप्त मान फिर से दर्ज करें, क्योंकि पुराने मान पढ़े नहीं जा सकते।",
+    "replaceRequired": "सहेजी गई सेटिंग बदलने के लिए ज़रूरी",
+    "replacePickType": "वह कार्रवाई चुनें जिसे दोबारा सेट करना है।",
+    "replacePickTypePlaceholder": "कार्रवाई चुनें",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
+    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "dismiss": "Dismiss"
   }
 }

@@ -18,6 +18,7 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
     ManifestConflictError,
 )
+from tests.support.config_double import bridge_cas
 
 
 class FakeKV:
@@ -48,7 +49,18 @@ class FakeKV:
 
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
+        bridge_cas(svc)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
+        bridged = svc.update_config
+
+        async def update_config(key, mutate, **kwargs):
+            # The real service reads the stored value itself and raises when it cannot (ConfigStoreUnavailable).
+            if self.down:
+                raise ConnectionError("KV store unreachable")
+            return await bridged(key, mutate, **kwargs)
+
+        svc.update_config = update_config
         return svc
 
 
@@ -337,7 +349,7 @@ class TestReadModifyWriteNeverClobbers:
         kv.down = True
         writes_before = kv.writes
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ConnectionError):
             await _store(kv).record(_entry("c"))
 
         assert kv.writes == writes_before, "record wrote after a read it could not make"
@@ -348,7 +360,7 @@ class TestReadModifyWriteNeverClobbers:
         kv = self._seeded()
         kv.down = True
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ConnectionError):
             await _store(kv).forget("a")
 
         assert set(kv.data[MANIFEST_CONFIG_KEY]) == {"a", "b"}
@@ -360,6 +372,8 @@ class TestReadModifyWriteNeverClobbers:
         kv = self._seeded()
         svc = kv.as_config_service()
         svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(svc)
+        bridge_cas(svc)
         store = CollectionManifestStore(svc, MagicMock())
 
         with pytest.raises(RuntimeError, match="Could not save the collection manifest"):

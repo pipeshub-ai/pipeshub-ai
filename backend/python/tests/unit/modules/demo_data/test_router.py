@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.modules.demo_data import access
 from app.modules.demo_data.access import preference_key
 from app.modules.demo_data.router import demo_data_router
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -36,7 +37,9 @@ def _client(store: dict[str, Any], indexed: bool = False) -> TestClient:
     graph.get_records_by_status = AsyncMock(return_value=["r"] if indexed else [])
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=lambda key, use_cache=True, **_: store.get(key))
+    bridge_cas(config)
     config.set_config = AsyncMock(side_effect=lambda key, value: store.__setitem__(key, value) or True)
+    bridge_cas(config)
     config.delete_config = AsyncMock(side_effect=lambda key: store.pop(key, None) is not None)
     app.state.graph_provider = graph
     app.container = MagicMock(config_service=MagicMock(return_value=config))

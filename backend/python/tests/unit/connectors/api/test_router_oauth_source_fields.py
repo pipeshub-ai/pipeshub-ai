@@ -21,6 +21,7 @@ from app.connectors.api.router import (
     update_connector_instance_auth_config,
     update_connector_instance_config,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 ORG, OTHER_ORG = "org-1", "org-other"
@@ -87,6 +88,7 @@ def _config_service(stored_auth: dict[str, Any] | None = None) -> AsyncMock:
     service = AsyncMock()
     service.get_config = AsyncMock(side_effect=get_config)
     service.set_config = AsyncMock(return_value=True)
+    bridge_cas(service)
     return service
 
 

@@ -177,7 +177,7 @@ async def write_preference(
             return
         saved = await delete_config_confirmed(config_service, key)
     else:
-        saved = await config_service.set_config(key, {"include": include})
+        saved = await config_service.update_config(key, lambda _current: {"include": include})
     if not saved:
         raise RuntimeError("could not save the demo data setting")
 
@@ -189,7 +189,7 @@ async def read_workspace_enabled(config_service: ConfigurationService, org_id: s
 
 
 async def write_workspace_enabled(config_service: ConfigurationService, org_id: str, *, enabled: bool) -> None:
-    if not await config_service.set_config(workspace_key(org_id), {"enabled": enabled}):
+    if not await config_service.update_config(workspace_key(org_id), lambda _current: {"enabled": enabled}):
         raise RuntimeError("could not save the demo data setting for the organization")
 
 

@@ -60,6 +60,7 @@ describe('mcp_servers/routes/mcp_servers.routes', () => {
         ['get', '/oauth/callback'],
         ['get', '/instances'],
         ['post', '/instances'],
+        ['post', '/instances/delete-unreadable'],
         ['get', '/instances/:instanceId'],
         ['put', '/instances/:instanceId'],
         ['delete', '/instances/:instanceId'],

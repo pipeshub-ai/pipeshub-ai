@@ -8,12 +8,15 @@ import pytest
 from app.migrations.hierarchy_backfill_migration import (
     HierarchyBackfillMigrationService,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _service(provider, done=False) -> tuple[HierarchyBackfillMigrationService, MagicMock]:
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"done": True} if done else None)
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     return HierarchyBackfillMigrationService(provider, config, MagicMock()), config
 
 

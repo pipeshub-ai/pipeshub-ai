@@ -33,6 +33,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.config_double import bridge_cas
+
 _ROUTER = "app.connectors.api.router"
 
 
@@ -141,7 +143,9 @@ class TestApplyTenantToMicrosoftOAuthUrl:
 
 class TestGetSecretOAuthFieldNames:
     def test_registry_returns_fields(self):
-        from app.connectors.api.router import _get_secret_oauth_field_names_from_registry
+        from app.connectors.api.router import (
+            _get_secret_oauth_field_names_from_registry,
+        )
 
         mock_field1 = MagicMock(is_secret=True)
         mock_field1.name = "clientSecret"
@@ -161,7 +165,9 @@ class TestGetSecretOAuthFieldNames:
         assert "clientId" not in result
 
     def test_no_config_returns_default(self):
-        from app.connectors.api.router import _get_secret_oauth_field_names_from_registry
+        from app.connectors.api.router import (
+            _get_secret_oauth_field_names_from_registry,
+        )
 
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = None
@@ -174,7 +180,9 @@ class TestGetSecretOAuthFieldNames:
         assert "clientSecret" in result
 
     def test_exception_returns_default(self):
-        from app.connectors.api.router import _get_secret_oauth_field_names_from_registry
+        from app.connectors.api.router import (
+            _get_secret_oauth_field_names_from_registry,
+        )
 
         mock_mod = MagicMock()
         mock_mod.get_oauth_config_registry = MagicMock(side_effect=RuntimeError("fail"))
@@ -231,8 +239,8 @@ class TestStreamArtifactFromStorage:
 
     @pytest.mark.asyncio
     async def test_pdf_conversion_path(self):
-        from app.connectors.api.router import _stream_artifact_from_storage
         from app.config.constants.arangodb import MimeTypes
+        from app.connectors.api.router import _stream_artifact_from_storage
         record = MagicMock()
         record.external_record_id = "ext-1"
         record.mime_type = "application/vnd.ms-powerpoint"
@@ -254,8 +262,8 @@ class TestStreamArtifactFromStorage:
 
     @pytest.mark.asyncio
     async def test_pdf_conversion_error(self):
-        from app.connectors.api.router import _stream_artifact_from_storage
         from app.config.constants.arangodb import MimeTypes
+        from app.connectors.api.router import _stream_artifact_from_storage
         record = MagicMock()
         record.external_record_id = "ext-1"
         record.mime_type = "application/vnd.ms-powerpoint"
@@ -299,7 +307,9 @@ class TestApplyConfluenceJiraScopeAlreadyPresent:
 class TestValidateAdminOAuthConfigBeforeCreation:
     @pytest.mark.asyncio
     async def test_update_with_name_change(self):
-        from app.connectors.api.router import _validate_admin_oauth_config_before_creation
+        from app.connectors.api.router import (
+            _validate_admin_oauth_config_before_creation,
+        )
         existing_configs = [
             {"_id": "cfg1", "orgId": "o1", "oauthInstanceName": "Old Name"},
             {"_id": "cfg2", "orgId": "o1", "oauthInstanceName": "Other"},
@@ -324,7 +334,9 @@ class TestValidateAdminOAuthConfigBeforeCreation:
 
     @pytest.mark.asyncio
     async def test_create_new_config(self):
-        from app.connectors.api.router import _validate_admin_oauth_config_before_creation
+        from app.connectors.api.router import (
+            _validate_admin_oauth_config_before_creation,
+        )
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
         config = {"auth": {"clientId": "c1"}}
@@ -346,7 +358,9 @@ class TestValidateAdminOAuthConfigBeforeCreation:
     @pytest.mark.asyncio
     async def test_config_not_found_creates_new(self):
         """Config with provided ID not found → create new path."""
-        from app.connectors.api.router import _validate_admin_oauth_config_before_creation
+        from app.connectors.api.router import (
+            _validate_admin_oauth_config_before_creation,
+        )
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
         config = {"auth": {"oauthConfigId": "missing-id", "clientId": "c1"}}
@@ -1003,7 +1017,7 @@ class TestUpdateOAuthConfigNameBranch:
             "config": {"clientId": "new-id"},
         })
 
-        cs = AsyncMock()
+        cs = bridge_cas(AsyncMock())
         cs.get_config = AsyncMock(return_value=configs)
         cs.set_config = AsyncMock()
 
@@ -1035,7 +1049,7 @@ class TestUpdateOAuthConfigNameBranch:
         request.headers.get = lambda k, d=None: {}.get(k, d)
         request.json = AsyncMock(return_value={})
 
-        cs = AsyncMock()
+        cs = bridge_cas(AsyncMock())
         cs.get_config = AsyncMock(return_value=configs)
         cs.set_config = AsyncMock()
 

@@ -20,18 +20,18 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from gitlab.exceptions import GitlabAuthenticationError
-
 from app.config.constants.http_status_code import HttpStatusCode
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
+from gitlab.exceptions import GitlabAuthenticationError
 
 from .constants import (
-    GITLAB_CLOUD_URL,
     _AUTH_ERROR_MARKERS,
     _GITLAB_EXECUTOR_MAX_WORKERS,
     _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS,
     _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
+    GITLAB_CLOUD_URL,
 )
 
 if TYPE_CHECKING:
@@ -150,6 +150,8 @@ class RuntimeHelper:
             if current_token != fresh_token:
                 self.logger.debug("Updating GitLab client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitLab token: %s", e)
 
@@ -239,6 +241,8 @@ class RuntimeHelper:
                 # Sync the SDK with the new token from etcd
                 await self.refresh_token_if_needed()
                 return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False

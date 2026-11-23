@@ -48,3 +48,11 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     ``id`` constraint per collection, which keeps ``MERGE`` an index seek, and each declared index; a node keeps its
     key as ``id`` there, so a declared ``_key`` is indexed as ``id``). Here there are none."""
     return {}
+
+
+def extra_feature_flag_safe_values() -> dict[str, dict]:
+    """Platform feature flags this build defines beyond the shared registry's ``featureFlags``, each with its safe
+    value (the value enforcement uses while the stored platform settings cannot be read). Merged by
+    ``app.services.featureflag.platform_settings.flag_safe_value``; a flag the shared registry lists is refused there.
+    Here there are none."""
+    return {}

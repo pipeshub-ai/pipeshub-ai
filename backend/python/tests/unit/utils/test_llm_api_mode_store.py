@@ -12,6 +12,7 @@ from app.utils.llm_api_mode_store import (
     LLMApiModeStore,
     get_llm_api_mode_store,
 )
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +26,9 @@ def _reset_singleton():
 def _fake_config_service(stored: dict | None = None) -> AsyncMock:
     service = AsyncMock()
     service.get_config = AsyncMock(return_value=stored)
+    bridge_cas(service)
     service.set_config = AsyncMock(return_value=True)
+    bridge_cas(service)
     return service
 
 

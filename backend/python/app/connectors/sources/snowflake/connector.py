@@ -151,6 +151,7 @@ from app.sources.external.snowflake.profiling import (
 )
 from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -665,6 +666,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connector initialized successfully")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Snowflake connector: {e}", exc_info=True)
             return False

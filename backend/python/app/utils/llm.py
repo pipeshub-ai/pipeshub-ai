@@ -17,6 +17,7 @@ from app.utils.aimodels import (
     get_tts_model,
     is_local_cpu_embedding_provider,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 # Users read these as a file's failure reason or a chat error, so each says what to do next.
 LLM_MISSING_FOR_FILE = (
@@ -319,6 +320,8 @@ async def is_local_cpu_embedding_configured(
         return is_local_cpu_embedding_provider(
             config.get("provider"), configuration.get("endpoint")
         )
+    except SecretUnavailable:
+        raise
     except Exception:
         logger.warning(
             "Could not resolve the embedding provider; assuming a local CPU model",

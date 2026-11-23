@@ -19,17 +19,30 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_credentials_path,
     get_mcp_instance_path,
     get_mcp_instances_prefix,
+    get_mcp_oauth_client_config_path,
     get_mcp_org_user_instances_prefix,
     get_mcp_user_instance_path,
     get_mcp_user_instances_prefix,
 )
+from app.agents.credential_target import (
+    FINGERPRINT_FIELD,
+    fingerprint,
+    judge,
+    normalise_url,
+    purge_if_refused,
+    stamp_if_unstamped,
+)
 from app.agents.mcp.models import MCPAuthMode, MCPServerConfig, MCPServerTemplate
 from app.agents.mcp.naming import assign_namespaces, namespace_key
 from app.agents.mcp.registry import get_mcp_registry
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.services.featureflag.config.config import CONFIG
-from app.services.featureflag.platform_settings import read_platform_feature_flag
+from app.services.featureflag.platform_settings import (
+    OnUnreadable,
+    read_platform_feature_flag,
+)
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +127,9 @@ async def _load_instance_key(
             data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
         else:
             data = await config_service.get_config(key, default=None, use_cache=False)
+    except SecretUnavailable:
+        # Stored but unreadable: the list must not quietly lose the instance.
+        raise
     except Exception as e:
         if strict:
             raise
@@ -260,9 +276,21 @@ async def adopt_legacy_shared_credential(
     legacy = await config_service.get_config(legacy_path, default=None, use_cache=False)
     if not isinstance(legacy, dict):
         return None
+    adopted = {"done": False}
+
+    def adopt(current: Any) -> Any:
+        # Only into an empty slot: a shared credential saved there meanwhile is newer than the legacy copy.
+        adopted["done"] = not isinstance(current, dict)
+        return legacy if adopted["done"] else NO_CHANGE
+
     try:
-        if await config_service.set_config(get_mcp_credentials_path(instance_id, SHARED_CREDENTIAL_OWNER), legacy):
+        shared_path = get_mcp_credentials_path(instance_id, SHARED_CREDENTIAL_OWNER)
+        await config_service.update_config(shared_path, adopt)
+        if adopted["done"]:
             await config_service.delete_config(legacy_path)
+        else:
+            current = await config_service.get_config(shared_path, default=None, use_cache=False)
+            return current if isinstance(current, dict) else legacy
     except Exception as e:
         logger.warning(f"Could not move the legacy shared credential of MCP instance {instance_id}: {e}")
     return legacy
@@ -284,13 +312,121 @@ async def resolve_effective_user_auth(
         return {}
 
     owner_id = credential_owner_id(instance, user_id)
-    record = await config_service.get_config(
-        get_mcp_credentials_path(instance.get("_id"), owner_id), default=None, use_cache=False,
+    path = get_mcp_credentials_path(instance.get("_id"), owner_id)
+    record = await config_service.get_config(path, default=None, use_cache=False)
+    if not isinstance(record, dict) and owner_id == SHARED_CREDENTIAL_OWNER:
+        record = await adopt_legacy_shared_credential(instance, config_service)
+        path = get_mcp_credentials_path(instance.get("_id"), SHARED_CREDENTIAL_OWNER)
+    if not isinstance(record, dict):
+        return None
+    return await _credential_for_current_target(instance, record, path, config_service)
+
+
+def effective_connection(instance: dict[str, Any], registry: Optional[Any] = None) -> dict[str, Any]:
+    """Everything that decides where a credential of `instance` goes, as the runtime connects: a catalog server takes its
+    launch and OAuth settings from its template, except the URL an administrator supplies (``url_editable``); any other
+    instance, and a catalog server whose template is gone, from its own record. The stored copy of a template's fields can
+    trail a release, so it does not count when the template decides."""
+    type_id = instance.get("typeId")
+    if instance.get("isCustom") or not type_id:
+        template = None
+    else:
+        template = registry.get_template(type_id) if registry is not None else catalog_template(type_id)
+    if template is None:
+        return {field: instance.get(field) for field in _CONNECTION_FIELDS}
+    fields = template_connection_fields(template)
+    if template.url_editable is True:
+        fields["url"] = instance.get("url")
+    return {**fields, "authMode": instance.get("authMode")}
+
+
+_CONNECTION_FIELDS = ("transport", "url", "command", "args", "authMode", "tokenUrl", "authorizationUrl")
+_URL_FIELDS = ("url", "tokenUrl", "authorizationUrl")
+
+
+def connection_target(instance: dict[str, Any], registry: Optional[Any] = None) -> list[Any]:
+    """What the credentials of `instance` are tied to, in a form that compares equal when the target is the same: the
+    effective server URL, the token and authorization URLs, the transport, the launch command and the auth mode, whatever
+    their source (template or administrator). Never the template's identity alone."""
+    connection = effective_connection(instance, registry)
+    return [normalise_url(connection.get(f)) if f in _URL_FIELDS else (connection.get(f) or None) for f in _CONNECTION_FIELDS]
+
+
+async def static_oauth_client_id(config_service: ConfigurationService, instance_id: Optional[str]) -> Optional[str]:
+    """The client ID of the OAuth app an administrator configured for the instance, if any."""
+    if not instance_id:
+        return None
+    config = await config_service.get_config(get_mcp_oauth_client_config_path(instance_id), default=None, use_cache=False)
+    if not isinstance(config, dict) or not config.get("clientId"):
+        # An inherited instance has its OAuth app with the org that owns it.
+        from app.edition_config import resolve_instance_owner_config_service
+
+        owner_svc = await resolve_instance_owner_config_service(instance_id, config_service)
+        if owner_svc is not None and owner_svc is not config_service:
+            config = await owner_svc.get_config(get_mcp_oauth_client_config_path(instance_id), default=None, use_cache=False)
+    client_id = config.get("clientId") if isinstance(config, dict) else None
+    return client_id if isinstance(client_id, str) and client_id else None
+
+
+async def current_target_fingerprint(instance: dict[str, Any], config_service: ConfigurationService) -> str:
+    """The fingerprint to stamp on a credential saved now, and to compare a stored one with: the connection target, plus
+    the OAuth client for an OAuth server."""
+    client = await static_oauth_client_id(config_service, instance.get("_id")) if instance.get("authMode") == MCPAuthMode.OAUTH.value else None
+    return fingerprint(connection_target(instance), client)
+
+
+async def credential_verdict(
+    instance: dict[str, Any], record: dict[str, Any], config_service: ConfigurationService,
+) -> tuple[str, str]:
+    """``("match" | "adopt" | "refuse", the instance's current fingerprint)`` for a stored credential record."""
+    current = await current_target_fingerprint(instance, config_service)
+    verdict = judge(
+        record.get(FINGERPRINT_FIELD), current,
+        target_changed_at=instance.get("targetChangedAt"),
+        credential_obtained_at=_obtained_at(record),
     )
-    if isinstance(record, dict):
+    return verdict, current
+
+
+UNKNOWN = object()  # `instance_record`: the credential does not say which org it is in, so its instance cannot be found
+
+
+async def instance_record(
+    instance_id: str, owner_id: str, org_id: Optional[str], config_service: ConfigurationService,
+) -> Optional[dict[str, Any]] | object:
+    """The stored instance a credential of `owner_id` belongs to, read directly (no scan): the org instance, else the
+    owner's own personal one under `org_id`. None when it does not exist; ``UNKNOWN`` when it is not an org instance and
+    `org_id` (the credential's, else the caller's) is not known, so a personal one cannot be looked for."""
+    data = await config_service.get_config(get_mcp_instance_path(instance_id), default=None, use_cache=False)
+    if isinstance(data, dict):
+        return data
+    if not org_id:
+        return UNKNOWN
+    personal = await config_service.get_config(
+        get_mcp_user_instance_path(org_id, owner_id, instance_id), default=None, use_cache=False,
+    )
+    return personal if isinstance(personal, dict) else None
+
+
+def _obtained_at(record: dict[str, Any]) -> Optional[int]:
+    """When the credential was obtained: ``connectedAt``, set by a sign-in and moved by no refresh. ``updatedAt`` is not it:
+    a refresh, a strike or a de-authentication writes it too."""
+    connected = record.get("connectedAt")
+    return connected if isinstance(connected, int) and not isinstance(connected, bool) else None
+
+
+async def _credential_for_current_target(
+    instance: dict[str, Any], record: dict[str, Any], path: str, config_service: ConfigurationService,
+) -> Optional[dict[str, Any]]:
+    """`record`, unless it was obtained for another target than the instance's current one: then None (as if absent)."""
+    verdict, current = await credential_verdict(instance, record, config_service)
+    if verdict == "match":
         return record
-    if owner_id == SHARED_CREDENTIAL_OWNER:
-        return await adopt_legacy_shared_credential(instance, config_service)
+    if verdict == "adopt":
+        await stamp_if_unstamped(config_service, path, current)
+        return record
+    logger.warning(f"MCP instance {instance.get('_id')}: a stored credential was obtained for another target and is not used")
+    await purge_if_refused(config_service, path, current)
     return None
 
 
@@ -457,7 +593,9 @@ async def get_authenticated_mcp_servers(
 # ---------------------------------------------------------------------------
 
 
-async def is_mcp_enabled(config_service: Optional[ConfigurationService] = None) -> bool:
+async def is_mcp_enabled(
+    config_service: Optional[ConfigurationService] = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Deployment-level gate for MCP: agents may only load/use MCP servers when
     this is true. Source of truth is the ``ENABLE_MCP`` platform feature flag.
     Defaults to ENABLED when the flag was never saved — admins may opt out from
@@ -477,7 +615,7 @@ async def is_mcp_enabled(config_service: Optional[ConfigurationService] = None) 
     """
     if config_service is not None:
         return await read_platform_feature_flag(
-            CONFIG.ENABLE_MCP, config_service, default=True, fail_closed=True,
+            CONFIG.ENABLE_MCP, config_service, default=True, fail_closed=True, on_unreadable=on_unreadable,
         )
 
     try:

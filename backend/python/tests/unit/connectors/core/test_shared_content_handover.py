@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageHandoverError,
 )
 from app.connectors.services.event_service import EventService
+from tests.support.config_double import bridge_cas_class
 from tests.unit.connectors.services.coordinator_stub import installed_stub
 
 ORG = "org1"
@@ -261,6 +262,10 @@ class FakeConfig:
 
     async def list_keys_in_directory(self, directory):
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
+
+bridge_cas_class(FakeConfig)
 
 
 @pytest.fixture

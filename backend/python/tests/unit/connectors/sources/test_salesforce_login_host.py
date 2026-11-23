@@ -39,6 +39,7 @@ from app.utils.oauth_config import (
     get_oauth_config,
     normalize_salesforce_login_url,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 PROD_AUTHORIZE = "https://login.salesforce.com/services/oauth2/authorize"
@@ -201,6 +202,7 @@ class TestRefreshGoesToTheHostThatIssuedTheToken:
         config_service.get_config = AsyncMock(
             return_value={"auth": auth, "credentials": {"refresh_token": "rt"}}
         )
+        bridge_cas(config_service)
         service = TokenRefreshService(config_service, MagicMock(), None)
         service._fetch_shared_oauth_config = AsyncMock(return_value=shared)
         service._persist_refreshed_credentials = AsyncMock()
@@ -268,6 +270,7 @@ class TestSavingRefusesANonSalesforceHost:
         existing = _shared_app(None)
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[existing])
+        bridge_cas(config_service)
         body = {"config": {"loginUrl": "http://test.salesforce.com"}}
         with patch(f"{_ROUTER}._get_user_context", return_value=_ADMIN), \
              patch(f"{_ROUTER}._validate_admin_only"):
@@ -308,7 +311,9 @@ class TestSavingRefusesANonSalesforceHost:
     async def test_a_sandbox_login_url_is_saved(self) -> None:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         body = {
             "oauthInstanceName": "Sandbox app",
             "connectorScope": "team",
@@ -351,6 +356,8 @@ fields = [f.name for f in get_oauth_config_registry().get_config("Salesforce").a
 service = AsyncMock()
 service.get_config = AsyncMock(return_value=[])
 service.set_config = AsyncMock(return_value=True)
+from tests.support.config_double import bridge_cas
+bridge_cas(service)
 asyncio.run(_create_or_update_oauth_config(
     connector_type="Salesforce",
     auth_config={"clientId": "c", "clientSecret": "s", "instance_url": "%(instance)s", "loginUrl": "%(login)s"},
@@ -414,6 +421,7 @@ class TestAgentToolset:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={"oauthConfigId": "app-1", "orgId": "org-1", "auth": {}})
+        bridge_cas(config_service)
         service = ToolsetTokenRefreshService(config_service)
         service._get_toolset_oauth_config_from_registry = MagicMock(return_value=None)
         service._enrich_from_toolset_registry = MagicMock()

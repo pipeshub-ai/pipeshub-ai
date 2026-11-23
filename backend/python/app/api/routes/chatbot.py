@@ -91,6 +91,7 @@ from app.utils.attachment_mime_types import (
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.chat_helpers import accessible_node_ids
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.record_access import service_account_upload_permission_edges
@@ -1589,6 +1590,8 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable:
+        raise
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}

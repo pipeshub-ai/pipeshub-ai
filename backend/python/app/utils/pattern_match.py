@@ -29,6 +29,11 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
 from app.models.entities import USER_EMAIL_PLACEHOLDER, substitute_user_email
+from app.models.source_dates import (
+    DATED_ONLY_TIME_RANGE_KEY,
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    upload_times_undated,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
@@ -37,11 +42,6 @@ from app.modules.retrieval.selection_scope import (
     resolve_request_scopes,
     selection_app_ids,
 )
-from app.models.source_dates import (
-    DATED_ONLY_TIME_RANGE_KEY,
-    SOURCE_TIMESTAMP_ORIGIN_FIELD,
-    upload_times_undated,
-)
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
@@ -49,6 +49,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     requested_scope_ids,
 )
+from app.utils.chat_helpers import (
+    _build_record_dict_from_graph_base,
+    create_record_instance_from_dict,
+    get_flattened_results,
+    get_record,
+)
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import accuracy_feature_enabled, high_accuracy_mode
 from app.utils.error_class import log_failure
 from app.utils.exact_text_index import (
@@ -59,12 +66,6 @@ from app.utils.exact_text_index import (
 from app.utils.llm import get_llm_for_role
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
-from app.utils.chat_helpers import (
-    _build_record_dict_from_graph_base,
-    create_record_instance_from_dict,
-    get_flattened_results,
-    get_record,
-)
 
 if TYPE_CHECKING:
     from app.utils.stage_timer import RunTimer
@@ -905,6 +906,8 @@ async def check_pattern_match_eligible(
             config_node_constants.STORAGE.value
         )
         return is_local_storage(storage_cfg)
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger_instance.warning(
             "Could not read storage config for pattern match: %s", exc
@@ -2792,6 +2795,8 @@ async def _get_frontend_url(blob_store: Any) -> str | None:
         )
         if isinstance(endpoints_config, dict):
             return endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception:
         pass
     return None

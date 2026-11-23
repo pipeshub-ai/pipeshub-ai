@@ -21,6 +21,7 @@ from app.api.routes.toolsets import (
     update_agent_toolset_credentials,
     update_toolset_credentials,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTES = "app.api.routes.toolsets"
 ORG = "o1"
@@ -58,6 +59,7 @@ def _config_service(stored: dict | None) -> AsyncMock:
     cs = AsyncMock()
     cs.get_config = AsyncMock(return_value=stored)
     cs.set_config = AsyncMock()
+    bridge_cas(cs)
     return cs
 
 

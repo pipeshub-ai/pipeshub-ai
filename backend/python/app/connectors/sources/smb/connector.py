@@ -69,6 +69,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.smb.errors import describe
 from app.sources.client.smb.smb import SmbClient
 from app.sources.external.smb.smb import SmbDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -252,6 +253,8 @@ class SmbConnector(BaseConnector):
         except NetworkShareAuthError as exc:
             await self._auth_error("Authentication failed", str(exc))
             return False
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             self.logger.exception("SMB init failed")
             await self._auth_error("Connection failed", await self._describe(exc))

@@ -1,14 +1,9 @@
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
 import { PLATFORM_FEATURE_FLAGS } from '../constants/constants';
 import { KB_UPLOAD_LIMITS } from '../../knowledge_base/constants/kb.constants';
-import { Logger } from '../../../libs/services/logger.service';
-
-const logger = Logger.getInstance({
-  service: 'PlatformSettingsUtil',
-});
+import { decodeStored } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
 
 export type PlatformSettings = {
   fileUploadMaxSizeBytes: number;
@@ -22,8 +17,9 @@ export type PlatformSettings = {
 export async function getPlatformSettingsFromStore(
   keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
 ): Promise<PlatformSettings> {
-  const configManagerConfig = loadConfigurationManagerConfig();
-  const encrypted = await keyValueStoreService.get<string>(configPaths.platform.settings);
+  const encrypted = await keyValueStoreService.get<string>(
+    configPaths.platform.settings,
+  );
 
   const defaults: PlatformSettings = {
     fileUploadMaxSizeBytes: KB_UPLOAD_LIMITS.defaultMaxFileSizeBytes,
@@ -35,29 +31,29 @@ export async function getPlatformSettingsFromStore(
     featureFlags: Record<string, boolean>;
   }>;
 
-  let stored: PlatformSettingsStored | null = null;
-  if (encrypted) {
-    try {
-      const decrypted = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).decrypt(encrypted);
-      stored = JSON.parse(decrypted);
-    } catch (e) {
-      logger.warn('Failed to decrypt/parse platform settings; using defaults', { error: e });
-    }
-  }
+  // Absent means the defaults. A stored value that cannot be read raises SecretUnavailable (503): answering the
+  // defaults instead would turn back on a feature the admin turned off.
+  const stored: PlatformSettingsStored | null = encrypted
+    ? decodeStored<PlatformSettingsStored>(
+        configPaths.platform.settings,
+        encrypted,
+        configCipher(),
+      )
+    : null;
 
   const base = stored && typeof stored === 'object' ? stored : {};
 
   const settings: PlatformSettings = {
     fileUploadMaxSizeBytes:
-      typeof base.fileUploadMaxSizeBytes === 'number' && base.fileUploadMaxSizeBytes > 0
+      typeof base.fileUploadMaxSizeBytes === 'number' &&
+      base.fileUploadMaxSizeBytes > 0
         ? base.fileUploadMaxSizeBytes
         : defaults.fileUploadMaxSizeBytes,
     featureFlags: (() => {
       const current: Record<string, boolean> =
-        base.featureFlags && typeof base.featureFlags === 'object' ? base.featureFlags : {};
+        base.featureFlags && typeof base.featureFlags === 'object'
+          ? base.featureFlags
+          : {};
       // Ensure all known flags are present with a default
       for (const def of PLATFORM_FEATURE_FLAGS) {
         if (typeof current[def.key] === 'undefined') {
@@ -75,17 +71,15 @@ export async function getPlatformSettingsFromStore(
 export async function readStoredAiModelsConfig(
   keyValueStoreService: KeyValueStoreService,
 ): Promise<Record<string, unknown> | null> {
-  const configManagerConfig = loadConfigurationManagerConfig();
   const encryptedAIConfig = await keyValueStoreService.get<string>(
     configPaths.aiModels,
   );
   if (!encryptedAIConfig) {
     return null;
   }
-  return JSON.parse(
-    EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encryptedAIConfig),
+  return decodeStored<Record<string, unknown>>(
+    configPaths.aiModels,
+    encryptedAIConfig,
+    configCipher(),
   );
 }

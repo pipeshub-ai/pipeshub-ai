@@ -30,6 +30,7 @@ from app.capacity.cells import (
     read_cells,
     write_cell,
 )
+from app.config.boot_keys import boot_guard
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -3680,8 +3681,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 set_service_suffix("-is")
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
-    lifespan=lifespan,
+    lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
     description="API for semantic search and document retrieval with message consumer",
     version="1.0.0",

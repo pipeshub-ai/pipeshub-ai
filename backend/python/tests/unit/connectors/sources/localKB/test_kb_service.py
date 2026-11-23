@@ -42,6 +42,7 @@ from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
+from tests.support.config_double import bridge_cas
 
 
 # Fixtures live in conftest.py (service, mock_graph_provider, mock_processor, …)
@@ -867,6 +868,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         mock_config_service.set_config = AsyncMock(side_effect=record)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
@@ -903,6 +905,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock()
         mock_config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is False and result["code"] == 500
@@ -1014,6 +1017,8 @@ class TestDeleteKBStorageCleanup:
         from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
 
         helper = self._helper(StorageReleaseResult(completed=False, failed=1))
+        # The release intent as stored: a failed release counts its attempt on the intent that is there now.
+        mock_config_service.get_config = AsyncMock(return_value={"orgId": "org1", "connectorId": "kb1"})
 
         await self._cleanup(service, helper)
 
@@ -1039,6 +1044,7 @@ class TestDeleteKBStorageCleanup:
         _setup_kb_owner_resolve(service)
         calls = []
         mock_config_service.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(mock_config_service)
         service.graph_provider.delete_connector_instance = AsyncMock(
             side_effect=lambda **kw: calls.append("delete") or {"success": True}
         )

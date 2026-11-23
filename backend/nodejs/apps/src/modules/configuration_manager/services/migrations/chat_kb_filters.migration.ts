@@ -1,3 +1,5 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { readConfig } from '../../../../libs/secrets/updateConfig';
 import { Model } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
@@ -53,11 +55,9 @@ export class ChatKbFiltersMigration {
     private readonly logger: Logger,
     private readonly kvStore: KeyValueStoreService,
     /**
-     * Python's ConfigurationService (EncryptedKeyValueStore) encrypts every
-     * key except an exact-match exclusion list that does NOT include
-     * `/migrations/...` keys (that list only excludes `/services/migrations`
-     * itself) — so `/migrations/kb_apps_v1` is stored AES-256-GCM encrypted.
-     * These must match Python's SECRET_KEY-derived hex key exactly to decrypt it.
+     * `/migrations/...` flags are stored plain now; an install upgraded from a release that
+     * stored `/migrations/kb_apps_v1` AES-256-GCM encrypted still has that ciphertext, and these
+     * (Python's SECRET_KEY-derived hex key) decrypt it.
      */
     private readonly encryptionAlgorithm: string,
     private readonly encryptionSecretKey: string,
@@ -80,10 +80,12 @@ export class ChatKbFiltersMigration {
         return { conversationsUpdated: 0, messagesUpdated: 0, errored: 0 };
       }
     } catch (error) {
-      this.logger.warn(
-        'Failed to read chat KB-filters migration flag; proceeding with idempotent run',
+      // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+      this.logger.error(
+        'Chat KB-filters migration skipped: its completion flag could not be read',
         { error: error instanceof Error ? error.message : 'Unknown error' },
       );
+      return { conversationsUpdated: 0, messagesUpdated: 0, errored: 0 };
     }
 
     const kbAppsMigrationDone = await this.waitForKbAppsMigrationWithBackoff();
@@ -117,7 +119,7 @@ export class ChatKbFiltersMigration {
     }
 
     try {
-      await this.kvStore.set(configPaths.chatKbFiltersMigration, 'true');
+      await setMigrationFlag(this.kvStore, configPaths.chatKbFiltersMigration, 'true');
       this.logger.info('✅ Chat KB-filters migration finished', {
         conversationsUpdated,
         messagesUpdated,
@@ -208,23 +210,16 @@ export class ChatKbFiltersMigration {
 
     for (let attempt = 1; attempt <= this.backoffMaxAttempts; attempt++) {
       try {
-        // Python's raw Redis store JSON-encodes every string value it's given
-        // (even an already-encrypted one) via json.dumps(), so the bytes here
-        // are the ciphertext wrapped in an extra layer of JSON quoting — strip
-        // that first. Then decrypt (AES-256-GCM, "iv:ciphertext:authTag" hex
-        // format, set by Python's EncryptedKeyValueStore) with the same
-        // SECRET_KEY-derived key Python uses, then JSON.parse the plaintext
-        // to get { done, ... }.
-        const raw = await this.kvStore.get<string>(configPaths.kbAppsMigrationDone);
-        let flag: KbAppsMigrationFlag | null = null;
-        if (raw) {
-          const encryptedValue: string = JSON.parse(raw);
-          const decrypted = EncryptionService.getInstance(
+        // /migrations/ flags are plain JSON. A flag an earlier release's connector service wrote encrypted
+        // (with the same SECRET_KEY-derived key) is still read, once, through the cipher.
+        const { value: flag } = await readConfig<KbAppsMigrationFlag>(
+          this.kvStore,
+          EncryptionService.getInstance(
             this.encryptionAlgorithm,
             this.encryptionSecretKey,
-          ).decrypt(encryptedValue);
-          flag = JSON.parse(decrypted);
-        }
+          ),
+          configPaths.kbAppsMigrationDone,
+        );
         if (flag?.done === true) {
           this.logger.info('KB-apps migration confirmed complete', { attempt });
           return true;

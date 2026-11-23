@@ -22,6 +22,7 @@ from typing import Any, Union
 from pydantic import BaseModel, Field, model_validator
 
 from app.config.configuration_service import ConfigurationService
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 # Module logger for filter parsing warnings
 _logger = logging.getLogger(__name__)
@@ -1195,6 +1196,8 @@ async def load_connector_filters(
     # Fetch config from service
     try:
         config = await config_service.get_config(config_path)
+    except SecretUnavailable:
+        raise
     except Exception as e:
         log.error(f"Failed to fetch config for {connector_id}: {e}")
         return empty_filters

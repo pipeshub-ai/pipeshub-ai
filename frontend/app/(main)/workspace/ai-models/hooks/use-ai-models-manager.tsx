@@ -6,6 +6,7 @@ import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api/api-error';
+import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components';
 import { AI_MODEL_KEYS, AIModelsApi } from '../api';
@@ -77,6 +78,11 @@ export function useAiModelsManager({
   const [rotateTarget, setRotateTarget] = useState<ConfiguredModel | null>(null);
   const [identityTarget, setIdentityTarget] = useState<ConfiguredModel | null>(null);
   const [identityPolicyOpen, setIdentityPolicyOpen] = useState(false);
+  // Stored settings that cannot be read (SECRET_KEY) or were changed by someone else: shown, never treated as "none".
+  const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  // Set by the banner's "Replace stored settings": the provider grid is offered over the unreadable models, and the
+  // add dialog opens in replace mode (every secret field required, saved as an explicit replacement).
+  const [replacing, setReplacing] = useState(false);
 
   // Each response or failure is reported once, not again on every new callback identity.
   useEffect(() => {
@@ -90,8 +96,17 @@ export function useAiModelsManager({
   }, [registry.error]);
 
   useEffect(() => {
-    if (models.error) toast.error(t(modelsErrorKey));
+    if (!models.error) return;
+    const kind = getStoredSettingsErrorKind(models.error);
+    if (kind) setSettingsError(kind);
+    else toast.error(t(modelsErrorKey));
   }, [models.error]);
+
+  // A read that succeeds again clears the banner, also when it returns the same models as before the failure (SWR then
+  // keeps the old data object, so only the error going away shows it).
+  useEffect(() => {
+    if (models.data && !models.error) setSettingsError(null);
+  }, [models.data, models.error]);
 
   // Explicit Refresh only: writes through AIModelsApi refresh the cache themselves.
   const { mutate: mutateRegistry } = registry;
@@ -126,8 +141,10 @@ export function useAiModelsManager({
     try {
       await AIModelsApi.setDefault(modelType, modelKey);
       toast.success(t(setDefaultSuccessKey));
-    } catch {
-      toast.error(t(setDefaultErrorKey));
+    } catch (error: unknown) {
+      const kind = getStoredSettingsErrorKind(error);
+      if (kind) setSettingsError(kind);
+      else toast.error(t(setDefaultErrorKey));
     }
   }, [setDefaultErrorKey, setDefaultSuccessKey, t]);
 
@@ -145,6 +162,13 @@ export function useAiModelsManager({
       setDeleteDialogOpen(false);
       setDeleteTarget(null);
     } catch (error: unknown) {
+      const kind = getStoredSettingsErrorKind(error);
+      if (kind) {
+        setSettingsError(kind);
+        setDeleteDialogOpen(false);
+        setDeleteTarget(null);
+        return;
+      }
       const detail = isProcessedError(error) && error.message.trim() ? error.message.trim() : undefined;
       toast.error(t('workspace.aiModels.toastDeleteError'), {
         ...(detail ? { description: detail } : {}),
@@ -172,8 +196,12 @@ export function useAiModelsManager({
         capability={dialogCapability}
         editModel={dialogEditModel}
         existingModelsCount={existingModelsCount}
+        replaceUnreadable={replacing && dialogMode === 'add'}
         onClose={closeDialog}
-        onSaved={(result) => onModelSaved?.(result)}
+        onSaved={(result) => {
+          onModelSaved?.(result);
+          setReplacing(false);
+        }}
       />
       <DestructiveTypedConfirmationDialog
         open={deleteDialogOpen}
@@ -225,6 +253,10 @@ export function useAiModelsManager({
     openIdentityForwarding: setIdentityTarget,
     openIdentityPolicy: () => setIdentityPolicyOpen(true),
     handleSetDefault,
+    settingsError,
+    replacing,
+    startReplace: () => setReplacing(true),
+    cancelReplace: () => setReplacing(false),
     dialogs,
   };
 }

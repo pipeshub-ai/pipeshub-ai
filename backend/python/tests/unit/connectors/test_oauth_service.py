@@ -23,6 +23,7 @@ from app.utils.error_class import classify_error, level_for
 from app.utils.logger import JsonFormatter, TextFormatter, log_record_fields
 from app.utils.oauth_config import extract_oauth_error_message, get_oauth_config
 from app.utils.oauth_errors import MAX_TOKEN_LIFETIME_S
+from tests.support.config_double import bridge_cas
 from tests.support.refusing_token_endpoint import (
     ENTRA_INTERACTION_REQUIRED,
     ENTRA_INVALID_CLIENT,
@@ -556,7 +557,7 @@ def mock_config_service():
     svc.get_config = AsyncMock(return_value={})
     svc.set_config = AsyncMock()
     svc.create_config_if_absent = AsyncMock(return_value=True)  # the callback's claim on its code
-    return svc
+    return bridge_cas(svc)
 
 
 @pytest.fixture
@@ -1203,6 +1204,7 @@ class TestRefreshAccessToken:
 
     @pytest.mark.asyncio
     async def test_a_form_encoded_answer_saves_expires_in_as_a_number(self, mock_config_service) -> None:
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "old-refresh"}})  # the record holds the refresh token being refreshed
         provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
         response = AsyncMock(status=200, headers={"Content-Type": "application/x-www-form-urlencoded"})
         response.text = AsyncMock(return_value="access_token=new&expires_in=3600")
@@ -1220,6 +1222,7 @@ class TestRefreshAccessToken:
     async def test_basic_refresh(self, mock_config_service):
         """Basic refresh returns new token and updates config."""
         config = _make_oauth_config()
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "old-refresh"}})  # the record holds the refresh token being refreshed
         provider = OAuthProvider(config, mock_config_service, "/path")
 
         provider._make_token_request = AsyncMock(return_value={
@@ -1367,7 +1370,7 @@ class TestRefreshAccessToken:
     async def test_refresh_updates_credentials_in_config(self, mock_config_service):
         """refresh_access_token stores new token in config service."""
         config = _make_oauth_config()
-        mock_config_service.get_config = AsyncMock(return_value={"existing": "data"})
+        mock_config_service.get_config = AsyncMock(return_value={"existing": "data", "credentials": {"refresh_token": "old-ref"}})
         provider = OAuthProvider(config, mock_config_service, "/path")
 
         provider._make_token_request = AsyncMock(return_value={
@@ -1383,8 +1386,8 @@ class TestRefreshAccessToken:
         assert stored_config["credentials"]["access_token"] == "refreshed"
 
     @pytest.mark.asyncio
-    async def test_refresh_config_not_dict_creates_new(self, mock_config_service):
-        """When get_config returns non-dict, a new dict is created."""
+    async def test_refresh_does_not_create_a_record_that_is_gone(self, mock_config_service):
+        """When the record is gone (not a dict), the refresh does not create one: a disconnect is not undone."""
         config = _make_oauth_config()
         mock_config_service.get_config = AsyncMock(return_value="not a dict")
         provider = OAuthProvider(config, mock_config_service, "/path")
@@ -1393,11 +1396,9 @@ class TestRefreshAccessToken:
             "access_token": "tok",
         })
 
-        token = await provider.refresh_access_token("ref-tok")
+        await provider.refresh_access_token("ref-tok")
 
-        set_call = mock_config_service.set_config.call_args
-        stored_config = set_call[0][1]
-        assert "credentials" in stored_config
+        mock_config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_refresh_error_without_status_in_msg(self, mock_config_service):
@@ -1956,6 +1957,7 @@ class TestSlackTokenEndpoint:
     ) -> None:
         slack = FakeSlackOAuth("xoxe-1-live")
         monkeypatch.setattr(oauth_service, "ClientSession", slack.client_session)
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "xoxe-1-live"}})
 
         token = await self._provider(mock_config_service).refresh_access_token("xoxe-1-live")
 

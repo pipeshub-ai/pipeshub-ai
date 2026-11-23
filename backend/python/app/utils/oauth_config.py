@@ -12,6 +12,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthStoreUnavailableError,
 )
 from app.connectors.core.constants import AuthFieldKeys
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -504,6 +505,8 @@ async def fetch_toolset_oauth_config_by_id(
             logger.warning("Requested toolset OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching toolset OAuth config")
@@ -583,6 +586,8 @@ async def fetch_oauth_config_by_id(
             logger.warning("Requested OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching OAuth config")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -42,7 +43,11 @@ class ConnectorIntentStore:
             **fields,
             "requestedAt": get_epoch_timestamp_in_ms() if now_ms is None else now_ms,
         }
-        if not await config_service.set_config(self.key(connector_id), intent):
+        try:
+            saved = await config_service.update_config(self.key(connector_id), lambda _current: intent)
+        except ConnectionError as e:
+            raise self.error_type(f"could not record {self.what} for connector {connector_id}") from e
+        if not saved:
             raise self.error_type(f"could not record {self.what} for connector {connector_id}")
 
     async def clear(self, config_service: ConfigurationService, connector_id: str) -> bool:
@@ -56,10 +61,22 @@ class ConnectorIntentStore:
 
     async def reschedule(
         self, config_service: ConfigurationService, intent: dict[str, Any], *, next_attempt_at: int,
+        fields: dict[str, Any] | None = None,
     ) -> bool:
-        """Count a failed attempt on ``intent`` and hold it until ``next_attempt_at``."""
-        updated = {**intent, "attempts": int(intent.get("attempts") or 0) + 1, "nextAttemptAt": next_attempt_at}
-        return bool(await config_service.set_config(self.key(str(intent["connectorId"])), updated))
+        """Count a failed attempt on ``intent`` and hold it until ``next_attempt_at``. Only ``attempts``, ``nextAttemptAt``
+        and the ``fields`` the caller names are written; every other key is the stored intent's."""
+        wrote = {"done": False}
+
+        def count_attempt(current: Any) -> Any:  # noqa: ANN401
+            # On the intent as stored now: one that was cleared meanwhile (the cleanup settled) is not written back.
+            if not isinstance(current, dict):
+                wrote["done"] = False
+                return NO_CHANGE
+            wrote["done"] = True
+            return {**current, **(fields or {}), "attempts": int(current.get("attempts") or 0) + 1, "nextAttemptAt": next_attempt_at}
+
+        await config_service.update_config(self.key(str(intent["connectorId"])), count_attempt)
+        return wrote["done"]
 
     async def list(self, config_service: ConfigurationService) -> list[dict[str, Any]]:
         """Every recorded intent, oldest first; malformed entries are skipped."""

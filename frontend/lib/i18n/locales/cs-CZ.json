@@ -4377,7 +4377,8 @@
         "signIn": "{{name}} je přidán. Přihlaste se níže, aby jeho nástroje mohly běžet.",
         "other": "{{name}} je přidán, ale zatím nefunguje. Důvod najdete níže.",
         "dismiss": "Hotovo"
-      }
+      },
+      "unavailable": "Servery MCP jsou dočasně nedostupné, protože úložiště nastavení není dosažitelné. Nic nebylo změněno. Zkuste to za chvíli znovu."
     },
     "bots": {
       "subtitle": "Nastavte přihlašovací údaje botů a volitelně přiřaďte každého bota k agentovi",
@@ -6748,5 +6749,21 @@
     "fileTooLarge": "Každý soubor smí mít nejvýše 5 MB.",
     "tooManyFiles": "Můžete přiložit až 5 souborů.",
     "filesTotalTooLarge": "Soubory mohou mít dohromady nejvýše 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "Uložená nastavení nelze přečíst. Ověřte, že SECRET_KEY je ten, se kterým byla uložena. Nic se nezměnilo.",
+    "conflict": "Někdo jiný to mezitím změnil. Načtěte stránku znovu a zkuste to znovu.",
+    "replace": "Nahradit uložená nastavení",
+    "replaceHint": "Staré hodnoty nelze dešifrovat, a proto je nelze zachovat. Nahrazení otevře úplný formulář: zadejte znovu všechny tajné hodnoty. Staré hodnoty se přepíší a změna se zaznamená do auditního protokolu.",
+    "replacing": "Nahrazení uložených nastavení: zadejte znovu všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceRequired": "Povinné pro nahrazení uložených nastavení",
+    "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
+    "replacePickTypePlaceholder": "Vybrat akci",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
+    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "dismiss": "Dismiss"
   }
 }

@@ -8072,6 +8072,40 @@ class TestCheckMcpInstanceInUse:
             await connected_provider.check_mcp_instance_in_use("inst1")
 
 
+class TestGetAgentsUsingMcpInstance:
+    @pytest.mark.asyncio
+    async def test_lists_each_agent_once_with_its_key_and_name(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(
+            return_value=[
+                {"agentId": "a1", "agentName": "Sales bot"},
+                {"agentId": "a2", "agentName": "Sales bot"},
+                {"agentId": "a1", "agentName": "Sales bot"},
+            ]
+        )
+        assert await connected_provider.get_agents_using_mcp_instance("inst1", "org1") == [
+            {"id": "a1", "name": "Sales bot"},
+            {"id": "a2", "name": "Sales bot"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_query_keeps_only_live_agents_whose_creator_is_in_the_org(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        await connected_provider.get_agents_using_mcp_instance("inst1", "org1", transaction="t1")
+        call = connected_provider.http_client.execute_aql.await_args
+        query = call.args[0]
+        assert "agentHasMcpServer" in query and "isDeleted != true" in query
+        assert 'DOCUMENT("users", agent.createdBy)' in query and "creator.orgId == @org_id" in query
+        assert call.kwargs["bind_vars"] == {"instance_id": "inst1", "org_id": "org1"}
+        assert call.kwargs["txn_id"] == "t1"
+
+    @pytest.mark.asyncio
+    async def test_an_org_is_required(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        with pytest.raises(ValueError):
+            await connected_provider.get_agents_using_mcp_instance("inst1", "")
+        connected_provider.http_client.execute_aql.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # check_toolset_instance_in_use
 # ---------------------------------------------------------------------------

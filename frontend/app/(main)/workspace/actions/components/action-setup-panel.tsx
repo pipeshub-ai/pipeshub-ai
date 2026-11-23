@@ -52,6 +52,8 @@ import { toolsetRedirectUri } from '../utils/toolset-redirect-uri';
 import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 
 const NEW_OAUTH_VALUE = '__new__';
 
@@ -99,6 +101,11 @@ export interface ActionSetupPanelProps {
   editInstance?: BuilderSidebarToolset | null;
   /** After `editInstance` is deleted. */
   onDeleted?: () => void;
+  /**
+   * Opened from "Replace stored settings" (the stored settings cannot be read): every secret field is empty and
+   * required, a new OAuth app is entered in full, and the save is sent as an explicit replacement.
+   */
+  replaceUnreadable?: boolean;
 }
 
 export function ActionSetupPanel({
@@ -111,6 +118,7 @@ export function ActionSetupPanel({
   scope = 'org',
   editInstance = null,
   onDeleted,
+  replaceUnreadable = false,
 }: ActionSetupPanelProps) {
   const { t } = useTranslation();
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
@@ -139,6 +147,9 @@ export function ActionSetupPanel({
   const [storedSecrets, setStoredSecrets] = useState<string[]>([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  /** Replace mode: from the prop, or entered from the banner a failed save shows when stored settings are unreadable. */
+  const [replacing, setReplacing] = useState(replaceUnreadable);
+  const [saveSettingsError, setSaveSettingsError] = useState<StoredSettingsErrorKind | null>(null);
 
   const authOptions = useMemo(
     () =>
@@ -161,8 +172,10 @@ export function ActionSetupPanel({
     setClientSecret('');
     setError(null);
     setFieldErrors({});
+    setReplacing(replaceUnreadable);
+    setSaveSettingsError(null);
     lastHydratedOauthIdRef.current = null;
-  }, [open, registryRow, authOptions, editInstance?.instanceName, editInstance?.authType]);
+  }, [open, registryRow, replaceUnreadable, authOptions, editInstance?.instanceName, editInstance?.authType]);
 
   // Editing starts from the action's saved settings; a secret comes back masked and stays as it is.
   useEffect(() => {
@@ -305,8 +318,8 @@ export function ActionSetupPanel({
 
   /** Only show the picker when the org already has OAuth apps for this toolset (otherwise flow is implicit "new app"). */
   const showOAuthAppPicker = useMemo(
-    () => !personal && isOAuthType(authType) && !oauthConfigsLoading && oauthConfigs.length > 0,
-    [authType, oauthConfigs.length, oauthConfigsLoading, personal]
+    () => !personal && !replacing && isOAuthType(authType) && !oauthConfigsLoading && oauthConfigs.length > 0,
+    [authType, oauthConfigs.length, oauthConfigsLoading, personal, replacing]
   );
 
   /** If the selected config disappears from the list, fall back to the new-app path. */
@@ -356,6 +369,10 @@ export function ActionSetupPanel({
 
   const schemaFieldForDisplay = useCallback(
     (f: AuthSchemaField): AuthSchemaField => {
+      // Replacing unreadable settings: the form starts empty and asks exactly what the registry schema marks required,
+      // which is what the server's replacement table is derived from. A required secret is typed again (the old one
+      // cannot be read); an optional secret stays optional.
+      if (replacing) return f;
       if (storedSecrets.includes(f.name)) {
         return { ...f, required: false, placeholder: t('workspace.actions.manage.secretPlaceholder') };
       }
@@ -372,7 +389,7 @@ export function ActionSetupPanel({
       }
       return f;
     },
-    [oauthAppValue, showOAuthAppPicker, storedSecrets, t]
+    [oauthAppValue, replacing, showOAuthAppPicker, storedSecrets, t]
   );
 
   const runValidation = useCallback((): boolean => {
@@ -530,6 +547,7 @@ export function ActionSetupPanel({
           oauthConfigId: oauthAppValue,
           oauthInstanceName: name,
           authConfig,
+          ...(replacing ? { replaceUnreadable: true } : {}),
         });
       } else if (isOAuthType(upper) && (!showOAuthAppPicker || oauthAppValue === NEW_OAUTH_VALUE)) {
         const clientIdInSchema = schemaFieldsToRender.some((f) => f.name.toLowerCase() === 'clientid');
@@ -546,6 +564,7 @@ export function ActionSetupPanel({
           baseUrl: origin,
           authConfig,
           oauthInstanceName: oauthAppName.trim(),
+          ...(replacing ? { replaceUnreadable: true } : {}),
         });
       } else {
         const authPayload: Record<string, unknown> = {};
@@ -564,6 +583,7 @@ export function ActionSetupPanel({
           baseUrl: origin,
           authConfig: isNoneAuthType(upper) ? {} : authPayload,
           oauthInstanceName: name,
+          ...(replacing ? { replaceUnreadable: true } : {}),
         });
       }
 
@@ -574,7 +594,10 @@ export function ActionSetupPanel({
       onCreated();
       onOpenChange(false);
     } catch (e) {
-      setError(apiErrorDetail(e));
+      // "Cannot be read" is not "invalid": say so, and for an admin offer the explicit replacement.
+      const settingsKind = getStoredSettingsErrorKind(e);
+      setSaveSettingsError(settingsKind);
+      setError(settingsKind ? null : apiErrorDetail(e));
     } finally {
       setSaving(false);
     }
@@ -598,6 +621,7 @@ export function ActionSetupPanel({
     toolsetType,
     schemaLoading,
     personal,
+    replacing,
     editing,
     editInstance?.instanceId,
     personalSettings,
@@ -947,6 +971,26 @@ export function ActionSetupPanel({
               {t(personal ? 'workspace.actions.personal.setupCallout' : 'workspace.actions.setupInfoCallout')}
             </FootNote>
           )}
+
+          {replacing ? (
+            <Text size="2" color="orange" data-testid="action-replace-notice">
+              {t('storedSettings.replacing')}
+            </Text>
+          ) : null}
+
+          {saveSettingsError && !personal ? (
+            <StoredSettingsBanner
+              kind={saveSettingsError}
+              onReplace={
+                saveSettingsError === 'unreadable' && !replacing
+                  ? () => {
+                      setReplacing(true);
+                      setSaveSettingsError(null);
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
 
           {error ? (
             <Text size="2" color="red">

@@ -125,6 +125,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.query_instruction import instruct_query
@@ -676,6 +677,8 @@ class RetrievalService:
 
             self.logger.info("LLM created successfully")
             return self.llm
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting LLM: {str(e)}")
             return None
@@ -730,6 +733,8 @@ class RetrievalService:
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
                 return dense_embeddings
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting embedding model: {str(e)}")
             return None
@@ -756,6 +761,8 @@ class RetrievalService:
 
             # Return default model if no embedding config found
             return DEFAULT_EMBEDDING_MODEL
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
             return DEFAULT_EMBEDDING_MODEL

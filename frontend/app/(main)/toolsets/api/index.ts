@@ -584,6 +584,8 @@ export const ToolsetsApi = {
     oauthConfigId?: string;
     oauthInstanceName?: string;
     scope?: ToolsetInstanceScope;
+    /** Explicit recovery from stored settings that cannot be read: an admin session, every secret supplied fresh. */
+    replaceUnreadable?: boolean;
   }): Promise<Record<string, unknown>> {
     const { data } = await apiClient.post<{ instance?: Record<string, unknown> }>(
       '/api/v1/toolsets/instances',

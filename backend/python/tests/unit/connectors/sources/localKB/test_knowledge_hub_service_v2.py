@@ -31,6 +31,7 @@ from app.exceptions.graph_db_exceptions import (
     PermissionVerificationUnavailableError,
     listing_busy,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.kh_cursor import (
     Boundary,
     KnowledgeHubCursor,
@@ -1207,3 +1208,11 @@ async def test_a_browse_reads_the_rows_before_a_numbered_page_by_its_own_read_si
     assert result.success is True
     assert [i.id for i in result.items] == [rows[3]["id"]]
     assert [c.kwargs["limit"] for c in provider.get_knowledge_hub_connector_page_v3.call_args_list] == reads
+
+
+async def test_a_cursor_key_that_cannot_be_read_is_a_503_not_a_failed_listing(service, config_service, provider) -> None:
+    """A wrong SECRET_KEY makes the stored secrets unreadable: the listing says so, it does not answer a generic 500."""
+    config_service.get_config.side_effect = SecretUnavailable("/services/secretKeys", "tag_failure")
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of([row("r1", "Report")], total=5, has_more=True)
+    with pytest.raises(SecretUnavailable):
+        await service.get_nodes(user_id="u1", org_id="o1", q="report", limit=1)

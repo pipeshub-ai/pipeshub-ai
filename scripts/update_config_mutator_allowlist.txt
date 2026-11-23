@@ -1,0 +1,51 @@
+# update_config mutators that do not use the value they are given (check_update_config_mutators.py).
+# An entry means: safe because the write is unconditional (the new value is the whole record, or a marker, or state the writer owns).
+# A mutator that edits a stored record from an earlier read must compute from its argument instead. `path::enclosing function: reason`.
+backend/python/app/agents/mcp/logo.py::save_logo: the logo is a new upload from the request; it replaces the stored one
+backend/python/app/agents/openapi/store.py::ApiToolsetStore.save_oauth_client: the OAuth client entered by the admin replaces the stored one
+backend/python/app/agents/toolset_store.py::save_personal_instance: the owner pointer (a fixed value for the instance id); the instance record itself is saved against the record the edit was read from (`replaces`)
+backend/python/app/api/routes/mcp_servers.py::handle_oauth_callback: a completed sign-in: the new grant replaces whatever credential was stored
+backend/python/app/api/routes/toolsets.py::authenticate_agent_toolset: the submitted agent credentials replace the stored ones (a sign-in, not an edit of them)
+backend/python/app/api/routes/toolsets.py::authenticate_toolset_instance: the user's submitted credentials replace the stored ones (a sign-in, not an edit of them)
+backend/python/app/connectors/api/router.py::_save_oauth_configs: only the explicit replacement of an unreadable list (the grant is checked by update_config); a readable list is saved with write_config_if_unchanged against its snapshot
+backend/python/app/connectors/api/router.py::create_connector_instance: creates the config of a connector id that is new in this request
+backend/python/app/connectors/core/base/user_access.py::mark_removed: a removal marker for a moment in time: a new key, never edited
+backend/python/app/connectors/core/base/user_access.py::save_connection: a user's new connection; save_connection checks the removal marker after the write
+backend/python/app/connectors/core/base/user_access.py::save_invite: an invite record replaced whole by the invite flow
+backend/python/app/connectors/core/base/user_access.py::save_members: the member list as listed by the source this run; the latest listing replaces the previous one
+backend/python/app/connectors/services/connector_intents.py::ConnectorIntentStore.record: an intent record per id, replaced whole by its one writer
+backend/python/app/connectors/services/flat_storage_migration.py::FlatStorageMigration._finish_pass: the run's own progress, written right after the lease was refreshed (a holder that lost the lease returns before writing)
+backend/python/app/connectors/services/flat_storage_migration.py::FlatStorageMigration.run_org: the run's own progress, written right after the lease was refreshed (a holder that lost the lease returns before writing)
+backend/python/app/connectors/services/trash_purge.py::TrashPurger._save_outbox: the purger's own state, written right after the lease was refreshed (a holder that lost the lease raises before writing)
+backend/python/app/connectors/services/trash_purge.py::TrashPurger._save_state: the purger's own state, written right after the lease was refreshed (a holder that lost the lease raises before writing)
+backend/python/app/migrations/all_team_migration.py::AllTeamMigrationService._mark_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/app_org_id_migration.py::AppOrgIdMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/code_block_name_folded_migration.py::run_code_block_name_folded_backfill: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/code_graph_backfill.py::run_code_graph_backfill: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/connector_oauth_toolset_fields_migration.py::ConnectorOAuthToolsetFieldsRepair._mark_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/file_type_requeue/migration.py::_save_entry: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/folder_mime_type_migration.py::FolderMimeTypeMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/hierarchy_backfill_migration.py::HierarchyBackfillMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/kb_apps_migration.py::KBAppsMigrationService._mark_agent_knowledge_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/kb_apps_migration.py::KBAppsMigrationService._mark_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/kh_listing_state_migration.py::KhListingStateMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/nextcloud_user_app_edges_migration.py::NextcloudUserAppEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/node_relation_migration.py::NodeRelationMigrationService._mark_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/record_link_migration.py::RecordLinkMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/redundant_group_edges_migration.py::RedundantGroupEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/s3_created_date_filter_migration.py::run_s3_created_date_filter_migration: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/service_account_kind_migration.py::ServiceAccountKindMigrationService._record_done: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/web_browser_identity_migration.py::WebBrowserIdentityBackfill.run: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/modules/demo_data/access.py::write_preference: a per-user switch: the new value is the whole record
+backend/python/app/modules/demo_data/access.py::write_workspace_enabled: a workspace switch: the new value is the whole record
+backend/python/app/modules/indexing/class_units_backfill.py::_backfill_pass: backfill progress and its done marker, written by the one run that holds the backfill lease
+backend/python/app/modules/indexing/class_units_backfill.py::mark_done_without_code: the backfill's done marker
+backend/python/app/modules/record_metadata/schemas.py::MetadataSchemaRegistry._point_latest: the pointer to the latest schema version; set to the version just stored
+backend/python/app/services/permissions/generation.py::init_scope_generation: ENABLED_KEY holds this process's flag value (the state itself); the switch-off generation is computed from the current value
+backend/python/app/config/configuration_service.py::update_config_changed: forwards the caller's own mutator (wrapped) and its keyword options to update_config
+backend/python/app/sources/external/databricks/databricks.py::DatabricksDataSource.serving_endpoints_update_config: the vendor SDK's own serving-endpoint API call, not the configuration service
+backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.refresh_access_token: the mutator is credentials_mutator (token_service/refresh_store.py), which applies the credentials only to a record that holds the refresh token this refresh used
+backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.start_authorization: a sign-in starting records its session in the user's record, creating it for a first sign-in
+backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider.handle_callback: a sign-in completing records its grant in the user's record, creating it when none exists (a new grant)
+backend/python/app/connectors/core/base/user_access.py::create_link: a connect link is added to the user's link record, which a first link creates
+backend/python/app/utils/llm_api_mode_store.py::LLMApiModeStore.record: one learned fact merged into the stored map, which the first fact creates

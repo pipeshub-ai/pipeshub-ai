@@ -86,6 +86,16 @@ def mcp_enabled() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _the_credentials_instance_exists() -> Iterator[None]:
+    """A refresh runs with the target check on: the credential's instance exists and has not moved its target."""
+    async def instance_record(instance_id: str, _owner_id: str, _org_id: object, _config_service: object) -> dict[str, Any]:
+        return _instance(instance_id, authMode=MCPAuthMode.OAUTH.value)
+
+    with patch("app.agents.mcp.service.instance_record", new=instance_record):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def capture(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="app.api.middlewares.request_log")
@@ -231,7 +241,8 @@ class _SaveFails(FakeConfigService):
 
 @pytest.mark.parametrize(("saved", "gone", "strike"), [
     (True, False, {"strike": "1/3", "counted": True}),
-    (False, False, {"strike": "1/3", "counted": False, "reason": "not_saved"}),
+    # The store did not take the write: update_config raises it (never an answer of False), so a failure line, still the provider's 409.
+    (False, False, {"strike": "1/3", "counted": False}),
     (True, True, None),  # removed (Disconnect) before the strike's write: nothing to count
     (None, False, {"strike": "1/3", "counted": False}),  # the write raises: a failure line, still the provider's 409
 ], ids=["counted", "not-saved", "gone", "write-raises"])
@@ -543,7 +554,8 @@ def _not_saved(flow: _Flow) -> str:
      {"mcp_server_id": "inst-1"}),
     (_exchange_answered_200, "token_exchange_failed", logging.WARNING, "auth_expired", "MCPOAuthError",
      {"mcp_server_id": "inst-1"}),
-    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", None, {"mcp_server_id": "inst-1"}),
+    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", "ConfigStoreUnavailable",
+     {"mcp_server_id": "inst-1"}),
 ])
 async def test_each_callback_failure_is_one_end_line_with_its_reason(capture, break_step, body_error, level, cls,
                                                                      error_type, ids) -> None:

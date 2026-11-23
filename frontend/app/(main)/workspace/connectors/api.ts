@@ -174,6 +174,8 @@ export const ConnectorsApi = {
     authType: string;
     config: { auth: Record<string, unknown> };
     baseUrl?: string;
+    /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+    replaceUnreadable?: boolean;
   }) {
     const { data } = await apiClient.post(BASE_URL, payload);
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -215,6 +217,8 @@ export const ConnectorsApi = {
     payload: {
       auth: Record<string, unknown>;
       baseUrl: string;
+      /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+      replaceUnreadable?: boolean;
     }
   ) {
     const { data } = await apiClient.put(

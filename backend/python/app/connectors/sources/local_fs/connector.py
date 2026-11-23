@@ -46,7 +46,6 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorSyncSkippedError,
 )
-from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -59,6 +58,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.interfaces.connector.apps import App
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
@@ -92,6 +92,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.jwt import generate_jwt
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
@@ -585,6 +586,8 @@ class LocalFsConnector(BaseConnector):
                     "Local FS: sync_root_path not configured; complete setup in the app or CLI."
                 )
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Local FS init failed: %s", e, exc_info=True)
             return False

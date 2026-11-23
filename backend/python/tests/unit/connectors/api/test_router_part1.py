@@ -1193,6 +1193,13 @@ class TestGetRecordById:
 class TestDeleteRecord:
     """Tests for delete_record route handler."""
 
+    @pytest.fixture(autouse=True)
+    def _soft_delete_off(self) -> object:
+        # The mock request's config service cannot be read, which refuses a delete (soft delete's safe value);
+        # these tests are about the hard-delete path.
+        with patch("app.connectors.api.router.is_soft_delete_enabled", AsyncMock(return_value=False)):
+            yield
+
     async def test_a_connector_record_is_not_deleted(self) -> None:
         from app.connectors.api.router import delete_record
 
@@ -1917,7 +1924,7 @@ class TestGetConnectorInstanceConfig:
         })
 
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=Exception("not found"))
+        config_service.get_config = AsyncMock(return_value=None)  # nothing stored: the empty form
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())

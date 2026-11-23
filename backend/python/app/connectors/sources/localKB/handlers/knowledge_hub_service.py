@@ -53,6 +53,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
     IGraphDBProvider,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -1056,6 +1057,9 @@ class KnowledgeHubService:
         except BrowseRequestError as request_error:
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
+        except SecretUnavailable:
+            # The cursor key cannot be read (wrong SECRET_KEY): a 503 that says so, not a failed listing.
+            raise
         except Exception as e:
             busy = listing_busy(e)
             if busy is not None or is_out_of_memory(e):

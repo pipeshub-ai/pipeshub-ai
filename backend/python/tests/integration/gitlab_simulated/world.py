@@ -57,6 +57,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -135,6 +136,8 @@ class ConfigService:
             self.config.clear()
             self.config.update(value)
         return True
+
+bridge_cas_class(ConfigService)
 
 
 class LogCapture(logging.Handler):

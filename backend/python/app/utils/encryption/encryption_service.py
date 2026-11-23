@@ -2,7 +2,9 @@ import logging
 import os
 from logging import Logger
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import HTTPException
 
 
 # Custom error classes matching the Node.js implementation
@@ -19,6 +21,34 @@ class DecryptionError(Exception):
 class InvalidKeyFormatError(Exception):
     def __init__(self, message) -> None:
         super().__init__(message)
+
+
+class SecretUnavailable(DecryptionError, HTTPException):
+    """A stored secret is present but cannot be read (wrong key, damaged, plaintext, or an unknown format).
+
+    Not the same as "no value": a caller that treats it as absent will write a default over the real value. Readers
+    re-raise it whatever default or fallback they were given. It is also an ``HTTPException`` (503 ``CONFIG_UNREADABLE``),
+    so every route that already lets an ``HTTPException`` through answers it as such and nothing is written.
+    Carries no ciphertext or plaintext.
+    """
+
+    def __init__(self, key: str | None, reason: str) -> None:
+        self.key = key
+        self.reason = reason
+        DecryptionError.__init__(self, "Secret unavailable", reason)
+        HTTPException.__init__(
+            self,
+            status_code=503,
+            detail={
+                "code": "CONFIG_UNREADABLE",
+                "message": "Stored configuration cannot be read. Nothing was changed. "
+                "Check that SECRET_KEY matches the one the data was written with.",
+            },
+        )
+
+    def for_key(self, key: str) -> "SecretUnavailable":
+        self.key = key
+        return self
 
 
 class EncryptionService:
@@ -74,11 +104,11 @@ class EncryptionService:
             decrypted = aesgcm.decrypt(iv, combined, None)
             return decrypted.decode("utf-8")
         except Exception as e:
-            self.logger.error("Decryption failed", exc_info=True)
-            raise DecryptionError(
-                "Decryption failed, could be due to different encryption algorithm or secret key",
-                str(e),
-            )
+            # The caller names the key and decides how loudly to report; a traceback here is one per read.
+            self.logger.debug("Decryption failed (%s)", type(e).__name__)
+            raise SecretUnavailable(
+                None, "tag_failure" if isinstance(e, InvalidTag) else "unknown_format"
+            ) from e
 
 
 # Example usage:

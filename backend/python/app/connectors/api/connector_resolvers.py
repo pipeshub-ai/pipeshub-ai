@@ -130,7 +130,7 @@ async def resolve_oauth_configs(
 ) -> list[dict[str, Any]]:
     """OSS: read configs from etcd via config_service (own org filtered by callers)."""
     del container, org_id, scope
-    configs = await config_service.get_config(config_path, default=[])
+    configs = await config_service.get_config(config_path, default=[], raise_on_error=True)
     if not isinstance(configs, list):
         return []
     return configs
@@ -184,7 +184,7 @@ async def resolve_shared_oauth_config_for_flow(
 ) -> Optional[dict[str, Any]]:
     """OSS: local etcd lookup only (own org)."""
     del container, logger_
-    oauth_configs = await config_service.get_config(oauth_config_path, default=[])
+    oauth_configs = await config_service.get_config(oauth_config_path, default=[], raise_on_error=True)
     if not isinstance(oauth_configs, list):
         oauth_configs = []
     for oauth_cfg in oauth_configs:

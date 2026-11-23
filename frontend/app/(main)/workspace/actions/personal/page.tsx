@@ -116,6 +116,7 @@ function PersonalActionsPageContent() {
     typeListPage,
     setTypeListPage,
     typeListInstances,
+    typeListStoredSettingsError,
     typeListPagination,
     typeListFilterCounts,
     typeListLoading,
@@ -417,6 +418,7 @@ function PersonalActionsPageContent() {
           scope="personal"
           registryRow={typeRegistryRow}
           instances={typeListInstances}
+          storedSettingsError={typeListStoredSettingsError}
           isLoading={typeListLoading}
           listRefreshing={typeListRefreshing}
           onBack={handleBackFromType}

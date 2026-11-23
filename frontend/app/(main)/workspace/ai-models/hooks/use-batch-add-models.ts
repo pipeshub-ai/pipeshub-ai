@@ -55,6 +55,8 @@ export interface BatchAddRequest {
   configuration: Record<string, unknown>;
   models: PickedModel[];
   defaultModel?: string;
+  /** Explicit recovery of unreadable stored models; see ModelConfigDialog. */
+  replaceUnreadable?: boolean;
 }
 
 function connectionFingerprint(request: BatchAddRequest): string {
@@ -105,6 +107,7 @@ export function useBatchAddModels() {
           provider: request.provider,
           configuration: request.configuration,
           defaultModel: request.defaultModel,
+          ...(request.replaceUnreadable ? { replaceUnreadable: true } : {}),
           ...(joinConnection ? { connectionId: joinConnection } : {}),
           models: request.models.map((model) => ({
             model: model.id,

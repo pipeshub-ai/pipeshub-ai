@@ -18,6 +18,7 @@ from app.utils import logging_fields
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -36,6 +37,17 @@ def _no_cluster_lock() -> "Iterator[None]":
         yield
 
 
+@pytest.fixture(autouse=True)
+def _the_credentials_instance_exists() -> "Iterator[None]":
+    """A refresh runs with the target check on: the credential's instance exists and has not moved its target."""
+    async def instance_record(instance_id: str, _owner_id: str, _org_id: object, _config_service: object) -> dict:
+        return {"_id": instance_id, "isCustom": True, "transport": "streamable_http", "authMode": "oauth",
+                "url": "https://mcp.example.com/mcp", "tokenUrl": "https://example.com/token"}
+
+    with patch("app.agents.mcp.service.instance_record", instance_record):
+        yield
+
+
 CONFIG_PATH = "/services/mcp/credentials/inst-1/user-1"
 
 
@@ -44,6 +56,7 @@ def mock_config_service() -> MagicMock:
     svc = MagicMock()
     svc.get_config = AsyncMock(return_value=None)
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     svc.delete_config = AsyncMock(return_value=True)
     svc.list_keys_in_directory = AsyncMock(return_value=[])
     return svc
@@ -602,6 +615,7 @@ class TestHandleRefreshTokenInvalidPersistenceError:
         error = REFUSED_REQUEST
         mock_config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         mock_config_service.set_config = AsyncMock(side_effect=RuntimeError("write failed"))
+        bridge_cas(mock_config_service)
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONFIG_PATH, error)

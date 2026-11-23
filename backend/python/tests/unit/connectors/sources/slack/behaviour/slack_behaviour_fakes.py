@@ -28,6 +28,7 @@ import httpx
 from app.models.entities import MessageRecord, Record, RecordGroup
 from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import is_live_record
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -620,3 +621,5 @@ class FakeConfigService:
         else:
             self.others[path] = copy.deepcopy(value)
         return True
+
+bridge_cas_class(FakeConfigService)

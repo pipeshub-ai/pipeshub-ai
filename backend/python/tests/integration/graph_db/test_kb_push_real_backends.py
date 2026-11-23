@@ -39,6 +39,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -125,6 +126,8 @@ class FakeConfig:
 
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.data if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
 
 
 @dataclass

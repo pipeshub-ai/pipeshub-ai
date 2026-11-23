@@ -1,3 +1,5 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { readConfig } from '../../../../libs/secrets/updateConfig';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
@@ -92,10 +94,8 @@ export class ServiceAccountKindBackfillMigration {
     private readonly logger: Logger,
     private readonly kvStore: KeyValueStoreService,
     /**
-     * The connector service's ConfigurationService encrypts every key outside
-     * an exact-match exclusion list, and `/migrations/...` keys are not on it.
-     * These must match its SECRET_KEY-derived key for it to read what we stage.
-     * Same contract as `ChatKbFiltersMigration`, in the other direction.
+     * `/migrations/...` flags are plain now. An install upgraded from a release that staged this state
+     * encrypted for the connector service still has ciphertext, which these (its SECRET_KEY-derived key) decrypt.
      */
     private readonly encryptionAlgorithm: string,
     private readonly encryptionSecretKey: string,
@@ -192,16 +192,15 @@ export class ServiceAccountKindBackfillMigration {
 
   private async readState(): Promise<ServiceAccountKindState | null> {
     try {
-      const raw = await this.kvStore.get<string>(
+      const { value } = await readConfig<ServiceAccountKindState>(
+        this.kvStore,
+        EncryptionService.getInstance(
+          this.encryptionAlgorithm,
+          this.encryptionSecretKey,
+        ),
         configPaths.serviceAccountKindBackfill,
       );
-      if (raw === null || raw === '') return null;
-      const ciphertext = JSON.parse(raw) as string;
-      const plaintext = EncryptionService.getInstance(
-        this.encryptionAlgorithm,
-        this.encryptionSecretKey,
-      ).decrypt(ciphertext);
-      return JSON.parse(plaintext) as ServiceAccountKindState;
+      return value;
     } catch (error) {
       // Not being able to read the state is a reason to stage again, not a
       // reason to stop: the connector service's write is an idempotent stamp.
@@ -213,15 +212,11 @@ export class ServiceAccountKindBackfillMigration {
   }
 
   private async writeState(state: ServiceAccountKindState): Promise<void> {
-    const ciphertext = EncryptionService.getInstance(
-      this.encryptionAlgorithm,
-      this.encryptionSecretKey,
-    ).encrypt(JSON.stringify(state));
-    // The connector service's store JSON-decodes whatever it reads before
-    // decrypting it, so the ciphertext goes in quoted, as it writes its own.
-    await this.kvStore.set<string>(
+    // A plain flag, like every /migrations/ key: the connector service reads it without the cipher.
+    await setMigrationFlag(
+      this.kvStore,
       configPaths.serviceAccountKindBackfill,
-      JSON.stringify(ciphertext),
+      JSON.stringify(state),
     );
   }
 }

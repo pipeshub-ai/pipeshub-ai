@@ -113,6 +113,7 @@ from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -2505,6 +2506,8 @@ async def _enrich_agent_models(agent: dict[str, Any], config_service: Configurat
                 })
 
         agent["models"] = enriched_models
+    except SecretUnavailable:
+        raise
     except Exception as e:
         error_class.log_failure(logger, "agent.route.failed", e, op="enrich_models", include_error_text=False)
 
@@ -4549,6 +4552,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             etcd_path = get_toolset_config_path(lookup_key, credential_lookup_id)
                             config = await services["config_service"].get_config(etcd_path)
                             return toolset, config
+                        except SecretUnavailable:
+                            raise
                         except Exception as exc:
                             logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {exc}")
                             return toolset, None
@@ -5004,6 +5009,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 async with aclosing(generator):
                     async for _evt in generator:
                         yield _evt
+            except SecretUnavailable:
+                raise
             except Exception as exc:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(

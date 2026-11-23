@@ -66,6 +66,7 @@ from app.services.vector_db.collection_registry import CollectionRegistry  # noq
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.jinja_templates import compiled_template, one_line
 from app.utils.logger import create_logger
@@ -1623,6 +1624,8 @@ async def resolve_frontend_url(
         )
         if isinstance(endpoints_config, dict):
             return endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception:
         pass
     return None
@@ -3237,6 +3240,8 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         )
         if isinstance(endpoints_config, dict):
             frontend_url = endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception as e:
         logger.warning(f"Failed to fetch frontend URL from config service: {str(e)}")
 

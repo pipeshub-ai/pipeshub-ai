@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -22,6 +23,7 @@ const makeKvStore = (existingFlag: string | null = null) => ({
     return Promise.resolve(null);
   }),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 describe('AdminRoleMigration', () => {
@@ -171,27 +173,26 @@ describe('AdminRoleMigration', () => {
     expect(kv.set.called).to.equal(false);
   });
 
-  it('continues when reading the migration flag fails', async () => {
+  it('skips and alerts, without running or setting the flag, when the migration flag cannot be read', async () => {
+    const logger = makeLogger();
     const kv = {
       get: sinon.stub().rejects(new Error('kv unavailable')),
       set: sinon.stub().resolves(),
+      compareAndSet: casViaSet(),
     };
-    sinon.stub(UserGroups, 'find').returns({
-      select: sinon.stub().returns({
-        lean: sinon.stub().resolves([]),
-      }),
-    } as any);
-    sinon.stub(Users, 'updateMany').resolves({ modifiedCount: 0 } as any);
+    const find = sinon.stub(UserGroups, 'find');
+    const updateMany = sinon.stub(Users, 'updateMany');
 
     const result = await new AdminRoleMigration(
-      makeLogger() as any,
+      logger as any,
       kv as any,
     ).run();
 
-    expect(result.errored).to.equal(0);
-    expect(kv.set.calledWith(configPaths.adminRoleMigration, 'true')).to.equal(
-      true,
-    );
+    expect(result.adminGroupsProcessed).to.equal(0);
+    expect(find.called).to.equal(false);
+    expect(updateMany.called).to.equal(false);
+    expect(kv.set.called).to.equal(false);
+    expect(logger.error.calledOnce).to.equal(true);
   });
 
   it('skips promote when admin group has no users and ignores soft-delete no-op', async () => {
@@ -248,6 +249,7 @@ describe('AdminRoleMigration', () => {
     const kv = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().rejects(new Error('set failed')),
+      compareAndSet: casViaSet(),
     };
     sinon.stub(UserGroups, 'find').returns({
       select: sinon.stub().returns({
@@ -268,8 +270,9 @@ describe('AdminRoleMigration', () => {
   it('handles undefined users, missing modifiedCount, and non-Error throws', async () => {
     const logger = makeLogger();
     const kv = {
-      get: sinon.stub().rejects('flag-read-failed'),
+      get: sinon.stub().resolves(null),
       set: sinon.stub().rejects('flag-write-failed'),
+      compareAndSet: casViaSet(),
     };
     sinon.stub(UserGroups, 'find').returns({
       select: sinon.stub().returns({

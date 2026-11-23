@@ -231,14 +231,16 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
         current = await store.get_oauth_client(instance_id)
         if oauth_app is None and current is None:
             raise _bad_request(service.ApiToolsetError("Enter the client ID of the OAuth app registered with the API."))
-        if oauth_app is not None:
-            if oauth_app.client_secret is None and current is not None and current.client_id == oauth_app.client_id:
-                # A blank secret on an edit keeps the one already stored.
-                oauth_app = oauth_app.model_copy(update={"client_secret": current.client_secret})
-            await store.save_oauth_client(instance_id, oauth_app)
+        if oauth_app is not None and oauth_app.client_secret is None and current is not None and current.client_id == oauth_app.client_id:
+            # A blank secret on an edit keeps the one already stored.
+            oauth_app = oauth_app.model_copy(update={"client_secret": current.client_secret})
+    # The guarded save first: an edit refused because the record changed meanwhile (409) leaves the OAuth app and the
+    # credentials alone. The credentials that no longer apply are removed as soon as the new record has landed.
+    await store.save_instance(instance, replaces=existing)
+    if instance.auth_scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE and oauth_app is not None:
+        await store.save_oauth_client(instance_id, oauth_app)
     if existing is not None and not service.credentials_still_apply(existing, instance):
         await store.delete_instance_credentials(instance_id)
-    await store.save_instance(instance)
     return await _admin_view(store, instance, user_id)
 
 

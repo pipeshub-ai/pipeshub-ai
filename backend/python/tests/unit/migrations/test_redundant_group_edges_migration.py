@@ -8,12 +8,15 @@ import pytest
 from app.migrations.redundant_group_edges_migration import (
     RedundantGroupEdgesMigrationService,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _service(provider: MagicMock, done: bool = False) -> tuple[RedundantGroupEdgesMigrationService, MagicMock]:
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"done": True} if done else None)
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     return RedundantGroupEdgesMigrationService(provider, config, MagicMock()), config
 
 

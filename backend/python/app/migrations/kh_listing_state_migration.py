@@ -5,6 +5,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     KH_LISTING_STATE_FLAG,
     IGraphDBProvider,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -27,6 +28,8 @@ class KhListingStateMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
@@ -44,10 +47,7 @@ class KhListingStateMigrationService:
 
         stamped = (result or {}).get("stamped", 0)
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {"done": True, "stamped": stamped, "timestamp": get_epoch_timestamp_in_ms()},
-            )
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "stamped": stamped, "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
             self.logger.warning(
                 f"⚠️ Failed to set the knowledge hub listing state flag: {e}; it will re-run (harmlessly)"

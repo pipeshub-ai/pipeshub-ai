@@ -153,6 +153,7 @@ from app.connectors.sources.notion.per_user import (
 from app.sources.external.notion.notion import NotionDataSource
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.public_http import (
     PublicFetchError,
@@ -793,6 +794,8 @@ class NotionConnector(BaseConnector):
             token = await refresh_service.refresh_now(
                 self.connector_id, name.value if isinstance(name, Connectors) else str(name), refresh_token
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False

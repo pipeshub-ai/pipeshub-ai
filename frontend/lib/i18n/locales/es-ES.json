@@ -4115,7 +4115,8 @@
         "signIn": "{{name}} se ha añadido. Inicia sesión abajo para que sus herramientas puedan funcionar.",
         "other": "{{name}} se ha añadido, pero aún no funciona. Abajo verás por qué.",
         "dismiss": "Listo"
-      }
+      },
+      "unavailable": "Los servidores MCP no están disponibles temporalmente porque no se puede acceder al almacén de ajustes. No se ha cambiado nada. Vuelve a intentarlo en un momento."
     },
     "bots": {
       "subtitle": "Configure bot credentials and optionally map each bot to an agent",
@@ -6665,5 +6666,21 @@
     "fileTooLarge": "Cada archivo debe ser de 5 MB o menos.",
     "tooManyFiles": "Puedes adjuntar hasta 5 archivos.",
     "filesTotalTooLarge": "Los archivos pueden ocupar hasta 8 MB en total."
+  },
+  "storedSettings": {
+    "unreadable": "No se puede leer la configuración guardada. Comprueba que SECRET_KEY sea la misma con la que se guardó. No se ha cambiado nada.",
+    "conflict": "Otra persona ha cambiado esto. Vuelve a cargar e inténtalo de nuevo.",
+    "replace": "Reemplazar la configuración guardada",
+    "replaceHint": "Los valores antiguos no se pueden descifrar, así que no se pueden conservar. Al reemplazarlos se abre el formulario completo: introduzca de nuevo todos los valores secretos. Los valores antiguos se sobrescriben y el cambio queda registrado en el registro de auditoría.",
+    "replacing": "Reemplazo de la configuración guardada: introduzca de nuevo todos los valores secretos obligatorios, porque los valores antiguos no se pueden leer.",
+    "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
+    "replacePickType": "Elige la acción que quieres volver a configurar.",
+    "replacePickTypePlaceholder": "Elegir una acción",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
+    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "dismiss": "Dismiss"
   }
 }

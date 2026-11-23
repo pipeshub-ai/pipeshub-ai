@@ -1,15 +1,16 @@
+import { ConfigConflict } from '../../../libs/errors/encryption.errors';
+import {
+  decodeStored,
+  readConfigForSave,
+  replaceConfig,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
-import {
-  AI_MODEL_TYPES,
-  AIModelType,
-} from '../constants/constants';
-import {
-  AIModelConfiguration,
-  AIModelsConfig,
-} from '../types/ai-models.types';
+import { AI_MODEL_TYPES, AIModelType } from '../constants/constants';
+import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
 
 const MAX_CAS_RETRIES = 5;
 
@@ -49,7 +50,11 @@ export function ensureAiModelBuckets(config: AIModelsConfig): AIModelsConfig {
       config[modelType] = [];
     }
   }
-  if (!config.modelRoles || typeof config.modelRoles !== 'object' || Array.isArray(config.modelRoles)) {
+  if (
+    !config.modelRoles ||
+    typeof config.modelRoles !== 'object' ||
+    Array.isArray(config.modelRoles)
+  ) {
     config.modelRoles = {};
   }
   return config;
@@ -58,12 +63,17 @@ export function ensureAiModelBuckets(config: AIModelsConfig): AIModelsConfig {
 export function findModelEntry(
   config: AIModelsConfig,
   modelKey: string,
-): { modelType: AIModelType; index: number; model: AIModelConfiguration } | null {
+): {
+  modelType: AIModelType;
+  index: number;
+  model: AIModelConfiguration;
+} | null {
   for (const modelType of AI_MODEL_TYPES) {
     const bucket = config[modelType];
     if (!Array.isArray(bucket)) continue;
     const index = bucket.findIndex(
-      (entry) => entry && typeof entry === 'object' && entry.modelKey === modelKey,
+      (entry) =>
+        entry && typeof entry === 'object' && entry.modelKey === modelKey,
     );
     const model = bucket[index];
     if (index >= 0 && model) {
@@ -71,10 +81,6 @@ export function findModelEntry(
     }
   }
   return null;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -94,53 +100,82 @@ export class AiModelsConfigRepository {
     );
   }
 
-  /** Parsed document, or null when nothing has been saved. Buckets are not filled in. */
+  /** Parsed document, or null when nothing has been saved. A stored document that cannot be read raises SecretUnavailable. */
   async read(): Promise<AIModelsConfig | null> {
-    const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
+    const ciphertext = await this.keyValueStore.get<string>(
+      configPaths.aiModels,
+    );
     if (!ciphertext) return null;
-    return JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig;
+    return decodeStored<AIModelsConfig>(
+      configPaths.aiModels,
+      ciphertext,
+      this.cipher(),
+    );
   }
 
   /**
-   * Replace the whole document. Retries when the stored ciphertext changed
-   * between the read and the write; the replacement itself is not merged.
+   * `read` for a save that only needs the stored document to decide something (is an embedding model already active?).
+   * Under an explicit replacement of an unreadable document (see libs/secrets/replaceUnreadable.ts) the stored document
+   * counts as absent; the write itself still goes through `mutate`, which checks the replacement.
+   */
+  async readForSave(): Promise<AIModelsConfig | null> {
+    const { value } = await readConfigForSave<AIModelsConfig>(
+      this.keyValueStore,
+      this.cipher(),
+      configPaths.aiModels,
+    );
+    return value;
+  }
+
+  /**
+   * Replace the whole document. The stored document is read first (an unreadable one raises instead of being saved
+   * over) and the write is a compare-and-set; the replacement itself is not merged.
    */
   async replace(next: AIModelsConfig): Promise<void> {
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-      const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
-      const encrypted = this.cipher().encrypt(JSON.stringify(next));
-      const wrote = await this.keyValueStore.compareAndSet<string>(
+    try {
+      await replaceConfig(
+        this.keyValueStore,
+        this.cipher(),
         configPaths.aiModels,
-        ciphertext,
-        encrypted,
+        next,
+        {
+          maxAttempts: MAX_CAS_RETRIES,
+        },
       );
-      if (wrote) return;
-      await sleep(50 * (attempt + 1));
+    } catch (error) {
+      if (error instanceof ConfigConflict)
+        throw new AiModelsConfigConflictError();
+      throw error;
     }
-    throw new AiModelsConfigConflictError();
   }
 
   /**
    * Apply `mutate` to a bucket-normalized copy of the latest document and
    * persist it. `mutate` may throw {@link AiModelsWriteAborted} to skip the write.
    */
-  async mutate(mutate: (config: AIModelsConfig) => void): Promise<AIModelsConfig> {
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-      const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
-      const config = ciphertext
-        ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
-        : emptyAiModelsConfig();
-      ensureAiModelBuckets(config);
-      mutate(config);
-      const encrypted = this.cipher().encrypt(JSON.stringify(config));
-      const wrote = await this.keyValueStore.compareAndSet<string>(
+  async mutate(
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    let result: AIModelsConfig = emptyAiModelsConfig();
+    try {
+      await updateConfig<AIModelsConfig>(
+        this.keyValueStore,
+        this.cipher(),
         configPaths.aiModels,
-        ciphertext,
-        encrypted,
+        (current) => {
+          const config = current ?? emptyAiModelsConfig();
+          ensureAiModelBuckets(config);
+          mutate(config);
+          result = config;
+          return config;
+        },
+        { maxAttempts: MAX_CAS_RETRIES },
       );
-      if (wrote) return config;
-      await sleep(50 * (attempt + 1));
+    } catch (error) {
+      if (error instanceof ConfigConflict)
+        throw new AiModelsConfigConflictError();
+      throw error;
     }
-    throw new AiModelsConfigConflictError();
+    return result;
   }
 }

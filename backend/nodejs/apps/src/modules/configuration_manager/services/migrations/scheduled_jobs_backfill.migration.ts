@@ -1,3 +1,4 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { CrawlingSchedulerService } from '../../../crawling_manager/services/crawling_service';
@@ -85,10 +86,12 @@ export class ScheduledJobsBackfillMigration {
           return { scheduled: 0, skipped: 0, errored: 0 };
         }
       } catch (error) {
-        this.logger.warn(
-          'Failed to read migration flag; proceeding with idempotent run',
+        // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+        this.logger.error(
+          'Connector-sync scheduled-jobs migration skipped: its completion flag could not be read',
           { error: error instanceof Error ? error.message : 'Unknown error' },
         );
+        return { scheduled: 0, skipped: 0, errored: 0 };
       }
     }
 
@@ -258,7 +261,8 @@ export class ScheduledJobsBackfillMigration {
     // All connectors processed without error — write the completion flag so
     // this migration does not run again on subsequent boots.
     try {
-      await this.kvStore.set(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.connectorSyncScheduledJobsMigrationV2,
         MIGRATION_FLAG_DONE,
       );

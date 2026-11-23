@@ -37,6 +37,7 @@ from app.connectors.api.router import (  # noqa: E402
     _validate_admin_only,
     _validate_connector_permissions,
 )
+from tests.support.config_double import bridge_cas
 
 _OAUTH_REGISTRY_PATCH = (
     "app.connectors.core.registry.oauth_config_registry.get_oauth_config_registry"
@@ -379,7 +380,7 @@ class TestUpdateOAuthInfrastructureFields:
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = mock_registry_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config.return_value = {"frontend": {"publicEndpoint": "https://example.com"}}
         oauth_config: dict[str, Any] = {}
 
@@ -411,7 +412,7 @@ class TestUpdateOAuthInfrastructureFields:
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = mock_registry_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         oauth_config: dict[str, Any] = {
             "authorizeUrl": "https://existing-auth.example.com",
             "tokenUrl": "https://existing-token.example.com",
@@ -442,7 +443,7 @@ class TestUpdateOAuthInfrastructureFields:
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = None
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         oauth_config: dict[str, Any] = {}
 
         with patch(
@@ -475,7 +476,7 @@ class TestUpdateOAuthInfrastructureFields:
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = mock_registry_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value={"frontend": {"publicEndpoint": "https://fallback.com"}}
         )
@@ -510,7 +511,7 @@ class TestUpdateOAuthInfrastructureFields:
         mock_registry = MagicMock()
         mock_registry.get_config.return_value = mock_registry_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         oauth_config: dict[str, Any] = {}
 
         with patch(
@@ -534,7 +535,7 @@ class TestBuildOAuthFlowConfig:
     async def test_uses_shared_oauth_config(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -576,7 +577,7 @@ class TestBuildOAuthFlowConfig:
     async def test_shared_config_not_found_raises_404(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         auth_config = {"oauthConfigId": "missing"}
@@ -594,7 +595,7 @@ class TestBuildOAuthFlowConfig:
     async def test_shared_config_wrong_org_raises_404(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "oa1", "orgId": "other_org"}
         ])
@@ -614,7 +615,7 @@ class TestBuildOAuthFlowConfig:
     async def test_direct_auth_config_without_shared(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         auth_config = {
             "authorizeUrl": "https://direct.auth",
             "tokenUrl": "https://direct.token",
@@ -635,7 +636,7 @@ class TestBuildOAuthFlowConfig:
     async def test_scopes_from_auth_config_take_priority(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -665,7 +666,7 @@ class TestBuildOAuthFlowConfig:
     async def test_scopes_fallback_personal_scope(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -695,7 +696,7 @@ class TestBuildOAuthFlowConfig:
     async def test_scopes_fallback_agent_scope(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -725,7 +726,7 @@ class TestBuildOAuthFlowConfig:
     async def test_scopes_as_list_directly(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -752,7 +753,7 @@ class TestBuildOAuthFlowConfig:
     async def test_config_normalizes_client_fields(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "oa1",
@@ -779,7 +780,7 @@ class TestBuildOAuthFlowConfig:
     async def test_non_list_oauth_configs_treated_as_empty(self):
         from app.connectors.api.router import _build_oauth_flow_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not_a_list")
 
         auth_config = {"oauthConfigId": "oa1"}
@@ -1291,7 +1292,7 @@ class TestGetOAuthConfigsFromEtcd:
     async def test_returns_list(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value=[{"_id": "cfg1"}, {"_id": "cfg2"}]
         )
@@ -1301,7 +1302,7 @@ class TestGetOAuthConfigsFromEtcd:
     async def test_non_list_returns_empty(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not_a_list")
         result = await _get_oauth_configs_from_etcd("GMAIL", config_service)
         assert result == []
@@ -1309,7 +1310,7 @@ class TestGetOAuthConfigsFromEtcd:
     async def test_default_empty(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         result = await _get_oauth_configs_from_etcd("GMAIL", config_service)
         assert result == []
@@ -1325,9 +1326,10 @@ class TestCreateOrUpdateOAuthConfig:
     async def test_create_new_config(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
@@ -1361,9 +1363,10 @@ class TestCreateOrUpdateOAuthConfig:
             "config": {"clientId": "old_cid"},
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
@@ -1396,9 +1399,10 @@ class TestCreateOrUpdateOAuthConfig:
             "config": {},
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
@@ -1424,9 +1428,10 @@ class TestCreateOrUpdateOAuthConfig:
     async def test_update_not_found_creates_new(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._get_oauth_field_names_from_registry",
@@ -1453,7 +1458,7 @@ class TestCreateOrUpdateOAuthConfig:
     async def test_exception_returns_none(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=RuntimeError("db error"))
 
         with patch(
@@ -1698,9 +1703,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "missing_parameters"
 
     async def test_unauthenticated_raises_401(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1741,9 +1747,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "invalid_state"
 
     async def test_instance_not_found_returns_failure(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1767,9 +1774,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "instance_not_found"
 
     async def test_no_config_returns_failure(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1798,9 +1806,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "config_not_found"
 
     async def test_oauth_build_config_error_returns_failure(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1828,9 +1837,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "oauth_config_fetch_error"
 
     async def test_successful_callback(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1849,6 +1859,7 @@ class TestHandleOAuthCallback:
             return_value={"auth": {"clientId": "cid", "redirectUri": "https://cb"}}
         )
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         mock_token = MagicMock()
         mock_token.access_token = "access_tok"
@@ -1894,9 +1905,10 @@ class TestHandleOAuthCallback:
         assert updates["authenticatedBy"] == "u1"
 
     async def test_invalid_token_returns_failure(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -1933,9 +1945,10 @@ class TestHandleOAuthCallback:
         assert result["error"] == "invalid_token"
 
     async def test_team_connector_non_admin_raises_403(self):
-        from app.connectors.api.router import handle_oauth_callback
+        import base64
+        import json
 
-        import base64, json
+        from app.connectors.api.router import handle_oauth_callback
         state = base64.urlsafe_b64encode(
             json.dumps({"state": "orig", "connector_id": "c1"}).encode()
         ).decode()
@@ -2177,6 +2190,7 @@ class TestSaveConnectorInstanceFilters:
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value={"filters": {}})
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             result = await save_connector_instance_filters(
@@ -2201,6 +2215,7 @@ class TestSaveConnectorInstanceFilters:
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value=None)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             result = await save_connector_instance_filters(
@@ -2617,8 +2632,8 @@ class TestToggleRollsBackOnPublishFailure:
         revert_error: Exception | None = None,
         current_version: int = 5000,
     ):
-        from app.connectors.api.router import toggle_connector_instance
         from app.config.constants.arangodb import CollectionNames
+        from app.connectors.api.router import toggle_connector_instance
 
         req = _make_request(user_id="u1", is_admin=True, body={"type": "sync", **(body or {})})
         org = {"_key": "o1", "accountType": "individual"}
@@ -3256,7 +3271,7 @@ class TestGetAllOAuthConfigs:
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "c1",
@@ -3286,7 +3301,7 @@ class TestGetAllOAuthConfigs:
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "c1", "orgId": "o1", "oauthInstanceName": "Gmail Config", "connectorType": "GMAIL"},
             {"_id": "c2", "orgId": "o1", "oauthInstanceName": "Other", "connectorType": "GMAIL"},
@@ -3314,7 +3329,7 @@ class TestGetAllOAuthConfigs:
             {"_id": f"c{i}", "orgId": "o1", "oauthInstanceName": f"Config {i}", "connectorType": "GMAIL"}
             for i in range(5)
         ]
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=configs)
 
         with patch(
@@ -3374,7 +3389,7 @@ class TestCreateOAuthConfig:
             body={"oauthInstanceName": "Existing", "config": {"clientId": "cid"}},
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "c1", "oauthInstanceName": "Existing", "orgId": "o1"}
         ])
@@ -3402,9 +3417,10 @@ class TestCreateOAuthConfig:
             },
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         mock_registry = MagicMock()
         mock_registry.get_metadata.return_value = {
@@ -3426,7 +3442,7 @@ class TestCreateOAuthConfig:
         assert result["success"] is True
         assert "oauthConfig" in result
 
-    async def test_set_config_failure_raises_500(self):
+    async def test_set_config_failure_raises_503(self):
         from app.connectors.api.router import create_oauth_config
 
         req = _make_request(
@@ -3437,9 +3453,10 @@ class TestCreateOAuthConfig:
             },
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_service)
 
         mock_registry = MagicMock()
         mock_registry.get_metadata.return_value = {}
@@ -3453,7 +3470,7 @@ class TestCreateOAuthConfig:
         ):
             with pytest.raises(HTTPException) as exc_info:
                 await create_oauth_config("GMAIL", req, config_service=config_service)
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # ===========================================================================
@@ -3468,7 +3485,7 @@ class TestListOAuthConfigs:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         mock_registry = MagicMock()
@@ -3513,7 +3530,7 @@ class TestGetOAuthConfigById:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc_info:
@@ -3527,7 +3544,7 @@ class TestGetOAuthConfigById:
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "cfg1",
@@ -3550,7 +3567,7 @@ class TestGetOAuthConfigById:
 
         req = _make_request(is_admin=False)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "cfg1",
@@ -3589,7 +3606,7 @@ class TestUpdateOAuthConfig:
 
         req = _make_request(is_admin=True, body={})
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc_info:
@@ -3606,7 +3623,7 @@ class TestUpdateOAuthConfig:
             body={"oauthInstanceName": "Existing Name"},
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "cfg1", "orgId": "o1", "oauthInstanceName": "Old Name"},
             {"_id": "cfg2", "orgId": "o1", "oauthInstanceName": "Existing Name"},
@@ -3629,7 +3646,7 @@ class TestUpdateOAuthConfig:
             },
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {
                 "_id": "cfg1",
@@ -3639,6 +3656,7 @@ class TestUpdateOAuthConfig:
             }
         ])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._update_oauth_infrastructure_fields",
@@ -3651,7 +3669,7 @@ class TestUpdateOAuthConfig:
         assert result["success"] is True
         assert "Updated Name" in result["oauthConfig"]["oauthInstanceName"]
 
-    async def test_set_config_failure_raises_500(self):
+    async def test_set_config_failure_raises_503(self):
         from app.connectors.api.router import update_oauth_config
 
         req = _make_request(
@@ -3659,11 +3677,12 @@ class TestUpdateOAuthConfig:
             body={"oauthInstanceName": "Updated"},
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "cfg1", "orgId": "o1", "oauthInstanceName": "Old"},
         ])
         config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_service)
 
         with patch(
             "app.connectors.api.router._update_oauth_infrastructure_fields",
@@ -3673,7 +3692,7 @@ class TestUpdateOAuthConfig:
                 await update_oauth_config(
                     "GMAIL", "cfg1", req, config_service=config_service
                 )
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # ===========================================================================
@@ -3697,7 +3716,7 @@ class TestDeleteOAuthConfig:
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc_info:
@@ -3711,11 +3730,12 @@ class TestDeleteOAuthConfig:
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "cfg1", "orgId": "o1"},
         ])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         result = await delete_oauth_config(
             "GMAIL", "cfg1", req, config_service=config_service
@@ -3725,22 +3745,23 @@ class TestDeleteOAuthConfig:
         # Verify config was removed
         config_service.set_config.assert_called_once()
 
-    async def test_set_config_failure_raises_500(self):
+    async def test_set_config_failure_raises_503(self):
         from app.connectors.api.router import delete_oauth_config
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "cfg1", "orgId": "o1"},
         ])
         config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await delete_oauth_config(
                 "GMAIL", "cfg1", req, config_service=config_service
             )
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # ===========================================================================

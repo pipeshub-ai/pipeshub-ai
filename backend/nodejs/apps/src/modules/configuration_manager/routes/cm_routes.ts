@@ -124,6 +124,7 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
@@ -217,6 +218,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(smtpConfigSchema),
     createSmtpConfig(
       keyValueStoreService,
@@ -891,6 +893,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
     batchAddAIModels(keyValueStoreService, aiConfigEventService, appConfig),
   );
@@ -1011,6 +1014,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(addProviderRequestSchema),
     addAIModelProvider(keyValueStoreService, aiConfigEventService, appConfig),
   );

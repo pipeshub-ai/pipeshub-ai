@@ -234,7 +234,7 @@ export function batchAddAIModels(
       // as the one that will embed.
       let embeddingActiveId: string | undefined;
       if (modelType === 'embedding') {
-        const storedModels = await repo.read();
+        const storedModels = await repo.readForSave();
         const existing = storedModels?.embedding ?? [];
         if (defaultModel || existing.length === 0) {
           embeddingActiveId = defaultModel ?? models[0]?.model;

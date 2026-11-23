@@ -28,12 +28,9 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import extract_source_status
 from app.sources.client.github.github import GitHubResponse
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 from .constants import (
-    GITHUB_SEARCH_CONCURRENCY,
-    GITHUB_SEARCH_WINDOW_BUDGET,
-    GITHUB_SEARCH_WINDOW_SECONDS,
-    HTTP_UNAUTHORIZED,
     _AUTH_ERROR_MARKERS,
     _GITHUB_MAX_RETRIES,
     _GITHUB_OP_DEFAULT_TIMEOUT_SECONDS,
@@ -44,6 +41,10 @@ from .constants import (
     _REPO_LOOKUP_TTL_SECONDS,
     _RETRYABLE_STATUS_CODES,
     _RETRYABLE_TRANSPORT_ERRORS,
+    GITHUB_SEARCH_CONCURRENCY,
+    GITHUB_SEARCH_WINDOW_BUDGET,
+    GITHUB_SEARCH_WINDOW_SECONDS,
+    HTTP_UNAUTHORIZED,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +172,8 @@ class RuntimeHelper:
             if current_token != fresh_token:
                 self.logger.debug("Updating GitHub client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitHub token: %s", e)
 
@@ -214,6 +217,8 @@ class RuntimeHelper:
             await refresh_service.refresh_now(c.connector_id, connector_type, refresh_token)
             await self.refresh_token_if_needed()
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False

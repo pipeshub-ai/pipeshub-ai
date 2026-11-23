@@ -27,7 +27,11 @@ remaining race survivable, not the mutual exclusion.
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from typing import Any
+
+from app.config.configuration_service import NO_CHANGE
 
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
 
@@ -89,38 +93,59 @@ class CollectionManifestStore:
     async def record(self, entry: ManagedCollection) -> None:
         """Add or update one entry, preserving entries written elsewhere.
 
-        No-ops when the stored entry is already identical, so the steady-state
-        re-record from ``ensure_collection`` does not write to the KV store on
-        every existence-cache miss.
+        The change is made on the manifest ``update_config`` hands over (re-read on a lost race, in this or another
+        process), never on an earlier snapshot, so a concurrent record or forget is kept. No-ops when the stored entry is
+        already identical, so the steady-state re-record from ``ensure_collection`` does not write to the KV store on
+        every existence-cache miss. A store that cannot be read raises instead of answering an empty manifest.
         """
-        async with self._lock:
-            # The write below replaces the whole manifest. A read that failed
-            # answers {}, and writing that back with one entry added would erase
-            # every other managed collection -- a flapping store turned one
-            # ensure_collection into a wiped manifest.
-            entries = await self._read(fresh=True, raise_if_unreadable=True)
-            existing = entries.get(entry.name)
+        conflict: list[str] = []
+
+        def add(current: Any) -> Any:  # noqa: ANN401
+            stored = current if isinstance(current, dict) else {}  # malformed content repairs itself by being rewritten
+            existing = self._entry_of(stored.get(entry.name))
             if existing == entry:
-                return
+                return NO_CHANGE
             if existing is not None and existing.collection_type != entry.collection_type:
-                raise ManifestConflictError(
-                    f"Collection '{entry.name}' is already managed as "
-                    f"'{existing.collection_type}' and cannot also be "
-                    f"'{entry.collection_type}'."
-                )
-            entries[entry.name] = entry
-            await self._write(entries)
+                conflict[:] = [existing.collection_type]
+                return NO_CHANGE
+            return {**stored, entry.name: asdict(entry)}
+
+        async with self._lock:
+            await self._modify(add)
+        if conflict:
+            raise ManifestConflictError(
+                f"Collection '{entry.name}' is already managed as "
+                f"'{conflict[0]}' and cannot also be "
+                f"'{entry.collection_type}'."
+            )
 
     async def forget(self, name: str) -> None:
-        """Remove one entry, preserving entries written elsewhere."""
+        """Remove one entry, preserving entries written elsewhere (decided on the manifest as stored, not on a snapshot)."""
+
+        def drop(current: Any) -> Any:  # noqa: ANN401
+            if not isinstance(current, dict) or name not in current:
+                return NO_CHANGE
+            return {key: value for key, value in current.items() if key != name}
+
         async with self._lock:
-            # Not a clobber risk on its own -- an empty read finds nothing to
-            # pop and returns before writing -- but it would report a forget
-            # that did not happen.
-            entries = await self._read(fresh=True, raise_if_unreadable=True)
-            if entries.pop(name, None) is None:
-                return
-            await self._write(entries)
+            await self._modify(drop)
+
+    @staticmethod
+    def _entry_of(payload: Any) -> ManagedCollection | None:  # noqa: ANN401
+        try:
+            return ManagedCollection(**payload) if isinstance(payload, dict) else None
+        except TypeError:
+            return None
+
+    async def _modify(self, mutate: Callable[[Any], Any]) -> None:
+        """``update_config`` on the manifest; a store failure raises, and the cache is dropped so the next read is fresh."""
+        written = await self._config_service.update_config(MANIFEST_CONFIG_KEY, mutate)
+        self._cache = None
+        if written is False:
+            raise RuntimeError(
+                f"Could not save the collection manifest to {MANIFEST_CONFIG_KEY}; "
+                "the configuration store rejected the write. It will be retried."
+            )
 
     # ------------------------------------------------------------------
 
@@ -190,18 +215,3 @@ class CollectionManifestStore:
         self._cache = entries
         self._cached_at = time.monotonic()
         return dict(entries)
-
-    async def _write(self, entries: dict[str, ManagedCollection]) -> None:
-        raw = {name: asdict(entry) for name, entry in entries.items()}
-        # set_config answers False on any store failure rather than raising.
-        # Ignoring it made record() succeed while nothing was stored, and left
-        # the cache below claiming the new state: a collection in use that the
-        # manifest does not list, which is what makes a delete miss its points.
-        written = await self._config_service.set_config(MANIFEST_CONFIG_KEY, raw)
-        if written is False:
-            raise RuntimeError(
-                f"Could not save the collection manifest to {MANIFEST_CONFIG_KEY}; "
-                "the configuration store rejected the write. It will be retried."
-            )
-        self._cache = dict(entries)
-        self._cached_at = time.monotonic()

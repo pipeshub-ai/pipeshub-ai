@@ -24,7 +24,11 @@ from app.core.org_context import (
 )
 from app.models.entities import AppRole, AppUser, AppUserGroup, Person, User
 from app.schema.node_validator import SchemaValidationError
-from app.services.graph_db.common.utils import dedupe_agents_by_id, is_full_address
+from app.services.graph_db.common.utils import (
+    agent_refs_by_id,
+    dedupe_agents_by_id,
+    is_full_address,
+)
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     NotImplementedInPostgres,
@@ -1064,6 +1068,16 @@ class IdentityMixin(PgBase):
             JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
             WHERE s.org_id = $1 AND s.coll = 'agentMcpServers' AND s.doc->>'instanceId' = $2""", [current_org_id(), instance_id], transaction)
         return dedupe_agents_by_id([dict(r) for r in rows])
+
+    async def get_agents_using_mcp_instance(self, instance_id: str, org_id: str, transaction: str | None = None) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached, as ``{"id", "name"}``, one per agent. Another org reads nothing."""
+        if not self._named_org(org_id):
+            return []
+        rows = await self._id_rows("""/* pipeshub:graph.get_agents_using_mcp_instance */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName" FROM graph.nodes s
+            JOIN graph.edges e ON e.org_id = s.org_id AND e.coll = 'agentHasMcpServer' AND e.to_coll = 'agentMcpServers' AND e.to_id = s.id
+            JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
+            WHERE s.org_id = $1 AND s.coll = 'agentMcpServers' AND s.doc->>'instanceId' = $2 ORDER BY a.id""", [org_id, instance_id], transaction)
+        return agent_refs_by_id([dict(r) for r in rows])
 
     async def check_toolset_instance_in_use(self, instance_id: str, transaction: str | None = None) -> list[str]:
         """Names of the live agents using a toolset of this instance; two agents with one name count apart."""

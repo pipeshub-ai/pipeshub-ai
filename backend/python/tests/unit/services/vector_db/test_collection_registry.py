@@ -20,6 +20,7 @@ from app.services.vector_db.strategy import (
     QueryContext,
     RecordContext,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _make_config_service(*, down: bool = False):
@@ -43,6 +44,7 @@ def _make_config_service(*, down: bool = False):
 
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
+    bridge_cas(svc)
     svc.set_config = AsyncMock(side_effect=set_config)
     svc.list_keys_in_directory = AsyncMock(return_value=[])  # no weight-precision pins to release
 
@@ -746,7 +748,10 @@ class TestARejectedManifestWriteIsRetried:
 
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
+        bridge_cas(svc)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
+        bridge_cas(svc)
         return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_CONFIG_KEY
 
     @pytest.mark.asyncio

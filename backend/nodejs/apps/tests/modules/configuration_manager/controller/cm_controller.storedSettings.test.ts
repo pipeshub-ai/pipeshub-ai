@@ -7,7 +7,6 @@ import {
   deleteSlackBotConfig,
   getSlackBotConfigs,
   updateSlackBotConfig,
-  SLACK_BOT_SETTINGS_UNREADABLE,
   addWebSearchProvider,
   deleteAIModelProvider,
   deleteWebSearchProvider,
@@ -22,6 +21,7 @@ import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
 import { InternalServerError } from '../../../../src/libs/errors/http.errors';
 import { Logger } from '../../../../src/libs/services/logger.service';
+import { ConfigConflict, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import type { NextFunction, Response } from 'express';
 import type { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
@@ -198,8 +198,10 @@ describe('Configuration manager stored settings', () => {
           body: { name: 'New bot', botToken: 'xoxb-new', signingSecret: 'sig-new' },
         });
 
-        expect(error).to.be.instanceOf(InternalServerError);
-        expect(error.message).to.equal(SLACK_BOT_SETTINGS_UNREADABLE);
+        // 503 CONFIG_UNREADABLE: the stored bots are there and cannot be read, so nothing is saved over them.
+        expect(error).to.be.instanceOf(SecretUnavailable);
+        expect(error).to.have.property('statusCode', 503);
+        expect(error).to.have.property('code', 'CONFIG_UNREADABLE');
         expect(res.body).to.be.undefined;
         expect(kv.values.get(configPaths.slackBot)).to.equal(before);
         expect(kv.writes).to.deep.equal([]);
@@ -208,7 +210,7 @@ describe('Configuration manager stored settings', () => {
       it('answers a read with an error, not an empty list of bots', async () => {
         const { res, error } = await run(getSlackBotConfigs(store()));
 
-        expect(error).to.be.instanceOf(InternalServerError);
+        expect(error).to.be.instanceOf(SecretUnavailable);
         expect(res.body).to.be.undefined;
       });
 
@@ -219,8 +221,8 @@ describe('Configuration manager stored settings', () => {
         });
         const remove = await run(deleteSlackBotConfig(store()), { params: { configId: 'bot-1' } });
 
-        expect(update.error).to.be.instanceOf(InternalServerError);
-        expect(remove.error).to.be.instanceOf(InternalServerError);
+        expect(update.error).to.be.instanceOf(SecretUnavailable);
+        expect(remove.error).to.be.instanceOf(SecretUnavailable);
         expect(kv.writes).to.deep.equal([]);
       });
     });
@@ -267,7 +269,9 @@ describe('Configuration manager stored settings', () => {
       await clock.runAllAsync();
       const { error } = await pending;
 
-      expect(error.message).to.match(/concurrent modification. Please try again/);
+      // 409 CONFIG_CONFLICT after the bounded retries; nothing was written.
+      expect(error).to.be.instanceOf(ConfigConflict);
+      expect(error).to.have.property('statusCode', 409);
       expect(kv.writes).to.deep.equal([]);
     });
 
@@ -412,17 +416,36 @@ describe('Configuration manager stored settings', () => {
       expect(stored().providers[0]?.configuration.apiKey).to.equal('serper-real-key');
     });
 
-    it('does not save an update that lost a race with another write', async () => {
-      const original = seal({ providers: [serper] });
-      kv.values.set(configPaths.webSearch, original);
+    it('applies an update that lost one race to the value the winner stored, so neither write is lost', async () => {
+      kv.values.set(configPaths.webSearch, seal({ providers: [serper] }));
       kv.casConflictsLeft = 1;
 
-      const { res } = await run(updateWebSearchProvider(store(), appConfig), {
+      const { res, error } = await run(updateWebSearchProvider(store(), appConfig), {
         params: { providerKey: 'key-serper' },
         body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect(error).to.be.undefined;
+      expect(res.statusCode).to.equal(200);
+      expect(JSON.stringify(open(configPaths.webSearch))).to.contain('serper-new-key');
+    });
+
+    it('does not save an update that keeps losing races: 409 and the stored value untouched', async () => {
+      const original = seal({ providers: [serper] });
+      kv.values.set(configPaths.webSearch, original);
+      kv.casConflictsLeft = 50;
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+
+      const pending = run(updateWebSearchProvider(store(), appConfig), {
+        params: { providerKey: 'key-serper' },
+        body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
+      });
+      await clock.runAllAsync();
+      const { error } = await pending;
+      clock.restore();
+
+      expect(error).to.be.instanceOf(ConfigConflict);
+      expect(error).to.have.property('statusCode', 409);
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 
@@ -613,11 +636,12 @@ describe('Configuration manager stored settings', () => {
       it('does not save when it lost a race with another write', async () => {
         const original = seal({ providers: [serper] });
         kv.values.set(configPaths.webSearch, original);
-        kv.casConflictsLeft = 1;
+        // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+        kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-        const { res } = await choose();
+        const { error } = await choose();
 
-        expect(res.statusCode).to.equal(409);
+        expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
         expect(kv.values.get(configPaths.webSearch)).to.equal(original);
       });
 
@@ -642,13 +666,14 @@ describe('Configuration manager stored settings', () => {
     it('does not overwrite a write that landed while another provider was being checked', async () => {
       const original = seal({ providers: [serper, tavily] });
       kv.values.set(configPaths.webSearch, original);
-      kv.casConflictsLeft = 1;
+      // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+      kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-      const { res } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
+      const { error } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
         params: { providerKey: tavily.providerKey },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 

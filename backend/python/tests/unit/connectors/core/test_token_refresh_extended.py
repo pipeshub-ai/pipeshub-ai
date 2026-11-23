@@ -52,6 +52,7 @@ class TestPerformTokenRefresh:
             "credentials": {"refresh_token": "rt"},
         })
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         mock_token = MagicMock()
         mock_token.to_dict.return_value = {
@@ -372,6 +373,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (  # no
 from app.connectors.core.base.token_service.oauth_service import (  # noqa: E402
     RefreshTokenInvalidError,
 )
+from tests.support.config_double import bridge_cas  # noqa: E402
 
 
 class TestConcurrentRefreshRace:
@@ -406,6 +408,7 @@ class TestConcurrentRefreshRace:
 
         cs.get_config = AsyncMock(side_effect=_get)
         cs.set_config = AsyncMock(side_effect=_set)
+        bridge_cas(cs)
         return cs
 
     @pytest.mark.asyncio

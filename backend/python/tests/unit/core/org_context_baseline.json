@@ -127,6 +127,7 @@
   "app/agents/chat_modes/bridge.py": 9,
   "app/agents/mcp/lifecycle.py": 1,
   "app/agents/mcp/service.py": 3,
+  "app/agents/mcp/token_refresh.py": 1,
   "app/agents/openapi/service.py": 1,
   "app/agents/toolset_store.py": 6,
   "app/api/connection_limit.py": 1,

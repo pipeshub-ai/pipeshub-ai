@@ -11,6 +11,7 @@ from app.connectors.services.flat_storage_migration import (
     FlatStorageMigration,
 )
 from app.core import org_context
+from tests.support.config_double import bridge_cas_class
 
 KEY = "/services/storageMigration/flatToHierarchical/org-1"
 MOVE = "app.connectors.services.flat_storage_migration.post_move_tree"
@@ -26,6 +27,8 @@ class _KV:
     async def set_config(self, key, value) -> bool:
         self.data[key] = dict(value)
         return True
+
+bridge_cas_class(_KV)
 
 
 def _holder(record_id: str, *, deleted: bool = False) -> dict:
@@ -89,7 +92,8 @@ async def test_a_leader_that_loses_the_lock_stops_and_the_next_one_resumes() -> 
     m, kv = _migration([_docs("v1")], {"v1": [_holder("r1")]}, keeps_leading=False)
     with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
         assert await m.run_all_orgs() is False
-    assert kv.data[KEY]["after"] == f"{1:024x}" and not kv.data[KEY].get("done")
+    # The lease is checked before progress is written: a leader that lost it saves nothing, and the next one redoes the page.
+    assert not kv.data.get(KEY, {}).get("after") and not kv.data.get(KEY, {}).get("done")
 
 
 @pytest.mark.asyncio

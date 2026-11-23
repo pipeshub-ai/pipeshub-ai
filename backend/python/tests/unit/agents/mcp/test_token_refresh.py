@@ -20,6 +20,7 @@ from app.agents.mcp.token_refresh import (
     resolve_client_credentials,
     retire_rejected_dcr_client,
 )
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -75,6 +76,7 @@ class TestAClientDocumentRefreshesItself:
         cfg = MagicMock()
         cfg.get_config = AsyncMock(side_effect=lambda path, default=None, use_cache=False: copy.deepcopy(record) if path == CRED_PATH else None)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="a2", token_endpoint_auth_method="none")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -104,6 +106,7 @@ class TestARefreshAuthenticatesAsTheSignInDid:
         cfg = MagicMock()
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(side_effect=_set_config)
+        bridge_cas(cfg)
 
         def _answer(body: dict) -> MagicMock:
             resp = MagicMock()
@@ -246,6 +249,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
 
         new_tokens = OAuthTokens(
             access_token="new-access", refresh_token="new-refresh", expires_in=3600,
@@ -284,6 +288,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -310,6 +315,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -332,6 +338,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -353,6 +360,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
 
         with patch.object(
             oauth_client_module,
@@ -428,6 +436,7 @@ class TestTheRecordChangedDuringTheRefresh:
             return await real_set(key, value)
 
         store.set_config = _flaky_set  # type: ignore[method-assign]
+        bridge_cas(store)
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=self.NEW)):
             tokens = await refresh_credential_record("inst-1", "user-1", store)
 
@@ -439,6 +448,7 @@ class TestTheRecordChangedDuringTheRefresh:
     async def test_a_save_that_keeps_failing_still_returns_working_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
         store = self._store()
         store.set_config = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+        bridge_cas(store)
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=self.NEW)):
             tokens = await refresh_credential_record("inst-1", "user-1", store)
@@ -464,6 +474,7 @@ class TestRefreshKeepsTheResource:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new", refresh_token="nr", expires_in=3600, resource="https://mcp.example.com/mcp")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:

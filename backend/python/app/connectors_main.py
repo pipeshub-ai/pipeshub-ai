@@ -29,6 +29,10 @@ from app.api.middlewares.request_log import install_request_logging, mark_reques
 from app.api.validation_errors import input_free_422
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
+from app.config.boot_keys import boot_guard
+from app.config.secret_unavailable_handler import (
+    install as install_secret_unavailable_handlers,
+)
 from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
@@ -1050,6 +1054,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Connector OAuth app repair failed: {e}", exc_info=True)
 
+    # Before anything reads it: keys that released builds wrote as plaintext are encrypted once, in place (compare-and-set),
+    # and refused as plaintext from then on. A failure leaves the key untouched and the flag unset, so the next start retries.
+    try:
+        from app.config.legacy_plaintext import reencrypt_legacy_plaintext_keys
+
+        reencrypted = await reencrypt_legacy_plaintext_keys(app_container.config_service(), logger)
+        if reencrypted.get("reencrypted"):
+            logger.warning("Re-encrypted %s legacy plaintext configuration key(s)", reencrypted["reencrypted"])
+    except Exception as e:
+        logger.error(f"Legacy plaintext re-encryption failed; the key was left as it is: {e}", exc_info=True)
+
     # Before syncs resume: S3 and MinIO no longer read the created filter, so a saved one must move first.
     try:
         from app.migrations.s3_created_date_filter_migration import (
@@ -1352,11 +1367,16 @@ _app_dependencies = [Depends(get_initialized_container)]
 if ensure_org_context is not None:
     _app_dependencies.append(Depends(ensure_org_context))
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
     title="Connectors Sync Service",
     description="Service for syncing content from connectors to GraphDB",
     version="1.0.0",
-    lifespan=lifespan,
+    lifespan=boot_guard("connectors", lifespan, _boot_store, logging.getLogger("connectors.boot")),
     dependencies=_app_dependencies,
     exception_handlers={RequestValidationError: input_free_422},
 )
@@ -1761,6 +1781,7 @@ app.include_router(demo_data_router)
 app.include_router(connector_router)
 app.add_middleware(LocalReposBodyLimit)
 app.include_router(local_repos_router)
+install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)
 app.include_router(user_access_router)

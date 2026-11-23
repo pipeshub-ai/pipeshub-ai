@@ -1,3 +1,5 @@
+import { SecretUnavailable } from '../../../libs/errors/encryption.errors';
+import { decodeStored } from '../../../libs/secrets/updateConfig';
 import { randomUUID } from 'crypto';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -166,25 +168,35 @@ export async function readMembership(
   return evaluateMembership(entries, now);
 }
 
-/** The stored blob as saved (decrypted), including fields the typed reader drops. */
-export async function readStoredPlatformBlob(
-  keyValueStoreService: KeyValueStoreService,
-): Promise<Record<string, unknown>> {
+/**
+ * The stored blob as saved (decrypted), including fields the typed reader drops, with the bytes it was read from
+ * (null when nothing is stored) so a save can be a compare-and-set against them.
+ */
+export async function readStoredPlatformBlobWithRaw(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<{ blob: Record<string, unknown>; raw: string | null }> {
   const encrypted = await keyValueStoreService.get<string>(
     configPaths.platform.settings,
   );
-  if (!encrypted) return {};
+  if (!encrypted) return { blob: {}, raw: encrypted ?? null };
   const cfg = loadConfigurationManagerConfig();
-  try {
-    const parsed: unknown = JSON.parse(
-      EncryptionService.getInstance(cfg.algorithm, cfg.secretKey).decrypt(
-        encrypted,
-      ),
+  // Absent is {}; stored but unreadable raises SecretUnavailable (503), so a caller never saves over it.
+  const parsed = decodeStored<unknown>(
+    configPaths.platform.settings,
+    encrypted,
+    EncryptionService.getInstance(cfg.algorithm, cfg.secretKey),
+  );
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new SecretUnavailable(
+      'unknown_format',
+      configPaths.platform.settings,
     );
-    return parsed !== null && typeof parsed === 'object'
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
   }
+  return { blob: parsed as Record<string, unknown>, raw: encrypted };
+}
+
+export async function readStoredPlatformBlob(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<Record<string, unknown>> {
+  return (await readStoredPlatformBlobWithRaw(keyValueStoreService)).blob;
 }

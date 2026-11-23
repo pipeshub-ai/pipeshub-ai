@@ -300,67 +300,53 @@ describe('Etcd3DistributedKeyValueStore', () => {
 
   // ---- compareAndSet --------------------------------------------
   describe('compareAndSet', () => {
-    it('should succeed when current value matches expected', async () => {
-      // First get returns current value, second get returns updated value
-      const getStub = sinon.stub();
-      getStub.onFirstCall().returns({
-        buffer: sinon.stub().resolves(Buffer.from('current')),
-      });
-      getStub.onSecondCall().returns({
-        buffer: sinon.stub().resolves(Buffer.from('new-val')),
-      });
-      (store as any).client.get = getStub;
+    /** The client's `if(...).then(...).commit()` transaction, recording what it was asked to compare. */
+    const stubTransaction = (commit: sinon.SinonStub) => {
+      const compare = sinon.stub();
+      const then = sinon.stub();
+      const put = { value: sinon.stub().returns('put-op') };
+      const txn = { then, commit };
+      then.returns(txn);
+      compare.returns(txn);
+      (store as any).client.if = compare;
+      (store as any).client.put = sinon.stub().returns(put);
+      return { compare, then, put };
+    };
 
-      const result = await store.compareAndSet('key', 'current', 'new-val');
-      expect(result).to.be.true;
+    it('should compare the stored value and put in one transaction', async () => {
+      const { compare, then, put } = stubTransaction(sinon.stub().resolves({ succeeded: true }));
+
+      expect(await store.compareAndSet('key', 'current', 'new-val')).to.be.true;
+      expect(compare.firstCall.args.slice(0, 3)).to.deep.equal(['key', 'Value', '==']);
+      expect((compare.firstCall.args[3] as Buffer).toString()).to.equal('current');
+      expect((put.value.firstCall.args[0] as Buffer).toString()).to.equal('new-val');
+      expect(then.calledOnce).to.be.true;
     });
 
-    it('should fail when current value does not match expected', async () => {
-      (store as any).client.get = sinon.stub().returns({
-        buffer: sinon.stub().resolves(Buffer.from('different')),
-      });
+    it('should compare the key version with 0 when nothing is expected', async () => {
+      const { compare } = stubTransaction(sinon.stub().resolves({ succeeded: true }));
 
-      const result = await store.compareAndSet('key', 'expected', 'new-val');
-      expect(result).to.be.false;
+      expect(await store.compareAndSet('key', null, 'new-val')).to.be.true;
+      expect(compare.firstCall.args).to.deep.equal(['key', 'Version', '==', 0]);
     });
 
-    it('should succeed when both expected and current are null', async () => {
-      const getStub = sinon.stub();
-      getStub.onFirstCall().returns({
-        buffer: sinon.stub().resolves(null),
-      });
-      getStub.onSecondCall().returns({
-        buffer: sinon.stub().resolves(Buffer.from('new-val')),
-      });
-      (store as any).client.get = getStub;
+    it('should return false only when the transaction reports the compare failed', async () => {
+      stubTransaction(sinon.stub().resolves({ succeeded: false }));
 
-      const result = await store.compareAndSet('key', null, 'new-val');
-      expect(result).to.be.true;
+      expect(await store.compareAndSet('key', 'expected', 'new-val')).to.be.false;
     });
 
-    it('should fail when expected is null but current exists', async () => {
-      (store as any).client.get = sinon.stub().returns({
-        buffer: sinon.stub().resolves(Buffer.from('exists')),
-      });
+    it('should throw on error, not report a conflict', async () => {
+      stubTransaction(sinon.stub().rejects(new Error('etcd down')));
 
-      const result = await store.compareAndSet('key', null, 'new-val');
-      expect(result).to.be.false;
-    });
-
-    it('should fail when expected is set but current is null', async () => {
-      (store as any).client.get = sinon.stub().returns({
-        buffer: sinon.stub().resolves(null),
-      });
-
-      const result = await store.compareAndSet('key', 'expected', 'new-val');
-      expect(result).to.be.false;
-    });
-
-    it('should return false on error', async () => {
-      (store as any).client.get = sinon.stub().throws(new Error('etcd down'));
-
-      const result = await store.compareAndSet('key', 'old', 'new');
-      expect(result).to.be.false;
+      let thrown: unknown;
+      try {
+        await store.compareAndSet('key', 'old', 'new');
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.be.instanceOf(Error);
+      expect((thrown as Error).message).to.equal('etcd down');
     });
   });
 

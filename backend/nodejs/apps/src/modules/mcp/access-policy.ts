@@ -1,3 +1,4 @@
+import { NO_CIPHER, replaceConfig } from '../../libs/secrets/updateConfig';
 /**
  * What an org admin allows on the inbound `/mcp` endpoint: whether it answers at all, whether
  * tools that write are offered, and which tools are turned off. One entry per org in the
@@ -62,7 +63,7 @@ const keyFor = (orgId: string): string =>
   `${configPaths.mcpAccessPolicy}/${orgId}`;
 
 export const McpAccessPolicyStore = {
-  store(): Pick<KeyValueStoreService, 'get' | 'set' | 'isConnected'> {
+  store(): Pick<KeyValueStoreService, 'get' | 'compareAndSet' | 'isConnected'> {
     return KeyValueStoreService.getInstance(loadConfigurationManagerConfig());
   },
 
@@ -106,7 +107,8 @@ export const McpAccessPolicyStore = {
         'MCP access settings cannot be saved yet. Try again shortly.',
       );
     }
-    await store.set<string>(keyFor(orgId), JSON.stringify(policy));
+    // A plain JSON record (no secret); replaced only if it is still what was read.
+    await replaceConfig(store, NO_CIPHER, keyFor(orgId), policy);
     remember(orgId, policy);
   },
 

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.connectors.api import router as routes
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthStoreUnavailableError,
@@ -32,7 +33,6 @@ OAUTH_APPS_PATH = "/services/oauth/drive"
 CLIENT_ID = "client-id.apps.googleusercontent.com"
 # Built at run time: a traceback prints source lines, so a literal would show in a stack.
 CLIENT_SECRET = "-".join(("SECRET", "MARKER"))
-APP_FAILED = "Failed to create/update OAuth configuration"
 LOGGER = "app.test.create_oauth_app_save"
 EXISTING_APP = {
     "_id": "app-1", "orgId": ORG_ID, "connectorType": "Drive", "oauthInstanceName": "Shared Drive app",
@@ -128,7 +128,8 @@ async def test_an_app_that_was_not_saved_fails_the_create_and_stores_no_connecto
     assert isinstance(answer, HTTPException)
     # A new app's failed save may still have landed, so the answer says to check (test_router_create_rollback.py).
     assert answer.status_code == 500 and "may have been saved" in answer.detail
-    assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.detail == APP_FAILED
+    # The store did not confirm the write: 503, never a 500.
+    assert isinstance(answer.__cause__, ConfigStoreUnavailable)
     assert CONFIG_PATH not in store.values and OAUTH_APPS_PATH not in store.values
     request.app.state.connector_registry.create_connector_instance_on_configuration.assert_awaited_once()
     assert CLIENT_SECRET not in caplog.text
@@ -142,7 +143,7 @@ async def test_a_failed_update_of_a_named_app_fails_and_leaves_the_app_as_it_was
     answer, _ = await _create(store, _body(oauthConfigId="app-1"))
 
     assert isinstance(answer, HTTPException)
-    assert (answer.status_code, answer.detail) == (500, APP_FAILED)
+    assert isinstance(answer, ConfigStoreUnavailable) and answer.status_code == 503
     assert store.values[OAUTH_APPS_PATH] == [EXISTING_APP]
     assert CONFIG_PATH not in store.values
 
@@ -166,7 +167,7 @@ async def test_a_connector_config_that_was_not_saved_fails_the_create_and_says_w
 
     assert isinstance(answer, HTTPException) and answer.status_code == 500
     assert answer.detail == detail
-    assert isinstance(answer.__cause__, OAuthStoreUnavailableError)
+    assert isinstance(answer.__cause__, (OAuthStoreUnavailableError, ConfigStoreUnavailable))
     assert classify_error(answer) == "unavailable"  # the request line's class: our store, not our bug
     assert CONFIG_PATH not in store.values
     assert "Stored initial config" not in caplog.text

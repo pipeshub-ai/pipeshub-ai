@@ -63,6 +63,17 @@ export const McpServersApi = {
     return data;
   },
 
+  /**
+   * Recovery after a lost SECRET_KEY: deletes the org's MCP server records that cannot be read (admin session only).
+   * Answers each deleted record with the agents (of the caller's org) that had it attached and have now lost it.
+   */
+  async deleteUnreadableInstances(): Promise<
+    McpSuccessResponse & { deleted: { instanceId: string; referencingAgents: { id: string; name: string }[] }[] }
+  > {
+    const { data } = await apiClient.post(`${BASE_URL}/instances/delete-unreadable`, { replaceUnreadable: true });
+    return data;
+  },
+
   async deleteInstance(instanceId: string): Promise<McpSuccessResponse & { _id: string }> {
     const { data } = await apiClient.delete(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}`);
     return data;

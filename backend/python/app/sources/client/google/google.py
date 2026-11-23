@@ -20,6 +20,7 @@ from app.connectors.sources.google.common.scopes import (
 )
 from app.sources.client.iclient import IClient
 from app.sources.client.utils.utils import merge_scopes
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 # httplib2's default (unset) timeout blocks forever on a stalled socket, which
 # under the shared connector thread pool would pin a worker permanently since a
@@ -364,6 +365,8 @@ class GoogleClient(IClient):
                                     client_secret = oauth_config_data.get("clientSecret") or oauth_config_data.get("client_secret")
                                     logger.info("Using shared OAuth config for token retrieval")
                                 break
+                except SecretUnavailable:
+                    raise
                 except Exception as e:
                     logger.warning(f"Failed to fetch shared OAuth config: {e}, using connector auth config")
 

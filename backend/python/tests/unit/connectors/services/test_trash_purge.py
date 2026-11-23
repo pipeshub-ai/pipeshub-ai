@@ -33,6 +33,7 @@ from app.core import org_context
 from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import trash_purge_row
+from tests.support.config_double import bridge_cas_class
 
 DAY_MS = 24 * 60 * 60 * 1000
 ORG = "org-1"
@@ -193,6 +194,8 @@ class _KV:
 
     def outbox(self) -> dict:
         return {k: v for k, v in self.values.items() if k.startswith(OUTBOX_DIRECTORY)}
+
+bridge_cas_class(_KV)
 
 
 class _OrgKV(_KV):

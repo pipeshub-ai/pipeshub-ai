@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import { expect } from 'chai'
@@ -31,6 +32,7 @@ describe('MigrationService', () => {
     mockKeyValueStore = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().resolves(),
+      compareAndSet: casViaSet(),
     }
 
     mockEncService = {

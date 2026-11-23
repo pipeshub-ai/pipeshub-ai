@@ -9,7 +9,12 @@ import etcd3
 import grpc
 from etcd3.events import DeleteEvent, PutEvent
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import (
+    KeyValueStore,
+    RawBytes,
+    StoredValueUnreadable,
+    WriteGuard,
+)
 from app.config.providers.etcd.etcd3_connection_manager import (
     ConnectionConfig,
     Etcd3ConnectionManager,
@@ -32,6 +37,11 @@ def _is_rejected_login(error: grpc.RpcError) -> bool:
 CLEAR_ALL = "__CLEAR_ALL__"
 _RETRY_FIRST_SECONDS = 1.0
 _RETRY_MAX_SECONDS = 60.0
+
+
+def _guard_compare(c: Any, guard: Optional[WriteGuard]) -> list:  # noqa: ANN401
+    """The guard as one more compare of the same transaction (a missing guard key fails it)."""
+    return [] if guard is None else [c.transactions.value(guard[0]) == guard[1]]
 
 
 @dataclass
@@ -409,19 +419,68 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # never sees them. Empty bytes are how None is stored, and stay
                 # absent.
                 if deserialized is None and value_bytes and raise_on_error:
-                    raise ValueError("Stored value could not be decoded")
+                    raise StoredValueUnreadable("Failed to get key: stored value could not be decoded")
                 return deserialized
             except json.JSONDecodeError as e:
                 # A stored value that cannot be read is not an absent one.
                 # Surfaces as ConnectionError via the handler below, as every
                 # failed read from this store does.
                 if raise_on_error:
-                    raise
+                    raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
                 logger.error("Failed to deserialize value (%d bytes): %s", len(value_bytes), e)
                 return None
 
+        except StoredValueUnreadable:
+            raise
         except Exception as e:
             raise ConnectionError(f"Failed to get key: {e}") from e
+
+    async def get_raw(self, key: str) -> Optional[bytes]:
+        try:
+            return (await self._run(lambda c: c.get(key)))[0]
+        except Exception as e:
+            raise ConnectionError(f"Failed to get key: {str(e)}") from e
+
+    async def compare_and_set(
+        self, key: str, expected_raw: Optional[bytes], new_value: T, *, guard: Optional[WriteGuard] = None
+    ) -> bool:
+        # Encoded as create_key does, so a swapped value reads like a written one.
+        if isinstance(new_value, RawBytes):
+            new_bytes = bytes(new_value)
+        else:
+            new_bytes = (new_value if isinstance(new_value, str) else json.dumps(new_value, default=str)).encode()
+        try:
+            # The put keeps the key's lease: a plain put would detach it and make an expiring key permanent.
+            _, meta = await self._run(lambda c: c.get(key))
+            lease_id = getattr(meta, "lease_id", 0) or None
+            swapped, _ = await self._run(
+                lambda c: c.transaction(
+                    compare=[
+                        c.transactions.version(key) == 0
+                        if expected_raw is None
+                        else c.transactions.value(key) == expected_raw,
+                        *_guard_compare(c, guard),
+                    ],
+                    success=[c.transactions.put(key, new_bytes, lease=lease_id)],
+                    failure=[],
+                )
+            )
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-set key: {str(e)}") from e
+        return bool(swapped)
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: Optional[WriteGuard] = None) -> bool:
+        try:
+            deleted, _ = await self._run(
+                lambda c: c.transaction(
+                    compare=[c.transactions.value(key) == expected_raw, *_guard_compare(c, guard)],
+                    success=[c.transactions.delete(key)],
+                    failure=[],
+                )
+            )
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-delete key: {str(e)}") from e
+        return bool(deleted)
 
     async def delete_key(self, key: str) -> bool:
         try:

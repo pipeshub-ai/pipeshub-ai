@@ -38,6 +38,7 @@ from typing import Any, Protocol
 from app.core.org_context import OrgContext, enforcing, spawn_detached, validate_mode
 from app.exceptions.non_retryable import NonRetryableError
 from app.telemetry.backend import METRICS_BACKEND
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_once
 from app.utils.request_context import sanitize_root_id
 
@@ -426,6 +427,8 @@ async def configure_from_config(config_service: Any) -> None:  # noqa: ANN401
         try:
             secrets = await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True)
             secret = (secrets or {}).get("scopedJwtSecret")
+        except SecretUnavailable:
+            raise
         except Exception:
             _logger.error("envelope: could not read scopedJwtSecret", exc_info=True)
             return None

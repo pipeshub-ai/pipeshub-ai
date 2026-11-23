@@ -16,7 +16,13 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, AppGroups, Connectors, OriginTypes
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    AppGroups,
+    Connectors,
+    OriginTypes,
+    PermissionModel,
+)
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -24,8 +30,8 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import to_internal_service_error
 from app.connectors.core.interfaces.connector.apps import App
-from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.registry.connector_builder import (
     ConnectorBuilder,
     ConnectorScope,
@@ -36,8 +42,8 @@ from app.models.entities import Record
 from app.services.storage_documents import StorageDocuments, StorageUploadError
 from app.utils.api_call import make_api_call
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import generate_jwt
-from app.connectors.core.base.error.stream_errors import to_internal_service_error
 
 if TYPE_CHECKING:
     from app.services.storage_documents import StorageDocumentInfo
@@ -193,6 +199,8 @@ class KnowledgeBaseConnector(BaseConnector):
                             f"Storage service returned {response.status} for record {record.id}: {error_text}"
                         )
                         return None
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to get signed URL for record {record.id}: {e}", exc_info=True)
             return None

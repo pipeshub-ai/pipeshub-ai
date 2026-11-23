@@ -2,6 +2,7 @@
 
 import type { TFunction } from 'i18next';
 import { ErrorType, isProcessedError } from '@/lib/api/api-error';
+import { storedSettingsErrorMessageKey } from '@/lib/api/stored-settings-error';
 
 export function extractErrorCode(value: unknown, depth = 0): string | undefined {
   if (depth > 6 || value == null || typeof value !== 'object') return undefined;
@@ -17,6 +18,8 @@ export function extractErrorCode(value: unknown, depth = 0): string | undefined 
 }
 
 export function resolveModelConfigSaveError(err: unknown, t: TFunction): string {
+  const stored = storedSettingsErrorMessageKey(err);
+  if (stored) return t(stored);
   if (isProcessedError(err)) {
     const fromDetails = extractErrorCode(err.details);
     const fromAxiosBody = extractErrorCode(

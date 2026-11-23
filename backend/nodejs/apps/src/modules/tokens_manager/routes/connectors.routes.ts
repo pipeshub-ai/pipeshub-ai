@@ -345,6 +345,8 @@ const updateConnectorInstanceConfigSchema = z.object({
     sync: z.any().optional(),
     filters: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -358,6 +360,8 @@ const updateConnectorInstanceAuthConfigSchema = z.object({
   body: z.object({
     auth: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
