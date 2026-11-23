@@ -57,6 +57,7 @@ from app.config.secret_keys import (
     is_secret_bearing,
     recovery_fields_for,
     unscoped_path,
+    writes_encrypted,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
 
@@ -374,7 +375,10 @@ class Recovery:
         audit_key = await self.audit("set-strategy", {"strategy": name, "keys": [STRATEGY_KEY]}, ts=ts)
         if current is not None:
             await self._quarantine(ts, {STRATEGY_KEY: "unreadable"}, audit_key)
-        if not await self.guard.cas(self.raw, STRATEGY_KEY, None, json.dumps(name)):
+        value = json.dumps(name)
+        if writes_encrypted(STRATEGY_KEY, name):  # the form an earlier release reads (see writes_encrypted)
+            value = self.kv.encryption_service.encrypt(value)
+        if not await self.guard.cas(self.raw, STRATEGY_KEY, None, value):
             raise Refused("the strategy changed while this ran")
         await self.complete(audit_key, {"strategy": name})
         self.say(f"collection strategy set to {name}")

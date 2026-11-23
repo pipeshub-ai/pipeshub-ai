@@ -20,6 +20,7 @@ from app.config.secret_keys import (
     is_unencrypted_key,
     legacy_plaintext_allowed,
     read_legacy_encrypted_plain,
+    writes_encrypted,
 )
 from app.utils.encryption.encryption_service import (
     EncryptionService,
@@ -231,7 +232,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         # Use datetime-safe encoder to handle any datetime objects that may have leaked into the config
         value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
 
-        encrypt_value = not is_unencrypted_key(key)
+        encrypt_value = writes_encrypted(key, value)
 
         if encrypt_value:
             # Encrypt the value
@@ -391,7 +392,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
     async def compare_and_set(self, key: str, expected_raw: Optional[bytes], value: T) -> bool:
         """Write ``value`` (encrypted as :meth:`create_key` does) only if the stored bytes are still ``expected_raw``."""
         value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
-        store_value = value_json if is_unencrypted_key(key) else self.encryption_service.encrypt(value_json)
+        store_value = self.encryption_service.encrypt(value_json) if writes_encrypted(key, value) else value_json
         fence = self._fence(key)
         if fence is not None:
             return await fence.cas(self.store, key, expected_raw, store_value)

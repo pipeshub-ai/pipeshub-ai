@@ -23,12 +23,18 @@ const makeLogger = () => ({
   warn: sinon.stub(),
 });
 
-/** `/migrations/` flags are plain JSON: the connector service reads the state without the cipher. */
+/** A plain state: this release reads it. */
 const seal = (state: ServiceAccountKindState): string => JSON.stringify(state);
 
-const unseal = (raw: string): ServiceAccountKindState => JSON.parse(raw);
+/** Read as an earlier release's connector service reads it: JSON-decode, then decrypt, so a rollback reads what we wrote. */
+const unseal = (raw: string): ServiceAccountKindState =>
+  JSON.parse(
+    EncryptionService.getInstance(algorithm, secretKey).decrypt(
+      JSON.parse(raw) as string,
+    ),
+  );
 
-/** What an earlier release stored: the ciphertext, JSON-encoded. Still read, never written. */
+/** What an earlier release stored and this one still writes: the ciphertext, JSON-encoded. */
 const legacySeal = (state: ServiceAccountKindState): string =>
   JSON.stringify(
     EncryptionService.getInstance(algorithm, secretKey).encrypt(
@@ -107,7 +113,7 @@ describe('ServiceAccountKindBackfillMigration', () => {
     });
   });
 
-  it('writes something the connector service can read back', async () => {
+  it('writes the form an earlier release of the connector service reads back', async () => {
     stubCursor(accounts);
     const kvStore = makeKvStore();
 

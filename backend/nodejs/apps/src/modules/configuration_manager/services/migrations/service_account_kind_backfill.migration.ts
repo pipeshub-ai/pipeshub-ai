@@ -94,8 +94,8 @@ export class ServiceAccountKindBackfillMigration {
     private readonly logger: Logger,
     private readonly kvStore: KeyValueStoreService,
     /**
-     * `/migrations/...` flags are plain now. An install upgraded from a release that staged this state
-     * encrypted for the connector service still has ciphertext, which these (its SECRET_KEY-derived key) decrypt.
+     * The connector service's SECRET_KEY-derived key: the state is staged encrypted, the form an earlier release
+     * reads (see writeState), and read in either form.
      */
     private readonly encryptionAlgorithm: string,
     private readonly encryptionSecretKey: string,
@@ -212,11 +212,16 @@ export class ServiceAccountKindBackfillMigration {
   }
 
   private async writeState(state: ServiceAccountKindState): Promise<void> {
-    // A plain flag, like every /migrations/ key: the connector service reads it without the cipher.
+    // Encrypted and JSON-quoted, the form an earlier release's connector service reads; this release reads both.
+    // shortcut: kept encrypted so a rollback reads it; write it plain in a later release.
+    const ciphertext = EncryptionService.getInstance(
+      this.encryptionAlgorithm,
+      this.encryptionSecretKey,
+    ).encrypt(JSON.stringify(state));
     await setMigrationFlag(
       this.kvStore,
       configPaths.serviceAccountKindBackfill,
-      JSON.stringify(state),
+      JSON.stringify(ciphertext),
     );
   }
 }

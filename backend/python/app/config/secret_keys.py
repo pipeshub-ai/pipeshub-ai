@@ -165,6 +165,13 @@ def has_legacy_shape(key: str, value: object) -> bool:
     return fields is not None and isinstance(value, dict) and all(ok(value.get(name)) for name, ok in fields.items())
 
 
+def writes_encrypted(key: str, value: object) -> bool:
+    """Whether a write of ``value`` under ``key`` stores ciphertext: every secret-bearing key, and a ``legacyEncryptedPlain``
+    key whose value has that key's shape (an earlier release reads only the encrypted form there; reads take both)."""
+    # shortcut: legacy-family keys are still written encrypted so a rollback reads them; write them plain in a later release.
+    return not is_unencrypted_key(key) or has_legacy_shape(key, value)
+
+
 def read_legacy_encrypted_plain(key: str, stored: object, decrypt: Callable[[str], str]) -> tuple[bool, object]:
     """``(True, value)`` for a value an earlier release wrote encrypted under a key that is plain now (registry
     ``legacyEncryptedPlain``) and that decrypts to that key's shape; ciphertext that does not decrypt raises
