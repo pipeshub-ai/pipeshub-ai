@@ -44,6 +44,25 @@ _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 _UNREADABLE_LOG_INTERVAL_SECONDS = 60.0
+_DEFAULT_KV_OPERATION_TIMEOUT_MS = 5000  # Node's DEFAULT_KV_OPERATION_TIMEOUT_MS (libs/keyValueStore/outageGuard.ts)
+
+
+def _kv_read_timeout_seconds() -> float:
+    try:
+        ms = float(os.environ.get("KV_OPERATION_TIMEOUT_MS", ""))
+    except ValueError:
+        ms = 0
+    return (ms if ms > 0 else _DEFAULT_KV_OPERATION_TIMEOUT_MS) / 1000
+
+
+async def _bounded_read(read: Awaitable[Any]) -> Any:  # noqa: ANN401
+    """A store read that does not answer within ``KV_OPERATION_TIMEOUT_MS`` is a ``ConnectionError`` (a paused store
+    never answers), which the callers answer as ``ConfigStoreUnavailable`` (503) or as their default. Reads only: a
+    write that timed out could still land, so writes keep the store's own timeouts."""
+    try:
+        return await asyncio.wait_for(read, _kv_read_timeout_seconds())
+    except TimeoutError as e:
+        raise ConnectionError("the configuration store did not answer in time") from e
 
 
 class ConfigConflict(HTTPException):
@@ -226,9 +245,9 @@ class ConfigurationService:
             # store and test double; the encrypted stores swallow a failed read
             # into None unless asked, which reads here as a missing key.
             if raise_on_error:
-                value = await self.store.get_key(key, raise_on_error=True)
+                value = await _bounded_read(self.store.get_key(key, raise_on_error=True))
             else:
-                value = await self.store.get_key(key)
+                value = await _bounded_read(self.store.get_key(key))
             if value is None:
                 # Try environment variable fallback for specific services
                 env_fallback = self._get_env_fallback(key)
@@ -608,7 +627,7 @@ class ConfigurationService:
         bytes (no second read), so an explicit replacement or deletion swaps against the bytes that failed: a value
         saved after them, by this process or by one holding another key, makes the swap a conflict."""
         try:
-            raw = await self.store.get_raw(key)
+            raw = await _bounded_read(self.store.get_raw(key))
         except ConnectionError as e:
             raise ConfigStoreUnavailable(key) from e
         if not isinstance(raw, (bytes, bytearray)) or not raw:
@@ -619,7 +638,7 @@ class ConfigurationService:
             # A backend used without the encrypted wrapper (tests, tools) has no decoder of its own; it never decrypts,
             # so its own read-for-update is enough.
             try:
-                value, raw = await self.store.get_for_update(key)
+                value, raw = await _bounded_read(self.store.get_for_update(key))
             except ConnectionError as e:
                 raise ConfigStoreUnavailable(key) from e
         except SecretUnavailable as unreadable:
