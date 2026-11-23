@@ -162,7 +162,8 @@ class Recovery:
             return f"start-up value, regenerable: {boot['regenerable']}"
         if recovery_fields_for(key) is not None or deletion_allowed(key):
             return "admin page (replace or delete it in the product)"
-        return "other"
+        # Sign-in settings, users' and agents' sign-ins to tools and the like: no command or page here replaces them.
+        return "other: no recovery action here (restore the key that wrote it, or reconfigure it once removed by hand)"
 
     async def fence(self) -> Any:  # noqa: ANN401
         return parse_fence(await self.raw.get_raw(FENCE_KEY))

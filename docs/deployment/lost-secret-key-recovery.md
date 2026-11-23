@@ -52,7 +52,10 @@ record); run the command again with the Node API's login. In shadow mode (the de
 
 1. `list` shows what this key cannot read, grouped (start-up values that can be regenerated, start-up values only you can
    supply, values an admin replaces on a settings page, the rest), the key fence and the live processes. It changes
-   nothing. Exit code 0: nothing unreadable; 3: something is.
+   nothing. Exit code 0: nothing unreadable; 3: something is. "The rest" (for example the sign-in provider settings
+   under `/services/auth/` and users' sign-ins to MCP servers under `/services/mcp/credentials/`) has no recovery action
+   in this command or in the product: restore the old key, or remove the value by hand and configure it again (users
+   then sign in again).
 2. `adopt-key --replacing <first 8 characters of the current fence, or none> --old-key-lost --yes` records this key as the
    install's key (see "Key fence"). It changes nothing else, and it is a separate step on purpose: when nothing reads with
    the new key, `--old-key-lost` says you know.
