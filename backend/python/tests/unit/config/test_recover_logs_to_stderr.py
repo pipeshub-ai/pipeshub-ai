@@ -24,3 +24,17 @@ def test_recover_writes_no_service_log_file(tmp_path: Path, monkeypatch: pytest.
         assert not [h for h in logger.handlers if isinstance(h, logging.FileHandler)]
     finally:
         logger.handlers.clear()
+
+
+def test_recover_logs_to_stderr_not_into_its_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    console = logging.StreamHandler(sys.stdout)
+    logging.getLogger().addHandler(console)
+    monkeypatch.setattr("sys.argv", ["recover_main", "list"])
+    try:
+        with patch.object(recover_main, "run", AsyncMock(return_value=0)), pytest.raises(SystemExit):
+            recover_main.main()
+        assert console.stream is sys.stderr
+    finally:
+        logging.getLogger().removeHandler(console)

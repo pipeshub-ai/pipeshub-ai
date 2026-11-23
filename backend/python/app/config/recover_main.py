@@ -538,6 +538,9 @@ def main() -> None:
     from app.utils.logger import disable_file_logs
 
     disable_file_logs()  # stderr only: never the services' logs/*.log
+    for handler in logging.getLogger().handlers:  # stdout carries the report alone
+        if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
+            handler.setStream(sys.stderr)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     sys.exit(asyncio.run(run(sys.argv[1:])))
 
