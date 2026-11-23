@@ -72,6 +72,21 @@ describe('OutageGuardedKeyValueStore', () => {
     });
   }
 
+  it('gives a listing of the store a longer deadline than one key', async () => {
+    const late = <R>(value: R) =>
+      new Promise<R>((resolve) => setTimeout(() => resolve(value), 120));
+    const store = guarded({
+      getKey: () => late('v'),
+      getAllKeys: () => late(['a']),
+      listKeysInDirectory: () => late(['/d/a']),
+    });
+    expect(await store.getKey('k').catch((e) => e)).to.be.instanceOf(
+      ConfigStoreUnavailable,
+    );
+    expect(await store.getAllKeys()).to.deep.equal(['a']);
+    expect(await store.listKeysInDirectory('/d')).to.deep.equal(['/d/a']);
+  });
+
   it('passes on what is not an outage: a taken key, a conflict, a plain answer', async () => {
     const taken = new KeyAlreadyExistsError('Key already exists.');
     const store = guarded({

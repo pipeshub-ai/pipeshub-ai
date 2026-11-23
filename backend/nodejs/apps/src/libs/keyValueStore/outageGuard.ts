@@ -4,6 +4,9 @@ import { ConfigStoreUnavailable } from '../errors/encryption.errors';
 /** How long one store call may take before the request answers 503 instead of hanging (a paused store never answers). */
 export const DEFAULT_KV_OPERATION_TIMEOUT_MS = 5000;
 
+/** A listing walks the whole store (or a directory of it), so it gets this many times the per-call deadline. */
+export const KV_LIST_TIMEOUT_FACTOR = 6;
+
 export const kvOperationTimeoutMs = (): number => {
   const parsed = Number(process.env.KV_OPERATION_TIMEOUT_MS);
   return Number.isFinite(parsed) && parsed > 0
@@ -108,6 +111,7 @@ export class OutageGuardedKeyValueStore<
   private async call<R>(
     key: string | undefined,
     run: () => Promise<R>,
+    deadlineFactor = 1,
   ): Promise<R> {
     let started: Promise<R>;
     try {
@@ -118,7 +122,7 @@ export class OutageGuardedKeyValueStore<
     try {
       return await withDeadline(
         started,
-        this.timeoutMs(),
+        this.timeoutMs() * deadlineFactor,
         () => new ConfigStoreUnavailable(key, { timedOut: true }),
       );
     } catch (error) {
@@ -146,14 +150,20 @@ export class OutageGuardedKeyValueStore<
     return this.call(key, () => this.inner.deleteKey(key));
   }
   getAllKeys(): Promise<string[]> {
-    return this.call(undefined, () => this.inner.getAllKeys());
+    return this.call(
+      undefined,
+      () => this.inner.getAllKeys(),
+      KV_LIST_TIMEOUT_FACTOR,
+    );
   }
   watchKey(key: string, callback: (value: T | null) => void): Promise<void> {
     return this.inner.watchKey(key, callback);
   }
   listKeysInDirectory(directory: string): Promise<string[]> {
-    return this.call(directory, () =>
-      this.inner.listKeysInDirectory(directory),
+    return this.call(
+      directory,
+      () => this.inner.listKeysInDirectory(directory),
+      KV_LIST_TIMEOUT_FACTOR,
     );
   }
   compareAndSet(
