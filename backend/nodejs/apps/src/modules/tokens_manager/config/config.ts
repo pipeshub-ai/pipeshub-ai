@@ -1,3 +1,4 @@
+import { SecretUnavailable } from '../../../libs/errors/encryption.errors';
 import { RedisConfig } from '../../../libs/types/messaging.types';
 import { ConfigService } from '../services/cm.service';
 import { passwordResetLinkLifetime } from '../../../libs/utils/createJwt';
@@ -127,7 +128,12 @@ export const loadAppConfig = async (): Promise<AppConfig> => {
     arango: await configService.getArangoConfig(),
     qdrant: await configService.getQdrantConfig(),
     mongo: await configService.getMongoConfig(),
-    smtp: await configService.getSmtpConfig(),
+    // Unreadable (a changed SECRET_KEY) must not stop the boot: there is no cached copy, and the mail paths re-read
+    // it and answer that it cannot be read, while the admin page offers its replacement.
+    smtp: await configService.getSmtpConfig().catch((error: unknown) => {
+      if (error instanceof SecretUnavailable) return null;
+      throw error;
+    }),
 
     etcd: {
       host: process.env.ETCD_HOST!,
