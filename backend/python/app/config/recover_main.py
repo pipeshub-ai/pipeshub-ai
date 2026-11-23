@@ -10,7 +10,9 @@ Commands (see docs/deployment/lost-secret-key-recovery.md):
   list                         what this key cannot read, the key fence, live processes, quarantine records (read-only)
   adopt-key --replacing <fp8|none> [--old-key-lost] --yes
                                record this key as the install's key (the fence); nothing else changes
-  regenerate --yes             move every unreadable start-up value that the services create again to quarantine
+  regenerate --yes             move every unreadable start-up value that the services create again, and every
+                               unreadable migration marker, to quarantine (a marker that must not run again is
+                               written done)
   restore <ts> [--over-regenerated] --yes
                                put quarantined values back; run it with the key that wrote them (every value must read
                                with this key, or nothing is restored)
@@ -66,6 +68,24 @@ AUDIT_PREFIX = "/recovery/audit/"
 QUARANTINE_PREFIX = "/recovery/quarantine/"
 EXIT_OK, EXIT_ERROR, EXIT_UNREADABLE, EXIT_REFUSED = 0, 2, 3, 4
 STRATEGY_KEY = "/services/vectordb/collection_strategy"
+# Migration markers an earlier release wrote encrypted. Unreadable, they stop their migration (node_relation_v1 stops the
+# connectors service). ``regenerate`` quarantines them: those in MIGRATIONS_RERUN run again on the next start (each is
+# idempotent); those in MIGRATIONS_MARK_DONE are written done under this key, because running them again would undo
+# changes made since (team membership, OAuth scopes, Web identity) or reopen the plaintext tolerance. A ``*`` segment
+# matches one path segment. Any other unreadable marker has no recovery action here.
+MIGRATIONS_RERUN = (
+    "/migrations/node_relation_v1", "/migrations/app_org_id_v1", "/migrations/record_link_v1",
+    "/migrations/folder_mime_type_v1", "/migrations/hierarchy_backfill_v1", "/migrations/redundant_group_edges_v1",
+    "/migrations/kh_listing_state_v1", "/migrations/kb_apps_v1", "/migrations/agent_hub_knowledge_v1",
+    "/migrations/s3_created_date_filter_v1", "/migrations/code_block_name_folded_v1",
+    "/migrations/nextcloud_user_app_edges_v1", "/migrations/service_account_kind_v1",
+    "/migrations/class_units_backfill/*", "/migrations/file_type_requeue", "/migrations/file_type_requeue_outbox/*",
+)
+MIGRATIONS_MARK_DONE = (
+    "/migrations/legacy_plaintext_secret_reencrypt_v1", "/migrations/web_sync_settings_backfill_v2",
+    "/migrations/all_team_v1", "/migrations/connector_oauth_toolset_fields_v1", "/migrations/code_graph_backfill/*",
+)
+_OUTBOX = "/migrations/file_type_requeue_outbox/*"
 
 log = logging.getLogger("recover")
 
@@ -92,6 +112,31 @@ def _quarantine_path(ts: str, key: str) -> str:
 
 def _boot(key: str) -> dict[str, Any] | None:
     return REGISTRY["bootKeys"].get(unscoped_path(key))
+
+
+def _matches(pattern: str, key: str) -> bool:
+    want, parts = pattern.split("/"), unscoped_path(key).split("/")
+    return len(want) == len(parts) and all(w == p or (w == "*" and p) for w, p in zip(want, parts))
+
+
+def _migration(key: str) -> str | None:
+    """``rerun`` or ``mark-done`` for a migration marker ``regenerate`` recovers, else ``None``."""
+    if any(_matches(p, key) for p in MIGRATIONS_RERUN):
+        return "rerun"
+    if any(_matches(p, key) for p in MIGRATIONS_MARK_DONE):
+        return "mark-done"
+    return None
+
+
+def _effect(key: str) -> str | None:
+    if _migration(key) == "mark-done":
+        return "recorded as done under this key, because running it again would undo later changes"
+    if _matches(_OUTBOX, key):
+        return ("its migration runs again; the uploads this entry had not yet sent stay queued until reindexed by hand "
+                "(the entry is kept in quarantine)")
+    if _migration(key) == "rerun":
+        return "its migration runs again on the next start and changes nothing already migrated"
+    return (_boot(key) or {}).get("effect")
 
 
 class Recovery:
@@ -161,6 +206,8 @@ class Recovery:
         boot = _boot(key)
         if boot is not None:
             return f"start-up value, regenerable: {boot['regenerable']}"
+        if _migration(key) is not None:
+            return f"migration marker, regenerable: regenerate quarantines it; {_effect(key)}"
         if recovery_fields_for(key) is not None or deletion_allowed(key):
             return "admin page (replace or delete it in the product)"
         # Sign-in settings, users' and agents' sign-ins to tools and the like: no command or page here replaces them.
@@ -245,17 +292,29 @@ class Recovery:
         await self.require_fence_is_mine()
         await self.require_no_other_live_key()
         targets = {k: r for k, r in (await self.unreadable()).items()
-                   if (_boot(k) or {}).get("regenerable") in ("generated", "env")}
+                   if (_boot(k) or {}).get("regenerable") in ("generated", "env") or _migration(k) is not None}
         if not targets:
-            self.say("no unreadable start-up value can be regenerated")
+            self.say("no unreadable start-up value or migration marker can be regenerated")
             return EXIT_OK
         ts = _now()
         for key in targets:
-            effect = (_boot(key) or {}).get("effect")
+            effect = _effect(key)
             self.say(f"will regenerate {key}" + (f": {effect}" if effect else ""))
         audit_key = await self.audit("regenerate", {"keys": sorted(targets)}, ts=ts)
         moved = await self._quarantine(ts, targets, audit_key)
-        await self.complete(audit_key, {"quarantined": moved})
+        marked = []
+        for key in moved:
+            if _migration(key) != "mark-done":
+                continue
+            done = {"done": True, "recoveredAt": ts}
+            value = json.dumps(done)
+            if writes_encrypted(key, done):  # the form an earlier release reads
+                value = self.kv.encryption_service.encrypt(value)
+            if await self.guard.cas(self.raw, key, None, value):
+                marked.append(key)
+            else:
+                self.say(f"{key} was written while this ran; it was left as it is")
+        await self.complete(audit_key, {"quarantined": moved, "markedDone": marked})
         self.say(f"moved {len(moved)} value(s) to {QUARANTINE_PREFIX}{ts}/; restart the services to create them again")
         return EXIT_OK
 

@@ -12,7 +12,9 @@ configured" and never overwrites it by accident.
   settings were saved with. Nothing was changed.") and their save button is disabled.
 - Services log one WARN per key per minute: `Stored configuration cannot be read (key=<path>, reason=<tag_failure|unknown_format|plaintext>)`.
   The log names the key path, never a value.
-- `/migrations/...` flags are plain markers, not secrets, and are not affected.
+- Migration markers under `/migrations/` that an earlier release stored encrypted cannot be read either. The connectors
+  service then stops at start (`/migrations/node_relation_v1`), and other migrations are skipped on every start.
+  `recover regenerate` recovers them (step 3 below).
 
 ## If the services do not start
 
@@ -52,7 +54,8 @@ record); run the command again with the Node API's login. In shadow mode (the de
 
 1. `list` shows what this key cannot read, grouped (start-up values that can be regenerated, start-up values only you can
    supply, values an admin replaces on a settings page, the rest), the key fence and the live processes. It changes
-   nothing. Exit code 0: nothing unreadable; 3: something is. "The rest" (for example the sign-in provider settings
+   nothing. Exit code 0: nothing unreadable; 3: something is. Migration markers that `regenerate` recovers say so.
+   "The rest" (for example the sign-in provider settings
    under `/services/auth/` and users' sign-ins to MCP servers under `/services/mcp/credentials/`) has no recovery action
    in this command or in the product: restore the old key, or remove the value by hand and configure it again (users
    then sign in again).
@@ -64,7 +67,12 @@ record); run the command again with the Node API's login. In shadow mode (the de
    services create them again on their next start: new signing secrets mean **every session ends**, API and service
    tokens and messages signed with the old ones stop working, Knowledge Hub cursors and signed URLs expire, and
    LLM-gateway user pseudonyms change unless `identityPseudonymKey` is set; connection settings are copied from the
-   environment again.
+   environment again. It also quarantines every unreadable migration marker an earlier release stored encrypted. Most
+   migrations then run again on the next start; each of them changes nothing that is already migrated, but a large
+   install may spend a while on its scans. A few must not run again, because they would undo changes made since (team
+   membership, connector OAuth scopes, Web connector settings) or would reopen the plaintext check: those markers are
+   written as done under the new key. An unreadable `/migrations/file_type_requeue_outbox/...` entry held uploads that
+   were not yet sent for indexing; they stay queued, so reindex queued uploads by hand afterwards.
 4. `set-strategy <name> --yes` sets the vector collection strategy when it cannot be read. It is refused unless the vector
    store's collections match that strategy (`single`: one shared `records` collection).
 5. Restart the services. Admins sign in again, and each settings page whose values cannot be read shows its banner and

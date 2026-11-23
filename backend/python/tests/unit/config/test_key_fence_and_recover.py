@@ -435,3 +435,30 @@ async def test_a_failed_audit_write_means_no_change(command: str) -> None:
         code = await run(argv, encrypted_store=_store(inner, who), config_service=object(), out=out)
     assert code == EXIT_REFUSED and "audit record" in out.getvalue(), out.getvalue()
     assert await _snapshot(inner) == before, f"{command} changed the store although its audit could not be written"
+
+
+async def test_regenerate_recovers_unreadable_migration_markers() -> None:
+    """After a lost key the markers an earlier release wrote encrypted are unreadable; node_relation_v1 stops the
+    connectors service. regenerate quarantines them: an idempotent migration runs again, one that must not is marked done."""
+    inner = await _install_written_with_a()
+    a = _store(inner, A)
+    for key in ("/migrations/node_relation_v1", "/migrations/all_team_v1"):
+        await inner.create_key(key, a.encryption_service.encrypt(json.dumps({"done": True})), overwrite=True)
+    fp_a = fingerprint_of_secret(A)[:8]
+    assert (await _recover(inner, B, "adopt-key", "--replacing", fp_a, "--old-key-lost", "--yes"))[0] == EXIT_OK
+
+    code, out = await _recover(inner, B, "list")
+    assert code == EXIT_UNREADABLE
+    assert "cannot read /migrations/node_relation_v1 (tag_failure): migration marker, regenerable" in out
+    assert "no recovery action" not in out.split("/migrations/all_team_v1")[1].splitlines()[0]
+
+    code, out = await _recover(inner, B, "regenerate", "--yes")
+    assert code == EXIT_OK and "runs again" in out and "recorded as done" in out
+    assert await inner.get_raw("/migrations/node_relation_v1") is None  # the migration runs again
+    b = _service(inner, B)
+    assert (await b.get_config("/migrations/all_team_v1", use_cache=False))["done"] is True
+    stored = json.loads(await inner.get_raw("/migrations/all_team_v1"))
+    assert json.loads(_store(inner, B).encryption_service.decrypt(stored))["done"] is True  # the earlier release's form
+    assert "cannot read /migrations/" not in (await _recover(inner, B, "list"))[1]
+    quarantined = [k for k in await inner.get_all_keys() if k.startswith("/recovery/quarantine/") and "/migrations/" in k]
+    assert len(quarantined) == 2
