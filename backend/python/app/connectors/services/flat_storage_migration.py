@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
 )
 from app.core.org_context import for_org, system
 from app.modules.artifacts.reader import record_artifact_reader
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.storage_move import post_move_tree
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -72,14 +73,20 @@ class FlatStorageMigration:
         try:
             with system("flat_storage_migration"):
                 orgs = await self.graph_provider.get_all_orgs() or []
+            skipped = False
             for org in orgs:
                 org_id = org.get("id") or org.get("_key")
                 if not org_id:
                     continue
                 with for_org(str(org_id), job="flat_storage_migration"):
-                    if not await self.run_org(str(org_id)):
-                        return False
-            return True
+                    try:
+                        if not await self.run_org(str(org_id)):
+                            return False
+                    except SecretUnavailable as e:
+                        # This org's progress cannot be read (nor written over): the other orgs still move.
+                        self.logger.warning("Flat storage migration for org %s skipped: its progress cannot be read (%s)", org_id, e.reason)
+                        skipped = True
+            return not skipped
         finally:
             await self.storage.close()
 

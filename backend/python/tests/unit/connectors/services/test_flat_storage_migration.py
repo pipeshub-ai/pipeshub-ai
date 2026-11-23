@@ -11,6 +11,7 @@ from app.connectors.services.flat_storage_migration import (
     FlatStorageMigration,
 )
 from app.core import org_context
+from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas_class
 
 KEY = "/services/storageMigration/flatToHierarchical/org-1"
@@ -195,3 +196,20 @@ async def test_orgs_are_listed_cross_org_and_each_runs_inside_its_own_org() -> N
     with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
         assert await m.run_all_orgs() is True
     assert seen == [("orgs", "system"), ("storage", "org-1")]
+
+
+@pytest.mark.asyncio
+async def test_an_org_whose_progress_cannot_be_read_is_skipped_and_the_others_move() -> None:
+    m, kv = _migration([_docs("v1")], {"v1": [_holder("r1")]})
+    m.graph_provider.get_all_orgs = AsyncMock(return_value=[{"id": "org-0"}, {"id": "org-1"}])
+    real_get = kv.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key.endswith("/org-0"):
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    kv.get_config = get_config
+    with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
+        assert await m.run_all_orgs() is False  # not every org is done
+    assert kv.data[KEY]["done"] is True

@@ -22,6 +22,7 @@ from app.connectors.services.late_write_sweep import (
     retry_delay_ms,
 )
 from app.core.org_context import current_org_id
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 NOW = 30 * 24 * 60 * 60 * 1000
 ORG, CONNECTOR = "org1", "conn1"
@@ -311,3 +312,22 @@ async def test_another_replica_holding_the_lease_sweeps_instead() -> None:
 
 def test_passes_back_off_to_an_hour() -> None:
     assert [retry_delay_ms(n) for n in range(6)] == [RETRY_MS * 2 ** n for n in range(4)] + [RETRY_CAP_MS] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_intent_that_cannot_be_read_is_skipped_and_the_others_still_run() -> None:
+    """After a key change one unreadable intent must not stall every other connector's sweep; it stays stored."""
+    config = await recorded(age_ms=GRACE_MS + 1)
+    broken = f"{PENDING_DIRECTORY}conn0"
+    config.kv[broken] = "ciphertext"
+    real_get = config.get_config
+
+    async def get_config(key, *args, **kwargs) -> object:  # noqa: ANN001, ANN002, ANN003
+        if key == broken:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+    assert [i["connectorId"] for i in await list_pending_late_write_sweeps(config)] == [CONNECTOR]
+    assert await sweeper(Graph(passes=[(4, 0)]), config).tick() == {"swept": 1}
+    assert broken in config.kv

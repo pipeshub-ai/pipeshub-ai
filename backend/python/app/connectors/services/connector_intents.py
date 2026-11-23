@@ -9,13 +9,17 @@ attempt. Each kind of cleanup gets its own directory.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import NO_CHANGE
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectorIntentStore:
@@ -79,10 +83,15 @@ class ConnectorIntentStore:
         return wrote["done"]
 
     async def list(self, config_service: ConfigurationService) -> list[dict[str, Any]]:
-        """Every recorded intent, oldest first; malformed entries are skipped."""
+        """Every recorded intent, oldest first; malformed entries are skipped, and so is one that cannot be read (it
+        stays stored, so it is not lost; the others still run)."""
         intents = []
         for key in await config_service.list_keys_in_directory(self.directory):
-            value = await config_service.get_config(key, use_cache=False)
+            try:
+                value = await config_service.get_config(key, use_cache=False)
+            except SecretUnavailable as e:
+                logger.warning("Skipping a %s intent that cannot be read (key=%s, reason=%s)", self.what, key, e.reason)
+                continue
             if (
                 isinstance(value, dict)
                 and value.get("orgId")
