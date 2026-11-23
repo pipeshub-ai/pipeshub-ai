@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from app.config.configuration_service import ConfigConflict
 from app.connectors.core.base.token_service import oauth_service
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
@@ -1217,6 +1218,20 @@ class TestRefreshAccessToken:
 
         assert token.expires_in == 3600
         assert mock_config_service.set_config.call_args[0][1]["credentials"]["expires_in"] == 3600
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_keeps_conflicting_still_returns_the_rotated_token(self, mock_config_service) -> None:
+        """A provider that rotates refresh tokens has already spent the old one: the new token is returned for the
+        caller's verified save, never dropped with the 409."""
+        mock_config_service.update_config = AsyncMock(side_effect=ConfigConflict("/path"))
+        provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(return_value={
+            "access_token": "new-access", "refresh_token": "rotated", "expires_in": 3600,
+        })
+
+        token = await provider.refresh_access_token("old-refresh")
+
+        assert (token.access_token, token.refresh_token) == ("new-access", "rotated")
 
     @pytest.mark.asyncio
     async def test_basic_refresh(self, mock_config_service):

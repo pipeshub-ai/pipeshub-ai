@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, quote_plus, urlencode
 
 from aiohttp import ClientSession
 
-from app.config.configuration_service import NO_CHANGE, ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigConflict, ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.token_service.refresh_store import credentials_mutator, stored_refresh_token
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
@@ -555,7 +555,10 @@ class OAuthProvider:
             await self.configuration_service.update_config(
                 self.credentials_path, credentials_mutator(token.to_dict(), refresh_token, None, self._refresh_token_of),
             )
-        except ConnectionError as e:
+        except (ConnectionError, ConfigConflict) as e:
+            # A conflict: the record kept changing under every attempt (each re-read the record and re-applied the
+            # token only while it still held the refresh token this refresh used). The new token is returned, not
+            # dropped: the caller's verified save tries again, and a newer sign-in stays.
             logger.warning(
                 "Saving the refreshed OAuth token failed; the caller retries the save",
                 extra={"error_type": type(e).__name__},
