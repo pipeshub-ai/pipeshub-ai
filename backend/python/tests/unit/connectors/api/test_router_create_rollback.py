@@ -16,13 +16,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.api import router as routes
-from app.connectors.core.base.token_service.oauth_service import (
-    OAuthStoreUnavailableError,
-)
 from app.connectors.core.registry import connector_registry as registry_module
 from app.connectors.core.registry.connector_registry import (
     ConnectorInstanceNotDeletedError,

@@ -13,7 +13,10 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import toolsets
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.connectors.api import router as routes
 from app.connectors.core.base.token_service import oauth_service
 from app.utils import error_class

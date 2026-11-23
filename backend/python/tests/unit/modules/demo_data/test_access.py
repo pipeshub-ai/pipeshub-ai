@@ -20,9 +20,9 @@ from app.modules.demo_data.access import (
     write_preference,
 )
 from app.utils.error_class import classify_error, level_for
+from tests.support.config_double import bridge_cas
 from tests.support.graph_read_errors import SENTINELS, marked_internal, unmarked
 from tests.support.log_capture import failure_line
-from tests.support.config_double import bridge_cas
 
 DEMO = {"_key": "demo-1", "type": "Demo"}
 JIRA = {"_key": "jira-1", "type": "JIRA"}

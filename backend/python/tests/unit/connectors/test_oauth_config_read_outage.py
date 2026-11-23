@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.core.base.token_service import oauth_service
 from app.connectors.core.base.token_service.token_refresh_service import (
