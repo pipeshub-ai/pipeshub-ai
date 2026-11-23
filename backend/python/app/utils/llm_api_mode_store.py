@@ -112,8 +112,12 @@ class LLMApiModeStore:
                 config_node_constants.AI_MODEL_API_MODES.value, use_cache=False,
             )
             self._snapshot = self._normalize(stored)
-        except SecretUnavailable:
-            raise
+        except SecretUnavailable as e:
+            # A learned cache: unreadable is served as the previous snapshot (the heuristic until it has facts). Writes
+            # still go through update_config, which refuses to build over the unreadable value.
+            logger.warning(
+                "LLMApiModeStore: learned API modes cannot be read (%s); keeping previous snapshot", e.reason,
+            )
         except Exception:
             logger.exception(
                 "LLMApiModeStore: failed to load learned API modes from "
