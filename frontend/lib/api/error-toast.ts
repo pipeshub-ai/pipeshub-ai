@@ -62,6 +62,12 @@ export function asSentence(text: string): string {
   return /[.!?…)"'”’»]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
+/** Whether the "stored settings can't be read" error is on screen, so a toast saying a setting is missing would contradict it. */
+export function isSettingsUnreadableToastOpen(): boolean {
+  const title = i18n.t('errorToast.settingsUnreadable');
+  return useToastStore.getState().toasts.some((t) => t.title === title && !t.isExiting);
+}
+
 export function showErrorToast(error: ProcessedError): void {
   const config = ERROR_TOAST_MAP[error.type];
   if (!config) return;
