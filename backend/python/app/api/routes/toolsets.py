@@ -521,17 +521,14 @@ def _get_instances_path(org_id: str) -> str:
 async def _load_toolset_instances(
     org_id: str,
     config_service: ConfigurationService,
-    *,
-    raise_on_error: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Load toolset instances from etcd with proper validation and error handling.
+    A store that cannot be reached raises (503), never reads as no instances.
 
     Args:
         org_id: Organization ID
         config_service: Configuration service for etcd access
-        raise_on_error: Fail on an unreadable store instead of reading it as no instances,
-            for a caller that acts on the list (a write, or a check that guards one)
 
     Returns:
         List of toolset instance dictionaries
@@ -541,7 +538,7 @@ async def _load_toolset_instances(
     """
     instances_path = _get_instances_path(org_id)
     try:
-        instances_data = await config_service.get_config(instances_path, default=[], raise_on_error=raise_on_error)
+        instances_data = await config_service.get_config(instances_path, default=[], raise_on_error=True)
         instances = _validate_list(value=instances_data, field_name="toolset instances")
         logger.debug(f"Loaded {len(instances)} toolset instances from {instances_path}")
         return [i for i in instances if i.get("orgId") == org_id]
@@ -2968,7 +2965,7 @@ async def update_toolset_oauth_config(
     auth_config["type"] = "OAUTH"
 
     # Read before changing the app: an unreadable list must fail the update, not sign nobody out.
-    instances = await _load_toolset_instances(org_id, config_service, raise_on_error=True)
+    instances = await _load_toolset_instances(org_id, config_service)
 
     registry = _get_registry(request)
     new_oauth_id = await _create_or_update_toolset_oauth_config(
@@ -3029,7 +3026,7 @@ async def delete_toolset_oauth_config(
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"OAuth configuration '{oauth_config_id}' not found.")
 
     # Safe-delete: reject if any instance references this oauth config
-    instances = await _load_toolset_instances(org_id, config_service, raise_on_error=True)
+    instances = await _load_toolset_instances(org_id, config_service)
 
     using_instances = [i for i in instances if i.get("oauthConfigId") == oauth_config_id and i.get("orgId") == org_id]
     if using_instances:
