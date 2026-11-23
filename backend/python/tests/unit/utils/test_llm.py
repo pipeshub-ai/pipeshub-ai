@@ -280,6 +280,15 @@ class TestIsLocalCpuEmbeddingConfigured:
 
         assert await is_local_cpu_embedding_configured(mock_config_service, logging.getLogger()) is True
 
+    @pytest.mark.asyncio
+    async def test_an_unreadable_secret_assumes_local_cpu_instead_of_failing_the_boot(self, mock_config_service) -> None:
+        """Read at every service's start: raising would stop query, indexing, parsing and docling from starting."""
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        mock_config_service.get_config.side_effect = SecretUnavailable("/services/aiModels", "tag_failure")
+
+        assert await is_local_cpu_embedding_configured(mock_config_service, logging.getLogger()) is True
+
 
 class TestGetImageGenerationConfig:
     """Tests for get_image_generation_config function."""
