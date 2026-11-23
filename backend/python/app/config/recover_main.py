@@ -471,6 +471,9 @@ async def run(argv: list[str], encrypted_store: Any = None, config_service: Any 
 
 
 def main() -> None:
+    from app.utils.logger import disable_file_logs
+
+    disable_file_logs()  # stderr only: never the services' logs/*.log
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     sys.exit(asyncio.run(run(sys.argv[1:])))
 

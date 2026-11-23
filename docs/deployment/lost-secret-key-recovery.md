@@ -36,7 +36,8 @@ These are the keys, and where each one comes back from (generated from the share
 <!-- boot-keys:end -->
 
 If you can restore the old key, do that (option 1). Otherwise use the `recover` command, with the **new** `SECRET_KEY` and
-the services' environment (in the all-in-one container: `docker exec -w /app/python <container> python -m app.config.recover_main <command>`).
+the services' environment (in the all-in-one container: `docker exec -u 1000:1000 -w /app/python <container> python -m app.config.recover_main <command>`;
+run it as the services' user, `pipeshub`, uid 1000, never as root. The command logs to the terminal only).
 Stop every service first: the commands refuse while a process holding another key is still running (each process keeps a
 lease under `/services/keyFence/live/`; a process started before this version keeps none, so stop those too).
 

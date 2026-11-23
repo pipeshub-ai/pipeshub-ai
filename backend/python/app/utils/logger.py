@@ -443,6 +443,14 @@ class AccessLogRedactionFilter(logging.Filter):
 # Created by create_logger only when the provider keeps file logging, so a
 # read-only container filesystem never has to be written.
 log_dir = "logs"
+# Off in a command-line tool run beside the services (recover): their log files are theirs, and a tool run as another
+# user would leave files they cannot open.
+_file_logs_allowed = True
+
+
+def disable_file_logs() -> None:
+    global _file_logs_allowed  # noqa: PLW0603 - one process-wide switch, set once before any logger is made
+    _file_logs_allowed = False
 
 # Force UTF-8 for stdout/stderr in Windows
 if sys.platform == "win32":
@@ -662,7 +670,7 @@ def create_logger(service_name: str) -> logging.Logger:
 
     provider = get_provider()
     _route_root_handlers(provider)
-    if not logger.handlers and provider.file_logging_enabled():
+    if not logger.handlers and _file_logs_allowed and provider.file_logging_enabled():
         os.makedirs(log_dir, exist_ok=True)
         file_handler = logging.FileHandler(os.path.join(log_dir, f"{service_name}.log"), encoding="utf-8")
         file_handler.setFormatter(_formatter(color=False))
