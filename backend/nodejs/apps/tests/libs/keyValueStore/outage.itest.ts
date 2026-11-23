@@ -6,7 +6,10 @@ import { randomBytes } from 'node:crypto';
 import { RedisDistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/RedisDistributedKeyValueStore';
 import { Etcd3DistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/Etcd3DistributedKeyValueStore';
 import { PostgresDistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/PostgresDistributedKeyValueStore';
-import { OutageGuardedKeyValueStore } from '../../../src/libs/keyValueStore/outageGuard';
+import {
+  KV_LIST_TIMEOUT_FACTOR,
+  OutageGuardedKeyValueStore,
+} from '../../../src/libs/keyValueStore/outageGuard';
 import { DistributedKeyValueStore } from '../../../src/libs/keyValueStore/keyValueStore';
 import { ConfigStoreUnavailable } from '../../../src/libs/errors/encryption.errors';
 import { ensurePgRuntime } from '../../../src/libs/db/runtime-boot';
@@ -208,6 +211,7 @@ backends.forEach((backend, index) => {
     const expectUnavailable = async (
       what: string,
       run: () => Promise<unknown>,
+      deadlineFactor = 1,
     ) => {
       const { error, ms } = await outcome(run);
       expect(
@@ -216,7 +220,7 @@ backends.forEach((backend, index) => {
       ).to.be.instanceOf(ConfigStoreUnavailable);
       expect((error as ConfigStoreUnavailable).statusCode).to.equal(503);
       expect(ms, `${backend.name} ${what} took ${ms} ms`).to.be.lessThan(
-        TIMEOUT_MS + SLACK_MS,
+        TIMEOUT_MS * deadlineFactor + SLACK_MS,
       );
     };
 
@@ -242,8 +246,11 @@ backends.forEach((backend, index) => {
         await expectUnavailable('compareAndSet', () =>
           store.compareAndSet(key(), null, 'x'),
         );
-        await expectUnavailable('list', () =>
-          store.listKeysInDirectory('/it/outage'),
+        // A listing walks a directory: it gets the longer listing deadline.
+        await expectUnavailable(
+          'list',
+          () => store.listKeysInDirectory('/it/outage'),
+          KV_LIST_TIMEOUT_FACTOR,
         );
       } finally {
         await proxy.resume();
