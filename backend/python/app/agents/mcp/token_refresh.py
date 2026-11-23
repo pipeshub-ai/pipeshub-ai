@@ -44,6 +44,7 @@ from app.utils.credential_refresh_log import (
     log_deauthenticated,
     log_refresh_failure,
     log_strike,
+    org_of,
     refresh_attempt,
     refresh_scope,
 )
@@ -418,7 +419,7 @@ async def _refuse_other_target(
     # Where the instance is read: the credential's own org, else the caller's. The instance id and the owner come from
     # the credential's storage key, so this is one read (or two for a personal instance), never a scan.
     ambient = org_context.peek()
-    org_id = record.get("orgId") or (ambient.org_id if ambient and ambient.org_id != org_context.SYSTEM_ORG_ID else None)
+    org_id = org_of(record) or (ambient.org_id if ambient and ambient.org_id != org_context.SYSTEM_ORG_ID else None)
     instance = await mcp_service.instance_record(instance_id, owner_id, org_id, config_service)
     if instance is mcp_service.UNKNOWN:
         logger.info("MCP instance %s: its org is not known here, so the credential's target is not checked before refreshing", instance_id)
