@@ -203,10 +203,15 @@ export const createOAuthConfig = (appConfig: AppConfig) =>
       }
     },
     (req) => {
-      const { oauthInstanceName, config, baseUrl } = req.body;
+      const { oauthInstanceName, config, baseUrl, replaceUnreadable } =
+        req.body;
       const payload: Record<string, unknown> = { oauthInstanceName, config };
       if (baseUrl) {
         payload.baseUrl = baseUrl;
+      }
+      // Carried as sent: the connector service checks the grant (admin session, fresh secrets).
+      if (replaceUnreadable === true) {
+        payload.replaceUnreadable = true;
       }
       return payload;
     },
@@ -270,6 +275,9 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
       }
       if (baseUrl) {
         payload.baseUrl = baseUrl;
+      }
+      if (req.body.replaceUnreadable === true) {
+        payload.replaceUnreadable = true;
       }
       return payload;
     },
