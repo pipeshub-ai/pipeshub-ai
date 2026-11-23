@@ -81,6 +81,12 @@ describe('the toast title', () => {
 
     expect(errorToast.mock.calls[0][0]).toBe('Please try again shortly');
   });
+
+  it('does not ask for a retry when stored settings cannot be read (it never helps)', () => {
+    showErrorToast(serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } }));
+
+    expect(errorToast.mock.calls[0][0]).toBe("Stored settings can't be read");
+  });
 });
 
 describe('the toast title', () => {

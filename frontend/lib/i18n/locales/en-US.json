@@ -6156,7 +6156,8 @@
     "timedOut": "Request timed out",
     "somethingWentWrong": "Something went wrong",
     "tryAgainShortly": "Please try again shortly",
-    "connectedServiceProblem": "Problem with a connected service"
+    "connectedServiceProblem": "Problem with a connected service",
+    "settingsUnreadable": "Stored settings can't be read"
   },
   "validation": {
     "password": {

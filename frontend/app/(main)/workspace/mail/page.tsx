@@ -194,6 +194,23 @@ export default function MailPage() {
           </Button>
         </Flex>
 
+        {/* In the content column, above the section it is about. */}
+        {settingsError && (
+          <Box mb="5">
+            <StoredSettingsBanner
+              kind={settingsError}
+              onReplace={
+                isAdmin
+                  ? () => {
+                      setReplacing(true);
+                      setPanelOpen(true);
+                    }
+                  : undefined
+              }
+            />
+          </Box>
+        )}
+
         {/* ── Server Configuration Section ── */}
         <Flex
           direction="column"
@@ -336,18 +353,6 @@ export default function MailPage() {
           </Box>
         </Flex>
       </SettingsPageContainer>
-
-      <StoredSettingsBanner
-        kind={settingsError}
-        onReplace={
-          isAdmin
-            ? () => {
-                setReplacing(true);
-                setPanelOpen(true);
-              }
-            : undefined
-        }
-      />
 
       {/* ── SMTP Configure Panel ── */}
       <SmtpConfigurePanel

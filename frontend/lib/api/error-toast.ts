@@ -1,6 +1,7 @@
 import { i18n } from '@/lib/i18n';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
+import { getStoredSettingsErrorKind } from './stored-settings-error';
 
 interface ErrorToastConfig {
   /** Key under `errorToast` in the locale files. */
@@ -75,7 +76,10 @@ export function showErrorToast(error: ProcessedError): void {
   // Busy or slow is worth a retry, not a "Server error" scare. A 502 that our
   // API answered (it carries a reference) means a service it relies on, such as
   // the mail server, failed; a bare proxy 502 is still a server error.
-  const titleKey = BUSY_STATUSES.has(error.statusCode ?? 0)
+  // A stored setting that cannot be read is not busy: retrying never helps, so it is not "try again shortly".
+  const titleKey = getStoredSettingsErrorKind(error) === 'unreadable'
+    ? 'settingsUnreadable'
+    : BUSY_STATUSES.has(error.statusCode ?? 0)
     ? 'tryAgainShortly'
     : error.statusCode === 502 && error.requestId
       ? 'connectedServiceProblem'
