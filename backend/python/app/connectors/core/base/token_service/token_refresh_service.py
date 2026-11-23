@@ -237,8 +237,13 @@ class TokenRefreshService:
             if not connector_id:
                 continue
 
-            # Check if connector has credentials
-            if await self._is_connector_authenticated(connector_id):
+            # Check if connector has credentials. One unreadable config skips that connector, not the whole scan.
+            try:
+                authenticated = await self._is_connector_authenticated(connector_id)
+            except SecretUnavailable as e:
+                self.logger.warning(f"Skipping token refresh for connector {connector_id}: its config cannot be read ({e.reason})")
+                continue
+            if authenticated:
                 authenticated_connectors.append(conn)
                 self.logger.debug(f"Found authenticated OAuth connector: {connector_id}")
 
