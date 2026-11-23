@@ -148,3 +148,78 @@ async def test_chat_turn_runs_when_toolsets_load() -> None:
     ran, body = await _chat(_config([]))
     assert ran == ["turn"]
     assert "RUN_ERROR" not in body
+
+
+# --- MCP servers and personal toolset instances -------------------------------------------------------------------
+
+
+async def _assistant_with_mcp(cs: MagicMock) -> tuple[dict, dict]:
+    graph = AsyncMock()
+    graph.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
+    graph.get_user_apps = AsyncMock(return_value=[])
+    with patch("app.services.featureflag.platform_settings.is_api_toolsets_enabled",
+               new_callable=AsyncMock, return_value=False):
+        return await get_assistant_agent(
+            "u1", ORG, cs, graph, MagicMock(), LOG,
+            actions_enabled=False, mcp_enabled=True, user_doc={"_key": "u1", "id": "u1"},
+        )
+
+
+@pytest.mark.parametrize("error", [_outage(), SecretUnavailable("/services/mcp", "tag_failure")])
+async def test_assistant_agent_raises_when_mcp_instances_cannot_be_read(error: Exception) -> None:
+    """The MCP instance read itself fails (the real resolver and loader run): the turn fails."""
+    cs = _config([])
+
+    async def get_config(path: str, default: object = None, **_kw: object) -> object:
+        raise error
+
+    async def list_keys(prefix: str) -> list[str]:
+        return ["/services/mcp/instances/m1"]
+
+    cs.get_config = AsyncMock(side_effect=get_config)
+    cs.list_keys_in_directory = AsyncMock(side_effect=list_keys)
+    with pytest.raises(type(error)):
+        await _assistant_with_mcp(cs)
+
+
+@pytest.mark.parametrize("error", [_outage(), SecretUnavailable("/services/mcp", "tag_failure")])
+async def test_mcp_credential_read_failure_is_raised_not_unauthenticated(error: Exception) -> None:
+    from app.agents.mcp.service import get_authenticated_mcp_servers
+
+    inst = {"_id": "m1", "orgId": ORG, "name": "m", "authMode": "api_token", "createdBy": "u1"}
+    cs = _config([])
+    cs.get_config = AsyncMock(side_effect=error)
+    with pytest.raises(type(error)):
+        await get_authenticated_mcp_servers("u1", cs, [inst])
+
+
+async def test_assistant_agent_with_no_mcp_instances_has_none() -> None:
+    agent, _ = await _assistant_with_mcp(_config([]))
+    assert agent["mcpServers"] == []
+
+
+async def test_personal_toolset_listing_outage_is_raised_not_empty() -> None:
+    from app.agents import toolset_store
+
+    cs = _config([])
+    cs.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("etcd down"))
+    with pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.load_user_instances(cs, ORG, "u1")
+
+
+async def test_personal_toolset_record_outage_is_raised_not_skipped() -> None:
+    from app.agents import toolset_store
+
+    cs = _config([])
+    cs.list_keys_in_directory = AsyncMock(return_value=["/k1"])
+    cs.get_config = AsyncMock(side_effect=_outage())
+    with pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.load_user_instances(cs, ORG, "u1")
+
+
+@pytest.mark.parametrize("error", [_outage(), SecretUnavailable("/services/toolsets", "tag_failure")])
+async def test_chat_toolsets_raise_when_personal_listing_fails(error: Exception) -> None:
+    cs = _config([])
+    cs.list_keys_in_directory = AsyncMock(side_effect=error)
+    with pytest.raises(type(error)):
+        await get_authenticated_toolsets("u1", ORG, cs, MagicMock())

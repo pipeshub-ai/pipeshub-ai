@@ -25,7 +25,7 @@ from app.agents.constants.toolset_constants import (
     get_toolset_user_instance_path,
     get_toolset_user_instances_prefix,
 )
-from app.config.configuration_service import ConfigConflict, delete_config_confirmed
+from app.config.configuration_service import ConfigConflict, ConfigStoreUnavailable, delete_config_confirmed
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import env_int
@@ -80,7 +80,7 @@ def _personal_record(record: object, org_id: str | None, owner_id: str | None = 
 async def _read(config_service: ConfigurationService, key: str) -> dict[str, Any] | None:
     try:
         data = await config_service.get_config(key, default=None, use_cache=False)
-    except SecretUnavailable:
+    except (SecretUnavailable, ConfigStoreUnavailable):
         raise
     except Exception as e:
         logger.warning(f"Failed to load toolset instance at {key}: {e}")
@@ -89,13 +89,16 @@ async def _read(config_service: ConfigurationService, key: str) -> dict[str, Any
 
 
 async def load_user_instances(config_service: ConfigurationService, org_id: str, user_id: str) -> list[dict[str, Any]]:
-    """`user_id`'s personal instances. A store failure reads as none, so their org instances still list."""
+    """`user_id`'s personal instances. A store that cannot be listed raises ``ConfigStoreUnavailable`` (503): an outage
+    is never "no personal instances"."""
     prefix = get_toolset_user_instances_prefix(org_id, user_id)
     try:
         keys = await config_service.list_keys_in_directory(prefix)
+    except (SecretUnavailable, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         logger.error(f"Failed to list personal toolset instances under {prefix}: {e}", exc_info=True)
-        return []
+        raise ConfigStoreUnavailable(prefix, read=True) from e
     records = await gather_with_concurrency(_READ_CONCURRENCY, *[_read(config_service, key) for key in keys])
     return [r for r in records if _personal_record(r, org_id, user_id)]
 

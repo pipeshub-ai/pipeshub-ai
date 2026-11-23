@@ -5169,6 +5169,8 @@ async def get_assistant_agent(
                 instances=mcp_instances,
                 resolved=mcp_prefetch,
             )
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store must fail the turn, not run it without MCP servers
         except Exception as e:
             logger.error(f"Error fetching authenticated MCP servers: {e}", exc_info=True)
             authenticated_mcp_servers_list = []

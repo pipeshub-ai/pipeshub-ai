@@ -35,7 +35,7 @@ from app.agents.credential_target import (
 from app.agents.mcp.models import MCPAuthMode, MCPServerConfig, MCPServerTemplate
 from app.agents.mcp.naming import assign_namespaces, namespace_key
 from app.agents.mcp.registry import get_mcp_registry
-from app.config.configuration_service import NO_CHANGE, ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigStoreUnavailable, ConfigurationService
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import (
     OnUnreadable,
@@ -133,6 +133,8 @@ async def _load_instance_key(
         if skip_unreadable:
             logger.warning(f"Skipping the unreadable MCP instance at {key}")
             return None
+        raise
+    except ConfigStoreUnavailable:
         raise
     except Exception as e:
         if strict:
@@ -569,6 +571,8 @@ async def get_authenticated_mcp_servers(
             return []
         try:
             instances = await load_visible_instances(config_service, org_id, owner_id)
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise
         except Exception as e:
             logger.error(f"Failed to load MCP instances: {e}", exc_info=True)
             return []
@@ -579,6 +583,8 @@ async def get_authenticated_mcp_servers(
     async def _auth_for(instance: dict[str, Any]) -> Optional[dict[str, Any]]:
         try:
             return await resolve_effective_user_auth(instance, owner_id, config_service)
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store is not "not authenticated"
         except Exception as e:
             logger.warning(f"Failed to resolve MCP auth for instance {instance.get('_id')}: {e}")
             return None
