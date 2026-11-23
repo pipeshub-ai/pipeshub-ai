@@ -149,12 +149,25 @@ async def _delete_unreadable_instance(
 
 async def delete_instance_data(config_service: ConfigurationService, instance: dict[str, Any]) -> list[str]:
     """The instance record and everything stored for it."""
+    return await _delete_instance_keys(config_service, mcp_service.instance_record_path(instance), instance["_id"])
+
+
+async def _delete_instance_keys(config_service: ConfigurationService, record_key: str, instance_id: str) -> list[str]:
+    """An instance's record (which need not be readable: a delete reads nothing) and everything stored for it."""
     removed: list[str] = []
-    await _delete(config_service, mcp_service.instance_record_path(instance), removed)
-    removed += await purge_instance_credentials(config_service, instance["_id"])
-    await _delete(config_service, get_mcp_oauth_client_config_path(instance["_id"]), removed)
-    await _delete(config_service, get_mcp_logo_path(instance["_id"]), removed)
+    await _delete(config_service, record_key, removed)
+    removed += await purge_instance_credentials(config_service, instance_id)
+    await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), removed)
+    await _delete(config_service, get_mcp_logo_path(instance_id), removed)
     return removed
+
+
+async def _remove_left_personal_records(config_service: ConfigurationService, prefix: str, removed: list[str]) -> None:
+    """Personal records still under `prefix` (a deleted user's or org's own path) after the readable ones went: the
+    unreadable ones. They are deleted with their credentials, since their path names their owner."""
+    for key in await _list(config_service, prefix):
+        if key not in removed:
+            removed += await _delete_instance_keys(config_service, key, key.rstrip("/").rsplit("/", 1)[-1])
 
 
 async def remove_owner_credentials(
@@ -164,9 +177,14 @@ async def remove_owner_credentials(
     including the keys nested under them (a legacy per-owner DCR client). One listing of the
     credentials directory, filtered to this org's instances, so another org's data is never
     touched even if an id repeated."""
-    instance_ids = {i["_id"] for i in await mcp_service.load_org_instances(config_service, org_id)}
+    # An unreadable org-wide record is skipped (its key does not name its org); the owner's personal ones are under
+    # their own path, so every key there counts.
+    instance_ids = {
+        i["_id"] for i in await mcp_service.load_org_instances(config_service, org_id, skip_unreadable=True)
+    }
     instance_ids |= {
-        i["_id"] for i in await mcp_service.load_user_instances(config_service, org_id, owner_id)
+        key.rstrip("/").rsplit("/", 1)[-1]
+        for key in await _list(config_service, get_mcp_user_instances_prefix(org_id, owner_id))
     }
     refresh_service = _refresh_service()
     removed: list[str] = []
@@ -184,12 +202,11 @@ async def remove_owner_credentials(
 async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str, user_id: str) -> list[str]:
     """Everything of a deleted user's: their personal servers and their credentials on the org's."""
     removed: list[str] = []
-    for instance in await mcp_service.load_user_instances(config_service, org_id, user_id):
-        removed += await delete_instance_data(config_service, instance)
-    # Personal servers whose record was unreadable still leave keys under the user's prefix.
-    for key in await _list(config_service, get_mcp_user_instances_prefix(org_id, user_id)):
-        await _delete(config_service, key, removed)
+    # The user's credentials first: it lists their personal servers, which go next.
     removed += await remove_owner_credentials(config_service, org_id, user_id)
+    for instance in await mcp_service.load_user_instances(config_service, org_id, user_id, skip_unreadable=True):
+        removed += await delete_instance_data(config_service, instance)
+    await _remove_left_personal_records(config_service, get_mcp_user_instances_prefix(org_id, user_id), removed)
     return removed
 
 
@@ -222,10 +239,10 @@ async def credential_has_instance(config_service: ConfigurationService, credenti
 async def remove_org_mcp_data(config_service: ConfigurationService, org_id: str) -> list[str]:
     """Every MCP server of a deleted organization, org-wide and personal, with all their data."""
     removed: list[str] = []
-    for instance in await mcp_service.load_org_instances(config_service, org_id):
+    # An unreadable org-wide record is skipped and logged: its key does not name its org.
+    for instance in await mcp_service.load_org_instances(config_service, org_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
-    for instance in await mcp_service.load_personal_instances_for_admin(config_service, org_id):
+    for instance in await mcp_service.load_personal_instances_for_admin(config_service, org_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
-    for key in await _list(config_service, get_mcp_org_user_instances_prefix(org_id)):
-        await _delete(config_service, key, removed)
+    await _remove_left_personal_records(config_service, get_mcp_org_user_instances_prefix(org_id), removed)
     return removed

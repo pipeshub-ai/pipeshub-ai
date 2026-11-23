@@ -118,7 +118,7 @@ _PREFIX_READ_CONCURRENCY = 16
 # `strict` raises a failed read instead of leaving the record out: a check that must see every
 # record (no two servers share a name) can't pass on a partial list.
 async def _load_instance_key(
-    config_service: ConfigurationService, key: str, *, strict: bool = False,
+    config_service: ConfigurationService, key: str, *, strict: bool = False, skip_unreadable: bool = False,
 ) -> Optional[dict[str, Any]]:
     try:
         # The service answers `default` for a failed store read unless asked to raise; only a
@@ -128,7 +128,11 @@ async def _load_instance_key(
         else:
             data = await config_service.get_config(key, default=None, use_cache=False)
     except SecretUnavailable:
-        # Stored but unreadable: the list must not quietly lose the instance.
+        # Stored but unreadable: the list must not quietly lose the instance. Only a removal of what is readable
+        # (the owner was deleted) skips it; it deals with the unreadable keys itself.
+        if skip_unreadable:
+            logger.warning(f"Skipping the unreadable MCP instance at {key}")
+            return None
         raise
     except Exception as e:
         if strict:
@@ -138,7 +142,9 @@ async def _load_instance_key(
     return data if isinstance(data, dict) else None
 
 
-async def _load_prefix(config_service: ConfigurationService, prefix: str, *, strict: bool = False) -> list[dict[str, Any]]:
+async def _load_prefix(
+    config_service: ConfigurationService, prefix: str, *, strict: bool = False, skip_unreadable: bool = False,
+) -> list[dict[str, Any]]:
     try:
         keys = await config_service.list_keys_in_directory(prefix)
     except Exception as e:
@@ -147,24 +153,31 @@ async def _load_prefix(config_service: ConfigurationService, prefix: str, *, str
         logger.error(f"Failed to list MCP instance keys under {prefix}: {e}", exc_info=True)
         return []
     records = await gather_with_concurrency(
-        _PREFIX_READ_CONCURRENCY, *[_load_instance_key(config_service, key, strict=strict) for key in keys],
+        _PREFIX_READ_CONCURRENCY,
+        *[_load_instance_key(config_service, key, strict=strict, skip_unreadable=skip_unreadable) for key in keys],
     )
     return [record for record in records if record is not None]
 
 
 async def load_org_instances(
-    config_service: ConfigurationService, org_id: str, *, strict: bool = False,
+    config_service: ConfigurationService, org_id: str, *, strict: bool = False, skip_unreadable: bool = False,
 ) -> list[dict[str, Any]]:
     """Every org-wide MCP instance of `org_id` (no secrets)."""
-    records = await _load_prefix(config_service, get_mcp_instances_prefix(), strict=strict)
+    records = await _load_prefix(
+        config_service, get_mcp_instances_prefix(), strict=strict, skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and not is_personal(r)]
 
 
 async def load_user_instances(
     config_service: ConfigurationService, org_id: str, user_id: str, *, strict: bool = False,
+    skip_unreadable: bool = False,
 ) -> list[dict[str, Any]]:
     """`user_id`'s own personal instances. Stored under the user, so this reads only theirs."""
-    records = await _load_prefix(config_service, get_mcp_user_instances_prefix(org_id, user_id), strict=strict)
+    records = await _load_prefix(
+        config_service, get_mcp_user_instances_prefix(org_id, user_id), strict=strict,
+        skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and is_personal(r) and _owned_by(r, user_id)]
 
 
@@ -181,10 +194,14 @@ async def load_visible_instances(
     return [*org_instances, *own]
 
 
-async def load_personal_instances_for_admin(config_service: ConfigurationService, org_id: str) -> list[dict[str, Any]]:
+async def load_personal_instances_for_admin(
+    config_service: ConfigurationService, org_id: str, *, skip_unreadable: bool = False,
+) -> list[dict[str, Any]]:
     """Every user's personal instances in `org_id`, for org-wide work: cleanup when the org goes,
     and checks that span users (an agent shared with others mustn't use one)."""
-    records = await _load_prefix(config_service, get_mcp_org_user_instances_prefix(org_id))
+    records = await _load_prefix(
+        config_service, get_mcp_org_user_instances_prefix(org_id), skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and is_personal(r)]
 
 

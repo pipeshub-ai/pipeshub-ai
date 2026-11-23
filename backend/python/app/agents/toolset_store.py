@@ -214,29 +214,42 @@ async def delete_personal_instance(config_service: ConfigurationService, instanc
     Raises:
         RuntimeError: the instance record itself couldn't be deleted.
     """
-    deleted = await delete_instance_credentials(config_service, instance["_id"])
-    if not await delete_config_confirmed(config_service, personal_instance_path(instance)):
-        raise RuntimeError(f"Couldn't delete personal toolset instance {instance['_id']}")
-    await delete_instance_rules(config_service, instance["_id"])
+    return await _delete_personal_keys(config_service, personal_instance_path(instance), instance["_id"])
+
+
+async def _delete_personal_keys(config_service: ConfigurationService, record_key: str, instance_id: str) -> int:
+    """The record at `record_key` (a delete reads nothing, so it need not be readable), its sign-ins and tool rules."""
+    deleted = await delete_instance_credentials(config_service, instance_id)
+    if not await delete_config_confirmed(config_service, record_key):
+        raise RuntimeError(f"Couldn't delete personal toolset instance {instance_id}")
+    await delete_instance_rules(config_service, instance_id)
     try:
-        await config_service.delete_config(get_toolset_personal_owner_path(instance["_id"]))
+        await config_service.delete_config(get_toolset_personal_owner_path(instance_id))
     except Exception as e:
-        logger.warning(f"Couldn't delete the owner pointer of toolset instance {instance['_id']}: {e}")
+        logger.warning(f"Couldn't delete the owner pointer of toolset instance {instance_id}: {e}")
     return deleted
 
 
 async def _remove_all(config_service: ConfigurationService, prefix: str, org_id: str) -> int:
-    keys = await config_service.list_keys_in_directory(prefix)
-    records = await gather_with_concurrency(_READ_CONCURRENCY, *[_read(config_service, key) for key in keys])
-    removed = 0
-    for record in records:
-        if not _personal_record(record, org_id):
-            continue
+    """Every personal instance under `prefix`, a deleted user's or org's own path. One that cannot be read is deleted
+    outright (its path names its owner); one read record never stops the others."""
+    async def read(key: str) -> tuple[str, dict[str, Any] | None, bool]:
         try:
-            await delete_personal_instance(config_service, record)
+            return key, await _read(config_service, key), False
+        except SecretUnavailable:
+            return key, None, True
+
+    keys = await config_service.list_keys_in_directory(prefix)
+    removed = 0
+    for key, record, unreadable in await gather_with_concurrency(_READ_CONCURRENCY, *[read(key) for key in keys]):
+        if not unreadable and not _personal_record(record, org_id):
+            continue
+        instance_id = record["_id"] if record else key.rstrip("/").rsplit("/", 1)[-1]
+        try:
+            await _delete_personal_keys(config_service, personal_instance_path(record) if record else key, instance_id)
             removed += 1
         except Exception as e:
-            logger.error(f"Couldn't remove personal toolset instance {record.get('_id')}: {e}")
+            logger.error(f"Couldn't remove personal toolset instance {instance_id}: {e}")
     return removed
 
 

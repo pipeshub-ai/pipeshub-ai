@@ -1,3 +1,5 @@
+import pytest
+
 from app.agents.constants.api_toolset_constants import get_credentials_path
 from app.agents.mcp.models import OAuthTokens
 from app.agents.openapi.models import (
@@ -9,6 +11,7 @@ from app.agents.openapi.models import (
     OAuthClient,
 )
 from app.agents.openapi.store import ApiToolsetStore
+from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.in_memory_config import InMemoryConfigService
 
 
@@ -49,6 +52,28 @@ async def test_a_deleted_user_loses_only_their_own_credentials() -> None:
     # Another org's toolset with the same user id is not touched.
     assert await store.get_credentials("i3", "u1") is not None
     assert [i.id for i in await store.list_instances("org-1")] == ["i1", "i2"]
+
+
+async def test_an_undecryptable_record_never_stops_removing_the_readable_ones() -> None:
+    """Its key does not name its org, so it is kept; the deleted org's and user's readable data still goes."""
+    store, config = await _store_with_two_orgs()
+    broken = "/services/api-toolsets/instances/broken"
+    config.values[broken] = {"orgId": "org-1"}
+    real_get = config.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key == broken:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+    with pytest.raises(SecretUnavailable):
+        await store.list_instances("org-1")  # an ordinary listing still says so
+    await store.remove_owner("org-1", "u1")
+    assert await store.get_credentials("i1", "u1") is None and await store.get_credentials("i2", "u1") is None
+    assert await store.remove_org("org-1") == 2
+    assert not [k for k in config.values if "/i1" in k or "/i2" in k]
+    assert broken in config.values
 
 
 async def test_an_unreadable_record_is_skipped_when_listing() -> None:

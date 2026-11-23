@@ -21,6 +21,7 @@ from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.url_fetcher import FetchError
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
@@ -526,6 +527,23 @@ class TestCleanup:
         assert not [key for key in store.data if "alice" in key]
         assert USER_PATH.format("u-bob", "bob-jira") in store.data
         assert CRED_PATH.format("bob-jira", "u-bob") in store.data
+
+    async def test_a_deleted_users_unreadable_instance_goes_too(self) -> None:
+        """One unreadable record never stops the cleanup, and is deleted itself: its path names its owner."""
+        store = _store(**{CRED_PATH.format("alice-gmail", "u-alice"): {"isAuthenticated": True}})
+        unreadable = USER_PATH.format("u-alice", "alice-gmail")
+        real_get = store.get_config
+
+        async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if key == unreadable:
+                raise SecretUnavailable(key, "tag_failure")
+            return await real_get(key, *args, **kwargs)
+
+        store.get_config = get_config  # type: ignore[method-assign]
+        assert await toolset_store.remove_user_personal_instances(store, "org-1", "u-alice") == 2  # type: ignore[arg-type]
+
+        assert not [key for key in store.data if "alice" in key]
+        assert USER_PATH.format("u-bob", "bob-jira") in store.data
 
     async def test_a_deleted_orgs_all_go(self) -> None:
         store = _store()

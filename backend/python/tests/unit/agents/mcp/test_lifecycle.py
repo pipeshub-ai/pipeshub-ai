@@ -108,6 +108,52 @@ class TestRemoveOrgMcpData:
         assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
 
 
+def _with_unreadable(store: FakeConfigService, *keys: str) -> FakeConfigService:
+    """Reads of `keys` raise as an undecryptable value does; deletes and listings work (they read nothing)."""
+    from app.utils.encryption.encryption_service import SecretUnavailable
+
+    real_get = store.get_config
+
+    async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key in keys:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    store.get_config = get_config  # type: ignore[method-assign]
+    return store
+
+
+class TestUnreadableRecords:
+    """A deleted user's or org's data goes even when some records cannot be read: the readable ones as usual, an
+    unreadable personal one (its path names its owner) outright with its credentials. An unreadable org-wide record,
+    whose key does not name its org, is kept."""
+
+    async def test_a_user_with_an_unreadable_personal_server_loses_everything(self, refresh_service: MagicMock) -> None:
+        store = _store()
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        _with_unreadable(store, "/services/mcp/user-instances/org-1/u-alice/alice-own", "/services/mcp/instances/broken")
+
+        await lifecycle.remove_user_mcp_data(store, "org-1", "u-alice")
+
+        for gone in ("/services/mcp/user-instances/org-1/u-alice/alice-own", "/services/mcp/credentials/alice-own/u-alice",
+                     "/services/mcp/oauth-clients/alice-own", "/services/mcp/logos/alice-own",
+                     "/services/mcp/credentials/gh/u-alice"):
+            assert gone not in store.data, gone
+        assert "/services/mcp/instances/broken" in store.data
+        assert "/services/mcp/credentials/other/u-alice" in store.data
+
+    async def test_an_org_with_unreadable_records_loses_every_readable_and_personal_one(self, refresh_service: MagicMock) -> None:
+        store = _store()
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        _with_unreadable(store, "/services/mcp/user-instances/org-1/u-bob/bob-own", "/services/mcp/instances/broken")
+
+        await lifecycle.remove_org_mcp_data(store, "org-1")
+
+        assert not [k for k in store.data if "/gh" in k or "alice-own" in k or "bob-own" in k]
+        assert "/services/mcp/instances/broken" in store.data
+        assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
+
+
 class TestBestEffort:
     async def test_one_failing_delete_does_not_stop_the_rest(self, refresh_service: MagicMock) -> None:
         store = _store()

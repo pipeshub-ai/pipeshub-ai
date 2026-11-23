@@ -33,6 +33,7 @@ from app.config.configuration_service import (
     update_config_changed,
 )
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -56,9 +57,20 @@ class ApiToolsetStore:
 
     # -- instances ---------------------------------------------------------
 
-    async def list_instances(self, org_id: str) -> list[ApiToolsetInstance]:
+    async def list_instances(self, org_id: str, *, skip_unreadable: bool = False) -> list[ApiToolsetInstance]:
+        """``skip_unreadable``: a record that cannot be read is left out (logged) instead of failing the listing, for a
+        removal of what is readable. Its key does not name its org, so it is never deleted on a guess."""
+        async def read(key: str) -> Optional[ApiToolsetInstance]:
+            try:
+                return await self._read_instance(key)
+            except SecretUnavailable:
+                if not skip_unreadable:
+                    raise
+                logger.warning("Skipping the unreadable API toolset record at %s", key)
+                return None
+
         keys = await self._config.list_keys_in_directory(get_instances_prefix())
-        records = await gather_with_concurrency(_READ_CONCURRENCY, *[self._read_instance(key) for key in keys])
+        records = await gather_with_concurrency(_READ_CONCURRENCY, *[read(key) for key in keys])
         return sorted((r for r in records if r is not None and r.org_id == org_id), key=lambda r: r.name.lower())
 
     async def get_instance(self, org_id: str, instance_id: str) -> Optional[ApiToolsetInstance]:
@@ -147,14 +159,14 @@ class ApiToolsetStore:
 
     async def remove_org(self, org_id: str) -> int:
         """Every toolset of a deleted org, with its credentials. Returns how many toolsets went."""
-        instances = await self.list_instances(org_id)
+        instances = await self.list_instances(org_id, skip_unreadable=True)
         for instance in instances:
             await self.delete_instance(instance.id)
         return len(instances)
 
     async def remove_owner(self, org_id: str, owner_id: str) -> int:
         """A deleted user's credentials for every toolset of their org. Returns how many went."""
-        instances = await self.list_instances(org_id)
+        instances = await self.list_instances(org_id, skip_unreadable=True)
         for instance in instances:
             await self.delete_credentials(instance.id, owner_id)
         return len(instances)
