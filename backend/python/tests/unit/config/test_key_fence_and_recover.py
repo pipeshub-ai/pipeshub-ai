@@ -462,3 +462,31 @@ async def test_regenerate_recovers_unreadable_migration_markers() -> None:
     assert "cannot read /migrations/" not in (await _recover(inner, B, "list"))[1]
     quarantined = [k for k in await inner.get_all_keys() if k.startswith("/recovery/quarantine/") and "/migrations/" in k]
     assert len(quarantined) == 2
+
+
+async def _load_spend_guard_secret(service: ConfigurationService) -> None:
+    from app.services.llm_gateway import fleet_breaker
+
+    with patch.object(fleet_breaker, "_install_secret", fleet_breaker._install_secret):
+        await fleet_breaker.load_install_secret(service)
+
+
+# Every generated install secret a service reads at start, raising when it cannot: (key, the boot loader).
+BOOT_LOADERS = [("/services/indexing/spendGuard/hmacKey", _load_spend_guard_secret)]
+
+
+@pytest.mark.parametrize(("key", "loader"), BOOT_LOADERS)
+async def test_after_the_recovery_steps_every_boot_loader_starts(key: str, loader: object) -> None:
+    inner = await _install_written_with_a()
+    await loader(_service(inner, A))  # written under the lost key
+    assert await inner.get_raw(key) is not None
+    assert (await _recover(inner, B, "adopt-key", "--replacing", fingerprint_of_secret(A)[:8], "--old-key-lost",
+                           "--yes"))[0] == EXIT_OK
+    with pytest.raises(SecretUnavailable):
+        await loader(_service(inner, B))  # the crash-loop the recovery must end
+    code, out = await _recover(inner, B, "list")
+    assert f"cannot read {key} (tag_failure): start-up value, regenerable: generated" in out
+    assert (await _recover(inner, B, "regenerate", "--yes"))[0] == EXIT_OK
+
+    await loader(_service(inner, B))  # the service creates it again and starts
+    assert await _service(inner, B).get_config(key, use_cache=False) is not None

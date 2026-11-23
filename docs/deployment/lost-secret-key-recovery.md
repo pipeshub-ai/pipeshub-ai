@@ -35,6 +35,7 @@ These are the keys, and where each one comes back from (generated from the share
 | `/services/kafka` | nodejs, connectors, query, indexing | env | the environment: `KAFKA_BROKERS` |  |
 | `/services/qdrant` | nodejs, connectors, query, indexing | env | the environment: `QDRANT_HOST` |  |
 | `/services/vectordb/collection_strategy` | connectors, query, indexing | no | the operator (restore the old SECRET_KEY or re-enter it) | names the vector collections that hold this install's data; set it with recover set-strategy, which checks it against the vector store's collections |
+| `/services/indexing/spendGuard/hmacKey` | indexing, parsing, extraction | generated | created again by the service | the model providers' circuit breakers, rate windows and holds kept in Redis start afresh (the old entries expire) |
 <!-- boot-keys:end -->
 
 If you can restore the old key, do that (option 1). Otherwise use the `recover` command, with the **new** `SECRET_KEY` and
