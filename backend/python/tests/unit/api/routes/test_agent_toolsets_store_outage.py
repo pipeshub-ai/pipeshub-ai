@@ -13,11 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.api.routes.agent import chat_stream, get_assistant_agent
-from app.api.routes.toolsets import get_authenticated_toolsets
+from app.api.routes.toolsets import _get_instances_path, get_authenticated_toolsets
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.utils.encryption.encryption_service import SecretUnavailable
-
-from app.api.routes.toolsets import _get_instances_path
 
 ORG = "o1"
 _INSTANCES = _get_instances_path(ORG)
@@ -58,7 +56,6 @@ class _DownStore:
     async def get_key(self, key: str, raise_on_error: bool = False) -> None:
         if raise_on_error:
             raise ConnectionError("store down")
-        return None
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return self.keys

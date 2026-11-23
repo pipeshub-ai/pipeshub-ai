@@ -35,7 +35,11 @@ from app.agents.credential_target import (
 from app.agents.mcp.models import MCPAuthMode, MCPServerConfig, MCPServerTemplate
 from app.agents.mcp.naming import assign_namespaces, namespace_key
 from app.agents.mcp.registry import get_mcp_registry
-from app.config.configuration_service import NO_CHANGE, ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import (
     OnUnreadable,

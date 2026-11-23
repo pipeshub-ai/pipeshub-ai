@@ -45,7 +45,10 @@ from app.api.routes.chatbot import (
     load_entity_vector_store,
     load_system_prompts,
 )
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.ai_models import (
     REASONING_EFFORT_VALUES,
     validate_reasoning_effort,

@@ -25,7 +25,11 @@ from app.agents.constants.toolset_constants import (
     get_toolset_user_instance_path,
     get_toolset_user_instances_prefix,
 )
-from app.config.configuration_service import ConfigConflict, ConfigStoreUnavailable, delete_config_confirmed
+from app.config.configuration_service import (
+    ConfigConflict,
+    ConfigStoreUnavailable,
+    delete_config_confirmed,
+)
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import env_int
