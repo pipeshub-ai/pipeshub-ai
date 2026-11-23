@@ -4,8 +4,9 @@ Tags v0.1.0-alpha through v0.5.0 stored ``/services/metricsCollection`` unencryp
 encrypt every key outside their short plaintext list. Readers now refuse plaintext under an encrypted key
 (``SecretUnavailable``, reason ``plaintext``) except for the keys in ``LEGACY_PLAINTEXT_KEYS``; this moves each of
 those to the encrypted form with a compare-and-set against the bytes it read, so a concurrent writer is never overwritten,
-and records the run under ``/migrations/`` (plaintext). On any failure it raises: the caller refuses to continue and alerts,
-and the flag stays unset so the next start tries again. It does not run on a key it cannot read, and never guesses.
+and records the run under ``/migrations/`` (plaintext). On any failure it raises: the caller (connectors_main) logs an
+ERROR and starts anyway, the key stays as it was (still read while the tolerance lasts), and the flag stays unset so the
+next start tries again. It does not run on a key it cannot read, and never guesses.
 """
 
 import json
