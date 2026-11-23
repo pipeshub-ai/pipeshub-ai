@@ -38,13 +38,28 @@ These are the keys, and where each one comes back from (generated from the share
 <!-- boot-keys:end -->
 
 If you can restore the old key, do that (option 1). Otherwise use the `recover` command, with the **new** `SECRET_KEY` and
-the services' environment (in the all-in-one container: `docker exec -u 1000:1000 -w /app/python <container> python -m app.config.recover_main <command>`;
-run it as the services' user, `pipeshub`, uid 1000, never as root. The command logs to the terminal only).
+the services' environment (in the all-in-one container, see below; run it as the services' user, `pipeshub`, uid 1000, never as root. The command
+logs to the terminal only).
 Stop every service first: the commands refuse while a process holding another key is still running (each process keeps a
-lease under `/services/keyFence/live/`; a process started before this version keeps none, so stop those too).
+lease under `/services/keyFence/live/`; a process started before this version keeps none, so stop those too). A stopped
+process's lease expires within 90 seconds; until then `adopt-key` and the other changing commands refuse and name it, so
+wait and run them again.
+
+In the all-in-one container, do not run `recover` with `docker exec` while the services cannot start: the container's
+process monitor exits when the Node API fails, Docker's restart policy restarts the container about every minute, and that
+kills a running `recover` (exit code 137). Stop the container and run `recover` in a one-off container from the same image,
+with the same environment and network:
+
+```bash
+docker compose stop pipeshub-ai
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.config.recover_main list
+```
+
+Run each command below the same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to
+standard error.
 
 With a PostgreSQL key-value store (`KV_STORE_TYPE=postgres`), run `recover` with the **Node API's login**: set
-`PG_CORE_URL` (and `PG_RUNTIME_SERVICE`) to the Node API's values in the environment of the `docker exec` above. When the
+`PG_CORE_URL` (and `PG_RUNTIME_SERVICE`) to the Node API's values in the environment of the command above (`-e` on `docker compose run`). When the
 per-service access rules are enforced (`PG_KV_ACCESS=enforce`), each login sees and changes only the values its service owns,
 and only the Node API's login may read and change every value `recover` handles: the start-up values (`/services/secretKeys`
 and the connection settings), the Node API's own settings (mail, chat bot, sign-in), the vector collection strategy, the key
