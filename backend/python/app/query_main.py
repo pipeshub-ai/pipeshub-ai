@@ -612,7 +612,17 @@ class AuthenticateRequests:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        request = Request(scope, receive)
+        # Auth may read the body (the replaceUnreadable flag); what it read is replayed to the app, which would
+        # otherwise wait forever on a drained receive.
+        read: list[dict] = []
+
+        async def recording_receive() -> dict:
+            message = await receive()
+            if message["type"] == "http.request":
+                read.append(message)
+            return message
+
+        request = Request(scope, recording_receive)
         if any(request.url.path.startswith(path) for path in EXCLUDE_PATHS):
             await self.app(scope, receive, send)
             return
@@ -623,7 +633,17 @@ class AuthenticateRequests:
             mark_request_failure(request, exc)
             await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        await self.app(scope, _replaying(read, receive) if read else receive, send)
+
+
+def _replaying(messages: list[dict], receive: Callable) -> Callable:
+    """``receive`` that first hands out the body messages already read, then the live ones (a disconnect)."""
+    pending = list(messages)
+
+    async def replay() -> dict:
+        return pending.pop(0) if pending else await receive()
+
+    return replay
 
 
 app.add_middleware(AuthenticateRequests)
