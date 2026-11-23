@@ -92,7 +92,7 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
             headers: {},
             body: { oauthInstanceName: 'App', config: { clientSecret: 's' }, replaceUnreadable: flag },
           }
-          await make(mockAppConfig)(req, res, sinon.stub())
+          await make(mockAppConfig)(req, res, sinon.stub() as never)
         }
         expect(command.firstCall.args[3]).to.deep.include({ replaceUnreadable: true })
         expect(command.secondCall.args[3]).to.not.have.property('replaceUnreadable')

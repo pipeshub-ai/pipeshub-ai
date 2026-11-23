@@ -363,7 +363,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       executeStub.resolves({ statusCode: 200, data: { instances: [] } })
       const req = createMockRequest({ query: { includePersonal: 'true', orgId: 'other-org' } })
 
-      await listMcpInstances(createMockAppConfig())(req, createMockResponse(), sinon.stub())
+      await listMcpInstances(createMockAppConfig())(req, createMockResponse(), sinon.stub() as never)
 
       expect(executeStub.firstCall.args[0]).to.equal('http://localhost:8088/api/v1/mcp-servers/instances')
     })
@@ -468,7 +468,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
         executeStub.resolves({ statusCode: 200, data: {} })
         const req = createMockRequest({ params: { instanceId: 'inst-1' }, query: { reveal: 'true' } })
 
-        await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub())
+        await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub() as never)
 
         expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}?reveal=true`)
       })
@@ -478,7 +478,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
           executeStub.resolves({ statusCode: 200, data: {} })
           const req = createMockRequest({ params: { instanceId: 'inst-1' }, query: { reveal } })
 
-          await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub())
+          await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub() as never)
 
           expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}`)
         })
@@ -492,7 +492,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
           user: { userId: 'user-1', orgId: 'org-1', isOAuth: true },
         })
 
-        await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub())
+        await factory(createMockAppConfig())(req, createMockResponse(), sinon.stub() as never)
 
         expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}`)
       })
@@ -535,7 +535,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       const handler = privateCopy.handleMcpOAuthCallback(createMockAppConfig())
       const req = createMockRequest({ query: { code: 'code-secret', state: 'state-secret' } })
 
-      await handler(req, createMockResponse(), sinon.stub())
+      await handler(req, createMockResponse(), sinon.stub() as never)
 
       const logged = JSON.stringify(debug.args)
       expect(logged).to.contain('/oauth/callback')
@@ -565,7 +565,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       const handler = deleteUnreadableMcpInstances(createMockAppConfig())
       const req = createMockRequest({ body: { replaceUnreadable: true } })
 
-      await handler(req, createMockResponse(), sinon.stub())
+      await handler(req, createMockResponse(), sinon.stub() as never)
 
       const [url, method, , body, options] = executeStub.firstCall.args
       expect(url).to.equal('http://localhost:8088/api/v1/mcp-servers/instances/delete-unreadable')

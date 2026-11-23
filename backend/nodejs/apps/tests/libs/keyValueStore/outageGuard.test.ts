@@ -50,7 +50,7 @@ describe('OutageGuardedKeyValueStore', () => {
       const inner = Object.fromEntries(
         calls.map(([n]) => [n, () => Promise.reject(refused())]),
       );
-      const error = await run(guarded(inner)).catch((e) => e);
+      const error: any = await run(guarded(inner)).catch((e: unknown) => e);
       expect(error).to.be.instanceOf(ConfigStoreUnavailable);
       expect(error.statusCode).to.equal(503);
       expect(error.code).to.equal(CONFIG_STORE_UNAVAILABLE);
@@ -63,7 +63,7 @@ describe('OutageGuardedKeyValueStore', () => {
         calls.map(([n]) => [n, () => new Promise(() => undefined)]),
       );
       const started = Date.now();
-      const error = await run(guarded(inner)).catch((e) => e);
+      const error: any = await run(guarded(inner)).catch((e: unknown) => e);
       expect(error).to.be.instanceOf(ConfigStoreUnavailable);
       expect(
         error.metadata?.reason ?? error.toJSON?.().metadata?.reason,
@@ -221,7 +221,7 @@ describe('OutageGuardedKeyValueStore', () => {
         new ConfigStoreUnavailable('k', { cause: refused() }),
         req,
         res,
-        sinon.stub(),
+        sinon.stub() as never,
       );
     } finally {
       (ErrorMiddleware as any).logger = original;

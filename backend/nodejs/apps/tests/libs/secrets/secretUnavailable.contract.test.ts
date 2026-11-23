@@ -72,7 +72,7 @@ describe('SecretUnavailable', () => {
     (ErrorMiddleware as any).logger = logger;
     try {
       const req: any = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'GET', ip: '::1', get: sinon.stub() };
-      ErrorMiddleware.handleError()(new SecretUnavailable('tag_failure'), req, res, sinon.stub());
+      ErrorMiddleware.handleError()(new SecretUnavailable('tag_failure'), req, res, sinon.stub() as never);
     } finally {
       (ErrorMiddleware as any).logger = original;
     }

@@ -51,7 +51,10 @@ const lostKv = (): { kv: Kv; lost: string } => {
 
 const events = { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves(), stop: sinon.stub().resolves() } as never;
 const res = () => {
-  const r: Record<string, sinon.SinonStub> = {};
+  const r = {} as Record<
+    'status' | 'json' | 'setHeader' | 'flushHeaders' | 'write' | 'end' | 'on',
+    sinon.SinonStub
+  >;
   r.status = sinon.stub().returns(r);
   r.json = sinon.stub().returns(r);
   r.setHeader = sinon.stub();
@@ -126,7 +129,7 @@ describe('AI models: explicit replace of an unreadable stored document', () => {
     expect(response.status.calledWith(200)).to.equal(true);
     const doc = stored(kv);
     expect(doc.llm).to.have.length(1);
-    expect(doc.llm[0].configuration.apiKey).to.equal('sk-new');
+    expect(doc.llm[0]?.configuration.apiKey).to.equal('sk-new');
     expect(JSON.stringify(doc)).to.not.contain('replaceUnreadable');
     const audits = warn.getCalls().filter((c) => (c.args[1] as { audit?: boolean } | undefined)?.audit === true);
     expect(audits).to.have.length(1);
