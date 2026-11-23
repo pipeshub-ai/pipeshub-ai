@@ -27,10 +27,7 @@ from app.config.replace_unreadable import current_grant
 from app.config.secret_keys import (
     check_key_name,
     deletion_allowed,
-    has_legacy_shape,
-    is_legacy_encrypted_plain,
     is_secret_bearing,
-    is_unencrypted_key,
     org_matches,
     recovery_fields_for,
     replacement_problem,
@@ -245,8 +242,6 @@ class ConfigurationService:
 
                 self.logger.debug("📦 Config cache miss")
                 return default
-            if is_unencrypted_key(key) and has_legacy_shape(key, value):
-                await self._rewrite_legacy_encrypted_plain(key)
             if keep_in_cache:
                 with self._cache_lock:
                     self._remember(key, value)
@@ -268,26 +263,6 @@ class ConfigurationService:
                 self.logger.debug("📦 Using environment variable fallback after the error")
                 return env_fallback
             return default
-
-    async def _rewrite_legacy_encrypted_plain(self, key: str) -> None:
-        """A value an earlier release wrote encrypted under a key that is plain now (a migration flag, the collection
-        strategy) is rewritten as plain JSON once, by compare-and-set
-        against the bytes read (through ``update_config``), so the legacy form is gone after one boot. A concurrent
-        rewrite or change wins; a failed rewrite leaves the flag as it was and is retried on the next read."""
-        try:
-            raw = await self.store.get_raw(key)
-            if not isinstance(raw, (bytes, bytearray)) or not is_legacy_encrypted_plain(key, bytes(raw)):
-                return
-            await self.update_config(
-                key, lambda current: current if has_legacy_shape(key, current) else NO_CHANGE, max_attempts=1,
-            )
-            self.logger.info("Rewrote a migration flag an earlier release stored encrypted as plain JSON (key=%s)", key)
-        except ConfigConflict:
-            return
-        except SecretUnavailable:
-            raise
-        except Exception as e:
-            self.logger.warning("Could not rewrite the legacy encrypted flag %s as plain JSON: %s", key, type(e).__name__)
 
     async def get_config_for_save(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
         """Read ``key`` for a save route that merges the stored value into a new one (uncached, raising when unreadable).

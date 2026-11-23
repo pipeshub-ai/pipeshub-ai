@@ -102,8 +102,8 @@ _CIPHERTEXT = re.compile(r"^[0-9a-fA-F]+:[0-9a-fA-F]*:[0-9a-fA-F]+$")
 
 
 # The exact plain keys that released builds wrote encrypted, with the shape their decrypted value must have: only there
-# is stored ciphertext read through the cipher, and only when it decrypts to that shape (then it is rewritten plain
-# once). A ``*`` segment matches one path segment (a family whose keys carry an id); there are no prefixes, so no other
+# is stored ciphertext read through the cipher, and only when it decrypts to that shape (it is left as stored, so an
+# earlier release still reads it after a rollback). A ``*`` segment matches one path segment (a family whose keys carry an id); there are no prefixes, so no other
 # key under ``/migrations/`` qualifies. Under every other plain key a value is returned as stored, so ciphertext copied
 # there by someone with write access to the store never reads back, or is rewritten, as plaintext.
 LEGACY_ENCRYPTED_PLAIN: dict[str, str] = dict(REGISTRY["legacyEncryptedPlain"])

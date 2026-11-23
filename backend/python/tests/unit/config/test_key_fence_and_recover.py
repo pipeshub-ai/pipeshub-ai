@@ -227,12 +227,13 @@ def test_strategy_mismatch(name: str, collections: list[str], ok: bool) -> None:
     assert (strategy_mismatch(name, collections) is None) is ok
 
 
-async def test_a_legacy_encrypted_strategy_reads_under_its_key_and_is_rewritten_plain() -> None:
+async def test_a_legacy_encrypted_strategy_reads_under_its_key_and_stays_ciphertext() -> None:
     inner = InMemoryKeyValueStore(log)
     legacy = _store(inner, A).encryption_service.encrypt(json.dumps("single"))
     await inner.create_key("/services/vectordb/collection_strategy", legacy, overwrite=True)
+    before = await inner.get_raw("/services/vectordb/collection_strategy")
     assert await _service(inner, A).get_config("/services/vectordb/collection_strategy") == "single"
-    assert json.loads(await inner.get_raw("/services/vectordb/collection_strategy")) == json.dumps("single")
+    assert await inner.get_raw("/services/vectordb/collection_strategy") == before
     with pytest.raises(SecretUnavailable):
         inner2 = InMemoryKeyValueStore(log)
         await inner2.create_key("/services/vectordb/collection_strategy", legacy, overwrite=True)

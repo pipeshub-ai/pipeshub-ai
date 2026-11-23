@@ -1,5 +1,5 @@
-"""Every ``/migrations/*`` value an earlier release stored encrypted is read under its own family's shape and rewritten
-plain once (registry ``legacyEncryptedPlain``: exact keys, a ``*`` segment matches one path segment).
+"""Every ``/migrations/*`` value an earlier release stored encrypted is read under its own family's shape and left
+as stored, so an earlier release still reads it after a rollback (registry ``legacyEncryptedPlain``: exact keys, a ``*`` segment matches one path segment).
 
 Families: done flags, the file-type re-queue record and its outbox entries, and the service-account kind hand-over
 document. A value of any other shape under those keys (ciphertext copied there from another key) is read as stored, and
@@ -56,11 +56,6 @@ async def _plant_encrypted(inner: InMemoryKeyValueStore, service: ConfigurationS
     await inner.create_key(key, service.store.encryption_service.encrypt(json.dumps(value)), overwrite=True)
 
 
-def _stored(raw: bytes) -> object:
-    value = json.loads(raw)
-    return json.loads(value) if isinstance(value, str) else value
-
-
 @pytest.mark.parametrize("case", CASES, ids=[f"{c['key']}:{c['shaped']}" for c in CASES])
 def test_shared_family_vectors(case: dict) -> None:
     assert has_legacy_shape(case["key"], case["value"]) is case["shaped"]
@@ -78,18 +73,16 @@ FAMILIES = [
 
 
 @pytest.mark.parametrize("family,key,value", FAMILIES, ids=[f[0] for f in FAMILIES])
-async def test_each_legacy_family_reads_under_its_shape_and_is_rewritten_plain_once(family: str, key: str, value: dict) -> None:
+async def test_each_legacy_family_reads_under_its_shape_and_stays_ciphertext(family: str, key: str, value: dict) -> None:
     assert _legacy_shape(key) == family
     inner = InMemoryKeyValueStore(log)
     service = _service(inner)
     await _plant_encrypted(inner, service, key, value)
+    before = await inner.get_raw(key)
 
     assert await service.get_config(key, use_cache=False, raise_on_error=True) == value  # first boot
-    assert _stored(await inner.get_raw(key)) == value  # plain JSON now, no ciphertext left
-
-    before = await inner.get_raw(key)
     assert await _service(inner).get_config(key, use_cache=False, raise_on_error=True) == value  # second boot
-    assert await inner.get_raw(key) == before  # nothing rewritten again
+    assert await inner.get_raw(key) == before  # never rewritten: a rolled-back pod still decrypts it
 
 
 @pytest.mark.parametrize("family,key,value", FAMILIES, ids=[f[0] for f in FAMILIES])

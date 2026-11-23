@@ -178,8 +178,8 @@ const legacyReencryptDone = async (
 /**
  * A key the stores do not encrypt (endpoints, storage, deployment, `/migrations/` flags, ...) holds plain JSON,
  * possibly JSON-quoted by Python; text that is not JSON is returned as stored. Only a migration flag an earlier release
- * wrote encrypted (LEGACY_ENCRYPTED_PLAIN) is read through the cipher, when it decrypts to that key's shape, and is not rewritten here, so a rollback
- * still reads it (Python rewrites it plain on its next read). Ciphertext under any other plain key stays ciphertext
+ * wrote encrypted (LEGACY_ENCRYPTED_PLAIN) is read through the cipher, when it decrypts to that key's shape, and is not rewritten, so a rollback
+ * still reads it. Ciphertext under any other plain key stays ciphertext
  * text: a store writer who copies a secret there never gets it decrypted (Python's read_legacy_encrypted_plain is the
  * same rule).
  */

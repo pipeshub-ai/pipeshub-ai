@@ -1,5 +1,6 @@
 """Ciphertext under a plain key is read through the cipher only for migration flags an earlier release wrote
-encrypted, and those are rewritten as plain JSON once. Under every other plain key a value is returned as stored, so
+encrypted, and those stay ciphertext (never rewritten plain), so an earlier release still reads them after a rollback.
+Under every other plain key a value is returned as stored, so
 ciphertext a store writer copies there never reads back as plaintext.
 
 Real ``ConfigurationService`` and ``EncryptedKeyValueStore`` over the in-memory backend.
@@ -60,27 +61,41 @@ async def test_ciphertext_copied_under_a_plain_key_is_never_decrypted(key: str) 
     assert "TOP-SECRET" not in json.dumps(got)
 
 
-async def test_a_legacy_encrypted_migration_flag_reads_and_is_rewritten_plain_once() -> None:
+def _base_release_read(service: ConfigurationService, raw: object) -> object:
+    """How a release before the plain-key registry read these keys: decrypt the stored text, then parse it as JSON. A
+    plain value raises here, which is the rolling-deploy break the new code must never cause."""
+    stored = json.loads(raw) if isinstance(raw, (bytes, bytearray, str)) else raw
+    return json.loads(service.store.encryption_service.decrypt(stored))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("/migrations/kb_apps_v1", {"done": True}), ("/services/vectordb/collection_strategy", "single")],
+)
+async def test_a_legacy_encrypted_value_is_read_and_left_as_ciphertext_for_an_earlier_release(key: str, value: object) -> None:
     inner = InMemoryKeyValueStore(log)
     service = _service(inner)
-    await inner.create_key("/migrations/kb_apps_v1", _ciphertext(service, {"done": True}), overwrite=True)
+    await inner.create_key(key, _ciphertext(service, value), overwrite=True)
+    before = await inner.get_raw(key)
 
-    assert await service.get_config("/migrations/kb_apps_v1", use_cache=False) == {"done": True}  # first boot
-    rewritten = json.loads(await inner.get_raw("/migrations/kb_apps_v1"))
-    if isinstance(rewritten, str):
-        rewritten = json.loads(rewritten)
-    assert rewritten == {"done": True}
-
-    second = _service(inner)  # second boot reads plain JSON and writes nothing
-    before = await inner.get_raw("/migrations/kb_apps_v1")
-    assert await second.get_config("/migrations/kb_apps_v1", use_cache=False) == {"done": True}
-    assert await inner.get_raw("/migrations/kb_apps_v1") == before
+    assert await service.get_config(key, use_cache=False) == value  # a new pod reads the legacy form
+    assert await service.get_config(key, use_cache=False, raise_on_error=True) == value
+    assert await inner.get_raw(key) == before  # and writes nothing
+    assert _base_release_read(service, await inner.get_raw(key)) == value  # so a rolled-back pod still reads it
 
 
-async def test_two_boots_rewriting_the_same_legacy_flag_at_once_both_read_it_and_it_ends_plain() -> None:
+async def test_a_plain_value_under_a_legacy_key_is_read_too() -> None:
+    inner = InMemoryKeyValueStore(log)
+    service = _service(inner)
+    await inner.create_key("/migrations/kb_apps_v1", json.dumps({"done": True}), overwrite=True)
+    assert await service.get_config("/migrations/kb_apps_v1", use_cache=False) == {"done": True}
+
+
+async def test_two_boots_reading_the_same_legacy_flag_at_once_both_read_it_and_it_stays_ciphertext() -> None:
     inner = InMemoryKeyValueStore(log)
     first, second = _service(inner), _service(inner)
     await inner.create_key("/migrations/all_team_v1", _ciphertext(first, {"done": True}), overwrite=True)
+    before = await inner.get_raw("/migrations/all_team_v1")
 
     results = await asyncio.gather(
         first.get_config("/migrations/all_team_v1", use_cache=False),
@@ -88,8 +103,7 @@ async def test_two_boots_rewriting_the_same_legacy_flag_at_once_both_read_it_and
     )
 
     assert results == [{"done": True}, {"done": True}]
-    stored = json.loads(await inner.get_raw("/migrations/all_team_v1"))
-    assert (json.loads(stored) if isinstance(stored, str) else stored) == {"done": True}
+    assert await inner.get_raw("/migrations/all_team_v1") == before
 
 
 def test_only_the_listed_migrations_keys_are_allowlisted() -> None:
