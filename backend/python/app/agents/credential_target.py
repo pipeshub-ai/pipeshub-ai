@@ -5,6 +5,7 @@ OAuth). At use time a credential whose fingerprint is not the instance's current
 order an edit's save and purge ran in or whether the purge ran at all. A credential stored before the stamp existed is
 adopted by the current target only when the target has not changed since that credential was last updated.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -56,26 +57,44 @@ def normalise_url(url: Optional[str], *, origin_only: bool = False) -> str:
     netloc = f"{host}:{port}" if port is not None else host
     if origin_only:
         return f"{scheme}://{netloc}"
-    return f"{scheme}://{netloc}{_path(parts.path)}" + (f"?{parts.query}" if parts.query else "")
+    return f"{scheme}://{netloc}{_path(parts.path)}" + (
+        f"?{parts.query}" if parts.query else ""
+    )
 
 
-def fingerprint(*parts: Any) -> str:
-    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
+def fingerprint(*parts: object) -> str:
+    return hashlib.sha256(
+        json.dumps(parts, sort_keys=True, default=str, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
-def judge(stored: Optional[str], current: str, *, target_changed_at: Optional[int], credential_obtained_at: Optional[int]) -> str:
+def judge(
+    stored: Optional[str],
+    current: str,
+    *,
+    target_changed_at: Optional[int],
+    credential_obtained_at: Optional[int],
+) -> str:
     """``"match"`` (send it), ``"adopt"`` (a legacy credential the unchanged target may claim) or ``"refuse"``."""
     if stored is not None:
         return "match" if stored == current else "refuse"
     if target_changed_at is None:
         return "adopt"
     # ``credential_obtained_at`` is when the credential was obtained, never when it was last written (a refresh writes it).
-    return "adopt" if credential_obtained_at is not None and target_changed_at <= credential_obtained_at else "refuse"
+    return (
+        "adopt"
+        if credential_obtained_at is not None
+        and target_changed_at <= credential_obtained_at
+        else "refuse"
+    )
 
 
-async def stamp_if_unstamped(config_service: ConfigurationService, path: str, current_fingerprint: str) -> None:
+async def stamp_if_unstamped(
+    config_service: ConfigurationService, path: str, current_fingerprint: str
+) -> None:
     """Record the target on a legacy credential once it was adopted; never overwrites a stamp."""
-    def stamp(current: Any) -> Any:
+
+    def stamp(current: Any) -> Any:  # noqa: ANN401
         if not isinstance(current, dict) or current.get(FINGERPRINT_FIELD) is not None:
             return NO_CHANGE
         return {**current, FINGERPRINT_FIELD: current_fingerprint}
@@ -86,11 +105,16 @@ async def stamp_if_unstamped(config_service: ConfigurationService, path: str, cu
         return
 
 
-async def purge_if_refused(config_service: ConfigurationService, path: str, current_fingerprint: str) -> None:
+async def purge_if_refused(
+    config_service: ConfigurationService, path: str, current_fingerprint: str
+) -> None:
     """Lazy cleanup of a refused credential. Skipped when a credential for the current target landed meanwhile."""
     try:
         latest = await config_service.get_config(path, default=None, use_cache=False)
-        if isinstance(latest, dict) and latest.get(FINGERPRINT_FIELD) != current_fingerprint:
+        if (
+            isinstance(latest, dict)
+            and latest.get(FINGERPRINT_FIELD) != current_fingerprint
+        ):
             await config_service.delete_config(path)
     except Exception:  # cleanup only; the credential is already never sent
         return

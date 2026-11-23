@@ -1,9 +1,10 @@
 """An edit refused because the stored record changed since it was read (409) leaves nothing else changed: the guarded save
 comes first, the credential purge and the OAuth app save only after it landed."""
+
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,29 +15,48 @@ from app.api.routes import mcp_servers
 from app.api.routes.mcp_servers import update_instance
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from contextlib import AbstractContextManager
+
 PATH = "/services/mcp/instances/inst-1"
 CREDENTIAL = "/services/mcp/credentials/inst-1/admin-a"
 INSTANCE = {
-    "_id": "inst-1", "orgId": "org-1", "createdBy": "admin-1", "name": "Docs", "typeId": None, "isCustom": True,
-    "transport": "streamable_http", "url": "https://mcp.example.com/mcp", "authMode": "api_token", "useAdminAuth": True,
-    "createdAt": 1, "updatedAt": 1,
+    "_id": "inst-1",
+    "orgId": "org-1",
+    "createdBy": "admin-1",
+    "name": "Docs",
+    "typeId": None,
+    "isCustom": True,
+    "transport": "streamable_http",
+    "url": "https://mcp.example.com/mcp",
+    "authMode": "api_token",
+    "useAdminAuth": True,
+    "createdAt": 1,
+    "updatedAt": 1,
 }
 
 
 @pytest.fixture(autouse=True)
-def _caller_is_admin():
-    with patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)):
+def _caller_is_admin() -> Iterator[None]:
+    with patch.object(
+        mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)
+    ):
         yield
 
 
 def _payload(**fields: Any) -> MCPServerInstanceConfig:  # noqa: ANN401
     return MCPServerInstanceConfig(
-        name="Docs", transport=MCPTransport.STREAMABLE_HTTP, auth_mode=MCPAuthMode.API_TOKEN, use_admin_auth=True,
-        url=fields.pop("url", "https://mcp.example.com/mcp"), **fields,
+        name="Docs",
+        transport=MCPTransport.STREAMABLE_HTTP,
+        auth_mode=MCPAuthMode.API_TOKEN,
+        use_admin_auth=True,
+        url=fields.pop("url", "https://mcp.example.com/mcp"),
+        **fields,
     )
 
 
-def _changed_after_it_was_read(store: FakeConfigService, change: dict[str, Any]):
+def _changed_after_it_was_read(store: FakeConfigService, change: dict[str, Any]) -> AbstractContextManager[object]:
     """Another admin saves the instance between this admin's read and write."""
     real = mcp_servers._get_org_instance
 
@@ -48,27 +68,41 @@ def _changed_after_it_was_read(store: FakeConfigService, change: dict[str, Any])
     return patch.object(mcp_servers, "_get_org_instance", new=read)
 
 
-async def test_a_refused_edit_leaves_the_credentials_alone():
-    store = FakeConfigService({PATH: dict(INSTANCE), CREDENTIAL: {"credentials": {"apiToken": "t"}}})
-    with _changed_after_it_was_read(store, {"description": "someone else", "updatedAt": 2}):
+async def test_a_refused_edit_leaves_the_credentials_alone() -> None:
+    store = FakeConfigService(
+        {PATH: dict(INSTANCE), CREDENTIAL: {"credentials": {"apiToken": "t"}}}
+    )
+    with _changed_after_it_was_read(
+        store, {"description": "someone else", "updatedAt": 2}
+    ):
         with pytest.raises(HTTPException) as refused:
-            await update_instance(route_request(store), "inst-1", _payload(url="https://moved.example.com/mcp"))
+            await update_instance(
+                route_request(store),
+                "inst-1",
+                _payload(url="https://moved.example.com/mcp"),
+            )
     assert refused.value.status_code == 409
     assert store.data[CREDENTIAL] == {"credentials": {"apiToken": "t"}}
     assert store.data[PATH]["url"] == "https://mcp.example.com/mcp"
 
 
-async def test_an_edit_in_the_same_millisecond_as_the_stored_save_is_refused():
+async def test_an_edit_in_the_same_millisecond_as_the_stored_save_is_refused() -> None:
     store = FakeConfigService({PATH: dict(INSTANCE)})
-    with _changed_after_it_was_read(store, {"description": "someone else"}):  # updatedAt unchanged
+    with _changed_after_it_was_read(
+        store, {"description": "someone else"}
+    ):  # updatedAt unchanged
         with pytest.raises(HTTPException) as refused:
-            await update_instance(route_request(store), "inst-1", _payload(description="mine"))
+            await update_instance(
+                route_request(store), "inst-1", _payload(description="mine")
+            )
     assert refused.value.status_code == 409
     assert store.data[PATH]["description"] == "someone else"
 
 
-async def test_an_edit_that_lands_purges_the_credentials_after_the_save():
-    store = FakeConfigService({PATH: dict(INSTANCE), CREDENTIAL: {"credentials": {"apiToken": "t"}}})
+async def test_an_edit_that_lands_purges_the_credentials_after_the_save() -> None:
+    store = FakeConfigService(
+        {PATH: dict(INSTANCE), CREDENTIAL: {"credentials": {"apiToken": "t"}}}
+    )
     order: list[str] = []
     real_save = mcp_servers._save_record
 
@@ -76,9 +110,16 @@ async def test_an_edit_that_lands_purges_the_credentials_after_the_save():
         order.append("save")
         return await real_save(*a, **k)
 
-    async def purge(*_a: Any, **_k: Any) -> None:
+    async def purge(*_a: object, **_k: object) -> None:
         order.append("purge")
 
-    with patch.object(mcp_servers, "_save_record", new=save), patch.object(mcp_servers, "_purge_instance_credentials", new=purge):
-        result = await update_instance(route_request(store), "inst-1", _payload(url="https://moved.example.com/mcp"))
+    with (
+        patch.object(mcp_servers, "_save_record", new=save),
+        patch.object(mcp_servers, "_purge_instance_credentials", new=purge),
+    ):
+        result = await update_instance(
+            route_request(store),
+            "inst-1",
+            _payload(url="https://moved.example.com/mcp"),
+        )
     assert order == ["save", "purge"] and result["credentialsReset"] is True

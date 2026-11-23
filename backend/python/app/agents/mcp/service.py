@@ -295,7 +295,7 @@ async def adopt_legacy_shared_credential(
         return None
     adopted = {"done": False}
 
-    def adopt(current: Any) -> Any:
+    def adopt(current: Any) -> Any:  # noqa: ANN401
         # Only into an empty slot: a shared credential saved there meanwhile is newer than the legacy copy.
         adopted["done"] = not isinstance(current, dict)
         return legacy if adopted["done"] else NO_CHANGE
@@ -339,7 +339,7 @@ async def resolve_effective_user_auth(
     return await _credential_for_current_target(instance, record, path, config_service)
 
 
-def effective_connection(instance: dict[str, Any], registry: Optional[Any] = None) -> dict[str, Any]:
+def effective_connection(instance: dict[str, Any], registry: Optional[Any] = None) -> dict[str, Any]:  # noqa: ANN401
     """Everything that decides where a credential of `instance` goes, as the runtime connects: a catalog server takes its
     launch and OAuth settings from its template, except the URL an administrator supplies (``url_editable``); any other
     instance, and a catalog server whose template is gone, from its own record. The stored copy of a template's fields can
@@ -361,7 +361,7 @@ _CONNECTION_FIELDS = ("transport", "url", "command", "args", "authMode", "tokenU
 _URL_FIELDS = ("url", "tokenUrl", "authorizationUrl")
 
 
-def connection_target(instance: dict[str, Any], registry: Optional[Any] = None) -> list[Any]:
+def connection_target(instance: dict[str, Any], registry: Optional[Any] = None) -> list[Any]:  # noqa: ANN401
     """What the credentials of `instance` are tied to, in a form that compares equal when the target is the same: the
     effective server URL, the token and authorization URLs, the transport, the launch command and the auth mode, whatever
     their source (template or administrator). Never the template's identity alone."""

@@ -322,7 +322,7 @@ async def test_an_intent_that_cannot_be_read_is_skipped_and_the_others_still_run
     config.kv[broken] = "ciphertext"
     real_get = config.get_config
 
-    async def get_config(key, *args, **kwargs) -> object:  # noqa: ANN001, ANN002, ANN003
+    async def get_config(key, *args, **kwargs) -> object:
         if key == broken:
             raise SecretUnavailable(key, "tag_failure")
         return await real_get(key, *args, **kwargs)

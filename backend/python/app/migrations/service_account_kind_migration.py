@@ -176,7 +176,7 @@ class ServiceAccountKindMigrationService:
             return
 
         try:
-            def add_stamped(stored: Any) -> Any:  # noqa: ANN401
+            def add_stamped(stored: Any) -> Any:
                 # On the document as it is when the write is made (re-read on a lost race): lists staged meanwhile are
                 # kept, and nothing is marked stamped for a document this pass did not apply.
                 if not isinstance(stored, dict) or list(stored.get("userIds") or []) != processed:

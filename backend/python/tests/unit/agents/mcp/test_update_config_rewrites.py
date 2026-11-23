@@ -25,17 +25,22 @@ log = logging.getLogger("rewrites")
 def _service() -> ConfigurationService:
     kv = EncryptedKeyValueStore.__new__(EncryptedKeyValueStore)
     kv.logger = log
-    kv.encryption_service = EncryptionService("aes-256-gcm", hashlib.sha256(b"k").hexdigest(), log)
+    kv.encryption_service = EncryptionService(
+        "aes-256-gcm", hashlib.sha256(b"k").hexdigest(), log
+    )
     kv.store = InMemoryKeyValueStore(log)
-    with patch.dict("os.environ", {"SECRET_KEY": "k"}), patch.object(ConfigurationService, "_start_watch"):
+    with (
+        patch.dict("os.environ", {"SECRET_KEY": "k"}),
+        patch.object(ConfigurationService, "_start_watch"),
+    ):
         return ConfigurationService(log, kv)
 
 
-def _race(svc: ConfigurationService, key: str, change) -> None:  # noqa: ANN001
+def _race(svc: ConfigurationService, key: str, change) -> None:
     real = svc._read_once
     fired = {"done": False}
 
-    async def hooked(k, default):  # noqa: ANN001, ANN202
+    async def hooked(k, default):  # noqa: ANN202
         snapshot = await real(k, default)
         if k == key and not fired["done"]:
             fired["done"] = True
@@ -46,12 +51,18 @@ def _race(svc: ConfigurationService, key: str, change) -> None:  # noqa: ANN001
 
 
 async def _set(svc: ConfigurationService, key: str, value: object) -> None:
-    await svc.update_config(key, lambda _current: value)  # test setup: an unconditional create
+    await svc.update_config(
+        key, lambda _current: value
+    )  # test setup: an unconditional create
 
 
 @pytest.mark.asyncio
 async def test_a_collection_recorded_by_another_process_survives_a_record() -> None:
-    from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY, CollectionManifestStore, ManagedCollection
+    from app.services.vector_db.collection_manifest import (
+        MANIFEST_CONFIG_KEY,
+        CollectionManifestStore,
+        ManagedCollection,
+    )
 
     svc = _service()
     a, b = CollectionManifestStore(svc, log), CollectionManifestStore(svc, log)
@@ -63,12 +74,19 @@ async def test_a_collection_recorded_by_another_process_survives_a_record() -> N
 
     _race(svc, MANIFEST_CONFIG_KEY, other_process)
     await a.record(e1)
-    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == ["c1", "c2"]
+    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == [
+        "c1",
+        "c2",
+    ]
 
 
 @pytest.mark.asyncio
 async def test_a_collection_forgotten_by_another_process_does_not_come_back() -> None:
-    from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY, CollectionManifestStore, ManagedCollection
+    from app.services.vector_db.collection_manifest import (
+        MANIFEST_CONFIG_KEY,
+        CollectionManifestStore,
+        ManagedCollection,
+    )
 
     svc = _service()
     a, b = CollectionManifestStore(svc, log), CollectionManifestStore(svc, log)
@@ -80,12 +98,21 @@ async def test_a_collection_forgotten_by_another_process_does_not_come_back() ->
 
     _race(svc, MANIFEST_CONFIG_KEY, other_process)
     await a.record(ManagedCollection("c3", "t", 4, "s"))
-    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == ["c2", "c3"]
+    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == [
+        "c2",
+        "c3",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_record_of_a_collection_already_managed_as_another_type_is_refused() -> None:
-    from app.services.vector_db.collection_manifest import CollectionManifestStore, ManagedCollection, ManifestConflictError
+async def test_a_record_of_a_collection_already_managed_as_another_type_is_refused() -> (
+    None
+):
+    from app.services.vector_db.collection_manifest import (
+        CollectionManifestStore,
+        ManagedCollection,
+        ManifestConflictError,
+    )
 
     svc = _service()
     store = CollectionManifestStore(svc, log)
@@ -108,7 +135,10 @@ async def test_a_reschedule_does_not_write_back_an_intent_the_cleanup_cleared() 
 
     _race(svc, "/services/intents/c1", cleared)
     assert await store.reschedule(svc, intent, next_attempt_at=5) is False
-    assert await svc.get_config("/services/intents/c1", default=None, use_cache=False) is None
+    assert (
+        await svc.get_config("/services/intents/c1", default=None, use_cache=False)
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -134,12 +164,21 @@ async def test_a_learned_mode_keeps_the_modes_another_replica_learned() -> None:
     store = LLMApiModeStore(svc)
 
     async def other_replica(service: ConfigurationService) -> None:
-        await service.update_config(key, lambda current: {**(current or {}), "k2": {"m2": {"mode": "chat", "learnedAt": 1.0}}})
+        await service.update_config(
+            key,
+            lambda current: {
+                **(current or {}),
+                "k2": {"m2": {"mode": "chat", "learnedAt": 1.0}},
+            },
+        )
 
     _race(svc, key, other_replica)
     await store.record("k1", "m1", "responses")
     stored = await svc.get_config(key, use_cache=False)
-    assert stored["k1"]["m1"]["mode"] == "responses" and stored["k2"]["m2"]["mode"] == "chat"
+    assert (
+        stored["k1"]["m1"]["mode"] == "responses"
+        and stored["k2"]["m2"]["mode"] == "chat"
+    )
 
 
 @pytest.mark.asyncio
@@ -151,13 +190,24 @@ async def test_step_up_scopes_saved_meanwhile_are_kept() -> None:
     path = get_mcp_step_up_scopes_path("i1", "u1")
 
     async def other_request(service: ConfigurationService) -> None:
-        await service.update_config(path, lambda _current: {"scopes": ["other"], "updatedAt": 1})
+        await service.update_config(
+            path, lambda _current: {"scopes": ["other"], "updatedAt": 1}
+        )
 
     _race(svc, path, other_request)
-    with patch.object(step_up, "insufficient_scope", return_value=SimpleNamespace(challenge="x")), patch.object(
-        step_up, "challenge_scopes", return_value=["new"],
+    with (
+        patch.object(
+            step_up, "insufficient_scope", return_value=SimpleNamespace(challenge="x")
+        ),
+        patch.object(
+            step_up,
+            "challenge_scopes",
+            return_value=["new"],
+        ),
     ):
-        await step_up.remember_needed_scopes(svc, {"_id": "i1", "authMode": "oauth"}, "u1", RuntimeError("403"))
+        await step_up.remember_needed_scopes(
+            svc, {"_id": "i1", "authMode": "oauth"}, "u1", RuntimeError("403")
+        )
     assert (await svc.get_config(path, use_cache=False))["scopes"] == ["other", "new"]
 
 
@@ -166,16 +216,26 @@ async def test_a_personal_toolset_edit_built_from_an_older_record_is_refused() -
     from app.agents import toolset_store
 
     svc = _service()
-    instance = {"_id": "t1", "orgId": "o", "createdBy": "u", "instanceName": "a", "scope": "personal"}
+    instance = {
+        "_id": "t1",
+        "orgId": "o",
+        "createdBy": "u",
+        "instanceName": "a",
+        "scope": "personal",
+    }
     assert await toolset_store.save_personal_instance(svc, instance)
     path = toolset_store.personal_instance_path(instance)
 
     async def other_edit(service: ConfigurationService) -> None:
-        await service.update_config(path, lambda current: {**current, "instanceName": "other"})
+        await service.update_config(
+            path, lambda current: {**current, "instanceName": "other"}
+        )
 
     _race(svc, path, other_edit)
     with pytest.raises(ConfigConflict):
-        await toolset_store.save_personal_instance(svc, {**instance, "instanceName": "mine"}, replaces=instance)
+        await toolset_store.save_personal_instance(
+            svc, {**instance, "instanceName": "mine"}, replaces=instance
+        )
     assert (await svc.get_config(path, use_cache=False))["instanceName"] == "other"
 
 
@@ -183,20 +243,40 @@ async def test_a_personal_toolset_edit_built_from_an_older_record_is_refused() -
 async def test_update_config_changed_says_whether_anything_was_written() -> None:
     svc = _service()
     await _set(svc, "/k", {"a": 1})
-    assert await update_config_changed(svc, "/k", lambda current: {**current, "a": 2}) is True
+    assert (
+        await update_config_changed(svc, "/k", lambda current: {**current, "a": 2})
+        is True
+    )
     assert await update_config_changed(svc, "/k", lambda _current: NO_CHANGE) is False  # noqa: the mutator declines on purpose
     assert (await svc.get_config("/k", use_cache=False))["a"] == 2
 
 
-def test_a_malformed_switch_off_record_reads_as_zero_so_the_next_one_replaces_it() -> None:
+def test_a_malformed_switch_off_record_reads_as_zero_so_the_next_one_replaces_it() -> (
+    None
+):
     from app.services.permissions.generation import _recorded_generation
 
-    assert [_recorded_generation(v) for v in ({"generation": 7}, {"generation": "x"}, None, "x", {"generation": None}, {"generation": True}, {"generation": -3})] == [7, 0, 0, 0, 0, 0, 0]
+    assert [
+        _recorded_generation(v)
+        for v in (
+            {"generation": 7},
+            {"generation": "x"},
+            None,
+            "x",
+            {"generation": None},
+            {"generation": True},
+            {"generation": -3},
+        )
+    ] == [7, 0, 0, 0, 0, 0, 0]
 
 
 @pytest.mark.asyncio
 async def test_a_trash_purge_that_lost_its_lease_saves_nothing() -> None:
-    from app.connectors.services.trash_purge import PurgeState, TrashPurgeError, TrashPurger
+    from app.connectors.services.trash_purge import (
+        PurgeState,
+        TrashPurgeError,
+        TrashPurger,
+    )
 
     purger = TrashPurger.__new__(TrashPurger)
     purger.lock = SimpleNamespace(refresh=AsyncMock(return_value=False))
@@ -222,11 +302,14 @@ async def test_a_flat_storage_migration_that_lost_its_lease_saves_no_progress() 
 
 # ---- OAuth refresh credentials, instance saves, step-up progress, intents, deauth logs ----
 
+
 def _oauth_creds(refresh: str, access: str = "a"):  # noqa: ANN202
     from app.agents.mcp.models import OAuthTokens
     from app.agents.openapi.models import ApiToolsetCredentials
 
-    return ApiToolsetCredentials(oauth=OAuthTokens(access_token=access, refresh_token=refresh))
+    return ApiToolsetCredentials(
+        oauth=OAuthTokens(access_token=access, refresh_token=refresh)
+    )
 
 
 @pytest.mark.asyncio
@@ -236,7 +319,9 @@ async def test_a_refresh_does_not_restore_a_credential_removed_meanwhile() -> No
     svc = _service()
     store = ApiToolsetStore(svc)
     await store.save_credentials("i1", "u1", _oauth_creds("old"))
-    path = "/services/api-toolsets/credentials"  # located through the store, not by path
+    path = (
+        "/services/api-toolsets/credentials"  # located through the store, not by path
+    )
 
     async def removed(service: ConfigurationService) -> None:
         await store.delete_credentials("i1", "u1")
@@ -245,7 +330,12 @@ async def test_a_refresh_does_not_restore_a_credential_removed_meanwhile() -> No
 
     _race(svc, get_credentials_path("i1", "u1"), removed)
     held = _oauth_creds("old").oauth
-    assert await store.save_credentials("i1", "u1", _oauth_creds("fresh", "b"), replaces=held) is False
+    assert (
+        await store.save_credentials(
+            "i1", "u1", _oauth_creds("fresh", "b"), replaces=held
+        )
+        is False
+    )
     assert await store.get_credentials("i1", "u1") is None
     del path
 
@@ -263,7 +353,12 @@ async def test_a_refresh_does_not_overwrite_a_newer_sign_in() -> None:
         await store.save_credentials("i1", "u1", _oauth_creds("newer", "c"))
 
     _race(svc, get_credentials_path("i1", "u1"), newer)
-    assert await store.save_credentials("i1", "u1", _oauth_creds("fresh", "b"), replaces=_oauth_creds("old").oauth) is False
+    assert (
+        await store.save_credentials(
+            "i1", "u1", _oauth_creds("fresh", "b"), replaces=_oauth_creds("old").oauth
+        )
+        is False
+    )
     assert (await store.get_credentials("i1", "u1")).oauth.refresh_token == "newer"
 
 
@@ -274,7 +369,12 @@ async def test_a_refresh_saves_over_the_tokens_it_started_from() -> None:
     svc = _service()
     store = ApiToolsetStore(svc)
     await store.save_credentials("i1", "u1", _oauth_creds("old"))
-    assert await store.save_credentials("i1", "u1", _oauth_creds("fresh", "b"), replaces=_oauth_creds("old").oauth) is True
+    assert (
+        await store.save_credentials(
+            "i1", "u1", _oauth_creds("fresh", "b"), replaces=_oauth_creds("old").oauth
+        )
+        is True
+    )
     assert (await store.get_credentials("i1", "u1")).oauth.refresh_token == "fresh"
 
 
@@ -294,7 +394,9 @@ async def test_an_api_toolset_edit_built_from_an_older_record_is_refused() -> No
 
     _race(svc, get_instance_path("i1"), other_edit)
     with pytest.raises(ConfigConflict):
-        await store.save_instance(first.model_copy(update={"name": "mine"}), replaces=first)
+        await store.save_instance(
+            first.model_copy(update={"name": "mine"}), replaces=first
+        )
     assert (await store.get_instance(first.org_id, "i1")).name == "other"
 
 
@@ -307,28 +409,45 @@ async def test_an_mcp_instance_edit_built_from_an_older_record_is_refused() -> N
     await _set(svc, path, {"_id": "i1", "updatedAt": 1, "name": "a"})
 
     async def other_edit(service: ConfigurationService) -> None:
-        await service.update_config(path, lambda current: {**current, "updatedAt": 2, "name": "other"})
+        await service.update_config(
+            path, lambda current: {**current, "updatedAt": 2, "name": "other"}
+        )
 
     _race(svc, path, other_edit)
     with pytest.raises(ConfigConflict):
-        await _save_record(svc, path, {"_id": "i1", "updatedAt": 3, "name": "mine"}, edited_from={"_id": "i1", "updatedAt": 1, "name": "a"})
+        await _save_record(
+            svc,
+            path,
+            {"_id": "i1", "updatedAt": 3, "name": "mine"},
+            edited_from={"_id": "i1", "updatedAt": 1, "name": "a"},
+        )
     assert (await svc.get_config(path, use_cache=False))["name"] == "other"
 
 
 @pytest.mark.asyncio
-async def test_service_account_progress_is_not_recorded_for_lists_staged_meanwhile() -> None:
-    from app.migrations.service_account_kind_migration import ServiceAccountKindMigrationService
+async def test_service_account_progress_is_not_recorded_for_lists_staged_meanwhile() -> (
+    None
+):
+    from app.migrations.service_account_kind_migration import (
+        ServiceAccountKindMigrationService,
+    )
 
     svc = _service()
-    migration = ServiceAccountKindMigrationService.__new__(ServiceAccountKindMigrationService)
+    migration = ServiceAccountKindMigrationService.__new__(
+        ServiceAccountKindMigrationService
+    )
     migration.logger = log
     migration.config_service = svc
-    migration._read_state = lambda: svc.get_config(migration.MIGRATION_FLAG_KEY, default=None, use_cache=False)  # noqa: SLF001
+    migration._read_state = lambda: svc.get_config(
+        migration.MIGRATION_FLAG_KEY, default=None, use_cache=False
+    )
     key = migration.MIGRATION_FLAG_KEY
     await _set(svc, key, {"userIds": ["u1"], "disabledUserIds": []})
 
     async def restaged(service: ConfigurationService) -> None:
-        await service.update_config(key, lambda current: {**current, "userIds": ["u1", "u2"]})
+        await service.update_config(
+            key, lambda current: {**current, "userIds": ["u1", "u2"]}
+        )
 
     _race(svc, key, restaged)
     await migration._record_progress(["u1"], set(), {"u1"})
@@ -342,30 +461,46 @@ async def test_a_reschedule_writes_only_its_own_keys_and_the_ones_it_names() -> 
     svc = _service()
     store = ConnectorIntentStore("/services/intents/", RuntimeError, "cleanup")
     await store.record(svc, org_id="o", connector_id="c1", now_ms=1)
-    stale = {**(await store.list(svc))[0], "orgId": "forged", "extra": "stale"}  # the caller's copy has drifted
+    stale = {
+        **(await store.list(svc))[0],
+        "orgId": "forged",
+        "extra": "stale",
+    }  # the caller's copy has drifted
     await store.reschedule(svc, stale, next_attempt_at=5, fields={"lastFoundAt": 9})
     stored = await svc.get_config("/services/intents/c1", use_cache=False)
-    assert (stored["orgId"], "extra" in stored, stored["lastFoundAt"], stored["attempts"]) == ("o", False, 9, 1)
+    assert (
+        stored["orgId"],
+        "extra" in stored,
+        stored["lastFoundAt"],
+        stored["attempts"],
+    ) == ("o", False, 9, 1)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("module", [
-    "app.connectors.core.base.token_service.mcp_token_refresh_service",
-    "app.connectors.core.base.token_service.toolset_token_refresh_service",
-])
-async def test_a_deauth_for_a_credential_that_was_removed_is_not_an_error_line(module: str, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    "module",
+    [
+        "app.connectors.core.base.token_service.mcp_token_refresh_service",
+        "app.connectors.core.base.token_service.toolset_token_refresh_service",
+    ],
+)
+async def test_a_deauth_for_a_credential_that_was_removed_is_not_an_error_line(
+    module: str, caplog: pytest.LogCaptureFixture
+) -> None:
     import importlib
 
     mod = importlib.import_module(module)
-    cls = getattr(mod, "MCPTokenRefreshService", None) or getattr(mod, "ToolsetTokenRefreshService")
+    cls = getattr(mod, "MCPTokenRefreshService", None) or getattr(
+        mod, "ToolsetTokenRefreshService"
+    )
     svc = _service()
     path = "/services/toolsets/x/u"
     await _set(svc, path, {"isAuthenticated": True})
     service = cls.__new__(cls)
     service.configuration_service = svc
     service.logger = logging.getLogger("deauth-removed")
-    service._invalid_refresh_failures = {}  # noqa: SLF001
-    service._refresh_tasks = {}  # noqa: SLF001
+    service._invalid_refresh_failures = {}
+    service._refresh_tasks = {}
 
     async def removed(s: ConfigurationService) -> None:
         await s.delete_config(path)
@@ -374,6 +509,8 @@ async def test_a_deauth_for_a_credential_that_was_removed_is_not_an_error_line(m
     caplog.set_level(logging.DEBUG, logger="deauth-removed")
     method = getattr(service, "_mark_toolset_unauthenticated", None)
     if method is None:
-        pytest.skip("the MCP service decides in _handle_refresh_token_invalid, covered by the toolset case")
+        pytest.skip(
+            "the MCP service decides in _handle_refresh_token_invalid, covered by the toolset case"
+        )
     await method(path)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

@@ -17,8 +17,10 @@ from logging import Logger
 from google.oauth2.credentials import Credentials
 
 from app.config.configuration_service import ConfigurationService
-from app.connectors.core.base.token_service.refresh_store import store_refreshed_credentials
 from app.connectors.core.base.token_service.oauth_service import OAuthToken
+from app.connectors.core.base.token_service.refresh_store import (
+    store_refreshed_credentials,
+)
 from app.connectors.core.base.token_service.token_refresh_service import (
     connector_refresh_lock,
 )

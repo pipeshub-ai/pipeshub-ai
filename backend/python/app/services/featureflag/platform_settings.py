@@ -110,7 +110,9 @@ async def read_platform_feature_flag(
         return safe
     except Exception as e:
         if on_unreadable == "raise" and isinstance(e, ConnectionError):
-            from app.config.configuration_service import ConfigStoreUnavailable  # local: no new top-level line (kv access map pins lines)
+            from app.config.configuration_service import (
+                ConfigStoreUnavailable,  # local: no new top-level line (kv access map pins lines)
+            )
 
             # An admin page's gate: a store that can't be reached is unavailable (503), not "the flag is off".
             if isinstance(e, ConfigStoreUnavailable):

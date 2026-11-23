@@ -54,7 +54,7 @@ class FakeKV:
         bridge_cas(svc)
         bridged = svc.update_config
 
-        async def update_config(key, mutate, **kwargs):
+        async def update_config(key, mutate, **kwargs) -> object:
             # The real service reads the stored value itself and raises when it cannot (ConfigStoreUnavailable).
             if self.down:
                 raise ConnectionError("KV store unreachable")

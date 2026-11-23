@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import (
     NO_CHANGE,
     ConfigurationService,
     update_config_changed,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def stored_refresh_token(record: dict[str, Any]) -> str | None:
@@ -19,7 +21,9 @@ def stored_refresh_token(record: dict[str, Any]) -> str | None:
 
 
 def credentials_mutator(
-    new_credentials: dict[str, Any], used_refresh_token: str | None, extra: dict[str, Any] | None = None,
+    new_credentials: dict[str, Any],
+    used_refresh_token: str | None,
+    extra: dict[str, Any] | None = None,
     refresh_token_of: Callable[[dict[str, Any]], str | None] = stored_refresh_token,
 ) -> Callable[[Any], Any]:
     """The ``update_config`` mutator that applies a refresh's new credentials to the record as stored.
@@ -47,8 +51,12 @@ def credentials_match(stored: Any, new_credentials: dict[str, Any]) -> bool:  # 
 
 
 async def store_refreshed_credentials(
-    kv: ConfigurationService, key: str, new_credentials: dict[str, Any], used_refresh_token: str | None,
-    extra: dict[str, Any] | None = None, refresh_token_of: Callable[[dict[str, Any]], str | None] = stored_refresh_token,
+    kv: ConfigurationService,
+    key: str,
+    new_credentials: dict[str, Any],
+    used_refresh_token: str | None,
+    extra: dict[str, Any] | None = None,
+    refresh_token_of: Callable[[dict[str, Any]], str | None] = stored_refresh_token,
 ) -> str:
     """One guarded write of a refresh's credentials. Answers:
 
@@ -58,14 +66,28 @@ async def store_refreshed_credentials(
       and the refresh has not been stored;
     * ``"refused"``: the store did not take the write, so a retry may succeed.
     A store that cannot be reached raises."""
-    latest = await kv.get_config(key, default=None, use_cache=False, raise_on_error=True)
-    if isinstance(latest, dict) and credentials_match(latest.get("credentials"), new_credentials):
+    latest = await kv.get_config(
+        key, default=None, use_cache=False, raise_on_error=True
+    )
+    if isinstance(latest, dict) and credentials_match(
+        latest.get("credentials"), new_credentials
+    ):
         return "already"  # an earlier write of this refresh (the provider's own) holds them: no second write
-    changed = await update_config_changed(kv, key, credentials_mutator(new_credentials, used_refresh_token, extra, refresh_token_of))
+    changed = await update_config_changed(
+        kv,
+        key,
+        credentials_mutator(
+            new_credentials, used_refresh_token, extra, refresh_token_of
+        ),
+    )
     if changed:
         return "stored"
-    latest = await kv.get_config(key, default=None, use_cache=False, raise_on_error=True)
-    if isinstance(latest, dict) and credentials_match(latest.get("credentials"), new_credentials):
+    latest = await kv.get_config(
+        key, default=None, use_cache=False, raise_on_error=True
+    )
+    if isinstance(latest, dict) and credentials_match(
+        latest.get("credentials"), new_credentials
+    ):
         return "already"
     if not isinstance(latest, dict) or refresh_token_of(latest) != used_refresh_token:
         return "superseded"

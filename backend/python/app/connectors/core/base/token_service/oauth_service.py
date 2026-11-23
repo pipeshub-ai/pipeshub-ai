@@ -4,17 +4,25 @@ import json
 import logging
 import os
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, quote_plus, urlencode
 
 from aiohttp import ClientSession
 
-from app.config.configuration_service import NO_CHANGE, ConfigConflict, ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigurationService,
+)
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.token_service.refresh_store import credentials_mutator, stored_refresh_token
+from app.connectors.core.base.token_service.refresh_store import (
+    credentials_mutator,
+    stored_refresh_token,
+)
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
 from app.utils.encryption.encryption_service import DecryptionError, SecretUnavailable
 from app.utils.logging_fields import log_event, log_once

@@ -680,7 +680,7 @@ async def _save_record(
     record an edit was built from: when the stored one is no longer exactly that (it was saved since, even within the
     same millisecond), the edit is refused with ``ConfigConflict`` (409) and nothing is written."""
 
-    def save(current: Any) -> Any:
+    def save(current: Any) -> Any:  # noqa: ANN401
         if edited_from is not None and current != edited_from:
             raise ConfigConflict(path)
         return record
@@ -1383,7 +1383,7 @@ async def _resolve_oauth_client(
             replaced_id = shared_dcr.get("clientId")
             lost = {"to": None}
 
-            def replace_registration(current: Any) -> Any:
+            def replace_registration(current: Any) -> Any:  # noqa: ANN401
                 # Only the registration this request replaced: another request that registered a client meanwhile wins.
                 if not isinstance(current, dict) or current.get("clientId") != replaced_id:
                     lost["to"] = current
@@ -1405,7 +1405,7 @@ async def _resolve_oauth_client(
                     return _SignInClient(winner["clientId"], winner.get("clientSecret"), True, _registered_auth_method(winner))
                 lost_to: dict[str, Any] = {}
 
-                def register(current: Any) -> Any:
+                def register(current: Any) -> Any:  # noqa: ANN401
                     # A client that appeared since is the winner: used, not overwritten.
                     if isinstance(current, dict) and current.get("clientId"):
                         lost_to.update(current)

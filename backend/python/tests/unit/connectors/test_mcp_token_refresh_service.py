@@ -17,8 +17,8 @@ from app.connectors.core.base.token_service.mcp_token_refresh_service import (
 from app.utils import logging_fields
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
-from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 from tests.support.config_double import bridge_cas
+from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator

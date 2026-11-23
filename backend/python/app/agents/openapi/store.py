@@ -21,7 +21,6 @@ from app.agents.constants.api_toolset_constants import (
     get_oauth_state_path,
 )
 from app.agents.credential_target import purge_if_refused, stamp_if_unstamped
-from app.agents.mcp.models import OAuthTokens
 from app.agents.openapi.models import (
     ApiToolsetCredentials,
     ApiToolsetInstance,
@@ -36,6 +35,7 @@ from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
+    from app.agents.mcp.models import OAuthTokens
     from app.config.configuration_service import ConfigurationService
 
 logger = logging.getLogger(__name__)

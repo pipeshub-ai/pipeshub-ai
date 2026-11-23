@@ -877,7 +877,7 @@ class TokenRefreshService:
         self,
         connector_id: str,
         config_key: str,
-        fallback_config: dict,  # noqa: ARG002 - kept for the callers; the record is the stored one, never this earlier read
+        fallback_config: dict,  # kept for the callers; the record is the stored one, never this earlier read
         new_token: OAuthToken,
         used_refresh_token: str | None = None,
     ) -> None:
@@ -896,7 +896,7 @@ class TokenRefreshService:
         kv: ConfigurationService,
         connector_id: str,
         config_key: str,
-        fallback_config: dict,  # noqa: ARG002
+        fallback_config: dict,
         new_token: OAuthToken,
         used_refresh_token: str | None = None,
     ) -> None:

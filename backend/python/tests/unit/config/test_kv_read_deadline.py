@@ -8,7 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 
 log = logging.getLogger("kv-read-deadline")
 
@@ -21,7 +24,10 @@ class _Paused:
 
 
 def _service() -> ConfigurationService:
-    with patch.dict("os.environ", {"SECRET_KEY": "k"}), patch.object(ConfigurationService, "_start_watch"):
+    with (
+        patch.dict("os.environ", {"SECRET_KEY": "k"}),
+        patch.object(ConfigurationService, "_start_watch"),
+    ):
         return ConfigurationService(log, _Paused())
 
 
@@ -33,16 +39,27 @@ def _short_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_raising_read_of_a_paused_store_is_a_503_within_the_deadline() -> None:
     started = time.monotonic()
     with pytest.raises(ConfigStoreUnavailable):
-        await _service().get_config("/services/oauth/linear", use_cache=False, raise_on_error=True)
+        await _service().get_config(
+            "/services/oauth/linear", use_cache=False, raise_on_error=True
+        )
     assert time.monotonic() - started < 2
 
 
-async def test_a_read_for_update_of_a_paused_store_is_a_503_within_the_deadline() -> None:
+async def test_a_read_for_update_of_a_paused_store_is_a_503_within_the_deadline() -> (
+    None
+):
     started = time.monotonic()
     with pytest.raises(ConfigStoreUnavailable):
-        await _service().update_config("/services/oauth/linear", lambda current: current)
+        await _service().update_config(
+            "/services/oauth/linear", lambda current: current
+        )
     assert time.monotonic() - started < 2
 
 
 async def test_a_default_read_answers_its_default_within_the_deadline() -> None:
-    assert await _service().get_config("/services/oauth/linear", default="d", use_cache=False) == "d"
+    assert (
+        await _service().get_config(
+            "/services/oauth/linear", default="d", use_cache=False
+        )
+        == "d"
+    )

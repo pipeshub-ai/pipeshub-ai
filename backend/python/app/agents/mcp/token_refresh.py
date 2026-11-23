@@ -52,6 +52,8 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from app.agents.mcp.models import OAuthTokens
 
 logger = logging.getLogger(__name__)
@@ -93,7 +95,7 @@ _CLUSTER_LOCK_POLL_SECONDS = 0.25
 
 
 @asynccontextmanager
-async def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService):
+async def _cluster_refresh_lock(instance_id: str, owner_id: str, config_service: ConfigurationService) -> AsyncIterator[None]:
     key = get_mcp_refresh_lock_path(instance_id, owner_id)
     token = uuid.uuid4().hex
     deadline = time.monotonic() + CLUSTER_LOCK_WAIT_SECONDS
@@ -465,7 +467,7 @@ async def _count_rejection(
     strikes = 0
     verdict: dict[str, Any] = {}
 
-    def strike(record: Any) -> Any:
+    def strike(record: Any) -> Any:  # noqa: ANN401
         nonlocal strikes
         verdict.clear()
         if not isinstance(record, dict) or not record.get("isAuthenticated"):
@@ -537,7 +539,7 @@ async def _save_refreshed_record(
     or ``"failed"``."""
     outcome = {"state": "saved"}
 
-    def refreshed(current: Any) -> Any:
+    def refreshed(current: Any) -> Any:  # noqa: ANN401
         if not isinstance(current, dict):
             outcome["state"] = "removed"
             return NO_CHANGE
