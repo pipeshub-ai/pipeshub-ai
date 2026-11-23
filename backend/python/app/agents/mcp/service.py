@@ -121,12 +121,7 @@ async def _load_instance_key(
     config_service: ConfigurationService, key: str, *, strict: bool = False, skip_unreadable: bool = False,
 ) -> Optional[dict[str, Any]]:
     try:
-        # The service answers `default` for a failed store read unless asked to raise; only a
-        # strict read asks, so every other caller and test double keeps the plain call.
-        if strict:
-            data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
-        else:
-            data = await config_service.get_config(key, default=None, use_cache=False)
+        data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
     except SecretUnavailable:
         # Stored but unreadable: the list must not quietly lose the instance. Only a removal of what is readable
         # (the owner was deleted) skips it; it deals with the unreadable keys itself.
@@ -149,11 +144,15 @@ async def _load_prefix(
 ) -> list[dict[str, Any]]:
     try:
         keys = await config_service.list_keys_in_directory(prefix)
+    except (SecretUnavailable, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         if strict:
             raise
+        # An outage is never "no instances". Callers that must carry on regardless (background cleanup) catch this
+        # themselves; see app/agents/mcp/lifecycle.py and the Kafka/agent-delete handlers that log it.
         logger.error(f"Failed to list MCP instance keys under {prefix}: {e}", exc_info=True)
-        return []
+        raise ConfigStoreUnavailable(prefix, read=True) from e
     records = await gather_with_concurrency(
         _PREFIX_READ_CONCURRENCY,
         *[_load_instance_key(config_service, key, strict=strict, skip_unreadable=skip_unreadable) for key in keys],
@@ -332,7 +331,7 @@ async def resolve_effective_user_auth(
 
     owner_id = credential_owner_id(instance, user_id)
     path = get_mcp_credentials_path(instance.get("_id"), owner_id)
-    record = await config_service.get_config(path, default=None, use_cache=False)
+    record = await config_service.get_config(path, default=None, use_cache=False, raise_on_error=True)
     if not isinstance(record, dict) and owner_id == SHARED_CREDENTIAL_OWNER:
         record = await adopt_legacy_shared_credential(instance, config_service)
         path = get_mcp_credentials_path(instance.get("_id"), SHARED_CREDENTIAL_OWNER)

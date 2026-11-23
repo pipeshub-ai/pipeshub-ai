@@ -48,18 +48,48 @@ async def test_authenticated_toolsets_raise_on_store_failure(error: Exception) -
         await get_authenticated_toolsets("u1", ORG, _config([], error=error), MagicMock())
 
 
-@pytest.mark.parametrize("error", [_outage(), SecretUnavailable("/services/toolsets", "tag_failure")])
-async def test_credential_read_failure_is_raised_not_unauthenticated(error: Exception) -> None:
-    cs = _config([INSTANCE])
-    plain = cs.get_config.side_effect
+class _DownStore:
+    """A key-value store that is unreachable. Like the encrypted stores, a read swallows the failure into "no value"
+    unless asked to raise it, so only a reader that passes ``raise_on_error=True`` can tell an outage from a missing key."""
+
+    def __init__(self, keys: list[str] | None = None) -> None:
+        self.keys = keys or []
+
+    async def get_key(self, key: str, raise_on_error: bool = False) -> None:
+        if raise_on_error:
+            raise ConnectionError("store down")
+        return None
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return self.keys
+
+    async def create_key(self, *a: object, **k: object) -> bool:
+        return True
+
+    def subscribe_to_changes(self, *a: object, **k: object) -> None:
+        return None
+
+
+def _real_service(store: _DownStore) -> object:
+    from app.config.configuration_service import ConfigurationService
+
+    with patch.object(ConfigurationService, "_start_watch"):
+        return ConfigurationService(LOG, store)
+
+
+async def test_credential_read_outage_is_raised_not_unauthenticated() -> None:
+    """Through the real ``ConfigurationService`` and a store that is down: the credential read must pass
+    ``raise_on_error=True``, otherwise the outage reads as "not signed in" and the toolset silently drops out."""
+    cs = _real_service(_DownStore())
+    real_get = cs.get_config
 
     async def get_config(path: str, default: object = None, **kw: object) -> object:
-        if path != _INSTANCES:
-            raise error
-        return await plain(path, default, **kw)
+        if path == _INSTANCES:  # the instance list is readable, only the credentials are not
+            return [INSTANCE]
+        return await real_get(path, default=default, **kw)
 
-    cs.get_config = AsyncMock(side_effect=get_config)
-    with pytest.raises(type(error)):
+    cs.get_config = get_config
+    with pytest.raises(ConfigStoreUnavailable):
         await get_authenticated_toolsets("u1", ORG, cs, MagicMock())
 
 
@@ -182,15 +212,35 @@ async def test_assistant_agent_raises_when_mcp_instances_cannot_be_read(error: E
         await _assistant_with_mcp(cs)
 
 
-@pytest.mark.parametrize("error", [_outage(), SecretUnavailable("/services/mcp", "tag_failure")])
-async def test_mcp_credential_read_failure_is_raised_not_unauthenticated(error: Exception) -> None:
+async def test_mcp_credential_read_outage_is_raised_not_unauthenticated() -> None:
     from app.agents.mcp.service import get_authenticated_mcp_servers
 
     inst = {"_id": "m1", "orgId": ORG, "name": "m", "authMode": "api_token", "createdBy": "u1"}
+    with pytest.raises(ConfigStoreUnavailable):
+        await get_authenticated_mcp_servers("u1", _real_service(_DownStore()), [inst])
+
+
+async def test_mcp_instance_read_outage_is_raised_not_skipped() -> None:
+    from app.agents.mcp.service import load_org_instances
+
+    with pytest.raises(ConfigStoreUnavailable):
+        await load_org_instances(_real_service(_DownStore(["/services/mcp/instances/m1"])), ORG)
+
+
+async def test_mcp_key_listing_outage_is_raised_not_empty() -> None:
+    from app.agents.mcp.service import load_visible_instances
+
     cs = _config([])
-    cs.get_config = AsyncMock(side_effect=error)
-    with pytest.raises(type(error)):
-        await get_authenticated_mcp_servers("u1", cs, [inst])
+    cs.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("down"))
+    with pytest.raises(ConfigStoreUnavailable):
+        await load_visible_instances(cs, ORG, "u1")
+
+
+async def test_personal_toolset_record_read_outage_is_raised_not_skipped_real_reader() -> None:
+    from app.agents import toolset_store
+
+    with pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.load_user_instances(_real_service(_DownStore(["/k1"])), ORG, "u1")
 
 
 async def test_assistant_agent_with_no_mcp_instances_has_none() -> None:

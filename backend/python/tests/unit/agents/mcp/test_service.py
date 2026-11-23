@@ -3,6 +3,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from app.config.configuration_service import ConfigStoreUnavailable
 
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp.models import MCPAuthMode
@@ -56,11 +57,11 @@ class TestLoadOrgInstances:
         assert len(result) == 1
 
     @pytest.mark.asyncio
-    async def test_list_failure_returns_empty(self) -> None:
+    async def test_list_failure_raises_store_unavailable(self) -> None:
         cfg = MagicMock()
         cfg.list_keys_in_directory = AsyncMock(side_effect=RuntimeError("etcd down"))
-        result = await load_org_instances(cfg, "org-1")
-        assert result == []
+        with pytest.raises(ConfigStoreUnavailable):
+            await load_org_instances(cfg, "org-1")
 
     @pytest.mark.asyncio
     async def test_skips_keys_that_fail_to_load(self) -> None:
@@ -217,7 +218,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path, default=None, use_cache=False):
+        async def _get_config_side_effect(path, default=None, use_cache=False, raise_on_error=False):
             if path.endswith("/inst-1"):
                 return authenticated
             if path.endswith("/inst-2"):
@@ -243,7 +244,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path: str, default: object = None, use_cache: bool = False) -> object:
+        async def _get_config_side_effect(path: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
             if path.endswith("/inst-1"):
                 return first
             if path.endswith("/inst-2"):
@@ -273,7 +274,7 @@ class TestGetAuthenticatedMcpServers:
         cfg = MagicMock()
         cfg.list_keys_in_directory = AsyncMock(return_value=list(records))
 
-        async def _get_config(path: str, default: object = None, use_cache: bool = False) -> object:
+        async def _get_config(path: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
             if path in records:
                 return records[path]
             return {"isAuthenticated": True}
@@ -290,11 +291,12 @@ class TestGetAuthenticatedMcpServers:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_load_failure_returns_empty(self) -> None:
+    async def test_load_failure_raises_store_unavailable(self) -> None:
+        """A listing that fails is an outage, never "no servers" (the chat would run without them)."""
         cfg = MagicMock()
         cfg.list_keys_in_directory = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await get_authenticated_mcp_servers("user-1", cfg, org_id="org-1")
-        assert result == []
+        with pytest.raises(ConfigStoreUnavailable):
+            await get_authenticated_mcp_servers("user-1", cfg, org_id="org-1")
 
     @pytest.mark.asyncio
     async def test_load_org_instances_raising_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -315,7 +317,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path, default=None, use_cache=False):
+        async def _get_config_side_effect(path, default=None, use_cache=False, raise_on_error=False):
             if path.endswith("/inst-1"):
                 return good
             if path.endswith("/inst-2"):
@@ -429,7 +431,7 @@ class TestPrefixReadsAreBounded:
             async def list_keys_in_directory(self, prefix: str) -> list[str]:
                 return [f"{prefix}inst-{i}" for i in range(40)]
 
-            async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+            async def get_config(self, key: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
                 nonlocal in_flight, peak
                 in_flight += 1
                 peak = max(peak, in_flight)

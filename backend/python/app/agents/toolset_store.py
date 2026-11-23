@@ -79,7 +79,7 @@ def _personal_record(record: object, org_id: str | None, owner_id: str | None = 
 
 async def _read(config_service: ConfigurationService, key: str) -> dict[str, Any] | None:
     try:
-        data = await config_service.get_config(key, default=None, use_cache=False)
+        data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
     except (SecretUnavailable, ConfigStoreUnavailable):
         raise
     except Exception as e:

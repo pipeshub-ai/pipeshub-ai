@@ -2205,7 +2205,7 @@ async def get_authenticated_toolsets(
         iid = inst.get("_id", "")
         try:
             path = _get_user_auth_path(iid, user_id)
-            auth = await config_service.get_config(path, default=None)
+            auth = await config_service.get_config(path, default=None, raise_on_error=True)
             return inst, auth
         except (SecretUnavailable, ConfigStoreUnavailable):
             raise

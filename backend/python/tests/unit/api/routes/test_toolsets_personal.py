@@ -126,7 +126,9 @@ class _RecordDeleteAnswersFalse(FakeConfigService):
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *,  # noqa: ANN401
                          raise_on_error: bool = False, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
-        if key == self.RECORD and raise_on_error and self.unreadable:
+        # Only the read-back after the delete: the owner's own record is read (raising) before it, and a real service
+        # answers an unreachable store as ConfigStoreUnavailable, a ConnectionError.
+        if key == self.RECORD and raise_on_error and self.unreadable and self.RECORD in self.deletes:
             raise ConnectionError("store down")
         return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache)
 
