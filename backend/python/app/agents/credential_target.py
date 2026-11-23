@@ -12,20 +12,22 @@ import json
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+import httpx
+
 from app.config.configuration_service import NO_CHANGE, ConfigurationService
 
 FINGERPRINT_FIELD = "targetFingerprint"
 
 
-def _host(hostname: Optional[str]) -> str:
-    """Lower case, no trailing dot, an internationalised name in its punycode form, an IPv6 literal in brackets."""
-    host = (hostname or "").lower().rstrip(".")
-    if ":" in host:
-        return f"[{host}]"
+def _host(url: str, hostname: Optional[str]) -> str:
+    """The host httpx sends for ``url`` (IDNA 2008 / UTS 46, so ``faß.de`` is not ``fass.de``), lower case, no trailing dot,
+    an IPv6 literal in brackets. A URL httpx refuses keeps the parsed host as it is."""
     try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError:
-        return host
+        host = httpx.URL(url).raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError, TypeError):
+        host = hostname or ""
+    host = host.lower().rstrip(".")
+    return f"[{host}]" if ":" in host else host
 
 
 def _path(path: str) -> str:
@@ -47,7 +49,7 @@ def normalise_url(url: Optional[str], *, origin_only: bool = False) -> str:
     if not url:
         return ""
     parts = urlsplit(url.strip())
-    scheme, host = parts.scheme.lower(), _host(parts.hostname)
+    scheme, host = parts.scheme.lower(), _host(url.strip(), parts.hostname)
     port = parts.port
     if port is not None and port == {"http": 80, "https": 443}.get(scheme):
         port = None

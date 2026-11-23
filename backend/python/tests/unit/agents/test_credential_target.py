@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
 from app.agents.credential_target import FINGERPRINT_FIELD, fingerprint, judge, normalise_url
@@ -58,6 +59,19 @@ class TestJudge:
         assert normalise_url("https://example.com/a") != normalise_url("https://example.com/b")
         assert normalise_url("https://example.com/a?x=1", origin_only=True) == "https://example.com"
         assert fingerprint(["a"], None) != fingerprint(["a"], "client")
+
+    @pytest.mark.parametrize(("a", "b"), [("https://faß.de/mcp", "https://fass.de/mcp"),
+                                          ("https://σίσυφος.gr/mcp", "https://σίσυφοσ.gr/mcp")])
+    def test_hosts_that_are_different_targets_on_the_wire_never_compare_equal(self, a: str, b: str) -> None:
+        """The host is the one httpx sends (IDNA 2008 / UTS 46): IDNA 2003 would fold ß to ss and final sigma to sigma."""
+        assert (httpx.URL(a).raw_host == httpx.URL(b).raw_host) is False
+        assert normalise_url(a) != normalise_url(b)
+        assert normalise_url(a) == f"https://{httpx.URL(a).raw_host.decode()}/mcp"
+
+    def test_the_host_is_what_httpx_sends_for_an_upper_case_final_sigma(self) -> None:
+        url = "https://ΣΊΣΥΦΟΣ.gr/mcp"
+        assert normalise_url(url) == f"https://{httpx.URL(url).raw_host.decode()}/mcp"
+        assert normalise_url("https://[::1]:8443/mcp") == "https://[::1]:8443/mcp"
 
 
 class TestMcp:
