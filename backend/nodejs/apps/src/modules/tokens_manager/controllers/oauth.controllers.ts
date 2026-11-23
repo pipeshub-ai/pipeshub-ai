@@ -265,8 +265,9 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
       }
     },
     (req) => {
-      const { oauthInstanceName, config, baseUrl } = req.body;
-      const payload: any = {};
+      const { oauthInstanceName, config, baseUrl, replaceUnreadable } =
+        req.body;
+      const payload: Record<string, unknown> = {};
       if (oauthInstanceName) {
         payload.oauthInstanceName = oauthInstanceName;
       }
@@ -276,7 +277,7 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
       if (baseUrl) {
         payload.baseUrl = baseUrl;
       }
-      if (req.body.replaceUnreadable === true) {
+      if (replaceUnreadable === true) {
         payload.replaceUnreadable = true;
       }
       return payload;
