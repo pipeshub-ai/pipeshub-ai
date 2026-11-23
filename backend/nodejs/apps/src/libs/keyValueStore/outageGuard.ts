@@ -32,7 +32,11 @@ const UNREACHABLE_CODES = new Set([
 const UNREACHABLE_MESSAGE =
   /connection is closed|connection closed|connection terminated|stream isn't writeable|reached the max retries per request|connection timeout|connect etimedout|connect econnrefused|no connection established|not connected|client has encountered a connection error|timeout exceeded when trying to connect|the database system is (starting up|shutting down)|terminating connection|unavailable|deadline exceeded|socket (hang up|closed)|failed to connect|circuit breaker is open/i;
 
-// gRPC: UNAVAILABLE (14), DEADLINE_EXCEEDED (4). Postgres: class 08 (connection), 57P0x (shutdown), 53300 (too many).
+// Redis answers these while it loads its data or its cluster has no quorum: the store is up but cannot serve yet.
+const UNREACHABLE_REDIS_REPLY = /^(LOADING|CLUSTERDOWN|MASTERDOWN|TRYAGAIN)\b/;
+
+// gRPC: UNAVAILABLE (14), DEADLINE_EXCEEDED (4). Postgres: class 08 (connection), 57P0x (shutdown), 53300 (too many),
+// 57014 (cancelled: statement_timeout).
 const isUnreachableCode = (code: unknown): boolean => {
   if (typeof code === 'number') return code === 14 || code === 4;
   if (typeof code !== 'string') return false;
@@ -40,7 +44,8 @@ const isUnreachableCode = (code: unknown): boolean => {
     UNREACHABLE_CODES.has(code) ||
     /^08/.test(code) ||
     /^57P0[1-3]$/.test(code) ||
-    code === '53300'
+    code === '53300' ||
+    code === '57014'
   );
 };
 
@@ -69,7 +74,11 @@ export const isStoreUnreachable = (error: unknown, depth = 0): boolean => {
     return true;
   if (e.cause !== undefined && isStoreUnreachable(e.cause, depth + 1))
     return true;
-  return typeof e.message === 'string' && UNREACHABLE_MESSAGE.test(e.message);
+  return (
+    typeof e.message === 'string' &&
+    (UNREACHABLE_MESSAGE.test(e.message) ||
+      UNREACHABLE_REDIS_REPLY.test(e.message))
+  );
 };
 
 /** Settles with `work`, or fails with `timedOut` after `ms`; the late result of a timed-out call is dropped. */

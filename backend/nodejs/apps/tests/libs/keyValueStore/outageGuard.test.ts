@@ -117,6 +117,9 @@ describe('OutageGuardedKeyValueStore', () => {
       Object.assign(new Error('x'), { code: 14 }),
       Object.assign(new Error('x'), { code: '57P01' }),
       Object.assign(new Error('x'), { code: '08006' }),
+      Object.assign(new Error('x'), { code: '57014' }),
+      new Error('LOADING Redis is loading the dataset in memory'),
+      new Error('CLUSTERDOWN The cluster is down'),
       Object.assign(new Error('x'), { name: 'MaxRetriesPerRequestError' }),
       Object.assign(
         new Error('Execution prevented because the circuit breaker is open'),
