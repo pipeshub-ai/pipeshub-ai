@@ -531,6 +531,9 @@ class ConfigurationService:
         expire the key, overwritten or new (Redis ``EX``, an etcd lease). ``keep_in_cache``:
         see `get_config`."""
         check_key_name(key)
+        if ttl_seconds is not None and ttl_seconds <= 0:
+            # 0 used to read as "no TTL", which made a lease write create-only on a secret-bearing key.
+            raise ValueError(f"ttl_seconds must be positive or None, not {ttl_seconds}")
         try:
             self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 

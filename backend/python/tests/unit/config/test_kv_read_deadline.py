@@ -63,3 +63,9 @@ async def test_a_default_read_answers_its_default_within_the_deadline() -> None:
         )
         == "d"
     )
+
+
+@pytest.mark.parametrize("ttl", [0, -1])
+async def test_a_ttl_that_is_not_positive_is_refused_not_read_as_no_ttl(ttl: int) -> None:
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        await _service().set_config("/services/agents/parked-turns/c1", {"x": 1}, ttl_seconds=ttl)
