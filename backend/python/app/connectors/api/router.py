@@ -81,6 +81,7 @@ from app.config.configuration_service import (
     ConfigStoreUnavailable,
     ConfigurationService,
     delete_config_confirmed,
+    start_over_unless_readable,
 )
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -10287,9 +10288,10 @@ async def _save_oauth_configs(
     configs: list[dict[str, Any]],
 ) -> None:
     if snapshot is None:
-        await config_service.update_config(path, lambda _current: configs, default=[])
+        await config_service.update_config(path, start_over_unless_readable(path, configs), default=[])
     else:
         await config_service.write_config_if_unchanged(path, snapshot, configs)
+
 
 
 async def _read_oauth_configs_for_update(

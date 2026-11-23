@@ -920,6 +920,18 @@ async def update_config_changed(
     return changed and written is not False
 
 
+def start_over_unless_readable(key: str, value: Any) -> Callable[[Any], Any]:  # noqa: ANN401
+    """The ``update_config`` mutator of an explicit replacement that starts a list over: ``value`` goes over the
+    unreadable list (handed in as the empty default) or an absent one, and a list that reads now (another admin replaced
+    it meanwhile) is a ``ConfigConflict`` (409), so that replacement is never wiped."""
+    def start_over(current: Any) -> Any:  # noqa: ANN401
+        if current:
+            raise ConfigConflict(key)
+        return value
+
+    return start_over
+
+
 async def delete_config_confirmed(config_service: ConfigurationService, key: str) -> bool:
     """Delete ``key``; True when it is gone afterwards, also when it was already gone.
 

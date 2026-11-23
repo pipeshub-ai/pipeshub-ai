@@ -10,11 +10,16 @@ from unittest.mock import patch
 import pytest
 
 from app.api.middlewares.token_policy import AuthTokenType
-from app.config.configuration_service import ConfigConflict, ConfigurationService
+from app.config.configuration_service import (
+    ConfigConflict,
+    ConfigurationService,
+    start_over_unless_readable,
+)
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.config.providers.in_memory_store import InMemoryKeyValueStore, KeyData
 from app.config.replace_unreadable import ReplaceUnreadableGrant, _grant, grant_for
 from app.config.secret_keys import is_secret_bearing
+from app.connectors.api.router import _save_oauth_configs
 from app.core.org_context import OrgContext, bind
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 
@@ -208,3 +213,19 @@ async def test_a_value_saved_after_the_failed_read_is_never_replaced(writer_key:
     finally:
         _grant.reset(token)
     assert (await writer.get_config(KEY, use_cache=False))["host"] == "saved-meanwhile"
+
+
+async def test_a_list_started_over_never_wipes_a_replacement_that_landed_meanwhile() -> None:
+    """An app created over an unreadable list writes the new list alone; a list that reads by then (another admin's
+    replacement) is a 409, not overwritten."""
+    path = "/services/oauth/jira"
+    app = [{"_id": "a1", "name": "Mine", "config": {"clientId": "c", "clientSecret": "fresh"}}]
+    theirs = [{"_id": "b1", "name": "Theirs", "config": {"clientId": "c", "clientSecret": "theirs"}}]
+    inner = InMemoryKeyValueStore(log)
+    assert await service(inner, "key-A").create_config_if_absent(path, [{"_id": "x", "config": {"clientSecret": "s"}}])
+    svc = service(inner, "key-B")
+    _grant.set(GRANT)
+    assert await svc.update_config(path, start_over_unless_readable(path, theirs), default=[])  # still unreadable
+    with pytest.raises(ConfigConflict):
+        await _save_oauth_configs(svc, path, None, app)  # the connector OAuth app create route's save
+    assert await svc.get_config(path, use_cache=False) == theirs
