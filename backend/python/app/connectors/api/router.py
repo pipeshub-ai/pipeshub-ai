@@ -3801,9 +3801,8 @@ async def _fetch_connector_sync_block(
         # Without raise_on_error the store answers None for an unreadable value,
         # which would look like a connector with no config.
         config = await config_service.get_config(config_path, raise_on_error=True)
-    except SecretUnavailable:
-        raise
     except Exception as cfg_err:
+        # An unreadable value too: the page says it is incomplete, and the other connectors still list.
         logger.warning(
             "Failed to read config for connector %s (path=%s): %s",
             connector_id,
@@ -3871,9 +3870,8 @@ async def _connector_schedule_state(
         config = await config_service.get_config(
             _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
         )
-    except SecretUnavailable:
-        raise
     except Exception as e:
+        # An unreadable value too: the caller keeps the schedule it has, as for a store error.
         logger.warning("Failed to read config for connector %s: %s", connector_id, e)
         return {**item, "sync": None, "unreadable": True}
     sync = (config or {}).get("sync") if isinstance(config, dict) else None
