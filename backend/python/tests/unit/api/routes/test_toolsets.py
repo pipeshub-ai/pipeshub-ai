@@ -2,6 +2,7 @@
 import json
 import logging
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
@@ -5663,6 +5664,14 @@ class TestCreateToolsetInstanceRoute:
         assert path == f"/services/toolset-user-instances/o1/u1/{result['instance']['_id']}"
 
 
+def _holds_the_instances(cs: Any, instances: Any) -> None:  # noqa: ANN401
+    """The store answers the stored instance list (what the save's update_config reads) and None for other keys."""
+    async def get_config(key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+        return instances() if key.endswith("/services/toolset-instances") else default
+
+    cs.get_config = get_config
+
+
 class TestUpdateToolsetInstanceRoute:
     """Cover update_toolset_instance handler (lines 1542-1670)."""
 
@@ -5672,6 +5681,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Old Name", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"instanceName": "New Name"})
@@ -5691,6 +5701,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [
             {
@@ -5726,6 +5737,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [
             {
@@ -5772,6 +5784,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-old"}]
         req = _make_request(body_dict={"oauthConfigId": "oc-new"})
@@ -5810,6 +5823,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
         req = _make_request(body_dict={
@@ -5834,6 +5848,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=Exception("etcd down"))
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"instanceName": "Updated"})
@@ -5861,6 +5876,7 @@ class TestUpdateToolsetInstanceRoute:
 
         cs.get_config = mock_get
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
         cs.set_config = AsyncMock()
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
@@ -5891,6 +5907,7 @@ class TestUpdateToolsetInstanceRoute:
 
         cs.get_config = mock_get
         bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
         cs.set_config = AsyncMock()
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]

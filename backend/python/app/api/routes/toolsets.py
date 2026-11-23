@@ -846,14 +846,15 @@ def _as_list(value: Any) -> list[dict[str, Any]]:  # noqa: ANN401
     return value if isinstance(value, list) else []
 
 
-def _replace_by_id(record_id: str, record: dict[str, Any]) -> Any:  # noqa: ANN401
-    """A mutator for ``update_config``: the stored list with the record of this id replaced (appended if it vanished)."""
+def _replace_by_id(path: str, record_id: str, record: dict[str, Any]) -> Any:  # noqa: ANN401
+    """A mutator for ``update_config``: the stored list with the record of this id replaced. A record deleted since it
+    was read is a ``ConfigConflict`` (409), never put back."""
 
     def mutate(current: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         items = _as_list(current)
         if any(i.get("_id") == record_id for i in items):
             return [record if i.get("_id") == record_id else i for i in items]
-        return [*items, record]
+        raise ConfigConflict(path)
 
     return mutate
 
@@ -905,7 +906,7 @@ async def _create_or_update_toolset_oauth_config(
                     cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
                     cfg["updatedBy"] = user_id
                     path = _get_toolset_oauth_config_path(toolset_type)
-                    await config_service.update_config(path, _replace_by_id(oauth_config_id, cfg), default=[])
+                    await config_service.update_config(path, _replace_by_id(path, oauth_config_id, cfg), default=[])
                     return oauth_config_id
             # Not found - fall through to create
             logger.debug("OAuth config not found, creating new one")
@@ -1890,7 +1891,7 @@ async def update_toolset_instance(
 
     instances_path = _get_instances_path(org_id)
     try:
-        await config_service.update_config(instances_path, _replace_by_id(instance_id, instance), default=[])
+        await config_service.update_config(instances_path, _replace_by_id(instances_path, instance_id, instance), default=[])
     except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
         raise
     except Exception as e:

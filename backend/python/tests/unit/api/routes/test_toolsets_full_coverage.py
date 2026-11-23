@@ -847,6 +847,8 @@ class TestUpdateToolsetInstanceEdgeCases:
         async def mock_get(path, **kw):
             if "endpoints" in str(path):
                 return {"frontend": "not-a-dict"}
+            if str(path).endswith("/services/toolset-instances"):
+                return instances  # what the save reads back
             return None
         cs.get_config = AsyncMock(side_effect=mock_get)
         cs.set_config = AsyncMock()
@@ -868,7 +870,7 @@ class TestUpdateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH",
                        "oauthConfigId": "cfg-1", "instanceName": "J"}]
-        cs.get_config = AsyncMock(return_value=None)
+        cs.get_config = AsyncMock(side_effect=lambda path, **kw: instances if path.endswith("/services/toolset-instances") else None)
         cs.set_config = AsyncMock()
         bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=[])
@@ -893,6 +895,7 @@ class TestUpdateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "BASIC_AUTH",
                        "instanceName": "J"}]
+        cs.get_config = AsyncMock(side_effect=lambda path, **kw: instances if path.endswith("/services/toolset-instances") else None)
         cs.set_config = AsyncMock()
         bridge_cas(cs)
 
