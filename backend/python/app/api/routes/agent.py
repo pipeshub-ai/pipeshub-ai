@@ -45,7 +45,7 @@ from app.api.routes.chatbot import (
     load_entity_vector_store,
     load_system_prompts,
 )
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
 from app.config.constants.ai_models import (
     REASONING_EFFORT_VALUES,
     validate_reasoning_effort,
@@ -5145,6 +5145,8 @@ async def get_assistant_agent(
                 config_service=config_service,
                 registry=toolset_registry,
             )
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store must fail the turn, not run it without tools
         except Exception as e:
             logger.error(f"Error fetching authenticated toolsets: {e}", exc_info=True)
             authenticated_toolsets_list = []

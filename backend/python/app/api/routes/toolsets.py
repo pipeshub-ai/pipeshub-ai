@@ -2187,6 +2187,8 @@ async def get_authenticated_toolsets(
     # Load admin-created instances
     try:
         instances = await _load_toolset_instances(org_id, config_service)
+    except (SecretUnavailable, ConfigStoreUnavailable):
+        raise  # an unreadable or unreachable store is not "no toolsets"
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="load_instances")
         instances = []
@@ -2205,7 +2207,7 @@ async def get_authenticated_toolsets(
             path = _get_user_auth_path(iid, user_id)
             auth = await config_service.get_config(path, default=None)
             return inst, auth
-        except SecretUnavailable:
+        except (SecretUnavailable, ConfigStoreUnavailable):
             raise
         except Exception:
             return inst, None
