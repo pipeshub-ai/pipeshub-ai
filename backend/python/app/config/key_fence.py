@@ -237,7 +237,10 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
             secret_keys = sorted(k for k in await raw_store.get_all_keys()
                                  if isinstance(k, str) and is_secret_bearing(k) and classify(k) != "legacy-plaintext")
             readable = tag_failures = 0
-            for key in secret_keys[:40]:
+            for checked, key in enumerate(secret_keys):
+                # 40 keys decide, unless every one of them was skipped: then the first that reads (or fails its tag) does
+                if checked >= 40 and (readable or tag_failures):
+                    break
                 raw = await raw_store.get_raw(key)
                 if not raw:
                     continue

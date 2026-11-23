@@ -102,6 +102,15 @@ async def test_only_the_connectors_service_creates_the_fence_the_others_read_it(
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
 
 
+async def test_the_fence_proof_looks_past_forty_skipped_keys_for_a_readable_one() -> None:
+    inner = InMemoryKeyValueStore(log)
+    for i in range(45):  # plaintext under a secret key: skipped (not a tag failure), and sorted before the readable one
+        await inner.create_key(f"/services/aa{i:02d}", json.dumps({"x": i}), overwrite=True)
+    assert await _service(inner, A).create_config_if_absent("/services/zz", SMTP)
+    record = await ensure_key_fence(_store(inner, A), "connectors", log)
+    assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+
+
 async def test_a_template_default_key_never_establishes_the_fence() -> None:
     assert (await ensure_key_fence(_store(InMemoryKeyValueStore(log), "my-secret"), "connectors", log)).state == "absent"
 
