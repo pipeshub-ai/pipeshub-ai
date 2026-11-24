@@ -378,9 +378,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -402,7 +402,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):

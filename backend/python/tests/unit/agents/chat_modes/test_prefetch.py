@@ -100,6 +100,23 @@ class TestRetrievalFailureModes:
         # The client's retrieval frame carries only why: a search error can quote the query.
         assert result.error_message == "internal (RuntimeError)"
 
+    @pytest.mark.parametrize("failure", [
+        "store", "unreadable",
+    ])
+    async def test_settings_that_cannot_be_reached_or_read_fail_the_turn(self, failure: str) -> None:
+        """Not an empty prefetch the model then answers around: the search cannot run until the settings are back."""
+        from app.config.configuration_service import ConfigStoreUnavailable
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        error = (
+            ConfigStoreUnavailable("/services/aiModels/embedding", read=True) if failure == "store"
+            else SecretUnavailable("/services/aiModels/embedding", "tag_failure")
+        )
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.side_effect = error
+        with pytest.raises(type(error)):
+            await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+
     async def test_a_search_that_raises_is_one_line_without_the_query(self, caplog: pytest.LogCaptureFixture) -> None:
         import logging
 
