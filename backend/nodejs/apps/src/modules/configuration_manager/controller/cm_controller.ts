@@ -34,18 +34,9 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import {
-  COLLECTION_NEEDS_CONSENT,
-  RENAMED_SIGN_IN_METHODS,
-} from '../../../edition';
-import {
-  isCollecting,
-  isTelemetryEnabled,
-  normalizeOrgId,
-  setCollectionConsent,
-  setMetricCollectionEnabled,
-} from '../../../libs/services/telemetry/telemetry-impl';
-import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
+import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
+import { emitPlatformEvent } from '../../../libs/platform-events';
+import { getCapability } from '../../../libs/plugins/capabilities';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -2942,18 +2933,12 @@ export const toggleMetricsCollection =
       const enabled = !(
         enableMetricCollection === false || enableMetricCollection === 'false'
       );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        // Recording does not wait for consent: every toggle sets this org's gauge, and an opt-out ships what was
-        // gathered, the opt-out included, before the push stops.
-        setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-        if (!enabled) {
-          await TelemetryService.current()?.flush();
-        }
-      } else if (!enabled) {
-        // Opting out sends nothing: stop recording and drop what was gathered, where recording waits for consent.
-        setCollectionConsent(false);
-        if (!isCollecting()) TelemetryService.current()?.discardCollected();
-      }
+      // Announced before the new value is stored: whoever ships usage data
+      // sends the opt-out while it is still allowed to send.
+      emitPlatformEvent('org.data_collection_setting.changed', {
+        orgId: req.user?.orgId,
+        enabled,
+      });
 
       if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
         metricsCollection.enableMetricCollection = enableMetricCollection;
@@ -2982,19 +2967,16 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        res.status(200).json(metricsCollection).end();
-        return;
-      }
-      // The page shows Data Collection only while telemetry can run, so whatever
-      // is collected can always be seen and switched off.
-      const telemetryEnabled = isTelemetryEnabled();
-      if (!telemetryEnabled) {
-        metricsCollection.enableMetricCollection = 'false';
-      }
+      // A build or deployment that cannot collect says so, whatever was stored.
+      const canCollect =
+        getCapability('data-collection')?.isActive() === true;
       res
         .status(200)
-        .json({ ...metricsCollection, telemetryEnabled })
+        .json(
+          canCollect
+            ? metricsCollection
+            : { ...metricsCollection, enableMetricCollection: 'false' },
+        )
         .end();
     } catch (error: any) {
       next(error);
