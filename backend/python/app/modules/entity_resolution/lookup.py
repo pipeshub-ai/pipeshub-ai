@@ -16,13 +16,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
-from app.exceptions.indexing_exceptions import (
-    EntityLookupStoreUnavailableError,
-    EntityLookupUnavailableError,
-)
-from app.services.vector_db.search_retry import VectorSearchUnavailableError
-from app.telemetry.modules import entity_resolution_metrics as metrics
-from app.utils.error_class import chain_has, retry_later
+from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+from app.plugins.telemetry.modules import entity_resolution_metrics as metrics
 from app.utils.retry import retry_async
 
 if TYPE_CHECKING:
