@@ -63,6 +63,13 @@ def org_matches(key: str, org_id: str | None) -> bool:
     return owner is None or owner == org_id
 
 
+def attributed_to_org(key: str, org_id: str, *, sole_org: bool) -> bool:
+    """Whether a record listed under a prefix every org shares is ``org_id``'s without reading it (it may be
+    unreadable): its org-scoped key names that org, or it is unscoped and ``org_id`` is the install's only org."""
+    owner = key_org(key)
+    return owner == org_id if owner is not None else sole_org
+
+
 def classify(key: str) -> KeyClass:
     """How the stores hold ``key``: ``plain`` JSON, ``secret`` (encrypted), or ``legacy-plaintext`` (encrypted, but
     released builds wrote it plain). The one rule both languages use (backend/config/secret_key_classification_cases.json)."""

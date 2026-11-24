@@ -31,6 +31,7 @@ from app.config.configuration_service import (
     ConfigConflict,
     update_config_changed,
 )
+from app.config.secret_keys import attributed_to_org
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 
@@ -157,12 +158,21 @@ class ApiToolsetStore:
     async def delete_credentials(self, instance_id: str, owner_id: str) -> None:
         await self._config.delete_config(get_credentials_path(instance_id, owner_id))
 
-    async def remove_org(self, org_id: str) -> int:
-        """Every toolset of a deleted org, with its credentials. Returns how many toolsets went."""
+    async def remove_org(self, org_id: str, *, sole_org: bool = False) -> int:
+        """Every toolset of a deleted org, with its credentials. Returns how many toolsets went. ``sole_org``: the
+        install has no other org, so every unscoped record is this one's (see ``attributed_to_org``)."""
         instances = await self.list_instances(org_id, skip_unreadable=True)
         for instance in instances:
             await self.delete_instance(instance.id)
-        return len(instances)
+        # What is still listed is unreadable or another org's: it goes only when its key attributes it to this org.
+        left = 0
+        for key in await self._config.list_keys_in_directory(get_instances_prefix()):
+            if attributed_to_org(key, org_id, sole_org=sole_org):
+                await self.delete_instance(key.rstrip("/").rsplit("/", 1)[-1])
+                left += 1
+            else:
+                logger.warning("Kept the API toolset record at %s: its key does not name the deleted organization", key)
+        return len(instances) + left
 
     async def remove_owner(self, org_id: str, owner_id: str) -> int:
         """A deleted user's credentials for every toolset of their org. Returns how many went."""

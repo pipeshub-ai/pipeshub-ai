@@ -76,6 +76,48 @@ async def test_an_undecryptable_record_never_stops_removing_the_readable_ones() 
     assert broken in config.values
 
 
+def _unreadable(config: InMemoryConfigService, *keys: str) -> None:
+    real_get = config.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key in keys:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+
+
+async def test_a_deleted_orgs_unreadable_record_goes_when_its_key_names_the_org() -> None:
+    from tests.support.org_scoped_config import OrgScopedConfig
+
+    raw = InMemoryConfigService()
+    for org, instance_id in (("org-1", "i1"), ("org-1", "broken"), ("org-2", "theirs")):
+        scoped = ApiToolsetStore(OrgScopedConfig(raw, org))  # type: ignore[arg-type]
+        await scoped.save_instance(_instance(instance_id, org))
+        await scoped.save_credentials(instance_id, "u1", ApiToolsetCredentials(api_key="k"))
+    _unreadable(raw, "org-1/services/api-toolsets/instances/broken", "org-2/services/api-toolsets/instances/theirs")
+
+    assert await ApiToolsetStore(OrgScopedConfig(raw, "org-1")).remove_org("org-1") == 2  # type: ignore[arg-type]
+
+    assert sorted(raw.values) == [
+        "org-2/services/api-toolsets/credentials/theirs/u1", "org-2/services/api-toolsets/instances/theirs",
+    ]
+
+
+async def test_an_unscoped_unreadable_record_goes_only_when_the_org_is_the_only_one() -> None:
+    config = InMemoryConfigService()
+    store = ApiToolsetStore(config)
+    await store.save_instance(_instance("broken", "org-1"))
+    await store.save_credentials("broken", "u1", ApiToolsetCredentials(api_key="k"))
+    _unreadable(config, "/services/api-toolsets/instances/broken")
+
+    assert await store.remove_org("org-1") == 0
+    assert "/services/api-toolsets/instances/broken" in config.values
+
+    assert await store.remove_org("org-1", sole_org=True) == 1
+    assert config.values == {}
+
+
 async def test_an_unreadable_record_is_skipped_when_listing() -> None:
     store, config = await _store_with_two_orgs()
     config.values["/services/api-toolsets/instances/broken"] = {"orgId": "org-1", "name": "half a record"}

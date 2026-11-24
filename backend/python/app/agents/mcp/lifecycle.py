@@ -24,6 +24,7 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_user_instances_prefix,
 )
 from app.agents.mcp import service as mcp_service
+from app.config.secret_keys import attributed_to_org
 from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
@@ -236,12 +237,18 @@ async def credential_has_instance(config_service: ConfigurationService, credenti
     return isinstance(personal, dict)
 
 
-async def remove_org_mcp_data(config_service: ConfigurationService, org_id: str) -> list[str]:
-    """Every MCP server of a deleted organization, org-wide and personal, with all their data."""
+async def remove_org_mcp_data(config_service: ConfigurationService, org_id: str, *, sole_org: bool = False) -> list[str]:
+    """Every MCP server of a deleted organization, org-wide and personal, with all their data. `sole_org`: the
+    install has no other organisation, so every unscoped org-wide record is this one's (see `attributed_to_org`)."""
     removed: list[str] = []
-    # An unreadable org-wide record is skipped and logged: its key does not name its org.
     for instance in await mcp_service.load_org_instances(config_service, org_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
+    # What is still listed is unreadable or another org's: it goes only when its key attributes it to this org.
+    for key in await _list(config_service, get_mcp_instances_prefix()):
+        if attributed_to_org(key, org_id, sole_org=sole_org):
+            removed += await _delete_instance_keys(config_service, key, key.rstrip("/").rsplit("/", 1)[-1])
+        else:
+            logger.warning(f"Kept the MCP server record at {key}: its key does not name the deleted organization")
     for instance in await mcp_service.load_personal_instances_for_admin(config_service, org_id, skip_unreadable=True):
         removed += await delete_instance_data(config_service, instance)
     await _remove_left_personal_records(config_service, get_mcp_org_user_instances_prefix(org_id), removed)
