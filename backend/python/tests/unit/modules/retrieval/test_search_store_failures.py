@@ -485,3 +485,24 @@ async def test_a_diversity_read_that_moved_to_the_record_ids_keeps_only_their_pa
 
     assert by_record_ids.await_count == 1
     assert plan.degraded is False and plan.incomplete_notice() is None
+
+
+async def test_a_settings_store_outage_is_raised_not_reported_as_no_results(service) -> None:
+    # The route answers the raised ConfigStoreUnavailable as 503; swallowed, it became 200 "no results".
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    service.get_embedding_model_instance = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+
+    with pytest.raises(ConfigStoreUnavailable):
+        await _search(service)
+
+
+async def test_the_model_readers_raise_a_settings_store_outage(service, mock_config_service) -> None:
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    mock_config_service.get_config = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()

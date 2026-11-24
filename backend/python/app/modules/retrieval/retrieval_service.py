@@ -12,7 +12,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigStoreUnavailable, ConfigurationService
 from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
@@ -131,6 +131,9 @@ from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import span, spanned
 from app.utils.user_lookup import get_caller_user
+
+# A settings store that cannot be reached or read is a 503 for the caller, never "no results".
+_STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
 
 # OPTIMIZATION: User data cache with TTL
 _user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
@@ -677,7 +680,7 @@ class RetrievalService:
 
             self.logger.info("LLM created successfully")
             return self.llm
-        except SecretUnavailable:
+        except _STORE_FAILURES:
             raise
         except Exception as e:
             self.logger.error(f"Error getting LLM: {str(e)}")
@@ -733,7 +736,7 @@ class RetrievalService:
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
                 return dense_embeddings
-        except SecretUnavailable:
+        except _STORE_FAILURES:
             raise
         except Exception as e:
             self.logger.error(f"Error getting embedding model: {str(e)}")
@@ -761,7 +764,7 @@ class RetrievalService:
 
             # Return default model if no embedding config found
             return DEFAULT_EMBEDDING_MODEL
-        except SecretUnavailable:
+        except _STORE_FAILURES:
             raise
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
@@ -1626,6 +1629,8 @@ class RetrievalService:
                 return response_data
             else:
                 return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+        except _STORE_FAILURES:
+            raise
         except VectorSearchUnavailableError as exc:
             self.logger.error("Filtered search could not reach the vector store: %s", exc)
             return self._create_empty_response(
@@ -2668,6 +2673,8 @@ class RetrievalService:
             return await excluded_demo_connector_ids(
                 self.graph_provider, self.config_service, org_id, user_id
             )
+        except ConfigStoreUnavailable:
+            raise  # the store is down: every later read would wait out its timeout too
         except Exception as exc:
             # Unreadable setting: search as before rather than fail the search.
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
