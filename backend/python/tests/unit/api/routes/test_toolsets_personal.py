@@ -21,6 +21,7 @@ from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.url_fetcher import FetchError
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
@@ -292,6 +293,16 @@ class TestAMemberAddsTheirOwn:
             )
         assert result["instance"].get("scope", "org") == "org"
         assert not any("toolset-user-instances" in key for key in store.writes)
+
+
+async def test_a_listing_that_fails_deletes_nothing() -> None:
+    # Read as "no sign-ins", the instance would go and its sign-ins would stay.
+    store = _store()
+    alice = store.data[USER_PATH.format("u-alice", "alice-jira")]
+    with patch.object(store, "list_keys_in_directory", side_effect=ConfigStoreUnavailable("/services/toolsets/", read=True)), \
+         pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.delete_personal_instance(store, alice)
+    assert store.deletes == []
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:

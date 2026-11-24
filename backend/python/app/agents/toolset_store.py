@@ -191,6 +191,8 @@ async def delete_instance_credentials(config_service: ConfigurationService, inst
     prefix = get_toolset_instance_users_prefix(instance_id)
     try:
         keys = await config_service.list_keys_in_directory(prefix)
+    except ConfigStoreUnavailable:
+        raise  # read as "no sign-ins", the instance would be deleted and its sign-ins kept
     except Exception as e:
         logger.error(f"Could not list the sign-ins of toolset instance {instance_id}: {e}", exc_info=True)
         return 0

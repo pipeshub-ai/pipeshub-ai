@@ -61,6 +61,10 @@ redis.call('DEL', KEYS[1])
 return 1
 """
 
+# Keys per SCAN page. Redis' default of 10 takes one round trip per 10 keys of the whole keyspace,
+# which a large store cannot finish within the listing deadline.
+_SCAN_PAGE = 1000
+
 # Retry configuration
 RETRY_BASE_DELAY = 0.5  # seconds
 RETRY_MAX_DELAY = 30.0  # seconds
@@ -452,7 +456,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             pattern = f"{self._key_namespace_prefix}{self.key_prefix}*"
             keys = []
 
-            async for key in self._get_client().scan_iter(match=pattern):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_PAGE):
                 # Decode if bytes
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
@@ -530,7 +534,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
 
             keys = []
-            async for key in self._get_client().scan_iter(match=pattern):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_PAGE):
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
                 keys.append(self._strip_prefix(key))

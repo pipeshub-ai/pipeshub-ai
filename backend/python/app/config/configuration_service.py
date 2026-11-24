@@ -45,6 +45,7 @@ _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 _UNREADABLE_LOG_INTERVAL_SECONDS = 60.0
 _DEFAULT_KV_OPERATION_TIMEOUT_MS = 5000  # Node's DEFAULT_KV_OPERATION_TIMEOUT_MS (libs/keyValueStore/outageGuard.ts)
+_KV_LIST_TIMEOUT_FACTOR = 6  # Node's KV_LIST_TIMEOUT_FACTOR: a listing walks the whole store, or a directory of it
 
 
 def _kv_read_timeout_seconds() -> float:
@@ -55,12 +56,12 @@ def _kv_read_timeout_seconds() -> float:
     return (ms if ms > 0 else _DEFAULT_KV_OPERATION_TIMEOUT_MS) / 1000
 
 
-async def _bounded_read(read: Awaitable[Any]) -> Any:  # noqa: ANN401
+async def _bounded_read(read: Awaitable[Any], deadline_factor: int = 1) -> Any:  # noqa: ANN401
     """A store read that does not answer within ``KV_OPERATION_TIMEOUT_MS`` is a ``ConnectionError`` (a paused store
     never answers), which the callers answer as ``ConfigStoreUnavailable`` (503) or as their default. Reads only: a
     write that timed out could still land, so writes keep the store's own timeouts."""
     try:
-        return await asyncio.wait_for(read, _kv_read_timeout_seconds())
+        return await asyncio.wait_for(read, _kv_read_timeout_seconds() * deadline_factor)
     except TimeoutError as e:
         raise ConnectionError("the configuration store did not answer in time") from e
 
@@ -915,8 +916,12 @@ class ConfigurationService:
         )
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
-        """List all keys in a directory"""
-        return await self.store.list_keys_in_directory(directory)
+        """List all keys in a directory. A store that can't be reached, or doesn't finish within the listing deadline,
+        raises ``ConfigStoreUnavailable`` (503): never an empty or partial list."""
+        try:
+            return await _bounded_read(self.store.list_keys_in_directory(directory), _KV_LIST_TIMEOUT_FACTOR)
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable(directory, read=True) from e
 
 
 async def update_config_changed(
