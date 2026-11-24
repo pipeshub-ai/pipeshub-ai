@@ -44,6 +44,11 @@ class BudgetExceeded(AgentLoopError):
     """Token/cost budget exceeded."""
 
 
+class RunAborted(AgentLoopError):
+    """A tool found that the run cannot go on (its cause says why): the run fails now, and the model gets no error
+    result to retry against. Any other tool exception is a tool error the model sees."""
+
+
 class HookBlocked(AgentLoopError):
     """A hook blocked a tool call."""
 

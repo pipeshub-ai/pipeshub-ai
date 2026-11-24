@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -46,6 +47,7 @@ from app.agents.actions.knowledge_graph.ops.results import (
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
+from app.config.configuration_service import STORE_FAILURES
 from app.core.org_context import spawn_in_request
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
@@ -993,6 +995,8 @@ async def _execute_search(
                 error_message = "Retrieval service unavailable"
 
                 for raw in raw_results:
+                    if isinstance(raw, STORE_FAILURES):
+                        raise raw
                     if isinstance(raw, Exception):
                         logger_instance.warning("Per-source search failed: %s", raw, exc_info=raw)
                         failed += 1
@@ -1384,6 +1388,9 @@ async def _execute_search(
                 _remember_by_name(shown_by_name)
         return tool_output(text + outside_dates_text, rendered.images, state)
 
+    except STORE_FAILURES as exc:
+        # Every search would fail the same way, each after the store's read timeout: the turn fails now.
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
         logger_instance.error("knowledgegraph__search error: %s", exc, exc_info=True)

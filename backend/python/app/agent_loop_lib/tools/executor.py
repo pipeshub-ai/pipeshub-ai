@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.core.types import ToolCall
 from app.agent_loop_lib.core.types import ToolResult as CoreToolResult
 from app.agent_loop_lib.hooks.events import HookEvent
@@ -473,6 +474,8 @@ class ToolExecutor:
 
         try:
             return await tool.execute(**normalized)
+        except RunAborted:
+            raise
         except Exception as exc:
             return ToolOutput(success=False, error=str(exc), cause=exc, end_fields=_EXCEPTION)
 

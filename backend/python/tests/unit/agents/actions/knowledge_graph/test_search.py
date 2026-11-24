@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agents.actions.knowledge_graph.ops.entity_records import EntitySearchScope
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
@@ -19,7 +20,9 @@ from app.agents.actions.knowledge_graph.ops.search import (
     resolve_record_scoped_entities,
     unresolved_entity_ids,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from app.utils.pattern_match import PatternMatchCoverage
@@ -791,6 +794,22 @@ class TestEmptyNarrowedSearch:
         assert parsed["status"] == "error"
         assert parsed["message"] != NARROWED_SEARCH_EMPTY_MESSAGE
         assert "could not be searched" in parsed["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["store", "unreadable"])
+    @pytest.mark.parametrize("source_ids", [["private-kb-app", "wiki"], ["wiki"]])
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_settings_that_cannot_be_had_end_the_run(self, mock_parse, source_ids, failure) -> None:
+        """Not an error result the model retries, each retry waiting for the store again."""
+        error = (
+            ConfigStoreUnavailable("/services/aiModels/embedding", read=True) if failure == "store"
+            else SecretUnavailable("/services/aiModels/embedding", "tag_failure")
+        )
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = error
+        with pytest.raises(RunAborted) as raised:
+            await execute_search(_state(retrieval), "pricing", source_ids=source_ids)
+        assert raised.value.__cause__ is error
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))

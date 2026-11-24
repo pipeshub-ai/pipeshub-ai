@@ -103,6 +103,10 @@ class ConfigStoreUnavailable(ConnectionError, HTTPException):
         )
 
 
+# What a read that raises answers when the settings cannot be had: never "not set".
+STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
+
+
 def strict_secret_writes() -> bool:
     """Whether ``set_config`` refuses to overwrite a secret-bearing key.
 

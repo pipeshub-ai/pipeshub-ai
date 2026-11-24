@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -88,6 +89,7 @@ from app.agents.actions.knowledge_graph.ops.search import (
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.util.tool_summaries import bullet_list
+from app.config.configuration_service import STORE_FAILURES
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -452,6 +454,8 @@ def _add_whole_span_hits(
 
 
 def _failed(result: Any, log: logging.Logger) -> bool:  # noqa: ANN401
+    if isinstance(result, STORE_FAILURES):
+        raise result  # no period can be searched: not a failed period
     if isinstance(result, BaseException):
         log.warning("knowledgegraph__search_timeline: a search failed: %s", result)
         return True
@@ -691,6 +695,8 @@ async def execute_timeline_search(
         return await _render_timeline(
             state, query, date_field, "".join(f"{n}\n" for n in notes), collected, tail=outside_text,
         )
+    except STORE_FAILURES as exc:
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
         log.error("knowledgegraph__search_timeline error: %s", exc, exc_info=True)
         return _json("error", f"Timeline search error: {exc}")
