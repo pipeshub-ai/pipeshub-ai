@@ -911,6 +911,47 @@ describe('tokens_manager/services/cm.service', () => {
       })
     })
 
+    describe('endpoints stored as a JSON string of JSON (older Python writer)', () => {
+      const endpoints = {
+        frontend: { publicEndpoint: 'http://stored-frontend:3000' },
+        storage: { endpoint: 'http://storage:3000' },
+        nodejs: { endpoint: 'http://localhost:3001' },
+      }
+      const doubled = JSON.stringify(JSON.stringify(endpoints))
+
+      // Both forms decode to the same record, so neither is written back: a write happens only when a value changes.
+      it('getFrontendUrl resolves a doubled value and leaves it as stored', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        mockKvStore.get.resolves(doubled)
+        const result = await configService.getFrontendUrl()
+        expect(result).to.equal('http://stored-frontend:3000')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('getFrontendUrl writes a changed doubled value back as a single JSON layer', async () => {
+        process.env.FRONTEND_PUBLIC_URL = 'http://new-frontend:3000'
+        mockKvStore.get.resolves(doubled)
+        await configService.getFrontendUrl()
+        const [key, , written] = mockKvStore.compareAndSet.lastCall.args
+        expect(key).to.equal('/services/endpoints')
+        expect(JSON.parse(written)).to.deep.equal({ ...endpoints, frontend: { publicEndpoint: 'http://new-frontend:3000' } })
+        delete process.env.FRONTEND_PUBLIC_URL
+      })
+
+      it('getFrontendUrl on a single-layer value is unchanged', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        mockKvStore.get.resolves(JSON.stringify(endpoints))
+        const result = await configService.getFrontendUrl()
+        expect(result).to.equal('http://stored-frontend:3000')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('getStorageBackendUrl reads the doubled value', async () => {
+        mockKvStore.get.resolves(doubled)
+        expect(await configService.getStorageBackendUrl()).to.equal('http://storage:3000')
+      })
+    })
+
     describe('getAiBackendUrl', () => {
       it('should return AI backend URL from env var', async () => {
         process.env.QUERY_BACKEND = 'http://query:8000'

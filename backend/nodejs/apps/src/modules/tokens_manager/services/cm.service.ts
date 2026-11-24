@@ -15,6 +15,7 @@ import { loadConfigurationManagerConfig } from '../../configuration_manager/conf
 import { configPaths } from '../../configuration_manager/paths/paths';
 import { DefaultMcpScopes } from '../../oauth_provider/config/scopes.config';
 import { normalizeUrl } from '../utils/utils';
+import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
 const logger = Logger.getInstance({ service: 'ConfigService' });
 
@@ -409,7 +410,7 @@ export class ConfigService {
       (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
       '{}';
 
-    let parsedUrl = JSON.parse(url);
+    const parsedUrl = parseKvObject(url);
     return (
       normalizeUrl(parsedUrl.connectors.publicEndpoint) ||
       normalizeUrl(process.env.CONNECTOR_PUBLIC_BACKEND!)
@@ -499,7 +500,7 @@ export class ConfigService {
         configPaths.storageService,
       )) || '{}';
 
-    const parsedConfig = JSON.parse(storageConfig); // Parse JSON string
+    const parsedConfig = parseKvObject(storageConfig);
     let storageType = parsedConfig.storageType;
     if (!storageType) {
       storageType = 'local';

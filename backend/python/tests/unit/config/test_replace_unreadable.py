@@ -153,7 +153,8 @@ async def test_migration_flags_are_stored_plain_and_a_legacy_encrypted_flag_is_s
     inner = InMemoryKeyValueStore(log)
     svc = service(inner, "key-A")
     await svc.set_config("/migrations/new_v1", {"done": True})
-    assert json.loads(json.loads(await inner.get_raw("/migrations/new_v1"))) == {"done": True}  # readable without the key
+    raw = await inner.get_raw("/migrations/new_v1")  # one JSON layer, readable without the key
+    assert (json.loads(raw) if isinstance(raw, (str, bytes)) else raw) == {"done": True}
     # An earlier release stored a flag the registry lists encrypted.
     legacy = svc.store.encryption_service.encrypt(json.dumps({"done": True, "n": 1}))
     await inner.create_key("/migrations/kb_apps_v1", legacy)

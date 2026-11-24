@@ -150,6 +150,10 @@ KNOWN = {
         "chat_kb_filters_v1", "chat_sessions_v1", "connector_sync_scheduled_jobs_v2", "document_orgid_v1",
         "sign_in_methods_removal_v1", "web_search_duckduckgo_default_v1",
     )},
+    # The PDF page-limit audit's marker, resume cursor and pass count: plain, never written encrypted by a release.
+    **{f"/migrations/{name}": None for name in (
+        "pdf_page_limit_audit", "pdf_page_limit_audit_cursor", "pdf_page_limit_audit_reruns",
+    )},
 }
 # String literals only (comments quote example keys in backticks).
 _LITERAL = re.compile(r"""["'](/migrations/[A-Za-z0-9_./-]+)["']""")

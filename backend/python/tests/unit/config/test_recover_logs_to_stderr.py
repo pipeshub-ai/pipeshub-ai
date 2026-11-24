@@ -31,6 +31,8 @@ def test_recover_logs_to_stderr_not_into_its_report(monkeypatch: pytest.MonkeyPa
 
     console = logging.StreamHandler(sys.stdout)
     logging.getLogger().addHandler(console)
+    # main() turns file logs off for the process; restore the switch so later tests' loggers still get their files.
+    monkeypatch.setattr(service_logs, "_file_logs_allowed", service_logs._file_logs_allowed)
     monkeypatch.setattr("sys.argv", ["recover_main", "list"])
     try:
         with patch.object(recover_main, "run", AsyncMock(return_value=0)), pytest.raises(SystemExit):
