@@ -6593,6 +6593,8 @@
     "replace": "Replace stored settings",
     "replaceHint": "Can't restore the key? Replace the settings instead: you enter every secret again, the old values are overwritten for good, and the audit log records it.",
     "replacing": "You're replacing the stored settings. Enter every required secret again, because the old values can't be read.",
+    "replaceHintNoSecrets": "Can't restore the key? Replace the settings instead: you choose every setting again, the old values are overwritten for good, and the audit log records it.",
+    "replacingNoSecrets": "You're replacing the stored settings. Check every setting before you save, because the old values can't be read.",
     "replaceRequired": "Required to replace the stored settings",
     "replacePickType": "Choose the action to set up again.",
     "replacePickTypePlaceholder": "Choose an action",

@@ -6676,6 +6676,8 @@
     "replace": "Reemplazar la configuración guardada",
     "replaceHint": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a introducir todos los valores secretos, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
     "replacing": "Estás reemplazando la configuración guardada. Vuelve a introducir todos los valores secretos obligatorios, porque los antiguos no se pueden leer.",
+    "replaceHintNoSecrets": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a elegir cada ajuste, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacingNoSecrets": "Estás reemplazando la configuración guardada. Revisa cada ajuste antes de guardar, porque los valores antiguos no se pueden leer.",
     "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
     "replacePickType": "Elige la acción que quieres volver a configurar.",
     "replacePickTypePlaceholder": "Elegir una acción",

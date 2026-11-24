@@ -434,12 +434,16 @@ export default function LabsPage() {
 
         {settingsError && !replacing && (
           <Box style={{ marginBottom: 'var(--space-5)' }}>
-            <StoredSettingsBanner kind={settingsError} onReplace={() => setReplacing(true)} />
+            <StoredSettingsBanner
+              kind={settingsError}
+              onReplace={() => setReplacing(true)}
+              actionHintKey="storedSettings.replaceHintNoSecrets"
+            />
           </Box>
         )}
         {replacing && (
           <Box style={{ marginBottom: 'var(--space-5)' }}>
-            <StoredSettingsReplacingNote />
+            <StoredSettingsReplacingNote messageKey="storedSettings.replacingNoSecrets" />
           </Box>
         )}
 

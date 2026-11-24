@@ -64,9 +64,9 @@ export function StoredSettingsBanner({
 
 /**
  * The one notice for a form that is replacing unreadable stored settings. It takes focus when it appears, because it
- * replaces the button that opened it.
+ * replaces the button that opened it. A form that holds no secrets passes its own `messageKey`.
  */
-export function StoredSettingsReplacingNote() {
+export function StoredSettingsReplacingNote({ messageKey = 'storedSettings.replacing' }: { messageKey?: string }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -81,7 +81,7 @@ export function StoredSettingsReplacingNote() {
       style={{ width: '100%', outline: 'none' }}
     >
       <FootNote tone="caution" icon="lock_reset">
-        {t('storedSettings.replacing')}
+        {t(messageKey)}
       </FootNote>
     </Box>
   );

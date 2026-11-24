@@ -170,6 +170,17 @@ describe('LabsPage when the stored platform settings cannot be read', () => {
     expect(screen.queryByText('Enable MCP Servers')).toBeNull();
   });
 
+  it('asks for no secret, because these settings hold none', async () => {
+    vi.mocked(LabsApi.getSettings).mockRejectedValue(unreadable());
+    renderPage();
+
+    expect((await screen.findByTestId('stored-settings-banner')).textContent).not.toMatch(/secret\b/);
+    fireEvent.click(screen.getByTestId('stored-settings-replace'));
+    const note = screen.getByTestId('stored-settings-replacing').textContent;
+    expect(note).not.toMatch(/secret/i);
+    expect(note).toMatch(/every setting/);
+  });
+
   it('lets the admin replace them by saving the form as an explicit replacement', async () => {
     vi.mocked(LabsApi.getSettings).mockRejectedValue(unreadable());
     renderPage();

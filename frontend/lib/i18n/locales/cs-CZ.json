@@ -6759,6 +6759,8 @@
     "replace": "Nahradit uložená nastavení",
     "replaceHint": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zadáte všechny tajné hodnoty, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
     "replacing": "Nahrazujete uložená nastavení. Znovu zadejte všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceHintNoSecrets": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zvolíte každé nastavení, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacingNoSecrets": "Nahrazujete uložená nastavení. Před uložením zkontrolujte každé nastavení, protože staré hodnoty nelze přečíst.",
     "replaceRequired": "Povinné pro nahrazení uložených nastavení",
     "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
     "replacePickTypePlaceholder": "Vybrat akci",

@@ -6593,6 +6593,8 @@
     "replace": "Gespeicherte Einstellungen ersetzen",
     "replaceHint": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie geben jeden geheimen Wert neu ein, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
     "replacing": "Sie ersetzen die gespeicherten Einstellungen. Geben Sie alle erforderlichen geheimen Werte erneut ein, da die alten Werte nicht gelesen werden können.",
+    "replaceHintNoSecrets": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie legen jede Einstellung neu fest, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacingNoSecrets": "Sie ersetzen die gespeicherten Einstellungen. Prüfen Sie vor dem Speichern jede Einstellung, da die alten Werte nicht gelesen werden können.",
     "replaceRequired": "Zum Ersetzen der gespeicherten Einstellungen erforderlich",
     "replacePickType": "Wählen Sie die Aktion, die neu eingerichtet werden soll.",
     "replacePickTypePlaceholder": "Aktion auswählen",

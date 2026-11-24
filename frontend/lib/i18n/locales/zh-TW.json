@@ -6549,6 +6549,8 @@
     "replace": "取代已儲存的設定",
     "replaceHint": "無法還原金鑰？那就取代這些設定：你需要重新輸入所有機密值，舊值將被永久覆寫，稽核記錄會記下此操作。",
     "replacing": "你正在取代已儲存的設定。由於舊值無法讀取，請重新輸入所有必填的機密值。",
+    "replaceHintNoSecrets": "無法還原金鑰？那就取代這些設定：你需要重新選擇每一項設定，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacingNoSecrets": "你正在取代已儲存的設定。由於舊值無法讀取，請在儲存前檢查每一項設定。",
     "replaceRequired": "取代已儲存的設定時必填",
     "replacePickType": "請選擇要重新設定的操作。",
     "replacePickTypePlaceholder": "選擇操作",

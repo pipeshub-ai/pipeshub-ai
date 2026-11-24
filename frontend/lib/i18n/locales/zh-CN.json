@@ -6549,6 +6549,8 @@
     "replace": "替换已存储的设置",
     "replaceHint": "无法恢复密钥？那就替换这些设置：你需要重新输入所有机密值，旧值将被永久覆盖，审计日志会记录此操作。",
     "replacing": "你正在替换已保存的设置。由于旧值无法读取，请重新输入所有必填的机密值。",
+    "replaceHintNoSecrets": "无法恢复密钥？那就替换这些设置：你需要重新选择每一项设置，旧值将被永久覆盖，审计日志会记录此操作。",
+    "replacingNoSecrets": "你正在替换已保存的设置。由于旧值无法读取，请在保存前检查每一项设置。",
     "replaceRequired": "替换已保存的设置时必填",
     "replacePickType": "请选择要重新设置的操作。",
     "replacePickTypePlaceholder": "选择操作",
