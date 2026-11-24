@@ -27,6 +27,8 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 
 // ========================================
 // Local Sub-components
@@ -262,6 +264,9 @@ export default function LabsPage() {
   const setDiscardDialogOpen = useLabsStore((s) => s.setDiscardDialogOpen);
   const setLoading = useLabsStore((s) => s.setLoading);
   const isDirty = useLabsStore((s) => s.isDirty);
+  // Settings that cannot be read are one note; the admin's way out is to save the form again as a replacement.
+  const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [replacing, setReplacing] = useState(false);
   const regularFlags = availableFlags.filter((flag) => !flag.advanced);
   const advancedFlags = availableFlags.filter((flag) => !!flag.advanced);
 
@@ -278,12 +283,16 @@ export default function LabsPage() {
     }
     const fetchConfig = async () => {
       try {
+        const settingsRead = LabsApi.getSettings();
+        // Claimed as it fails, so the note below is the only place that says so.
+        settingsRead.catch(claimStoredSettingsError);
         const [settingsResult, flagsResult] = await Promise.allSettled([
-          LabsApi.getSettings(),
+          settingsRead,
           LabsApi.getAvailableFlags(),
         ]);
 
         const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
+        setSettingsError(settingsResult.status === 'rejected' ? claimStoredSettingsError(settingsResult.reason) : null);
         const flags = flagsResult.status === 'fulfilled' ? flagsResult.value : [];
 
         // Merge server-provided flag values with descriptor defaults so every
@@ -332,12 +341,17 @@ export default function LabsPage() {
     const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
 
     try {
-      await LabsApi.saveSettings({
-        fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)),
-        featureFlags: form.featureFlags,
-      });
+      await LabsApi.saveSettings(
+        {
+          fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)),
+          featureFlags: form.featureFlags,
+        },
+        replacing,
+      );
 
       markSaved();
+      setSettingsError(null);
+      setReplacing(false);
       refreshGlobalFlags();
 
       if (fileSizeDirty) {
@@ -359,7 +373,7 @@ export default function LabsPage() {
         },
       });
     }
-  }, [form, savedForm, validate, markSaved, refreshGlobalFlags, addToast]);
+  }, [form, savedForm, validate, markSaved, refreshGlobalFlags, addToast, replacing]);
 
   handleSaveRef.current = handleSave;
 
@@ -418,104 +432,120 @@ export default function LabsPage() {
           </Text>
         </Box>
 
-        {/* ── File Upload Limit Section ── */}
-        <Box style={{ marginBottom: 'var(--space-5)' }}>
-          <Flex direction="column" gap="3">
-            <SettingsSection>
-              <Flex align="center" justify="between" style={{ width: '100%' }}>
-                {/* Label + description */}
-                <Box style={{ flex: 1 }}>
-                  <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                    {t('workspace.labs.fileUploadLimit')}
-                  </Text>
-                  <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
-                    {t('workspace.labs.fileUploadLimitDescription')}
-                  </Text>
-                </Box>
-                {/* Input — fixed 158px, right-aligned */}
-                <Flex direction="column" gap="1" style={{ width: 158, flexShrink: 0 }}>
-                  <TextField.Root
-                    type="number"
-                    placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
-                    value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
-                    onChange={handleFileSizeLimitChange}
-                    color={errors.fileSizeLimitMb ? 'red' : undefined}
-                    min={1}
-                    max={1000}
-                  >
-                    <TextField.Slot side="right">
-                      <Flex
-                        align="center"
-                        justify="center"
-                        style={{
-                          backgroundColor: 'var(--accent-a3)',
-                          borderRadius: 'var(--radius-1)',
-                          padding: '2px 8px',
-                          height: 18,
-                        }}
-                      >
-                        <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)' }}>
-                          {t('units.mb')}
-                        </Text>
-                      </Flex>
-                    </TextField.Slot>
-                  </TextField.Root>
-                  {errors.fileSizeLimitMb && (
-                    <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                      {errors.fileSizeLimitMb}
-                    </Text>
-                  )}
-                </Flex>
-              </Flex>
-                <InfoCallout>
-              {t('workspace.labs.callout')}
-            </InfoCallout>
-            </SettingsSection>
-          </Flex>
-        </Box>
-
-        {/* ── Feature Flags Section ── */}
-        {availableFlags.length > 0 && (
+        {settingsError && !replacing && (
           <Box style={{ marginBottom: 'var(--space-5)' }}>
-            <SettingsSection
-              title={t('workspace.labs.featureFlags.title', 'Feature flags')}
-              description={t(
-                'workspace.labs.featureFlags.subtitle',
-                'Toggle experimental capabilities for every agent in this workspace.'
-              )}
-            >
-              {regularFlags.map((flag) => (
-                <FeatureFlagRow
-                  key={flag.key}
-                  flag={flag}
-                  checked={!!form.featureFlags[flag.key]}
-                  onCheckedChange={(val) => setFlagValue(flag.key, val)}
-                />
-              ))}
-              {advancedFlags.length > 0 && (
-                <AdvancedFlagsAccordion
-                  flags={advancedFlags}
-                  values={form.featureFlags}
-                  onFlagChange={setFlagValue}
-                />
-              )}
-            </SettingsSection>
+            <StoredSettingsBanner kind={settingsError} onReplace={() => setReplacing(true)} />
+          </Box>
+        )}
+        {replacing && (
+          <Box style={{ marginBottom: 'var(--space-5)' }}>
+            <StoredSettingsReplacingNote />
           </Box>
         )}
 
-        {/* ── Vector Store Section ── */}
-        {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
-            <SettingsSection
-              title={t('workspace.labs.vectorStore.title', 'Vector Store')}
-              description={t(
-                'workspace.labs.vectorStore.subtitle',
-                'Delete all embeddings or re-embed every record from stored content.'
-              )}
-            >
-              <VectorStoreActions />
-            </SettingsSection>
-          </Box>
+        {/* Nothing to show or save while the settings cannot be read, until the admin chooses to replace them. */}
+        {(settingsError !== 'unreadable' || replacing) && (
+          <>
+            {/* ── File Upload Limit Section ── */}
+            <Box style={{ marginBottom: 'var(--space-5)' }}>
+              <Flex direction="column" gap="3">
+                <SettingsSection>
+                  <Flex align="center" justify="between" style={{ width: '100%' }}>
+                    {/* Label + description */}
+                    <Box style={{ flex: 1 }}>
+                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                        {t('workspace.labs.fileUploadLimit')}
+                      </Text>
+                      <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                        {t('workspace.labs.fileUploadLimitDescription')}
+                      </Text>
+                    </Box>
+                    {/* Input — fixed 158px, right-aligned */}
+                    <Flex direction="column" gap="1" style={{ width: 158, flexShrink: 0 }}>
+                      <TextField.Root
+                        type="number"
+                        placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
+                        value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
+                        onChange={handleFileSizeLimitChange}
+                        color={errors.fileSizeLimitMb ? 'red' : undefined}
+                        min={1}
+                        max={1000}
+                      >
+                        <TextField.Slot side="right">
+                          <Flex
+                            align="center"
+                            justify="center"
+                            style={{
+                              backgroundColor: 'var(--accent-a3)',
+                              borderRadius: 'var(--radius-1)',
+                              padding: '2px 8px',
+                              height: 18,
+                            }}
+                          >
+                            <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)' }}>
+                              {t('units.mb')}
+                            </Text>
+                          </Flex>
+                        </TextField.Slot>
+                      </TextField.Root>
+                      {errors.fileSizeLimitMb && (
+                        <Text size="1" style={{ color: 'var(--red-a11)' }}>
+                          {errors.fileSizeLimitMb}
+                        </Text>
+                      )}
+                    </Flex>
+                  </Flex>
+                    <InfoCallout>
+                  {t('workspace.labs.callout')}
+                </InfoCallout>
+                </SettingsSection>
+              </Flex>
+            </Box>
+
+            {/* ── Feature Flags Section ── */}
+            {availableFlags.length > 0 && (
+              <Box style={{ marginBottom: 'var(--space-5)' }}>
+                <SettingsSection
+                  title={t('workspace.labs.featureFlags.title', 'Feature flags')}
+                  description={t(
+                    'workspace.labs.featureFlags.subtitle',
+                    'Toggle experimental capabilities for every agent in this workspace.'
+                  )}
+                >
+                  {regularFlags.map((flag) => (
+                    <FeatureFlagRow
+                      key={flag.key}
+                      flag={flag}
+                      checked={!!form.featureFlags[flag.key]}
+                      onCheckedChange={(val) => setFlagValue(flag.key, val)}
+                    />
+                  ))}
+                  {advancedFlags.length > 0 && (
+                    <AdvancedFlagsAccordion
+                      flags={advancedFlags}
+                      values={form.featureFlags}
+                      onFlagChange={setFlagValue}
+                    />
+                  )}
+                </SettingsSection>
+              </Box>
+            )}
+
+            {/* ── Vector Store Section ── */}
+            {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (
+              <Box style={{ marginBottom: 'var(--space-5)' }}>
+                <SettingsSection
+                  title={t('workspace.labs.vectorStore.title', 'Vector Store')}
+                  description={t(
+                    'workspace.labs.vectorStore.subtitle',
+                    'Delete all embeddings or re-embed every record from stored content.'
+                  )}
+                >
+                  <VectorStoreActions />
+                </SettingsSection>
+              </Box>
+            )}
+          </>
         )}
 
         {/* ── Platform Configuration note ── */}

@@ -72,9 +72,10 @@ record); run the command again with the Node API's login. In shadow mode (the de
    supply, values an admin replaces on a settings page, the rest), the key fence and the live processes. It changes
    nothing. Exit code 0: nothing unreadable; 3: something is. Migration markers that `regenerate` recovers say so.
    "The rest" (for example the sign-in provider settings
-   under `/services/auth/` and users' sign-ins to MCP servers under `/services/mcp/credentials/`) has no recovery action
-   in this command or in the product: restore the old key, or remove the value by hand and configure it again (users
-   then sign in again).
+   under `/services/auth/`, users' sign-ins to MCP servers under `/services/mcp/credentials/` and the install-wide
+   embedding model list `/services/aiModels/embedding`) has no recovery action in this command or in the product: restore
+   the old key, or remove the value by hand and configure it again (users then sign in again; for the embedding list, save
+   the embedding model again on **AI models**).
 2. `adopt-key --replacing <first 8 characters of the current fence, or none> --old-key-lost --yes` records this key as the
    install's key (see "Key fence"). It changes nothing else, and it is a separate step on purpose: when nothing reads with
    the new key, `--old-key-lost` says you know.
@@ -124,10 +125,13 @@ Nothing was overwritten while the wrong key was in place, so the old values read
 
 Use this only when the old key is gone for good. The old values are lost; you enter new ones.
 
-Where it is available: the settings pages for **Mail (SMTP)**, **AI models**, **OAuth apps**, **Connectors** and **Actions
-(toolsets)**. For an admin, the banner shows **Replace stored settings**. It opens the page's full form with every field
+Where it is available: the settings pages for **Mail (SMTP)**, **AI models**, **OAuth apps**, **Connectors**, **Actions
+(toolsets)** and **Labs** (the platform settings: the upload size limit and the feature flags). For an admin, the banner shows
+**Replace stored settings**. It opens the page's full form with every field
 empty; enter every required secret again (an optional one, such as an AWS key where an IAM role is used, may stay empty) and
-save. What is replaced is the whole stored value of that page: for a list (AI models, OAuth apps of one connector type, action
+save. On **Labs** there is no secret: the form starts from each flag's default, so enter the upload size limit, turn on the
+flags you had on and save. Until then every feature flag is enforced as its safe value (a capability stays off), and the
+pages gated on one (MCP servers, Labs) answer `503`. What is replaced is the whole stored value of that page: for a list (AI models, OAuth apps of one connector type, action
 instances) the unreadable list is replaced by what you enter, so add the rest again afterwards.
 
 MCP servers are different: a server's id is generated when it is created, so its record cannot be replaced. On **MCP servers**

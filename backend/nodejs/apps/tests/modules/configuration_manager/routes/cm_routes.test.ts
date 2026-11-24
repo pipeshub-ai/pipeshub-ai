@@ -1327,4 +1327,13 @@ describe('AI Model Registry Proxy Routes', () => {
     expect(wired('/ai-models/providers/:modelType/:modelKey', 'put')).to.equal(false)
     expect(wired('/ai-models/providers/:modelType/:modelKey', 'delete')).to.equal(false)
   })
+
+  // The platform settings hold no secret, so their recovery is a save of the Labs form as an explicit replacement.
+  it('wires allowReplaceUnreadable on the platform settings save', () => {
+    const router = createConfigurationManagerRouter(container)
+    const layer = routeLayers(router).find((l) => l.route?.path === '/platform/settings' && l.route.methods.post)
+    expect(
+      layer?.route?.stack.some((s) => (s.handle as { name?: string } | undefined)?.name === 'allowReplaceUnreadable'),
+    ).to.equal(true)
+  })
 })

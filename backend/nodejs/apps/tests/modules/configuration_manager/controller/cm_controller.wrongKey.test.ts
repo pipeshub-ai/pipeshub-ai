@@ -231,3 +231,40 @@ describe('createSmtpConfig: the explicit replacement of unreadable SMTP settings
     expect(kv.values.get(configPaths.smtp)).to.equal(before);
   });
 });
+
+describe('setPlatformSettings: the explicit replacement of unreadable platform settings', () => {
+  let kv: MemoryKv;
+  let saved: string | undefined;
+  const store = () => kv as unknown as KeyValueStoreService;
+  const FORM = { fileUploadMaxSizeBytes: 31457280, featureFlags: { ENABLE_MCP: true } };
+  const GRANT: ReplaceUnreadableGrant = { orgId: 'o1', userId: 'u1', reason: 'explicit replace of an unreadable stored value' };
+  const save = () => run(setPlatformSettings(store()), { body: { ...FORM } });
+
+  beforeEach(() => {
+    saved = process.env.SECRET_KEY;
+    process.env.SECRET_KEY = 'a-key-the-stored-data-was-not-written-with';
+    kv = new MemoryKv();
+    kv.values.set(configPaths.platform.settings, sealedWithAnotherKey({ featureFlags: { ENABLE_MCP: false } }));
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = saved;
+    sinon.restore();
+  });
+
+  it('without the grant: 503, nothing written', async () => {
+    const before = kv.values.get(configPaths.platform.settings);
+    const { error } = await save();
+    expect(error).to.be.instanceOf(SecretUnavailable);
+    expect(kv.values.get(configPaths.platform.settings)).to.equal(before);
+  });
+
+  it('an admin session with the grant replaces them with the form, which holds no secret', async () => {
+    const { res, error } = await runWithReplaceGrant(GRANT, () => save());
+    expect(error).to.equal(undefined);
+    expect(res.statusCode).to.equal(200);
+    const stored = JSON.parse(configCipher().decrypt(kv.values.get(configPaths.platform.settings)!));
+    expect(stored).to.include({ fileUploadMaxSizeBytes: FORM.fileUploadMaxSizeBytes });
+    expect(stored.featureFlags).to.deep.equal(FORM.featureFlags);
+  });
+});

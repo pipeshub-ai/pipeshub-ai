@@ -59,7 +59,8 @@ import {
   GENERATION_KEY,
   nextGeneration,
   readMembership,
-  readStoredPlatformBlobWithRaw,
+  readStoredPlatformBlobForSave,
+  writePlatformSettings,
   savePutsArtifactReadsAtRisk,
 } from '../utils/artifactRollout';
 import { findActiveOrgById } from '../../user_management/utils/org.utils';
@@ -1077,8 +1078,9 @@ export const setPlatformSettings =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const { fileUploadMaxSizeBytes, featureFlags } = req.body;
-      const { blob: stored, raw: storedRaw } =
-        await readStoredPlatformBlobWithRaw(keyValueStoreService);
+      const storedSettings =
+        await readStoredPlatformBlobForSave(keyValueStoreService);
+      const stored = storedSettings.blob;
       type Flags = Record<string, unknown> | undefined;
       const storedFlags = stored.featureFlags as Flags;
       const requestedFlags = featureFlags as Flags;
@@ -1102,18 +1104,12 @@ export const setPlatformSettings =
         requestedFlags,
       );
       // Written only if the settings are still the bytes the generation was computed from.
-      await compareAndSetConfig(
-        keyValueStoreService,
-        configCipher(),
-        configPaths.platform.settings,
-        storedRaw,
-        {
-          fileUploadMaxSizeBytes,
-          featureFlags,
-          [GENERATION_KEY]: generation,
-          updatedAt: new Date().toISOString(),
-        },
-      );
+      await writePlatformSettings(keyValueStoreService, storedSettings, {
+        fileUploadMaxSizeBytes,
+        featureFlags,
+        [GENERATION_KEY]: generation,
+        updatedAt: new Date().toISOString(),
+      });
 
       res.status(200).json({ message: 'Platform settings saved' }).end();
     } catch (error: any) {

@@ -48,9 +48,10 @@ export const LabsApi = {
     return data;
   },
 
-  /** POST /platform/settings — accepts raw bytes */
-  async saveSettings(payload: PlatformSettingsPayload): Promise<void> {
-    await apiClient.post(SETTINGS_URL, payload, { suppressErrorToast: true });
+  /** POST /platform/settings — accepts raw bytes. `replaceUnreadable` overwrites settings that cannot be read. */
+  async saveSettings(payload: PlatformSettingsPayload, replaceUnreadable = false): Promise<void> {
+    const body = replaceUnreadable ? { ...payload, replaceUnreadable: true } : payload;
+    await apiClient.post(SETTINGS_URL, body, { suppressErrorToast: true });
   },
 
   /** GET /platform/feature-flags/available — list of toggleable flags */

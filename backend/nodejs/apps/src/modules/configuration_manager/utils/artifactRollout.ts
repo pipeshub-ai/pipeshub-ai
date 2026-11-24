@@ -1,5 +1,15 @@
-import { SecretUnavailable } from '../../../libs/errors/encryption.errors';
-import { decodeStored } from '../../../libs/secrets/updateConfig';
+import {
+  ConfigConflict,
+  SecretUnavailable,
+} from '../../../libs/errors/encryption.errors';
+import {
+  RawKv,
+  compareAndSetConfig,
+  decodeStored,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import { randomUUID } from 'crypto';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -193,6 +203,63 @@ export async function readStoredPlatformBlobWithRaw(
     );
   }
   return { blob: parsed as Record<string, unknown>, raw: encrypted };
+}
+
+/**
+ * readStoredPlatformBlobWithRaw for the save: under an explicit replacement (an admin session's `replaceUnreadable`,
+ * see libs/secrets/replaceUnreadable.ts) settings that cannot be read are taken as absent (`replacing`), so the save
+ * starts from the request alone. Any other unreadable value still raises (503).
+ */
+export async function readStoredPlatformBlobForSave(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<{
+  blob: Record<string, unknown>;
+  raw: string | null;
+  replacing: boolean;
+}> {
+  try {
+    return {
+      ...(await readStoredPlatformBlobWithRaw(keyValueStoreService)),
+      replacing: false,
+    };
+  } catch (error) {
+    if (!(error instanceof SecretUnavailable) || !currentReplaceGrant())
+      throw error;
+    return { blob: {}, raw: null, replacing: true };
+  }
+}
+
+/**
+ * Writes the platform settings only if the stored bytes are still those read (409 otherwise). A replacement goes
+ * through updateConfig, which checks the grant, swaps against the unreadable bytes once and audits it; a value someone
+ * saved meanwhile is theirs, a 409.
+ */
+export async function writePlatformSettings(
+  keyValueStoreService: RawKv,
+  stored: { raw: string | null; replacing: boolean },
+  value: Record<string, unknown>,
+): Promise<void> {
+  const key = configPaths.platform.settings;
+  if (!stored.replacing) {
+    await compareAndSetConfig(
+      keyValueStoreService,
+      configCipher(),
+      key,
+      stored.raw,
+      value,
+    );
+    return;
+  }
+  await updateConfig<Record<string, unknown>>(
+    keyValueStoreService,
+    configCipher(),
+    key,
+    (current) => {
+      if (current !== null) throw new ConfigConflict(key);
+      return value;
+    },
+    { maxAttempts: 1 },
+  );
 }
 
 export async function readStoredPlatformBlob(

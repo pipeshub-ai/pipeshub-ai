@@ -490,3 +490,17 @@ async def test_after_the_recovery_steps_every_boot_loader_starts(key: str, loade
 
     await loader(_service(inner, B))  # the service creates it again and starts
     assert await _service(inner, B).get_config(key, use_cache=False) is not None
+
+
+async def test_unreadable_platform_settings_are_recovered_on_their_admin_page() -> None:
+    """The Labs flags hold no secret: an admin replaces them by saving the Labs form, so list names that page."""
+    inner = await _install_written_with_a()
+    a = _store(inner, A)
+    key = "org1/services/platform/settings"
+    await inner.create_key(key, a.encryption_service.encrypt(json.dumps({"featureFlags": {}})), overwrite=True)
+    fp_a = fingerprint_of_secret(A)[:8]
+    assert (await _recover(inner, B, "adopt-key", "--replacing", fp_a, "--old-key-lost", "--yes"))[0] == EXIT_OK
+
+    _, out = await _recover(inner, B, "list")
+    line = next(row for row in out.splitlines() if f"cannot read {key} " in row)
+    assert "admin page" in line and "no recovery action" not in line

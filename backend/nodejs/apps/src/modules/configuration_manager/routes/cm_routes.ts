@@ -487,6 +487,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(platformSettingsSchema),
     setPlatformSettings(keyValueStoreService),
   );
