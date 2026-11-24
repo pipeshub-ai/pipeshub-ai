@@ -42,7 +42,11 @@ export function ReplaceTypePicker({ onPick }: { onPick: (row: RegistryToolsetRow
           if (row) onPick(row);
         }}
       >
-        <Select.Trigger placeholder={t('storedSettings.replacePickTypePlaceholder')} data-testid="replace-type-trigger" />
+        <Select.Trigger
+          placeholder={t('storedSettings.replacePickTypePlaceholder')}
+          aria-label={t('storedSettings.replacePickType')}
+          data-testid="replace-type-trigger"
+        />
         <Select.Content>
           {rows.map((r) => (
             <Select.Item key={r.name} value={r.name}>

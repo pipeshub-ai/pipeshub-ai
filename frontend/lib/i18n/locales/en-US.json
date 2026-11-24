@@ -6586,19 +6586,23 @@
     "filesTotalTooLarge": "Files can total up to 8 MB."
   },
   "storedSettings": {
-    "unreadable": "Stored settings can't be read. Check that SECRET_KEY is the one these settings were saved with. Nothing was changed.",
+    "unreadable": "These settings are saved but can't be read, so nothing was changed. The server's SECRET_KEY is probably not the one they were saved with: restore that key to get them back.",
+    "unreadableMember": "These settings are saved but can't be read, so nothing was changed. Ask your admin to check the server's SECRET_KEY.",
     "conflict": "Someone else changed this. Reload and try again.",
+    "badge": "Can't be read",
     "replace": "Replace stored settings",
-    "replaceHint": "The old values can't be decrypted, so they can't be kept. Replacing them opens the full form: enter every secret value again. The old values are overwritten and the change is recorded in the audit log.",
-    "replacing": "Replacing stored settings: enter every required secret again, because the old values can't be read.",
+    "replaceHint": "Can't restore the key? Replace the settings instead: you enter every secret again, the old values are overwritten for good, and the audit log records it.",
+    "replacing": "You're replacing the stored settings. Enter every required secret again, because the old values can't be read.",
     "replaceRequired": "Required to replace the stored settings",
     "replacePickType": "Choose the action to set up again.",
     "replacePickTypePlaceholder": "Choose an action",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "Can't restore the key? Delete the servers that can't be read, then add them again. Their credentials are deleted too, and the audit log records each deletion.",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "Deleted {{count}} server that couldn't be read. Add it again to use it.",
+    "deletedUnreadable_other": "Deleted {{count}} servers that couldn't be read. Add them again to use them.",
+    "deletedUnreadableAgents_one": "{{count}} agent lost a deleted server. Add the server again, then attach it to this agent:",
+    "deletedUnreadableAgents_other": "{{count}} agents lost a deleted server. Add the server again, then attach it to these agents:",
     "dismiss": "Dismiss"
   }
 }

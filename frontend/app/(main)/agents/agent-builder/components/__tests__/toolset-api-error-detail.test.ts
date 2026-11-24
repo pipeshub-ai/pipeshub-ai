@@ -11,7 +11,7 @@ const apiFailure = (status: number, code: string) => ({
 
 describe('apiErrorDetail on the toolset panels', () => {
   it('says the stored settings cannot be read, or that someone else changed them, instead of the server text', () => {
-    expect(apiErrorDetail(apiFailure(503, 'CONFIG_UNREADABLE'))).toContain("Stored settings can't be read");
+    expect(apiErrorDetail(apiFailure(503, 'CONFIG_UNREADABLE'))).toContain("settings are saved but can't be read");
     expect(apiErrorDetail(apiFailure(409, 'CONFIG_CONFLICT'))).toBe('Someone else changed this. Reload and try again.');
   });
 

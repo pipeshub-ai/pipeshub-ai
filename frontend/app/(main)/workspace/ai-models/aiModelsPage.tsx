@@ -1,12 +1,17 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { Button } from '@radix-ui/themes';
+import { Button, Flex, Heading } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import {
+  StoredSettingsBanner,
+  StoredSettingsReplacingNote,
+  useStoredSettingsShownInline,
+} from '@/app/components/stored-settings-banner';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { ProviderGrid, ModelRolesSection } from './components';
 import { useAiModelsManager } from './hooks/use-ai-models-manager';
 
@@ -21,6 +26,9 @@ export default function AIModelsPage() {
     modelsErrorKey: 'workspace.aiModels.toastLoadModelsError',
   });
 
+  // Every stored-settings error on this page is shown in place (the note, or the model dialog), never also as a toast.
+  useStoredSettingsShownInline();
+
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
       router.replace('/workspace/general');
@@ -34,14 +42,20 @@ export default function AIModelsPage() {
   if (manager.settingsError === 'unreadable' && !manager.replacing) {
     return (
       <ServiceGate services={['query']}>
-        <StoredSettingsBanner kind={manager.settingsError} onReplace={manager.startReplace} />
+        <SettingsPageContainer>
+          <Flex direction="column" gap="5">
+            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              {t('workspace.aiModels.title')}
+            </Heading>
+            <StoredSettingsBanner kind={manager.settingsError} onReplace={manager.startReplace} />
+          </Flex>
+        </SettingsPageContainer>
       </ServiceGate>
     );
   }
 
   return (
     <ServiceGate services={['query']}>
-      <StoredSettingsBanner kind={manager.settingsError} />
       <ProviderGrid
         headerActions={
           manager.capabilitySection === 'text_generation' && !manager.replacing ? (
@@ -51,9 +65,16 @@ export default function AIModelsPage() {
           ) : null
         }
         belowHeader={
-            manager.capabilitySection === 'text_generation' && !manager.replacing ? (
-              <ModelRolesSection configuredModels={manager.configuredModels} />
-          ) : null
+          manager.replacing ? (
+            <StoredSettingsReplacingNote />
+          ) : (
+            <>
+              <StoredSettingsBanner kind={manager.settingsError} />
+              {manager.capabilitySection === 'text_generation' ? (
+                <ModelRolesSection configuredModels={manager.configuredModels} />
+              ) : null}
+            </>
+          )
         }
         providers={manager.providers}
         configuredModels={manager.configuredModels}

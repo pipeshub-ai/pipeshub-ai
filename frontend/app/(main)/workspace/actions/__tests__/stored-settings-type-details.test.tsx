@@ -32,7 +32,7 @@ afterEach(cleanup);
 describe('action type details: stored instances that cannot be read', () => {
   it('shows the banner instead of "no instances", and nothing can be added over them', () => {
     layout('unreadable');
-    expect(screen.getByTestId('stored-settings-banner').textContent).toContain("Stored settings can't be read");
+    expect(screen.getByTestId('stored-settings-banner').textContent).toContain("settings are saved but can't be read");
     expect(screen.queryByText('No instances for this action yet.')).toBeNull();
     expect(screen.getByRole('button', { name: /Add instance/ }).hasAttribute('disabled')).toBe(true);
   });

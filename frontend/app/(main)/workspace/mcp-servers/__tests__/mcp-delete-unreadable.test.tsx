@@ -60,7 +60,9 @@ describe('the team MCP servers page, when a stored server cannot be read', () =>
     renderInTheme(<TeamMcpServersPage />);
 
     const banner = await screen.findByTestId('stored-settings-banner');
-    expect(within(banner).getByText(/can't be read/)).toBeTruthy();
+    expect(banner.textContent).toContain("can't be read");
+    // An unreadable list is not an empty one.
+    expect(screen.queryByText('No MCP servers yet')).toBeNull();
     expect(within(banner).getByTestId('stored-settings-replace').textContent).toBe('Delete unreadable servers');
     expect(mcpApi.deleteUnreadableInstances).not.toHaveBeenCalled();
   });
@@ -104,8 +106,9 @@ describe('the team MCP servers page, when a stored server cannot be read', () =>
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
     const notice = await screen.findByTestId('mcp-deleted-unreadable-agents');
-    expect(within(notice).getByText(/2 agent\(s\) had a deleted server attached/)).toBeTruthy();
-    expect(within(notice).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Sales bot', 'Support bot']);
+    expect(notice.textContent).toContain('2 agents lost a deleted server');
+    expect(within(notice).getByText('Sales bot')).toBeTruthy();
+    expect(within(notice).getAllByText(/^(Sales|Support) bot$/).map((el) => el.textContent)).toEqual(['Sales bot', 'Support bot']);
     // The list stays after the page reloads its servers.
     await waitFor(() => expect(mcpApi.listInstances).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId('mcp-deleted-unreadable-agents')).toBeTruthy();

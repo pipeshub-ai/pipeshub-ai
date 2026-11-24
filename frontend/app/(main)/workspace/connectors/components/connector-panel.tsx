@@ -2,16 +2,16 @@
 
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Flex, Tabs, Box, Button, Callout, Text } from '@radix-ui/themes';
+import { Flex, Tabs, Box, Button, Text } from '@radix-ui/themes';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
-  getStoredSettingsErrorKind,
+  claimStoredSettingsError,
   storedSettingsMessageKey,
   type StoredSettingsErrorKind,
 } from '@/lib/api/stored-settings-error';
-import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import {
   WorkspaceRightPanel,
@@ -107,7 +107,7 @@ export function ConnectorPanel() {
   const [replacing, setReplacing] = useState(false);
   const storedSettingsMessage = useCallback(
     (err: unknown): string | null => {
-      const kind = getStoredSettingsErrorKind(err);
+      const kind = claimStoredSettingsError(err);
       if (!kind) return null;
       setStoredSettingsError(kind);
       return t(storedSettingsMessageKey(kind));
@@ -292,7 +292,7 @@ export function ConnectorPanel() {
         if (s.panelConnector?.type !== connectorType || (s.panelConnectorId ?? '') !== instanceKey) {
           return;
         }
-        const kind = getStoredSettingsErrorKind(err);
+        const kind = claimStoredSettingsError(err);
         if (kind) setStoredSettingsError(kind);
         const message = getUserFacingErrorMessage(err, 'We couldn\'t load this connector\'s settings. Please try again in a moment.');
         setSchemaError(message);
@@ -1184,11 +1184,7 @@ export function ConnectorPanel() {
             kind={replacing ? null : storedSettingsError}
             onReplace={isAdmin ? (isCreateMode ? startReplacingOnCreate : startReplacing) : undefined}
           />
-          {replacing && (
-            <Callout.Root color="orange" role="status" data-testid="stored-settings-replacing">
-              <Callout.Text>{t('storedSettings.replacing')}</Callout.Text>
-            </Callout.Root>
-          )}
+          {replacing && <StoredSettingsReplacingNote />}
           {/* ── Tab bar ── */}
           <Tabs.Root
             value={panelActiveTab}

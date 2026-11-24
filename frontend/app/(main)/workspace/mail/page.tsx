@@ -21,7 +21,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SmtpApi } from './api';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
-import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SmtpConfigurePanel } from './components/smtp-configure-panel';
 import type { SmtpConfig } from './types';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
@@ -69,7 +69,7 @@ export default function MailPage() {
       setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
     } catch (error) {
       // An unreadable stored value is shown as such, never as "Not configured".
-      setSettingsError(getStoredSettingsErrorKind(error));
+      setSettingsError(claimStoredSettingsError(error));
       setSmtpConfig(null);
       setIsConfigured(false);
     } finally {
@@ -289,21 +289,21 @@ export default function MailPage() {
                   </Text>
                 </Box>
 
-                {/* Configured / Turned off / Not Configured badge; nothing when the stored settings cannot be read */}
-                {settingsError !== 'unreadable' && (
-                  <Badge
-                    color={!isConfigured ? 'orange' : isEnabled ? 'green' : 'gray'}
-                    variant="soft"
-                    size="1"
-                    style={{ flexShrink: 0 }}
-                  >
-                    {!isConfigured
+                {/* Can't be read / Configured / Turned off / Not Configured badge */}
+                <Badge
+                  color={settingsError === 'unreadable' ? 'red' : !isConfigured ? 'orange' : isEnabled ? 'green' : 'gray'}
+                  variant="soft"
+                  size="1"
+                  style={{ flexShrink: 0 }}
+                >
+                  {settingsError === 'unreadable'
+                    ? t('storedSettings.badge')
+                    : !isConfigured
                       ? t('workspace.mail.notConfigured')
                       : isEnabled
                         ? t('workspace.mail.configured')
                         : t('workspace.mail.turnedOff')}
-                  </Badge>
-                )}
+                </Badge>
 
                 {canManage && (
                   <Tooltip content={t('workspace.mail.emailSending')}>

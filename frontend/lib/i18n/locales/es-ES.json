@@ -6669,19 +6669,25 @@
     "filesTotalTooLarge": "Los archivos pueden ocupar hasta 8 MB en total."
   },
   "storedSettings": {
-    "unreadable": "No se puede leer la configuración guardada. Comprueba que SECRET_KEY sea la misma con la que se guardó. No se ha cambiado nada.",
+    "unreadable": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Es probable que la SECRET_KEY del servidor no sea la misma con la que se guardó: restaura esa clave para recuperarla.",
+    "unreadableMember": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Pide a tu administrador que revise la SECRET_KEY del servidor.",
     "conflict": "Otra persona ha cambiado esto. Vuelve a cargar e inténtalo de nuevo.",
+    "badge": "No se puede leer",
     "replace": "Reemplazar la configuración guardada",
-    "replaceHint": "Los valores antiguos no se pueden descifrar, así que no se pueden conservar. Al reemplazarlos se abre el formulario completo: introduzca de nuevo todos los valores secretos. Los valores antiguos se sobrescriben y el cambio queda registrado en el registro de auditoría.",
-    "replacing": "Reemplazo de la configuración guardada: introduzca de nuevo todos los valores secretos obligatorios, porque los valores antiguos no se pueden leer.",
+    "replaceHint": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a introducir todos los valores secretos, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacing": "Estás reemplazando la configuración guardada. Vuelve a introducir todos los valores secretos obligatorios, porque los antiguos no se pueden leer.",
     "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
     "replacePickType": "Elige la acción que quieres volver a configurar.",
     "replacePickTypePlaceholder": "Elegir una acción",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "¿No puedes restaurar la clave? Elimina los servidores que no se pueden leer y vuelve a añadirlos. También se eliminan sus credenciales, y el registro de auditoría anota cada eliminación.",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "Se eliminó {{count}} servidor que no se podía leer. Vuelve a añadirlo para usarlo.",
+    "deletedUnreadable_many": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadable_other": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadableAgents_one": "{{count}} agente perdió un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a este agente:",
+    "deletedUnreadableAgents_many": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "deletedUnreadableAgents_other": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
     "dismiss": "Dismiss"
   }
 }

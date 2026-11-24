@@ -52,8 +52,8 @@ import { toolsetRedirectUri } from '../utils/toolset-redirect-uri';
 import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
-import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
-import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 
 const NEW_OAUTH_VALUE = '__new__';
 
@@ -595,7 +595,7 @@ export function ActionSetupPanel({
       onOpenChange(false);
     } catch (e) {
       // "Cannot be read" is not "invalid": say so, and for an admin offer the explicit replacement.
-      const settingsKind = getStoredSettingsErrorKind(e);
+      const settingsKind = claimStoredSettingsError(e);
       setSaveSettingsError(settingsKind);
       setError(settingsKind ? null : apiErrorDetail(e));
     } finally {
@@ -972,11 +972,7 @@ export function ActionSetupPanel({
             </FootNote>
           )}
 
-          {replacing ? (
-            <Text size="2" color="orange" data-testid="action-replace-notice">
-              {t('storedSettings.replacing')}
-            </Text>
-          ) : null}
+          {replacing ? <StoredSettingsReplacingNote /> : null}
 
           {saveSettingsError && !personal ? (
             <StoredSettingsBanner

@@ -7,10 +7,25 @@ import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-bu
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
 import { StoredSettingsBanner } from '../stored-settings-banner';
+import { useUserStore } from '@/lib/store/user-store';
+
+const signInAs = (isAdmin: boolean) =>
+  useUserStore.setState({ profile: { userId: 'u1', isAdmin } as never, isProfileInitialized: true } as never);
 
 afterEach(cleanup);
 
 describe('StoredSettingsBanner', () => {
+  it('tells an admin to restore SECRET_KEY, and a member to ask their admin', () => {
+    installBrowserShims();
+    signInAs(false);
+    const { unmount } = renderInTheme(<StoredSettingsBanner kind="unreadable" />);
+    expect(screen.getByTestId('stored-settings-banner').textContent).toContain('Ask your admin');
+    unmount();
+    signInAs(true);
+    renderInTheme(<StoredSettingsBanner kind="unreadable" />);
+    expect(screen.getByTestId('stored-settings-banner').textContent).toContain('restore that key');
+  });
+
   it('says the stored settings cannot be read and to check SECRET_KEY', () => {
     installBrowserShims();
     renderInTheme(<StoredSettingsBanner kind="unreadable" />);

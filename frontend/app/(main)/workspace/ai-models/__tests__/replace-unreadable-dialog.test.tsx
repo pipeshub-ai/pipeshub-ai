@@ -83,7 +83,7 @@ afterEach(cleanup);
 describe('ModelConfigDialog in replace mode (stored models cannot be read)', () => {
   it('starts with every secret field empty, requires what the registry requires, and says why', async () => {
     renderDialog({ replaceUnreadable: true });
-    expect(screen.getByTestId('replace-unreadable-notice')).toBeTruthy();
+    expect(screen.getByTestId('stored-settings-replacing')).toBeTruthy();
     expect((screen.getByPlaceholderText('API key') as HTMLInputElement).value).toBe('');
     expect((screen.getByPlaceholderText('API token') as HTMLInputElement).value).toBe('');
     addModelIds(['m1']);
@@ -124,7 +124,7 @@ describe('ModelConfigDialog in replace mode (stored models cannot be read)', () 
   it('an ordinary add keeps the optional secret optional and sends no flag', async () => {
     api.addProvider.mockResolvedValue({});
     renderDialog();
-    expect(screen.queryByTestId('replace-unreadable-notice')).toBeNull();
+    expect(screen.queryByTestId('stored-settings-replacing')).toBeNull();
     addModelIds(['m1']);
     fireEvent.change(screen.getByPlaceholderText('API token'), { target: { value: 'tok' } });
     await waitFor(() => expect(addButton().disabled).toBe(false));

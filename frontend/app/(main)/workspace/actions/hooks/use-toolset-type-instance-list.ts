@@ -9,7 +9,7 @@ import {
   type ToolsetsListPagination,
 } from '@/app/(main)/toolsets/api';
 import { useToastStore } from '@/lib/store/toast-store';
-import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import type { ActionInstanceAuthTab } from '../components/action-type-details-layout';
 
 const TYPE_INSTANCE_PAGE_SIZE = 20;
@@ -117,7 +117,7 @@ export function useToolsetTypeInstanceList({
         typeListHasLoadedForScopeRef.current = true;
       } catch (error: unknown) {
         if (!cancelled) {
-          const storedSettingsError = getStoredSettingsErrorKind(error);
+          const storedSettingsError = claimStoredSettingsError(error);
           if (storedSettingsError) {
             // Stored instances that cannot be read: say so, and show no rows to edit over them.
             setTypeList({

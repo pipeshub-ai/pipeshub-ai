@@ -119,7 +119,7 @@ describe('the banner on the type page offers the replace to admins only', () => 
 describe('the setup form in replace mode', () => {
   it('requires the registry\'s required secret, and sends nothing without it', async () => {
     await panel({ replaceUnreadable: true });
-    expect(screen.getByTestId('action-replace-notice').textContent).toContain('every required secret');
+    expect(screen.getByTestId('stored-settings-replacing').textContent).toContain('every required secret');
     fireEvent.change(field('baseUrl'), { target: { value: 'https://me.atlassian.net' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(screen.getAllByText(/required/i).length).toBeGreaterThan(0));
@@ -140,7 +140,7 @@ describe('the setup form in replace mode', () => {
 
   it('an ordinary save never carries the flag', async () => {
     await panel({});
-    expect(screen.queryByTestId('action-replace-notice')).toBeNull();
+    expect(screen.queryByTestId('stored-settings-replacing')).toBeNull();
     fireEvent.change(field('baseUrl'), { target: { value: 'https://me.atlassian.net' } });
     fireEvent.change(field('apiToken'), { target: { value: 'token' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));

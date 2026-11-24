@@ -6542,19 +6542,23 @@
     "filesTotalTooLarge": "파일은 합쳐서 8MB까지 첨부할 수 있습니다."
   },
   "storedSettings": {
-    "unreadable": "저장된 설정을 읽을 수 없습니다. SECRET_KEY가 설정을 저장할 때 사용한 키와 같은지 확인하세요. 변경된 내용은 없습니다.",
+    "unreadable": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 서버의 SECRET_KEY가 설정을 저장할 때 사용한 키가 아닐 가능성이 높습니다. 그 키를 복원하면 설정을 되찾을 수 있습니다.",
+    "unreadableMember": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 관리자에게 서버의 SECRET_KEY를 확인해 달라고 요청하세요.",
     "conflict": "다른 사용자가 이 항목을 변경했습니다. 새로 고친 후 다시 시도하세요.",
+    "badge": "읽을 수 없음",
     "replace": "저장된 설정 교체",
-    "replaceHint": "이전 값은 복호화할 수 없어 유지할 수 없습니다. 교체하면 전체 양식이 열립니다. 모든 비밀 값을 다시 입력하세요. 이전 값은 덮어쓰이며 변경 내용은 감사 로그에 기록됩니다.",
+    "replaceHint": "키를 복원할 수 없나요? 대신 설정을 교체하세요. 모든 비밀 값을 다시 입력하게 되며, 이전 값은 영구히 덮어쓰이고 감사 로그에 기록됩니다.",
     "replacing": "저장된 설정을 교체하는 중입니다. 이전 값을 읽을 수 없으므로 필수 비밀 값을 모두 다시 입력하세요.",
     "replaceRequired": "저장된 설정을 교체하려면 필요합니다",
     "replacePickType": "다시 설정할 작업을 선택하세요.",
     "replacePickTypePlaceholder": "작업 선택",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "키를 복원할 수 없나요? 읽을 수 없는 서버를 삭제한 다음 다시 추가하세요. 해당 자격 증명도 삭제되며, 각 삭제는 감사 로그에 기록됩니다.",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadable_other": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadableAgents_one": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
+    "deletedUnreadableAgents_other": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
     "dismiss": "Dismiss"
   }
 }

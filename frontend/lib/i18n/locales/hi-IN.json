@@ -6586,19 +6586,23 @@
     "filesTotalTooLarge": "फ़ाइलें कुल मिलाकर 8 MB तक हो सकती हैं।"
   },
   "storedSettings": {
-    "unreadable": "सहेजी गई सेटिंग्स पढ़ी नहीं जा सकतीं। जाँचें कि SECRET_KEY वही है जिससे ये सेटिंग्स सहेजी गई थीं। कुछ भी नहीं बदला गया।",
+    "unreadable": "ये सेटिंग्स सहेजी गई हैं, पर पढ़ी नहीं जा सकतीं, इसलिए कुछ नहीं बदला गया। सर्वर का SECRET_KEY शायद वह नहीं है जिससे इन्हें सहेजा गया था: इन्हें वापस पाने के लिए वही की फिर से लगाएँ।",
+    "unreadableMember": "ये सेटिंग्स सहेजी गई हैं, पर पढ़ी नहीं जा सकतीं, इसलिए कुछ नहीं बदला गया। अपने एडमिन से सर्वर का SECRET_KEY जाँचने को कहें।",
     "conflict": "किसी और ने इसे बदल दिया है। पेज फिर से लोड करें और दोबारा कोशिश करें।",
+    "badge": "पढ़ा नहीं जा सकता",
     "replace": "सहेजी गई सेटिंग बदलें",
-    "replaceHint": "पुराने मान डिक्रिप्ट नहीं हो सकते, इसलिए उन्हें रखा नहीं जा सकता। बदलने पर पूरा फ़ॉर्म खुलता है: सभी गुप्त मान फिर से दर्ज करें। पुराने मान ओवरराइट हो जाते हैं और बदलाव ऑडिट लॉग में दर्ज होता है।",
-    "replacing": "सहेजी गई सेटिंग बदली जा रही हैं: सभी ज़रूरी गुप्त मान फिर से दर्ज करें, क्योंकि पुराने मान पढ़े नहीं जा सकते।",
+    "replaceHint": "की वापस नहीं ला सकते? इसके बजाय सेटिंग्स बदलें: आप हर गुप्त मान फिर से दर्ज करेंगे, पुराने मान हमेशा के लिए बदल दिए जाएँगे, और ऑडिट लॉग इसे दर्ज करेगा।",
+    "replacing": "आप सहेजी गई सेटिंग्स बदल रहे हैं। हर ज़रूरी गुप्त मान फिर से दर्ज करें, क्योंकि पुराने मान पढ़े नहीं जा सकते।",
     "replaceRequired": "सहेजी गई सेटिंग बदलने के लिए ज़रूरी",
     "replacePickType": "वह कार्रवाई चुनें जिसे दोबारा सेट करना है।",
     "replacePickTypePlaceholder": "कार्रवाई चुनें",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "की वापस नहीं ला सकते? जो सर्वर पढ़े नहीं जा सकते उन्हें हटाएँ, फिर दोबारा जोड़ें। उनके क्रेडेंशियल भी हट जाएँगे, और ऑडिट लॉग हर हटाने को दर्ज करेगा।",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "पढ़ा न जा सकने वाला {{count}} सर्वर हटाया गया। इसे इस्तेमाल करने के लिए फिर से जोड़ें।",
+    "deletedUnreadable_other": "पढ़े न जा सकने वाले {{count}} सर्वर हटाए गए। इन्हें इस्तेमाल करने के लिए फिर से जोड़ें।",
+    "deletedUnreadableAgents_one": "{{count}} एजेंट से एक हटाया गया सर्वर छूट गया। सर्वर फिर से जोड़ें, फिर उसे इस एजेंट से जोड़ें:",
+    "deletedUnreadableAgents_other": "{{count}} एजेंट से एक हटाया गया सर्वर छूट गया। सर्वर फिर से जोड़ें, फिर उसे इन एजेंट से जोड़ें:",
     "dismiss": "Dismiss"
   }
 }

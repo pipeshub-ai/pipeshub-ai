@@ -4,11 +4,7 @@ import { useCallback, useEffect, useMemo, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
-import {
-  getStoredSettingsErrorKind,
-  storedSettingsMessageKey,
-  type StoredSettingsErrorKind,
-} from '@/lib/api/stored-settings-error';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { Button, Dialog, Flex, IconButton } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -186,7 +182,7 @@ function TeamActionsPageContent() {
       setCatalogRows(toolsets);
       setCatalogStoredSettingsError(null);
     } catch (error: unknown) {
-      const kind = getStoredSettingsErrorKind(error);
+      const kind = claimStoredSettingsError(error);
       setCatalogStoredSettingsError(kind);
       if (kind) setCatalogRows([]);
       else addToast({ variant: 'error', title: t('workspace.actions.loadError') });
@@ -535,7 +531,8 @@ function TeamActionsPageContent() {
         onCardClick={handleCardClick}
         isLoading={isLoading}
         loadingLabel={t('workspace.actions.loading')}
-        emptyLabel={t(catalogStoredSettingsError ? storedSettingsMessageKey(catalogStoredSettingsError) : 'workspace.actions.empty')}
+        // The note above already says why the list is empty.
+        emptyLabel={catalogStoredSettingsError ? '' : t('workspace.actions.empty')}
       />
       <TeamActionSetupPanelRoot onCreated={bumpRefreshKey} onNotify={handleNotify} />
     </>

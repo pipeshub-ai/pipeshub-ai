@@ -37,6 +37,7 @@ export interface ActionsCatalogLayoutProps {
   onCardClick?: (item: ActionCatalogItem) => void;
   isLoading?: boolean;
   loadingLabel: string;
+  /** Empty: no empty state, for a page that already says why there is nothing (a note above the list). */
   emptyLabel: string;
   /** When set, tab chip counts use these values (e.g. server filterCounts for my-toolsets). */
   tabCountsOverride?: Record<string, number> | null;
@@ -208,7 +209,7 @@ export function ActionsCatalogLayout({
         >
           <LottieLoader variant="loader" size={48} showLabel label={loadingLabel} />
         </Flex>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && !emptyLabel ? null : filtered.length === 0 ? (
         <Flex
           direction="column"
           align="center"

@@ -10,6 +10,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import { showErrorToast } from '../error-toast';
+import { claimStoredSettingsError, registerStoredSettingsSurface } from '../stored-settings-error';
 
 beforeEach(() => {
   errorToast.mockClear();
@@ -83,9 +84,35 @@ describe('the toast title', () => {
   });
 
   it('does not ask for a retry when stored settings cannot be read (it never helps)', () => {
+    vi.useFakeTimers();
     showErrorToast(serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } }));
+    vi.runAllTimers();
+    vi.useRealTimers();
 
     expect(errorToast.mock.calls[0][0]).toBe("Stored settings can't be read");
+  });
+
+  it('says nothing when the screen claimed the error to show it in place, so the error is not said twice', async () => {
+    const error = serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } });
+    showErrorToast(error);
+    // The caller's catch runs before the deferred toast does.
+    await Promise.resolve();
+    expect(claimStoredSettingsError(error)).toBe('unreadable');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it('says nothing while a screen that shows every such error in place is mounted, and toasts again after', async () => {
+    const unregister = registerStoredSettingsSurface();
+    showErrorToast(serverError({ statusCode: 409, details: { error: { code: 'CONFIG_CONFLICT' } } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errorToast).not.toHaveBeenCalled();
+
+    unregister();
+    showErrorToast(serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errorToast).toHaveBeenCalledTimes(1);
   });
 });
 

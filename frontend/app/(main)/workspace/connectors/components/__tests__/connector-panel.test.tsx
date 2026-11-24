@@ -676,7 +676,7 @@ describe('ConnectorPanel: stored settings that cannot be read', () => {
     await startEdit({ isAuthenticated: false, isConfigured: false });
 
     const banner = await screen.findByTestId('stored-settings-banner');
-    expect(banner.textContent).toContain("Stored settings can't be read");
+    expect(banner.textContent).toContain("settings are saved but can't be read");
     expect(screen.queryByText(/not configured/i)).toBeNull();
     for (const button of screen.queryAllByRole('button', { name: /^(Next|Save configuration)$/ })) {
       expect(button.hasAttribute('disabled')).toBe(true);

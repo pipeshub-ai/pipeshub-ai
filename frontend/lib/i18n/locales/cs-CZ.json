@@ -6752,19 +6752,27 @@
     "filesTotalTooLarge": "Soubory mohou mít dohromady nejvýše 8 MB."
   },
   "storedSettings": {
-    "unreadable": "Uložená nastavení nelze přečíst. Ověřte, že SECRET_KEY je ten, se kterým byla uložena. Nic se nezměnilo.",
+    "unreadable": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. SECRET_KEY serveru pravděpodobně není ten, se kterým byla uložena: obnovte tento klíč a nastavení se vrátí.",
+    "unreadableMember": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. Požádejte správce, aby zkontroloval SECRET_KEY serveru.",
     "conflict": "Někdo jiný to mezitím změnil. Načtěte stránku znovu a zkuste to znovu.",
+    "badge": "Nelze přečíst",
     "replace": "Nahradit uložená nastavení",
-    "replaceHint": "Staré hodnoty nelze dešifrovat, a proto je nelze zachovat. Nahrazení otevře úplný formulář: zadejte znovu všechny tajné hodnoty. Staré hodnoty se přepíší a změna se zaznamená do auditního protokolu.",
-    "replacing": "Nahrazení uložených nastavení: zadejte znovu všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceHint": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zadáte všechny tajné hodnoty, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacing": "Nahrazujete uložená nastavení. Znovu zadejte všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
     "replaceRequired": "Povinné pro nahrazení uložených nastavení",
     "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
     "replacePickTypePlaceholder": "Vybrat akci",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "Klíč nelze obnovit? Smažte servery, které nelze přečíst, a pak je přidejte znovu. Smažou se i jejich přihlašovací údaje a protokol auditu zaznamená každé smazání.",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "Smazán {{count}} server, který nešlo přečíst. Chcete-li ho používat, přidejte ho znovu.",
+    "deletedUnreadable_few": "Smazány {{count}} servery, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_many": "Smazáno {{count}} serveru, který nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_other": "Smazáno {{count}} serverů, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadableAgents_one": "{{count}} agent přišel o smazaný server. Přidejte server znovu a pak ho k tomuto agentovi připojte:",
+    "deletedUnreadableAgents_few": "{{count}} agenti přišli o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_many": "{{count}} agenta přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_other": "{{count}} agentů přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
     "dismiss": "Dismiss"
   }
 }

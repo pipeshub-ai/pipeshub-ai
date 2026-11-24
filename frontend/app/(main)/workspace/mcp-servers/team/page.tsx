@@ -3,13 +3,14 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Flex } from '@radix-ui/themes';
+import { Box, Button, Flex } from '@radix-ui/themes';
+import { FootNote } from '@/app/components/ui/foot-note';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
-import { getStoredSettingsErrorKind, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
@@ -91,7 +92,7 @@ function TeamMcpServersPageContent() {
       setStoreUnavailable(false);
     } catch (error) {
       if (requestId !== loadRequestIdRef.current) return;
-      const kind = getStoredSettingsErrorKind(error);
+      const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
@@ -147,7 +148,7 @@ function TeamMcpServersPageContent() {
       setConfirmDeleteUnreadable(false);
       void loadData();
     } catch (error) {
-      const kind = getStoredSettingsErrorKind(error);
+      const kind = claimStoredSettingsError(error);
       if (kind) setStoredSettingsError(kind);
       const detail = isProcessedError(error) ? error.message : undefined;
       toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
@@ -214,34 +215,6 @@ function TeamMcpServersPageContent() {
 
   return (
     <>
-      <StoredSettingsBanner
-        kind={storedSettingsError}
-        onReplace={isAdmin ? () => setConfirmDeleteUnreadable(true) : undefined}
-        actionLabelKey="storedSettings.deleteUnreadable"
-        actionHintKey="storedSettings.deleteUnreadableHint"
-      />
-      {storeUnavailable && (
-        <Callout.Root color="orange" role="alert" data-testid="mcp-store-unavailable">
-          <Callout.Text>{t('workspace.mcpServers.unavailable')}</Callout.Text>
-        </Callout.Root>
-      )}
-      {agentsThatLostAServer.length > 0 && (
-        <Callout.Root color="amber" role="status" data-testid="mcp-deleted-unreadable-agents">
-          <Callout.Text>
-            <Flex as="span" direction="column" gap="2" align="start">
-              <span>{t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}</span>
-              <ul>
-                {agentsThatLostAServer.map((agent) => (
-                  <li key={agent.id}>{agent.name || agent.id}</li>
-                ))}
-              </ul>
-              <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
-                {t('storedSettings.dismiss')}
-              </Button>
-            </Flex>
-          </Callout.Text>
-        </Callout.Root>
-      )}
       {selectedServer ? (
         <McpServerPage
           key={selectedServer._id}
@@ -296,6 +269,46 @@ function TeamMcpServersPageContent() {
           onReconnect={handleAuthenticate}
           onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
           onAdd={store.openCreateFromTemplate}
+          listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          notice={
+            storedSettingsError || storeUnavailable || agentsThatLostAServer.length > 0 ? (
+              <Flex direction="column" gap="3">
+                <StoredSettingsBanner
+                  kind={storedSettingsError}
+                  onReplace={isAdmin ? () => setConfirmDeleteUnreadable(true) : undefined}
+                  actionLabelKey="storedSettings.deleteUnreadable"
+                  actionHintKey="storedSettings.deleteUnreadableHint"
+                />
+                {storeUnavailable && (
+                  <Box role="alert" data-testid="mcp-store-unavailable">
+                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
+                  </Box>
+                )}
+                {agentsThatLostAServer.length > 0 && (
+                  <Box role="status" data-testid="mcp-deleted-unreadable-agents">
+                    <FootNote
+                      tone="caution"
+                      icon="warning"
+                      action={
+                        <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
+                          {t('storedSettings.dismiss')}
+                        </Button>
+                      }
+                    >
+                      <Flex as="span" direction="column" gap="1">
+                        <span>
+                          {t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}
+                        </span>
+                        {agentsThatLostAServer.map((agent) => (
+                          <span key={agent.id}>{agent.name || agent.id}</span>
+                        ))}
+                      </Flex>
+                    </FootNote>
+                  </Box>
+                )}
+              </Flex>
+            ) : null
+          }
           footer={
             <EnterpriseFeatureNotice
               title={t('workspace.mcpServers.enterprise.userServersTitle')}

@@ -6542,19 +6542,23 @@
     "filesTotalTooLarge": "檔案總大小不能超過 8 MB。"
   },
   "storedSettings": {
-    "unreadable": "無法讀取已儲存的設定。請確認 SECRET_KEY 與儲存這些設定時使用的相同。未做任何變更。",
+    "unreadable": "這些設定已儲存，但無法讀取，因此未做任何變更。伺服器的 SECRET_KEY 可能不是儲存這些設定時使用的金鑰：還原該金鑰即可找回設定。",
+    "unreadableMember": "這些設定已儲存，但無法讀取，因此未做任何變更。請管理員檢查伺服器的 SECRET_KEY。",
     "conflict": "其他人已變更此項目。請重新載入後再試一次。",
+    "badge": "無法讀取",
     "replace": "取代已儲存的設定",
-    "replaceHint": "舊值無法解密，因此無法保留。取代會開啟完整表單：請重新輸入所有機密值。舊值將被覆寫，此變更會記錄在稽核日誌中。",
-    "replacing": "正在取代已儲存的設定：由於舊值無法讀取，請重新輸入所有必填的機密值。",
+    "replaceHint": "無法還原金鑰？那就取代這些設定：你需要重新輸入所有機密值，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacing": "你正在取代已儲存的設定。由於舊值無法讀取，請重新輸入所有必填的機密值。",
     "replaceRequired": "取代已儲存的設定時必填",
     "replacePickType": "請選擇要重新設定的操作。",
     "replacePickTypePlaceholder": "選擇操作",
     "deleteUnreadable": "Delete unreadable servers",
-    "deleteUnreadableHint": "These servers' stored settings can't be decrypted, and a server's id can't be reused, so they can't be replaced. Deleting them also removes their credentials; add the servers again afterwards. Each deletion is recorded in the audit log.",
+    "deleteUnreadableHint": "無法還原金鑰？刪除無法讀取的伺服器，然後重新新增。它們的憑證也會一併刪除，稽核記錄會記下每次刪除。",
     "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
-    "deletedUnreadable": "Deleted {{count}} unreadable server(s). Add them again to use them.",
-    "deletedUnreadableAgents": "{{count}} agent(s) had a deleted server attached and no longer have it. Add the server again, then attach it to them:",
+    "deletedUnreadable_one": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadable_other": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadableAgents_one": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
+    "deletedUnreadableAgents_other": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
     "dismiss": "Dismiss"
   }
 }

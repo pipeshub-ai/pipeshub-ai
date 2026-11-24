@@ -1,5 +1,6 @@
 'use client';
 
+import { StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Callout, Flex, Switch, Text } from '@radix-ui/themes';
@@ -1162,12 +1163,7 @@ export function ModelConfigDialog({
     >
       {replaceUnreadable && (
         <Box mb="3">
-          <Callout.Root color="red" size="1" variant="surface" data-testid="replace-unreadable-notice">
-            <Callout.Icon>
-              <MaterialIcon name="lock" size={16} />
-            </Callout.Icon>
-            <Callout.Text>{t('storedSettings.replacing')}</Callout.Text>
-          </Callout.Root>
+          <StoredSettingsReplacingNote />
         </Box>
       )}
       <ModelConfigFormBody

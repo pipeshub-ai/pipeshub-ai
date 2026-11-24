@@ -6,7 +6,7 @@ import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api/api-error';
-import { getStoredSettingsErrorKind, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components';
 import { AI_MODEL_KEYS, AIModelsApi } from '../api';
@@ -97,7 +97,7 @@ export function useAiModelsManager({
 
   useEffect(() => {
     if (!models.error) return;
-    const kind = getStoredSettingsErrorKind(models.error);
+    const kind = claimStoredSettingsError(models.error);
     if (kind) setSettingsError(kind);
     else toast.error(t(modelsErrorKey));
   }, [models.error]);
@@ -142,7 +142,7 @@ export function useAiModelsManager({
       await AIModelsApi.setDefault(modelType, modelKey);
       toast.success(t(setDefaultSuccessKey));
     } catch (error: unknown) {
-      const kind = getStoredSettingsErrorKind(error);
+      const kind = claimStoredSettingsError(error);
       if (kind) setSettingsError(kind);
       else toast.error(t(setDefaultErrorKey));
     }
@@ -162,7 +162,7 @@ export function useAiModelsManager({
       setDeleteDialogOpen(false);
       setDeleteTarget(null);
     } catch (error: unknown) {
-      const kind = getStoredSettingsErrorKind(error);
+      const kind = claimStoredSettingsError(error);
       if (kind) {
         setSettingsError(kind);
         setDeleteDialogOpen(false);

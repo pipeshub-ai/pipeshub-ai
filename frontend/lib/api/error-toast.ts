@@ -1,7 +1,7 @@
 import { i18n } from '@/lib/i18n';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
-import { getStoredSettingsErrorKind } from './stored-settings-error';
+import { getStoredSettingsErrorKind, isStoredSettingsErrorShownInline } from './stored-settings-error';
 
 interface ErrorToastConfig {
   /** Key under `errorToast` in the locale files. */
@@ -68,9 +68,16 @@ export function isSettingsUnreadableToastOpen(): boolean {
   return useToastStore.getState().toasts.some((t) => t.title === title && !t.isExiting);
 }
 
-export function showErrorToast(error: ProcessedError): void {
+export function showErrorToast(error: ProcessedError, deferred = false): void {
   const config = ERROR_TOAST_MAP[error.type];
   if (!config) return;
+  // A screen that shows a stored-settings error in place claims it in its catch, which runs before this tick ends.
+  if (getStoredSettingsErrorKind(error) && !deferred) {
+    setTimeout(() => {
+      if (!isStoredSettingsErrorShownInline(error)) showErrorToast(error, true);
+    }, 0);
+    return;
+  }
 
   // The server's words when they were written for a reader; otherwise the
   // sentence above, which always says what to do next.
