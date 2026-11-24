@@ -169,3 +169,29 @@ async def test_a_page_gate_re_raises_a_raw_connection_error_as_503() -> None:
 async def test_enforcement_still_answers_the_safe_value_while_the_store_is_down() -> None:
     # The agent runtime must never turn MCP back on for an org that turned it off.
     assert await is_mcp_enabled(_store_down()) is False
+
+
+def _store_down_unless_raising() -> MagicMock:
+    """As ConfigurationService.get_config: an outage answers the default unless the caller reads raising."""
+
+    async def get_config(key: str, default: object = None, use_cache: bool = False, *, raise_on_error: bool = False,
+                         **_kwargs: object) -> object:
+        if raise_on_error:
+            raise ConfigStoreUnavailable(key, read=True)
+        return default
+
+    service = MagicMock()
+    service.get_config = get_config
+    return service
+
+
+async def test_the_api_toolset_routes_answer_503_not_disabled_while_the_store_is_down() -> None:
+    from app.api.routes import api_toolsets
+
+    request = MagicMock()
+    request.app.state.config_service = _store_down_unless_raising()
+    with pytest.raises(HTTPException) as raised:
+        await api_toolsets._require_enabled(request)
+    assert raised.value.status_code == 503  # was 403 "API Toolsets are disabled for this organization."
+    # The agent runtime still answers the safe value: off.
+    assert await ps.is_api_toolsets_enabled(_store_down_unless_raising()) is False

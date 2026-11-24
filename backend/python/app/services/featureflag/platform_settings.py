@@ -83,7 +83,8 @@ async def read_platform_feature_flag(
     never "the flag is off".
     """
     safe = flag_safe_value(flag_name)
-    fail_closed = fail_closed or safe != default
+    # A page's gate reads raising too: a store that can't be reached must not read as "never saved", the flag's default.
+    fail_closed = fail_closed or safe != default or on_unreadable == "raise"
     try:
         if fail_closed:
             settings = await config_service.get_config(
@@ -141,6 +142,7 @@ async def _platform_flag(
     flag: str,
     *,
     default: bool,
+    on_unreadable: OnUnreadable = "safe",
 ) -> bool:
     """Shared resolution path for org-level platform feature flags.
 
@@ -155,7 +157,7 @@ async def _platform_flag(
     3. ``default``
     """
     if config_service is not None:
-        return await read_platform_feature_flag(flag, config_service, default=default)
+        return await read_platform_feature_flag(flag, config_service, default=default, on_unreadable=on_unreadable)
 
     try:
         from app.services.featureflag.featureflag import FeatureFlagService
@@ -174,11 +176,16 @@ async def _platform_flag(
     return bool(service.is_feature_enabled(flag, default=default))
 
 
-async def is_api_toolsets_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
+async def is_api_toolsets_enabled(
+    config_service: Optional["ConfigurationService"] = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Org-level gate for API Toolsets: their routes, UI and agent tools. Source of truth is
     the ``ENABLE_API_TOOLSETS`` platform feature flag. Defaults to DISABLED: agents call
-    org-internal APIs only once an admin opts in from Labs."""
-    return await _platform_flag(config_service, CONFIG.ENABLE_API_TOOLSETS, default=False)
+    org-internal APIs only once an admin opts in from Labs. ``on_unreadable="raise"`` is the
+    routes' gate: settings that cannot be read or reached are a 503, never "disabled"."""
+    return await _platform_flag(
+        config_service, CONFIG.ENABLE_API_TOOLSETS, default=False, on_unreadable=on_unreadable,
+    )
 
 
 async def is_actions_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:

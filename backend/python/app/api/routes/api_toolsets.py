@@ -66,7 +66,8 @@ async def _require_admin(request: Request, action: str) -> None:
 
 
 async def _require_enabled(request: Request) -> None:
-    if not await is_api_toolsets_enabled(_get_config_service(request)):
+    # Settings that cannot be read or reached answer 503 (unavailable), as the MCP routes do, never "disabled".
+    if not await is_api_toolsets_enabled(_get_config_service(request), on_unreadable="raise"):
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="API Toolsets are disabled for this organization.")
 
 
