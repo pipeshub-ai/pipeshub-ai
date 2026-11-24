@@ -27,7 +27,9 @@ import sys
 from pathlib import Path
 
 EXEMPT = re.compile(r"(^|/)app/(?:[^/]+/)?config/|(^|/)app/utils/encryption/")
-PLAINTEXT_PREFIXES = ("/services/endpoints", "/services/storage", "/services/migrations", "/services/deployment")
+PLAINTEXT_PREFIXES = (
+    "/services/endpoints", "/services/storage", "/services/migrations", "/services/deployment", "/migrations/",
+)
 STORE_METHODS = {"create_key", "update_value", "compare_and_set", "get_key", "get_raw", "delete_key"}
 RAW_WRITES = {"set", "setex", "hset", "put"}
 KV_NAMES = {"kv_store", "key_value_store", "kvstore"}
@@ -44,15 +46,35 @@ def _chain(node: ast.AST) -> list[str]:
     return parts[::-1]
 
 
-def _literal(call: ast.Call) -> str | None:
+def _literal(call: ast.Call, constants: dict[str, str] | None = None) -> str | None:
+    """The key as a string literal, or a module-level name bound once to one (``FLAG_KEY = "/migrations/x"``)."""
     if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
         return call.args[0].value
+    if call.args and isinstance(call.args[0], ast.Name) and constants:
+        return constants.get(call.args[0].id)
     return None
 
 
-def _plaintext_constant(call: ast.Call) -> bool:
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level names assigned a string literal exactly once and never rebound at module level."""
+    seen: dict[str, list[ast.expr]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    seen.setdefault(target.id, []).append(stmt.value)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            seen.setdefault(stmt.target.id, []).append(stmt.value)
+    return {
+        name: values[0].value
+        for name, values in seen.items()
+        if len(values) == 1 and isinstance(values[0], ast.Constant) and isinstance(values[0].value, str)
+    }
+
+
+def _plaintext_constant(call: ast.Call, constants: dict[str, str] | None = None) -> bool:
     """``config_node_constants.ENDPOINTS.value`` and the other plaintext keys, or a literal plaintext key."""
-    lit = _literal(call)
+    lit = _literal(call, constants)
     if lit is not None:
         return lit.startswith(PLAINTEXT_PREFIXES)
     if call.args:
@@ -68,6 +90,7 @@ def scan_source(source: str, path: str) -> list[tuple[int, str, str]]:
     if EXEMPT.search(path.replace("\\", "/")):
         return []
     tree = ast.parse(source)
+    constants = _module_constants(tree)
     found: list[tuple[int, str, str]] = []
 
     def visit(node: ast.AST, fn: str) -> None:
@@ -77,7 +100,7 @@ def scan_source(source: str, path: str) -> list[tuple[int, str, str]]:
             attr = node.func.attr
             chain = _chain(node.func)
             kws = {k.arg for k in node.keywords}
-            if attr == "set_config" and not (kws & {"ttl_seconds", "ttl"}) and not _plaintext_constant(node):
+            if attr == "set_config" and not (kws & {"ttl_seconds", "ttl"}) and not _plaintext_constant(node, constants):
                 found.append((node.lineno, fn, "W1"))
             elif attr in RAW_WRITES and (_literal(node) or "").startswith("/services/"):
                 found.append((node.lineno, fn, "W2"))

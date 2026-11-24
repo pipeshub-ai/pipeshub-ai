@@ -112,6 +112,21 @@ class TestSecretWrites(unittest.TestCase):
         self.assertEqual(check.scan_source(PLAINTEXT_OK, "app/x.py"), [])
         self.assertEqual(check.scan_source(PRIMITIVE_OK, "app/x.py"), [])
 
+    def test_a_migration_marker_named_by_a_module_constant_is_plaintext(self) -> None:
+        source = (
+            'FLAG_KEY = "/migrations/some_audit"\n'
+            "async def save(cs):\n"
+            '    await cs.set_config(FLAG_KEY, {"done": True})\n'
+            '    await cs.set_config("/migrations/other", {"done": True})\n'
+        )
+        self.assertEqual(check.scan_source(source, "app/x.py"), [])
+
+    def test_a_secret_key_named_by_a_module_constant_or_a_rebound_name_is_still_flagged(self) -> None:
+        secret = 'KEY = "/services/oauth/x"\nasync def save(cs):\n    await cs.set_config(KEY, {})\n'
+        rebound = 'KEY = "/migrations/x"\nKEY = "/services/oauth/x"\nasync def save(cs):\n    await cs.set_config(KEY, {})\n'
+        self.assertTrue(check.scan_source(secret, "app/x.py"))
+        self.assertTrue(check.scan_source(rebound, "app/x.py"))
+
     def test_the_configuration_layer_is_exempt(self) -> None:
         self.assertEqual(check.scan_source(HELPER, "app/config/configuration_service.py"), [])
 
