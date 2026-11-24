@@ -2,8 +2,8 @@ import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
 import axios from 'axios';
 import * as https from 'https';
-import { Logger } from '../logger.service';
-import { KeyValueStoreService } from '../keyValueStore.service';
+import { Logger } from '../../libs/services/logger.service';
+import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { keyValues, SERVICE_NAME } from './constants';
 import { eventBuffer } from './event-buffer';
 import { isCollecting, setCollectionConsent } from './flag';
@@ -14,7 +14,7 @@ import {
 import {
   HEADER_REQUEST_ID,
   newSystemRoot,
-} from '../../context/request-context';
+} from '../../libs/context/request-context';
 import { metricsBackend } from './metrics-backend';
 import { setMetricCollectionEnabled } from './modules/collection-metrics';
 import { setInstallInfo } from './modules/install-metrics';
@@ -22,10 +22,10 @@ import { refreshMongoMissingIndexes } from './modules/mongo-index-metrics';
 import { createHash, randomUUID } from 'crypto';
 const SCHEMA_VERSION = 1;
 const METRICS_VERSION = '2';
-import { parseBoolean } from '../../../modules/storage/utils/utils';
-import { configPaths } from '../../../modules/configuration_manager/paths/paths';
-import { EncryptionService } from '../../encryptor/encryptor';
-import { loadConfigurationManagerConfig } from '../../../modules/configuration_manager/config/config';
+import { parseBoolean } from '../../modules/storage/utils/utils';
+import { configPaths } from '../../modules/configuration_manager/paths/paths';
+import { EncryptionService } from '../../libs/encryptor/encryptor';
+import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
 
 const logger = Logger.getInstance({ service: 'Telemetry Service' });
 
@@ -511,17 +511,17 @@ export class TelemetryService implements ITelemetryService {
   }
 
   /**
-   * Drop everything gathered so far, cancel sends under way and stop the push loop. Used on
-   * opt-out: what was gathered before is never sent, and nothing is sent between the request
-   * and the config reload that follows it. A reload that started earlier and may have read
-   * the old consent is made stale, so it cannot switch consent back on.
+   * Stops the push loop and, when the install still consents, ships what is
+   * buffered so a clean stop does not lose the last interval.
    */
-  public discardCollected(): void {
-    this.reloadGeneration++;
+  public async shutdown(): Promise<void> {
     this.stopMetricsPush();
-    this.abortInFlight();
-    metricsBackend.reset();
-    eventBuffer.drain();
+    if (this.enableMetricCollection) {
+      await this.flush();
+    }
+    if (TelemetryService.instance === this) {
+      TelemetryService.instance = undefined;
+    }
   }
 
   private async refreshInstallInfo(): Promise<void> {
