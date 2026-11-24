@@ -22,6 +22,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
 import TeamMcpServersPage from '../team/page';
+import { isStoredSettingsErrorShownInline } from '@/lib/api/stored-settings-error';
 
 /** What the API client hands a page for a 503 CONFIG_UNREADABLE. */
 const unreadable = {
@@ -65,6 +66,18 @@ describe('the team MCP servers page, when a stored server cannot be read', () =>
     expect(screen.queryByText('No MCP servers yet')).toBeNull();
     expect(within(banner).getByTestId('stored-settings-replace').textContent).toBe('Delete unreadable servers');
     expect(mcpApi.deleteUnreadableInstances).not.toHaveBeenCalled();
+  });
+
+  it('claims every read that failed this way, so the note is the only place it is said', async () => {
+    const catalogFailure = { ...unreadable };
+    const listFailure = { ...unreadable };
+    mcpApi.getCatalog.mockRejectedValue(catalogFailure);
+    mcpApi.listInstances.mockRejectedValue(listFailure);
+    renderInTheme(<TeamMcpServersPage />);
+
+    await screen.findByTestId('stored-settings-banner');
+    expect(isStoredSettingsErrorShownInline(catalogFailure)).toBe(true);
+    expect(isStoredSettingsErrorShownInline(listFailure)).toBe(true);
   });
 
   it('deletes only after the admin confirms, then reloads the list', async () => {

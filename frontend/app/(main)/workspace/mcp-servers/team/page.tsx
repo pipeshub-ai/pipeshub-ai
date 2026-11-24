@@ -78,11 +78,14 @@ function TeamMcpServersPageContent() {
     const s = useMcpTeamStore.getState();
     s.setLoading(true);
     try {
-      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all([
+      const reads = [
         McpServersApi.getCatalog({ limit: 200 }),
         McpServersApi.getMyMcpServers(false),
         McpServersApi.listInstances(),
-      ]);
+      ] as const;
+      // The note shows one stored-settings failure for all three reads, so none of them may also toast.
+      for (const read of reads) read.catch(claimStoredSettingsError);
+      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all(reads);
       if (requestId !== loadRequestIdRef.current) return;
       s.setTemplates(catalogRes.templates);
       s.setCustomStdioAllowed(catalogRes.customStdioAllowed === true);
