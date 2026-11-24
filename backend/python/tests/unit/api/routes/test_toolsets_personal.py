@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 
 from app.agents import toolset_store
-from app.api.middlewares.caller_role import CallerRoleStatus
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import toolsets
 from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
@@ -145,7 +145,7 @@ def _roles() -> Iterator[None]:
         return user_id == "admin-1"
 
     with patch.object(toolsets, "_check_user_is_admin", new=_is_admin), \
-         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.VALID))):
+         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID))):
         yield
 
 
@@ -277,9 +277,21 @@ class TestAMemberAddsTheirOwn:
 
     async def test_an_unconfirmed_role_creates_nothing(self) -> None:
         store = _store()
-        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.UNKNOWN))):
+        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))):
             assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)) == 503
         assert store.writes == []
+
+    async def test_an_administrator_whose_check_failed_still_gets_an_org_one(self) -> None:
+        # The check answers "no" when it cannot run; by the time the role is read the store may be back.
+        store = _store()
+        admin = AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, "admin"))
+        with patch.object(toolsets, "_check_user_is_admin", new=AsyncMock(return_value=False)), \
+             patch.object(toolsets, "fetch_caller_role", new=admin):
+            result = await toolsets.create_toolset_instance(
+                _as(store, "admin-1", _jira(authConfig={"baseUrl": "https://x.atlassian.net"})), config_service=store
+            )
+        assert result["instance"].get("scope", "org") == "org"
+        assert not any("toolset-user-instances" in key for key in store.writes)
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:

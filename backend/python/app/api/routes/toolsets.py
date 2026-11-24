@@ -1234,7 +1234,11 @@ async def _scope_for_new_instance(
         return toolset_store.SCOPE_PERSONAL
     if await _check_user_is_admin(user_context["user_id"], request, config_service):
         return toolset_store.SCOPE_ORG
-    if (await fetch_caller_role(request, config_service)).status is not CallerRoleStatus.VALID:
+    # "No" may also mean the check could not run, so the role itself decides.
+    caller = await fetch_caller_role(request, config_service)
+    if caller.is_admin:
+        return toolset_store.SCOPE_ORG
+    if caller.status is not CallerRoleStatus.VALID:
         raise HTTPException(
             status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
             detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
