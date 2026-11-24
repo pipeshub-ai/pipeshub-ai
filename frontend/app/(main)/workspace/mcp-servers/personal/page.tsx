@@ -5,7 +5,11 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api';
+import { Box } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { FootNote } from '@/app/components/ui/foot-note';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
@@ -43,21 +47,29 @@ function PersonalMcpServersPageContent() {
 
   // Loads overlap (a refresh during a disconnect) and can answer out of order: only the latest applies.
   const loadRequestIdRef = useRef(0);
+  // As on the team page: a list that cannot be read or reached is one note, not a toast over "no servers".
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [storeUnavailable, setStoreUnavailable] = useState(false);
   const loadData = useCallback(async () => {
     const requestId = ++loadRequestIdRef.current;
     const s = useMcpPersonalStore.getState();
     s.setLoading(true);
     try {
-      const [myServersRes, catalogRes] = await Promise.all([
-        McpServersApi.getMyMcpServers(true),
-        McpServersApi.getCatalog({ limit: 200 }),
-      ]);
+      const reads = [McpServersApi.getMyMcpServers(true), McpServersApi.getCatalog({ limit: 200 })] as const;
+      for (const read of reads) read.catch(claimStoredSettingsError);
+      const [myServersRes, catalogRes] = await Promise.all(reads);
       if (requestId !== loadRequestIdRef.current) return;
       s.setInstances(myServersRes.instances);
       s.setTemplates(catalogRes.templates);
-    } catch {
+      setStoredSettingsError(null);
+      setStoreUnavailable(false);
+    } catch (error) {
       if (requestId !== loadRequestIdRef.current) return;
-      toast.error(t('workspace.mcpServers.toasts.loadError'));
+      const kind = claimStoredSettingsError(error);
+      setStoredSettingsError(kind);
+      const outage = !kind && isStoreUnavailableError(error);
+      setStoreUnavailable(outage);
+      if (!kind && !outage) toast.error(t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -197,6 +209,19 @@ function PersonalMcpServersPageContent() {
           catalogDescription={t('workspace.mcpServers.catalog.personalDescription')}
           emptyTitle={t('workspace.mcpServers.personal.emptyTitle')}
           emptyDescription={t('workspace.mcpServers.personal.emptyDescription')}
+          listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          notice={
+            storedSettingsError || storeUnavailable ? (
+              <>
+                <StoredSettingsBanner kind={storedSettingsError} />
+                {storeUnavailable && (
+                  <Box role="alert" data-testid="mcp-store-unavailable">
+                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
+                  </Box>
+                )}
+              </>
+            ) : undefined
+          }
           isAdmin={false}
           busyInstanceId={busyInstanceId}
           onOpen={openServer}

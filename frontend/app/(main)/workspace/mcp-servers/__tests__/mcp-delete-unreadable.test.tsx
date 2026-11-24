@@ -22,6 +22,8 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
 import TeamMcpServersPage from '../team/page';
+import PersonalMcpServersPage from '../personal/page';
+import { useToastStore } from '@/lib/store/toast-store';
 import { isStoredSettingsErrorShownInline } from '@/lib/api/stored-settings-error';
 
 /** What the API client hands a page for a 503 CONFIG_UNREADABLE. */
@@ -151,5 +153,37 @@ describe('the team MCP servers page, when a stored server cannot be read', () =>
     expect(within(notice).getByText(/temporarily unavailable/)).toBeTruthy();
     expect(screen.queryByTestId('stored-settings-banner')).toBeNull();
     expect(screen.queryByText(/disabled/i)).toBeNull();
+  });
+});
+
+describe('the personal MCP servers page, when a stored server cannot be read', () => {
+  it('tells a member, in one note, to ask an admin, with no toast and no "no servers" empty state', async () => {
+    useUserStore.setState({ isInitialized: true, profile: { userId: 'u-m', isAdmin: false } } as never);
+    useToastStore.setState({ toasts: [] } as never);
+    const failure = { ...unreadable };
+    mcpApi.getMyMcpServers.mockRejectedValue(failure);
+    renderInTheme(<PersonalMcpServersPage />);
+
+    const banner = await screen.findByTestId('stored-settings-banner');
+    expect(banner.textContent).toContain('Ask your admin');
+    expect(screen.queryByTestId('stored-settings-replace')).toBeNull();
+    expect(screen.queryByText('No MCP servers available')).toBeNull();
+    expect(isStoredSettingsErrorShownInline(failure)).toBe(true);
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('says the servers are unavailable, not empty, while the settings store cannot be reached', async () => {
+    useToastStore.setState({ toasts: [] } as never);
+    mcpApi.getMyMcpServers.mockRejectedValue({
+      type: 'SERVER_ERROR',
+      message: 'x',
+      statusCode: 503,
+      originalError: { response: { status: 503, data: { detail: "The settings store couldn't be reached." } } },
+    });
+    renderInTheme(<PersonalMcpServersPage />);
+
+    await screen.findByTestId('mcp-store-unavailable');
+    expect(screen.queryByText('No MCP servers available')).toBeNull();
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 });
