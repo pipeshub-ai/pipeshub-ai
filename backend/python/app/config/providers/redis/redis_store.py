@@ -31,6 +31,11 @@ T = TypeVar("T")
 # Characters SCAN MATCH reads as a glob.
 _GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
 
+# Keys SCAN examines per round trip. SCAN walks the whole database whatever MATCH is, and
+# Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
+# took seconds on a shared Redis.
+_SCAN_COUNT = 1000
+
 # Compare-and-set in one round trip. ARGV[3] = "1" means "only if the key is absent". KEEPTTL: a swap
 # must not make an expiring key permanent. With a guard (KEYS[2], its bytes in ARGV[4]) the write also needs the
 # guard key to hold exactly those bytes, in the same script: answers 2 when it does not.
@@ -61,10 +66,6 @@ end
 redis.call('DEL', KEYS[1])
 return 1
 """
-
-# Keys per SCAN page. Redis' default of 10 takes one round trip per 10 keys of the whole keyspace,
-# which a large store cannot finish within the listing deadline.
-_SCAN_PAGE = 1000
 
 # Retry configuration
 RETRY_BASE_DELAY = 0.5  # seconds
@@ -457,7 +458,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             pattern = f"{self._key_namespace_prefix}{self.key_prefix}*"
             keys = []
 
-            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_PAGE):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):
                 # Decode if bytes
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
@@ -535,7 +536,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
 
             keys = []
-            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_PAGE):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
                 keys.append(self._strip_prefix(key))
