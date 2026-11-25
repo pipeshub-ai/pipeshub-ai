@@ -264,7 +264,9 @@ describe('Configuration audit events', function () {
       expect(real.isConnected()).to.equal(false)
       expect(await wrapped.get('k')).to.equal('from-second')
       expect(real.isConnected()).to.equal(true)
-      expect((real as any).store).to.equal(second)
+      // The service wraps the store it connected to in the outage guard, so the second store is seen through its reads.
+      sinon.assert.notCalled(first.getKey)
+      sinon.assert.calledOnceWithExactly(second.getKey, 'k')
       expect(await real.get('k')).to.equal('from-second')
     })
   })
@@ -476,14 +478,14 @@ describe('Configuration audit events', function () {
     it('a refused write (400) and a failed write (500) write no audit line', async () => {
       const refused = await send('POST', '/authConfig/google', {})
       expect(refused.status).to.equal(400)
-      sinon.stub(kv, 'set').rejects(new Error('etcd down'))
+      sinon.stub(kv, 'compareAndSet').rejects(new Error('etcd down'))
       const failed = await send('POST', '/authConfig/google', { clientId: 'google-client' })
       expect(failed.status).to.equal(500)
       expect(audits([...refused.lines, ...failed.lines])).to.deep.equal([])
     })
 
     it('an MCP access policy the store did not save writes no audit line', async () => {
-      sinon.stub(mcpStore, 'set').rejects(new Error('etcd down'))
+      sinon.stub(mcpStore, 'compareAndSet').rejects(new Error('etcd down'))
       const r = await send('PUT', '/mcp/access', { enabled: true, allowWriteTools: false, disabledTools: [] })
       expect(r.status).to.equal(500)
       expect(audits(r.lines)).to.deep.equal([])

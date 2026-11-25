@@ -18,12 +18,13 @@ import ts from 'typescript';
 const WRITE_NAMES = new Set(['set', 'compareAndSet', 'createKey', 'updateValue']);
 const KV_RECEIVER = /kv|keyvalue|store/i;
 // The store layer itself: the stores, the guarded service and its wrappers, the primitive, and decorators of the
-// key-value interface (`*WriteHooks.ts`: they forward to the guarded service, adding the mirror writes).
+// key-value interface (`*WriteHooks.ts`, `config-audit.ts`: they forward to the guarded service, adding the mirror writes
+// or the audit line).
 const EXEMPT = [
   /(^|\/)libs\/keyValueStore\//,
   /(^|\/)libs\/services\/keyValueStore\w*\.service\.ts$/,
   /(^|\/)libs\/secrets\//,
-  /(^|\/)configuration_manager\/utils\/\w+WriteHooks\.ts$/,
+  /(^|\/)configuration_manager\/utils\/(\w+WriteHooks|config-audit)\.ts$/,
 ];
 const PROVIDER_IMPORT = /keyValueStore\/(providers|keyValueStoreFactory)/;
 // A write to a store that holds no configuration key, named like one, carries this marker in a comment on the line
