@@ -25,6 +25,12 @@ pytestmark = pytest.mark.unit
     (Cond("v", "null_or_le", 5), {"v": 0}, True),
     (Cond("v", "null_or_le", 5), {"v": "a"}, False),
     (Cond("v", "null_or_le", 5), {"v": True}, False),
+    (Cond("v", "not_true"), {}, True),
+    (Cond("v", "not_true"), {"v": None}, True),
+    (Cond("v", "not_true"), {"v": False}, True),
+    (Cond("v", "not_true"), {"v": "x"}, True),
+    (Cond("v", "not_true"), {"v": 1}, True),
+    (Cond("v", "not_true"), {"v": True}, False),
 ])
 def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     assert holds(cond, doc) is expected
@@ -36,6 +42,8 @@ def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     lambda: Cond("v", "null_or_eq", None),
     lambda: Cond("v", "eq", True),
     lambda: Cond("v", "is_null", 1),
+    lambda: Cond("v", "not_true", True),
+    lambda: Cond("v", "not_true", False),
     lambda: Cond("v", "gt", 1),
     lambda: Cond("", "eq", 1),
     lambda: Cond("v", "null_or_le", "x"),

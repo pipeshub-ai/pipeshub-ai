@@ -254,6 +254,9 @@ from app.services.featureflag.platform_settings import (
 from app.services.graph_db.common.utils import api_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.messaging import record_titles
+from app.services.messaging.config import Topic
+from app.services.messaging.record_titles import build_record_title_message
 from app.services.permissions import access_status
 from app.services.permissions.currency import MODE_KEY, chosen_mode
 from app.services.permissions.mode import AclFilterMode
@@ -2952,6 +2955,13 @@ async def delete_record(
                     )
                     failed_ids.extend(event["payload"]["virtualRecordIds"])
             record_soft_deleted(DeleteSource.USER.value, len(result.get("softDeletedRecords") or []))
+            await _publish_title_deletes(
+                kafka_service,
+                org_id=result.get("orgId") or org_id,
+                connector_id=result.get("connectorId"),
+                record_ids=[r["record_id"] for r in result.get("softDeletedRecords") or [] if r.get("record_id")],
+                logger=logger,
+            )
             if result.get("isKb") and result.get("connectorId"):
                 await notify_kb_records_changed(result["connectorId"], result.get("orgId"))
             response = {
@@ -3047,6 +3057,45 @@ async def delete_record(
             status_code=500,
             detail=action_failed("delete this file")
         ) from e
+
+
+async def _publish_title_deletes(
+    kafka_service: KafkaService,
+    *,
+    org_id: str,
+    connector_id: str | None,
+    record_ids: list[str],
+    logger: logging.Logger,
+) -> None:
+    """Take the title points of records just moved to the trash, so they are not found by name.
+
+    Never raises: the records are already in the trash. The consumer re-reads each record and deletes
+    the point only when it is gone or trashed, so a late or repeated message is harmless; a lost one
+    is left to the entity index sweep.
+    """
+    if not record_ids:
+        return
+    try:
+        now = get_epoch_timestamp_in_ms()
+        events = [
+            build_record_title_message(
+                org_id=org_id,
+                record_id=rid,
+                record_name=None,
+                connector_id=connector_id,
+                record_group_id=None,
+                event_type=record_titles.DELETE,
+                timestamp=now,
+            )
+            for rid in dict.fromkeys(record_ids)
+        ]
+        acked = await kafka_service.publish_events(Topic.RECORD_TITLE_EVENTS.value, events)
+        refused = sum(1 for ok in acked if not ok)
+        if refused:
+            logger.warning("%d of %d record title delete(s) were not accepted by the broker", refused, len(events))
+    except Exception as e:
+        logger.warning("Record title deletes were not published (%s); the entity index sweep removes them", e)
+
 
 async def _schedule_upload_removal(
     graph_provider: IGraphDBProvider,

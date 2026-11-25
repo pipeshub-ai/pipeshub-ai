@@ -2723,7 +2723,7 @@ class IGraphDBProvider(ABC):
         """Merge ``updates`` into the node only while every condition holds, in
         one statement; ``unset`` names fields the same write removes (never left
         null). ``update_node_fields_if_match`` with named operators
-        (``Cond``: ``eq``, ``is_null``, ``null_or_eq``, ``null_or_le``, ``one_of``) instead of
+        (``Cond``: ``eq``, ``is_null``, ``null_or_eq``, ``null_or_le``, ``one_of``, ``not_true``) instead of
         equality only, so "unset or not newer than" can be asked. A ``None`` in
         ``updates`` removes or nulls the field.
 
@@ -6569,9 +6569,12 @@ class IGraphDBProvider(ABC):
         connector being deleted (``status`` DELETING), and records that still
         have a PARENT_CHILD or ATTACHMENT child of any state, are left out of
         the page but still move the cursor; ``held`` counts the second kind,
-        which wait until their children are purged. Returns ``records``
-        (``trash_purge_row`` shapes), ``held`` and ``next``, the ``after`` for
-        the next page, or None after the last one. A failed read raises.
+        which wait until their children are purged. ``liveHeld`` lists the ids
+        of the held ones with at least one live PARENT_CHILD child (``isDeleted``
+        not true), which nothing would ever purge. Returns ``records``
+        (``trash_purge_row`` shapes), ``held``, ``liveHeld`` and ``next``, the
+        ``after`` for the next page, or None after the last one. A failed read
+        raises.
         """
         raise NotImplementedError
 
@@ -6618,11 +6621,55 @@ class IGraphDBProvider(ABC):
         org_id: str,
         error: str,
         transaction: str | None = None,
+        *,
+        failed_at: int | None = None,
     ) -> int:
         """Count one failed purge on each record still in the trash; return how many were counted.
 
-        Adds one to ``purgeAttempts`` and stores ``error`` in ``purgeLastError``.
-        A record restored meanwhile is not touched. A failure raises.
+        Adds one to ``purgeAttempts``, stores ``error`` in ``purgeLastError`` and
+        ``failed_at`` (ms, now when None) in ``purgeLastFailedAt``. A record
+        restored meanwhile is not touched. A failure raises.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def reset_stuck_purges(
+        self,
+        org_id: str,
+        max_attempts: int,
+        failed_before: int,
+        *,
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """Give up to ``limit`` stuck trashed records of the org their purge attempts back.
+
+        A record qualifies while it is in the trash with a ``deletedAtTimestamp``,
+        has failed ``max_attempts`` purges or more, and failed last at or before
+        ``failed_before`` (``purgeLastFailedAt``; one without it counts as failed
+        long ago). ``purgeAttempts`` goes back to 0; ``purgeLastError`` stays for
+        diagnosis. Returns how many were reset. A failure raises.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def backfill_trash_timestamps(
+        self,
+        org_id: str,
+        *,
+        record_type: str,
+        reasons: list[str],
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """Stamp a ``deletedAtTimestamp`` on up to ``limit`` of the org's trashed records that lack one.
+
+        A record qualifies while ``isDeleted`` is true, it has no
+        ``deletedAtTimestamp``, its ``recordType`` is ``record_type`` and its
+        ``reason`` is one of ``reasons``. It gets ``deletedAtTimestamp`` =
+        its ``updatedAtTimestamp`` (now when it has none) and ``deleteSource``
+        SYSTEM, which makes the purge pick it up. Returns how many were stamped;
+        0 means none is left. A failure raises.
         """
         raise NotImplementedError
 

@@ -281,6 +281,12 @@ def get_web_access_gate() -> "WebAccessGate":
 
 
 
+def entity_sweep_collections() -> dict[str, str]:
+    """Entity types of this edition whose points the entity index sweep also checks, mapped to the node
+    collection that holds them. OSS: none beyond the shared ones."""
+    return {}
+
+
 def harness_edition() -> "HarnessEdition":
     """The ports an edition supplies to the agent harness (``harness_core.edition``). OSS: none, so every
     harness port is its default."""

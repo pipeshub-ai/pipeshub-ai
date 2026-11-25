@@ -384,6 +384,8 @@ record_schema = {
             "deleteBatchId": {"type": ["string", "null"]},
             "purgeAttempts": {"type": ["number", "null"]},
             "purgeLastError": {"type": ["string", "null"]},
+            # When the last purge failed (ms); a stuck record gets its attempts back some days after it.
+            "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
@@ -553,7 +555,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 9
+RECORD_SCHEMA_GENERATION = 10
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

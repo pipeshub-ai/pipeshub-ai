@@ -403,6 +403,7 @@ class CoreMixin(PgBase):
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 ELSE false END) RETURNING 1) SELECT count(*) FROM u""", org, collection, key, _j(upd), conds, list(unset))
         return bool(await self._q(go, transaction, write=True))
 

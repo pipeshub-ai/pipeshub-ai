@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
+    DeleteSource,
     OriginTypes,
     ProgressStatus,
 )
@@ -243,7 +244,7 @@ class TrashMixin(PgBase):
         """A page of the org's trash due for the purge, in (deletedAtTimestamp, id) order after the cursor ``after``."""
         org = current_org_id()
         if limit <= 0:
-            return {"records": [], "held": 0, "next": None}
+            return {"records": [], "held": 0, "liveHeld": [], "next": None}
         after_ts, after_key = after if after else (None, None)
         lower = after_ts if after_ts is not None else -1
         rows = await self._qrows("""/* pipeshub:graph.get_purgeable_trashed_records */ WITH c AS (
@@ -253,7 +254,11 @@ class TrashMixin(PgBase):
               ORDER BY (r.doc->>'deletedAtTimestamp')::bigint, r.id LIMIT $8)
             SELECT c.doc AS rec, ty.doc AS typ, coalesce(app.doc->>'status', '') = $9 AS skip,
                    EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = c.id
-                           AND e.to_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS held
+                           AND e.to_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS held,
+                   EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes ch ON ch.org_id = e.org_id AND ch.coll = 'records' AND ch.id = e.to_id
+                           WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = c.id
+                           AND e.to_coll = 'records' AND e.doc->>'relationshipType' = 'PARENT_CHILD'
+                           AND coalesce((ch.doc->>'isDeleted')::boolean, false) = false) AS live_child
             FROM c LEFT JOIN graph.nodes app ON app.org_id = $1 AND app.coll = 'apps' AND app.id = c.cid
             LEFT JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
               WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = c.id ORDER BY e.to_id LIMIT 1) ty ON true
@@ -264,6 +269,7 @@ class TrashMixin(PgBase):
         records = [await self._trash_purge_row(_doc(r["rec"]), _doc(r["typ"]) if r["typ"] else None, refs.get(_doc(r["rec"])["id"])) for r in listed]
         last = _doc(rows[-1]["rec"]) if len(rows) >= limit else None
         return {"records": records, "held": sum(1 for r in rows if r["held"] and not r["skip"]),
+                "liveHeld": [_doc(r["rec"])["id"] for r in rows if r["held"] and r["live_child"] and not r["skip"]],
                 "next": (last["deletedAtTimestamp"], last["id"]) if last else None}
 
     async def is_trash_walk_index_ready(self) -> bool:
@@ -278,15 +284,45 @@ class TrashMixin(PgBase):
         row = rows[0] if rows else {}
         return {"trashed": int(row.get("trashed") or 0), "stuck": int(row.get("stuck") or 0), "oldestDeletedAt": row.get("oldest")}
 
-    async def record_purge_failure(self, record_ids: list[str], org_id: str, error: str, transaction: str | None = None) -> int:
+    async def record_purge_failure(self, record_ids: list[str], org_id: str, error: str, transaction: str | None = None, *,
+                                   failed_at: int | None = None) -> int:
         if not record_ids:
             return 0
         org = current_org_id()
-        _VALIDATOR.validate_node_update("records", {"purgeLastError": error})
+        failed_at = get_epoch_timestamp_in_ms() if failed_at is None else failed_at
+        _VALIDATOR.validate_node_update("records", {"purgeLastError": error, "purgeLastFailedAt": failed_at})
         rows = await self._qrows("""/* pipeshub:graph.record_purge_failure */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object(
-              'purgeAttempts', coalesce((n.doc->>'purgeAttempts')::int, 0) + 1, 'purgeLastError', $4::text)
+              'purgeAttempts', coalesce((n.doc->>'purgeAttempts')::int, 0) + 1, 'purgeLastError', $4::text, 'purgeLastFailedAt', $5::bigint)
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'orgId' = $3 AND coalesce((n.doc->>'isDeleted')::boolean, false) RETURNING n.id""",
-                                org, _uniq(record_ids), org_id, error, transaction=transaction, write=True)
+                                org, _uniq(record_ids), org_id, error, failed_at, transaction=transaction, write=True)
+        return len(rows)
+
+    async def reset_stuck_purges(self, org_id: str, max_attempts: int, failed_before: int, *, limit: int = 1000,
+                                 transaction: str | None = None) -> int:
+        if limit <= 0:
+            return 0
+        rows = await self._qrows("""/* pipeshub:graph.reset_stuck_purges */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('purgeAttempts', 0)
+            WHERE n.org_id = $1 AND n.coll = 'records' AND n.id IN (
+              SELECT r.id FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2
+                AND coalesce((r.doc->>'isDeleted')::boolean, false) AND r.doc->>'deletedAtTimestamp' IS NOT NULL
+                AND coalesce((r.doc->>'purgeAttempts')::int, 0) >= $3 AND coalesce((r.doc->>'purgeLastFailedAt')::bigint, 0) <= $4
+              ORDER BY r.id LIMIT $5 FOR UPDATE)
+            RETURNING n.id""", current_org_id(), org_id, max_attempts, failed_before, limit, transaction=transaction, write=True)
+        return len(rows)
+
+    async def backfill_trash_timestamps(self, org_id: str, *, record_type: str, reasons: list[str], limit: int = 1000,
+                                        transaction: str | None = None) -> int:
+        if limit <= 0 or not reasons:
+            return 0
+        rows = await self._qrows("""/* pipeshub:graph.backfill_trash_timestamps */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object(
+              'deletedAtTimestamp', coalesce((n.doc->>'updatedAtTimestamp')::bigint, $6::bigint), 'deleteSource', $7::text)
+            WHERE n.org_id = $1 AND n.coll = 'records' AND n.id IN (
+              SELECT r.id FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2
+                AND coalesce((r.doc->>'isDeleted')::boolean, false) AND r.doc->>'deletedAtTimestamp' IS NULL
+                AND r.doc->>'recordType' = $3 AND r.doc->>'reason' = ANY($4::text[])
+              ORDER BY r.id LIMIT $5 FOR UPDATE)
+            RETURNING n.id""", current_org_id(), org_id, record_type, list(reasons), limit, get_epoch_timestamp_in_ms(),
+                                 DeleteSource.SYSTEM.value, transaction=transaction, write=True)
         return len(rows)
 
     async def purge_trashed_records(self, record_ids: list[str], org_id: str, deleted_before: int, *, max_attempts: int = 5,

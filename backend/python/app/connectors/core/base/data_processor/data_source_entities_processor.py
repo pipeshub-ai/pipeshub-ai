@@ -337,6 +337,8 @@ class UserGroupWithMembers:
 
 
 _DELETE_CONFLICT_ATTEMPTS = 3
+# Bounds the walk up a chain of trashed ancestors; a longer or cyclic chain falls back to the group.
+_MAX_ANCESTOR_HOPS = 32
 
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
@@ -5008,6 +5010,71 @@ class DataSourceEntitiesProcessor:
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(record_ids)} records from their deleted parent")
             await self._reparent_orphans(tx_store, orphans)
+
+    async def detach_live_children_of_trashed(self, parent_ids: list[str]) -> dict[str, int]:
+        """Re-point the live PARENT_CHILD children of trashed records at the nearest
+        live record above, or their group, the way a hard delete of the parent does.
+
+        A live child would otherwise hold its trashed parent from the purge for
+        ever. Each parent goes in its own transaction, which re-reads it and skips
+        it when a restore brought it back. Returns ``{"parents": n, "children": m}``.
+        """
+        parents = children = 0
+        touched: set[tuple[str, Optional[str]]] = set()
+        for parent_id in dict.fromkeys(parent_ids):
+            moved, connector_id, org_id = await self._detach_live_children(parent_id)
+            if moved:
+                parents += 1
+                children += moved
+                touched.add((connector_id, org_id))
+        for connector_id, org_id in touched:
+            await notify_kb_records_changed(connector_id, org_id)
+        return {"parents": parents, "children": children}
+
+    @retry_on_deadlock()
+    async def _detach_live_children(self, parent_id: str) -> tuple[int, Optional[str], Optional[str]]:
+        records = CollectionNames.RECORDS.value
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            doc = await tx_store.get_record_by_key(parent_id, raise_on_error=True)
+            if not doc or is_live_record(doc):
+                return 0, None, None
+            connector_id = doc.get("connectorId")
+            external_id = doc.get("externalRecordId")
+            if not connector_id or not external_id:
+                return 0, None, None
+            live = await tx_store.get_records_by_parent(
+                connector_id, external_id, visibility=RecordVisibility.LIVE,
+            )
+            if not live:
+                return 0, None, None
+            new_parent = await self._nearest_live_above(tx_store, connector_id, doc.get("externalParentId"))
+            orphans = [
+                orphan for child in live
+                if (orphan := await self._cut_from_parent(
+                    tx_store, child.id, child.record_group_id, parent_id, new_parent=new_parent,
+                ))
+            ]
+            updated = await tx_store.batch_update_nodes(
+                [{"id": child.id, "externalParentId": None} for child in live], records,
+            )
+            if updated is False:
+                raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
+            await self._reparent_orphans(tx_store, orphans)
+        self.logger.info(
+            "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
+        )
+        return len(live), connector_id, doc.get("orgId") or self.org_id
+
+    async def _nearest_live_above(
+        self, tx_store: TransactionStore, connector_id: str, parent_external_id: Optional[str],
+    ) -> Optional[Record]:
+        """The nearest live record up the chain from ``parent_external_id``, or None for the group."""
+        for _ in range(_MAX_ANCESTOR_HOPS):
+            above = await self._record_above(tx_store, connector_id, parent_external_id)
+            if above is None or is_live_record(above):
+                return above
+            parent_external_id = above.parent_external_record_id
+        return None
 
     async def _records_above_survivors(
         self, tx_store: TransactionStore, record_ids: list[str], connector_id: str,

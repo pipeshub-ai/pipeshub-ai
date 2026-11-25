@@ -273,6 +273,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.conditions import (
     EQ,
     IS_NULL,
+    NOT_TRUE,
     NULL_OR_EQ,
     ONE_OF,
     Cond,
@@ -7650,6 +7651,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars[f"f{i}"] = cond.field
             if cond.op == IS_NULL:
                 filters.append(f"FILTER doc[@f{i}] == null")
+                continue
+            if cond.op == NOT_TRUE:
+                filters.append(f"FILTER doc[@f{i}] != true")
                 continue
             bind_vars[f"v{i}"] = cond.value
             if cond.op == EQ:
@@ -19155,6 +19159,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         LIMIT 1
                         RETURN 1
                 ) > 0
+                LET live_child = held AND LENGTH(
+                    FOR child, e IN 1..1 OUTBOUND r._id @@node_relations
+                        FILTER e.relationshipType == "PARENT_CHILD" AND child.isDeleted != true
+                        LIMIT 1
+                        RETURN 1
+                ) > 0
                 LET type_doc = FIRST(
                     FOR e IN @@is_of_type
                         FILTER e._from == r._id
@@ -19162,7 +19172,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER t != null
                         RETURN t
                 )
-                RETURN { rec: r, type_doc: type_doc, held: held, skip: app != null AND app.status == @deleting }
+                RETURN {
+                    rec: r, type_doc: type_doc, held: held, live_child: live_child,
+                    skip: app != null AND app.status == @deleting
+                }
             """,
             bind_vars={
                 "org_id": org_id,
@@ -19193,6 +19206,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return {
             "records": records,
             "held": sum(1 for row in rows if row.get("held") and not row.get("skip")),
+            "liveHeld": [
+                row["rec"]["_key"] for row in rows if row.get("held") and row.get("live_child") and not row.get("skip")
+            ],
             "next": (last["deletedAtTimestamp"], last["_key"]) if last else None,
         }
 
@@ -19330,6 +19346,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str,
         error: str,
         transaction: str | None = None,
+        *,
+        failed_at: int | None = None,
     ) -> int:
         """See ``IGraphDBProvider.record_purge_failure``."""
         if not record_ids:
@@ -19339,14 +19357,87 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR key IN @keys
                 LET r = DOCUMENT(@records, key)
                 FILTER r != null AND r.orgId == @org_id AND r.isDeleted == true
-                UPDATE r WITH { purgeAttempts: (r.purgeAttempts || 0) + 1, purgeLastError: @error } IN @@records
+                UPDATE r WITH {
+                    purgeAttempts: (r.purgeAttempts || 0) + 1, purgeLastError: @error, purgeLastFailedAt: @failed_at
+                } IN @@records
                 RETURN NEW._key
             """,
             bind_vars={
                 "keys": list(dict.fromkeys(record_ids)),
                 "org_id": org_id,
                 "error": error,
+                "failed_at": get_epoch_timestamp_in_ms() if failed_at is None else failed_at,
                 "records": CollectionNames.RECORDS.value,
+                "@records": CollectionNames.RECORDS.value,
+            },
+            transaction=transaction,
+        ) or []
+        return len(rows)
+
+    async def reset_stuck_purges(
+        self,
+        org_id: str,
+        max_attempts: int,
+        failed_before: int,
+        *,
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """See ``IGraphDBProvider.reset_stuck_purges``."""
+        if limit <= 0:
+            return 0
+        rows = await self.execute_query(
+            f"""
+            FOR r IN @@records OPTIONS {{ indexHint: "{self._purge_walk_index}" }}
+                FILTER r.orgId == @org_id AND r.deletedAtTimestamp >= 0
+                FILTER r.isDeleted == true AND r.purgeAttempts >= @max_attempts
+                    AND (r.purgeLastFailedAt == null OR r.purgeLastFailedAt <= @failed_before)
+                LIMIT @limit
+                UPDATE r WITH {{ purgeAttempts: 0 }} IN @@records
+                RETURN NEW._key
+            """,
+            bind_vars={
+                "org_id": org_id,
+                "max_attempts": max_attempts,
+                "failed_before": failed_before,
+                "limit": limit,
+                "@records": CollectionNames.RECORDS.value,
+            },
+            transaction=transaction,
+        ) or []
+        return len(rows)
+
+    async def backfill_trash_timestamps(
+        self,
+        org_id: str,
+        *,
+        record_type: str,
+        reasons: list[str],
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """See ``IGraphDBProvider.backfill_trash_timestamps``."""
+        if limit <= 0 or not reasons:
+            return 0
+        rows = await self.execute_query(
+            """
+            FOR r IN @@records
+                FILTER r.orgId == @org_id AND r.isDeleted == true AND r.deletedAtTimestamp == null
+                    AND r.recordType == @record_type AND r.reason IN @reasons
+                LIMIT @limit
+                UPDATE r WITH {
+                    deletedAtTimestamp: r.updatedAtTimestamp != null ? r.updatedAtTimestamp : @now,
+                    deleteSource: @source
+                } IN @@records
+                RETURN NEW._key
+            """,
+            bind_vars={
+                "org_id": org_id,
+                "record_type": record_type,
+                "reasons": list(reasons),
+                "limit": limit,
+                "now": get_epoch_timestamp_in_ms(),
+                "source": DeleteSource.SYSTEM.value,
                 "@records": CollectionNames.RECORDS.value,
             },
             transaction=transaction,

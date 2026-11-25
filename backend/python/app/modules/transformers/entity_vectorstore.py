@@ -1706,25 +1706,23 @@ class EntityVectorStore:
         entity that happened to reuse the same graph-node key.
 
         Needs no embeddings, so a down or misconfigured embedding provider
-        cannot fail a record delete.
+        cannot fail a record delete. Raises on a store failure, so the caller
+        can retry.
         """
-        try:
-            collection = await self._existing_collection(org_id)
-            if collection is None:
-                return
-            filter_expr = await self.vector_db_service.filter_collection(
-                must={
-                    "metadata.entityId": entity_id,
-                    "metadata.entityType": entity_type,
-                    "metadata.orgId": org_id,
-                }
-            )
-            await self.vector_db_service.delete_points(collection, filter_expr)
-            self.logger.info(
-                "Deleted entity %s/%s from vector store", entity_type, entity_id
-            )
-        except Exception as exc:
-            self.logger.error("Failed to delete entity %s: %s", entity_id, exc)
+        collection = await self._existing_collection(org_id)
+        if collection is None:
+            return
+        filter_expr = await self.vector_db_service.filter_collection(
+            must={
+                "metadata.entityId": entity_id,
+                "metadata.entityType": entity_type,
+                "metadata.orgId": org_id,
+            }
+        )
+        await self.vector_db_service.delete_points(collection, filter_expr)
+        self.logger.info(
+            "Deleted entity %s/%s from vector store", entity_type, entity_id
+        )
 
     async def delete_entities(
         self, org_id: str, entity_type: str, entity_ids: list[str], *, precision: str | None = None,

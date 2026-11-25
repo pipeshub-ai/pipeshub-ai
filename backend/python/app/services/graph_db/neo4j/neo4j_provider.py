@@ -228,6 +228,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.conditions import (
     EQ,
     IS_NULL,
+    NOT_TRUE,
     NULL_OR_EQ,
     ONE_OF,
     Cond,
@@ -1003,7 +1004,11 @@ def _purge_walk_query(hint: str) -> str:
            coalesce(app.status, '') = $deleting AS skip,
            EXISTS {{
                MATCH (r)-[c:NODE_RELATION]->(:Record) WHERE c.relationshipType IN $containment
-           }} AS held
+           }} AS held,
+           EXISTS {{
+               MATCH (r)-[c:NODE_RELATION]->(child:Record)
+               WHERE c.relationshipType = 'PARENT_CHILD' AND coalesce(child.isDeleted, false) <> true
+           }} AS live_child
     ORDER BY r.deletedAtTimestamp, r.id
     """
 
@@ -5685,6 +5690,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters[f"f{i}"] = cond.field
             if cond.op == IS_NULL:
                 clauses.append(f"n[$f{i}] IS NULL")
+                continue
+            if cond.op == NOT_TRUE:
+                clauses.append(f"coalesce(n[$f{i}], false) <> true")
                 continue
             parameters[f"v{i}"] = cond.value
             if cond.op == EQ:
@@ -16674,6 +16682,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return {
             "records": records,
             "held": sum(1 for row in rows if row.get("held") and not row.get("skip")),
+            "liveHeld": [
+                row["rec"]["id"] for row in rows if row.get("held") and row.get("live_child") and not row.get("skip")
+            ],
             "next": (last["deletedAtTimestamp"], last["id"]) if last else None,
         }
 
@@ -16768,23 +16779,88 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         org_id: str,
         error: str,
         transaction: str | None = None,
+        *,
+        failed_at: int | None = None,
     ) -> int:
         """See ``IGraphDBProvider.record_purge_failure``."""
         if not record_ids:
             return 0
-        self.validator.validate_node_update(CollectionNames.RECORDS.value, {"purgeLastError": error})
+        failed_at = get_epoch_timestamp_in_ms() if failed_at is None else failed_at
+        self.validator.validate_node_update(
+            CollectionNames.RECORDS.value, {"purgeLastError": error, "purgeLastFailedAt": failed_at},
+        )
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS key
             {_cypher_by_id("r", "Record", "key")}
             WITH r WHERE r.orgId = $org_id AND r.isDeleted = true
-            SET r.purgeAttempts = coalesce(r.purgeAttempts, 0) + 1, r.purgeLastError = $error
+            SET r.purgeAttempts = coalesce(r.purgeAttempts, 0) + 1, r.purgeLastError = $error,
+                r.purgeLastFailedAt = $failed_at
             RETURN r.id AS id
             """,
-            parameters={"keys": list(dict.fromkeys(record_ids)), "org_id": org_id, "error": error},
+            parameters={
+                "keys": list(dict.fromkeys(record_ids)), "org_id": org_id, "error": error, "failed_at": failed_at,
+            },
             txn_id=transaction,
         )
         return len(rows or [])
+
+    async def reset_stuck_purges(
+        self,
+        org_id: str,
+        max_attempts: int,
+        failed_before: int,
+        *,
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """See ``IGraphDBProvider.reset_stuck_purges``."""
+        if limit <= 0:
+            return 0
+        rows = await self.client.execute_query(
+            """
+            MATCH (r:Record)
+            WHERE r.orgId = $org_id AND r.deletedAtTimestamp >= 0 AND r.isDeleted = true
+              AND r.purgeAttempts >= $max_attempts AND coalesce(r.purgeLastFailedAt, 0) <= $failed_before
+            WITH r LIMIT $limit
+            SET r.purgeAttempts = 0
+            RETURN count(r) AS reset
+            """,
+            parameters={
+                "org_id": org_id, "max_attempts": max_attempts, "failed_before": failed_before, "limit": limit,
+            },
+            txn_id=transaction,
+        )
+        return int((rows or [{}])[0].get("reset") or 0)
+
+    async def backfill_trash_timestamps(
+        self,
+        org_id: str,
+        *,
+        record_type: str,
+        reasons: list[str],
+        limit: int = 1000,
+        transaction: str | None = None,
+    ) -> int:
+        """See ``IGraphDBProvider.backfill_trash_timestamps``."""
+        if limit <= 0 or not reasons:
+            return 0
+        rows = await self.client.execute_query(
+            """
+            MATCH (r:Record)
+            WHERE r.orgId = $org_id AND r.isDeleted = true AND r.deletedAtTimestamp IS NULL
+              AND r.recordType = $record_type AND r.reason IN $reasons
+            WITH r LIMIT $limit
+            SET r.deletedAtTimestamp = coalesce(r.updatedAtTimestamp, $now), r.deleteSource = $source
+            RETURN count(r) AS stamped
+            """,
+            parameters={
+                "org_id": org_id, "record_type": record_type, "reasons": list(reasons), "limit": limit,
+                "now": get_epoch_timestamp_in_ms(), "source": DeleteSource.SYSTEM.value,
+            },
+            txn_id=transaction,
+        )
+        return int((rows or [{}])[0].get("stamped") or 0)
 
     async def get_trash_purge_stats(
         self,

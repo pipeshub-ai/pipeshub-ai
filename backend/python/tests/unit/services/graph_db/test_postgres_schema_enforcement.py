@@ -277,6 +277,7 @@ CLASSIFICATION: dict[str, str] = {
         "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes",
         "unlink_nodes_missed_by_full_sync", "update_sync_point_if", "upsert_sync_point",
+        "reset_stuck_purges", "backfill_trash_timestamps",
     ], "none"),
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller

@@ -47,8 +47,10 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/duplicate_reconcile.py", "_retry_one", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/duplicate_reconcile.py", "rearm_failed_reconcile", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/transformers/pipeline.py", "IndexingPipeline.apply", "update_node"): NO_RUN_FIELDS,
-    ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator._update_indexing_status", "batch_update_nodes"): NO_RUN_FIELDS,
-    ("modules/transformers/swap_commit.py", "SwapCommitter.commit", "update_node"): NO_RUN_FIELDS,  # the retired mark on the old copy's mapping row, not a record write
+    ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator._update_indexing_status", "update_node_fields_if"): NO_RUN_FIELDS,
+    ("modules/transformers/swap_commit.py", "SwapCommitter.commit", "update_node_fields_if"): NO_RUN_FIELDS,  # the sink's status fields, as in _update_indexing_status
+    ("modules/transformers/swap_commit.py", "SwapCommitter._confirm_after_commit", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
+    ("modules/transformers/swap_commit.py", "SwapCommitter._repoint_twins.one", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
     ("services/graph_db/arango/arango_http_provider.py", "ArangoHTTPProvider.update_queued_duplicates_status", "batch_update_nodes"): STATUS_VAR,
     ("services/graph_db/neo4j/neo4j_provider.py", "Neo4jProvider.update_queued_duplicates_status", "batch_update_nodes"): STATUS_VAR,
     ("connectors/api/router.py", "reindex_single_record", "reindex_single_record"): DELEGATE,
@@ -133,6 +135,7 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_moved"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_detached_from_parent"): (RETRY, "itself"),
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._detach_live_children"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.batch_upsert_records"): (DELEGATE, "the caller of the transaction store"),

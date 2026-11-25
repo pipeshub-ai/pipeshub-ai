@@ -17,10 +17,12 @@ IS_NULL = "is_null"
 NULL_OR_EQ = "null_or_eq"
 NULL_OR_LE = "null_or_le"
 ONE_OF = "one_of"
+#: Passes unless the field holds boolean true: absent, null and any other value pass.
+NOT_TRUE = "not_true"
 
-#: Operators that compare against a value; ``is_null`` takes none.
+#: Operators that compare against a value; ``is_null`` and ``not_true`` take none.
 VALUE_OPS = frozenset({EQ, NULL_OR_EQ, NULL_OR_LE, ONE_OF})
-OPS = VALUE_OPS | {IS_NULL}
+OPS = VALUE_OPS | {IS_NULL, NOT_TRUE}
 
 
 @dataclass(frozen=True)
@@ -36,9 +38,9 @@ class Cond:
             raise ValueError("a condition names a field")
         if self.op not in OPS:
             raise ValueError(f"unknown condition operator {self.op!r}")
-        if self.op == IS_NULL:
+        if self.op in (IS_NULL, NOT_TRUE):
             if self.value is not None:
-                raise ValueError("is_null takes no value")
+                raise ValueError(f"{self.op} takes no value")
         elif self.value is None or isinstance(self.value, bool):
             # None would read as "absent" and a bool compares as an int: neither is a stamp or a counter.
             raise ValueError(f"{self.op} needs a value that is not None or a bool")
@@ -64,6 +66,8 @@ def holds(cond: Cond, document: Mapping[str, Any]) -> bool:
     current = document.get(cond.field)
     if cond.op == IS_NULL:
         return current is None
+    if cond.op == NOT_TRUE:
+        return current is not True
     if cond.op == EQ:
         return current is not None and current == cond.value
     if cond.op == NULL_OR_EQ:

@@ -1769,6 +1769,19 @@ class TestDeleteRecordTaxonomyCleanup:
         store.delete_unreached_entities.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_failed_record_point_delete_raises_so_the_event_is_redelivered(self) -> None:
+        store = AsyncMock()
+        store.delete_entity.side_effect = RuntimeError("vector db down")
+        handler = self._handler(store)
+        events: list = []
+
+        with pytest.raises(RuntimeError, match="vector db down"):
+            events.extend([event async for event in handler.process_event(EventTypes.DELETE_RECORD.value, self._payload())])
+
+        assert events == []
+        store.delete_unreached_entities.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_failed_cleanup_raises_so_the_consumer_retries(self) -> None:
         store = AsyncMock()
         store.delete_unreached_entities.side_effect = RuntimeError("vector db down")
@@ -7204,3 +7217,42 @@ class TestAParseSlotWaitIsHandedBack:
             with pytest.raises(Exception) as raised:
                 await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
         self._assert_handed_back(handler, raised)
+
+
+class TestTrashCleanupPublisher:
+    """The sink publishes the vector cleanup of a record trashed while it was indexed through the handler's producer."""
+
+    @pytest.mark.asyncio
+    async def test_the_handler_gives_the_sink_its_publisher(self) -> None:
+        from types import SimpleNamespace
+
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        producer = MagicMock()
+        producer.send_messages = AsyncMock(return_value=[True, True])
+        handler = RecordEventHandler(
+            logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink), producer=producer,
+        )
+        events = [{"eventType": "softDeleteRecords", "payload": {"virtualRecordIds": ["v1"]}}, {"eventType": "x"}]
+
+        assert sink.trash_cleanup_publisher == handler._publish_record_events
+        assert await sink.trash_cleanup_publisher(events) is True
+        producer.send_messages.assert_awaited_once_with("record-events", [(None, events[0]), (None, events[1])])
+
+    @pytest.mark.asyncio
+    async def test_a_refused_event_reads_as_not_published(self) -> None:
+        from types import SimpleNamespace
+
+        producer = MagicMock()
+        producer.send_messages = AsyncMock(return_value=[True, False])
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        RecordEventHandler(logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink), producer=producer)
+
+        assert await sink.trash_cleanup_publisher([{}, {}]) is False
+
+    def test_without_a_producer_the_sink_gets_no_publisher(self) -> None:
+        from types import SimpleNamespace
+
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        RecordEventHandler(logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink))
+
+        assert sink.trash_cleanup_publisher is None

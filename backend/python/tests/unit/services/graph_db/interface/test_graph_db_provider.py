@@ -470,6 +470,8 @@ class TestAbstractMethodInventory:
         "take_back_kept_record_group",
         "purge_trashed_records",
         "record_purge_failure",
+        "reset_stuck_purges",
+        "backfill_trash_timestamps",
         "get_trash_purge_stats",
         "purge_trash_kept_record_groups",
         "delete_blocks_for_records",
