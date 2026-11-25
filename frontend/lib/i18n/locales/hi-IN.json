@@ -3845,8 +3845,8 @@
       "saveConfig": "कॉन्फ़िगरेशन सहेजें",
       "continueToConfiguration": "Continue to configuration →",
       "oauthSigningIn": "Finish signing in with your provider…",
-      "oauthNotConfirmed": "We could not confirm the sign-in. If you closed the window, select Sign in to try again. If you finished signing in, close this panel and reopen it to check if it says Connected.",
-      "oauthTimedOut": "Sign-in timed out after 5 minutes. Select Sign in to try again.",
+      "oauthNotConfirmed": "हम साइन-इन की पुष्टि नहीं कर सके। अगर आपने विंडो बंद की थी, तो दोबारा कोशिश करने के लिए साइन इन चुनें। अगर आपने साइन-इन पूरा कर लिया था, तो यह पैनल बंद करके फिर से खोलें और देखें कि स्थिति कनेक्टेड दिख रही है या नहीं।",
+      "oauthTimedOut": "5 मिनट बाद साइन-इन का समय समाप्त हो गया। दोबारा कोशिश करने के लिए साइन इन चुनें।",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -5262,7 +5262,7 @@
     },
     "prompts": {
       "loadError": {
-        "title": "Couldn't load the saved prompts"
+        "title": "सेव किए गए प्रॉम्प्ट लोड नहीं हो सके"
       },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
@@ -6977,7 +6977,7 @@
     "chatLabelNoName": "एजेंट संस्करण {{version}}"
   },
   "recordView": {
-    "fullscreenBlocked": "Your browser did not allow full screen.",
+    "fullscreenBlocked": "आपके ब्राउज़र ने फ़ुलस्क्रीन की अनुमति नहीं दी।",
     "sections": {
       "documentSummary": "सारांश",
       "documentFields": "दस्तावेज़",
