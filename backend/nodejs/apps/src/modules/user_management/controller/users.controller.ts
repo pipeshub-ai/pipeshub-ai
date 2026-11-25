@@ -1999,6 +1999,28 @@ export class UserController {
     await apps.transferCreatedBy(orgOid, userOid, actorId);
   }
 
+  protected async removeDeletedUserFromProjects(
+    req: AuthenticatedUserRequest,
+    orgId: string,
+    userId: string,
+  ): Promise<void> {
+    // Revoke KB permissions BEFORE pulling memberships so a failed
+    // revocation leaves the membership row intact — a retry of
+    // deleteUser will re-find the same projects and reattempt.
+    const projectsWithLinkedKb =
+      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
+    for (const project of projectsWithLinkedKb) {
+      await ProjectKnowledgeBaseService.revokePrincipalPermission(
+        this.config,
+        req.headers as Record<string, string>,
+        project,
+        userId,
+        'user',
+      );
+    }
+    await ProjectService.removeUserFromAllProjects(orgId, userId);
+  }
+
   private async handOverConversations(
     orgId: string,
     userId: string,
@@ -2075,21 +2097,7 @@ export class UserController {
 
       await this.handOverOAuthOfDeletedUser(orgId, userId, req.user);
 
-      // Revoke KB permissions BEFORE pulling memberships so a failed
-      // revocation leaves the membership row intact — a retry of
-      // deleteUser will re-find the same projects and reattempt.
-      const projectsWithLinkedKb =
-        await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-      for (const project of projectsWithLinkedKb) {
-        await ProjectKnowledgeBaseService.revokePrincipalPermission(
-          this.config,
-          req.headers as Record<string, string>,
-          project,
-          userId,
-          'user',
-        );
-      }
-      await ProjectService.removeUserFromAllProjects(orgId, userId);
+      await this.removeDeletedUserFromProjects(req, orgId, userId);
 
       // Runs before the user is marked deleted so a failure leaves the delete
       // retryable; the cleanup is idempotent.

@@ -763,13 +763,10 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     try:
         # Read before the edges go: each member loses what the team gave them.
         members = await _team_member_user_ids(graph_provider, team_id)
-        # Delete all permission edges using interface method
         await graph_provider.delete_all_team_permissions(team_id=team_id)
-
-        # Delete the team
-        result = await graph_provider.delete_nodes([team_id], CollectionNames.TEAMS.value)
-        if not result:
-            raise HTTPException(status_code=404, detail="Team not found")
+        # On ArangoDB a plain node delete leaves the team's own grants (team -> record, app,
+        # agent) behind, so its edges are removed with it.
+        await graph_provider.delete_nodes_and_edges([team_id], CollectionNames.TEAMS.value)
         # No member list: Node drops every cached membership that lists the team.
         await directory_events(request).team_membership_changed(org_id, team_id, [])
 

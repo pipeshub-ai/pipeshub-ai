@@ -198,6 +198,16 @@ async def test_every_produced_topic_is_in_the_trimmer_list(monkeypatch) -> None:
     assert {f"record-events.{i}" for i in range(4)} <= streams
 
 
+def test_the_editions_own_streams_are_trimmed_too(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ())
+    before = set(retained_streams())
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ("edition-events",))
+    assert set(retained_streams()) - before == {"edition-events"}
+
+
 async def test_group_without_consumers_is_named_in_a_warning(redis, caplog) -> None:
     await fill(redis, 3)
     await redis.xgroup_create(S, "abandoned", id="0")

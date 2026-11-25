@@ -230,6 +230,11 @@ def configure_app(app: "FastAPI", service: str) -> None:
     pass
 
 
+def extra_retained_streams() -> tuple[str, ...]:
+    """Streams an edition produces beyond ``Topic`` and the Node topics, for the Redis Streams trimmer. OSS: none."""
+    return ()
+
+
 def decorate_chat_model(model: "BaseChatModel", provider: str, model_name: str, config: dict) -> "BaseChatModel":
     """Wrap a chat model with edition extras. OSS: none."""
     return model

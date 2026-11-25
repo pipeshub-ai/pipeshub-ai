@@ -14,6 +14,8 @@ const PUBLISHED_OUTBOX_KEEP_MS = 7 * 24 * HOUR_MS;
 const DELEGATION_EVENTS_KEEP_MS = 400 * 24 * HOUR_MS;
 const AGENT_CALL_EVENTS_KEEP_MS =
   AGENT_CALL_EVENT_RETENTION_DAYS * 24 * HOUR_MS;
+// A rollback follower trims behind itself; one more than 14 days behind cannot catch up anyway.
+const DOCSTORE_CHANGES_KEEP_MS = 14 * 24 * HOUR_MS;
 // Sign-in history is read only through each person's newest row of a type, which the trim keeps; the rest is history no screen
 // shows. 90 days is three times the longest default token lifetime (REFRESH_TOKEN_EXPIRY, EMAIL_VERIFIED_TOKEN_EXPIRY: 30 days).
 const DEFAULT_ACTIVITY_RETENTION_DAYS = 90;
@@ -101,6 +103,21 @@ const TARGETS: Target[] = [
     cutoff: expiredAnHourAgo,
   },
   {
+    // an expired link is refused by its signature, so the row that marks it used guards nothing any more
+    name: 'used_reset_links',
+    sql: `/* pipeshub:identity.ttl_sweep_used_reset_links */ DELETE FROM identity.used_reset_links
+            WHERE ctid IN (SELECT ctid FROM identity.used_reset_links WHERE expires_at < $1 LIMIT $2)`,
+    cutoff: expiredAnHourAgo,
+  },
+  {
+    // `at` has no index and rises with `id`, which has one: each statement reads only the oldest rows by id, so it stays bounded
+    // when nothing is due. A row older than a younger one ahead of it (writers' clocks) goes on a later pass.
+    name: 'docstore_changes',
+    sql: `/* pipeshub:platform.ttl_sweep_docstore_changes */ DELETE FROM platform.docstore_changes WHERE ctid IN
+            (SELECT h.ctid FROM (SELECT ctid, at FROM platform.docstore_changes ORDER BY id LIMIT $2) h WHERE h.at < $1)`,
+    cutoff: (now) => new Date(now.getTime() - DOCSTORE_CHANGES_KEEP_MS),
+  },
+  {
     name: 'agent_call_events',
     sql: `/* pipeshub:oauth.ttl_sweep_agent_call_events */ DELETE FROM oauth.agent_call_events
             WHERE ctid IN (SELECT ctid FROM oauth.agent_call_events WHERE created_at < $1 LIMIT $2)`,
@@ -116,10 +133,11 @@ const TARGETS: Target[] = [
 
 /**
  * Removes what the document store no longer shows: notifications past retention, delivered outbox rows, expired OAuth tokens,
- * codes and device authorizations, delegation events past their retention (the work Mongo's TTL indexes did), and consumer inbox
- * rows past the replay window. Runs as the jobs role across every org, in batches so no pass holds a long lock.
+ * codes and device authorizations, delegation events past their retention, used password-reset links (the work Mongo's TTL indexes
+ * did), consumer inbox rows past the replay window, and change log rows past 14 days. Runs as the jobs role across every org, in
+ * batches so no pass holds a long lock.
  * Once a day it also trims each live organisation's sign-in history (`identity.user_activities`) as that organisation: the jobs role
- * holds no privilege on identity tables, and only lists the organisations.
+ * holds no privilege on that table, and only lists the organisations.
  */
 export class TtlSweeper {
   private timer: NodeJS.Timeout | null = null;

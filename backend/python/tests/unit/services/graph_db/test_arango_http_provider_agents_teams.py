@@ -1771,6 +1771,31 @@ class TestDeleteTeamMemberEdges:
             await connected_provider.delete_team_member_edges("t1", ["u1"])
 
 
+class TestRemoveDanglingTeamEdges:
+    @pytest.mark.asyncio
+    async def test_batches_each_collection_until_a_short_batch(self, connected_provider):
+        connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission", "nodeRelations"])
+        batches = {"permission": [[1, 1], [1, 1], [1]], "nodeRelations": [[]], "recordLinks": [[1]]}
+        connected_provider.http_client.execute_aql = AsyncMock(
+            side_effect=lambda _q, bind: batches[bind["@coll"]].pop(0)
+        )
+
+        result = await connected_provider.remove_dangling_team_edges(batch_size=2)
+
+        assert result == {"removed": 6, "by_collection": {"permission": 5, "recordLinks": 1}}
+        assert connected_provider.http_client.execute_aql.await_count == 5
+        query, bind = connected_provider.http_client.execute_aql.await_args.args
+        assert bind["prefix"] == "teams/" and bind["limit"] == 2
+        assert "DOCUMENT(e._from) == null" in query and "DOCUMENT(e._to) == null" in query
+
+    @pytest.mark.asyncio
+    async def test_a_failed_batch_raises(self, connected_provider):
+        connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission"])
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_dangling_team_edges()
+
+
 class TestBatchUpdateTeamMemberRoles:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
@@ -1798,6 +1823,17 @@ class TestDeleteAllTeamPermissions:
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception):
             await connected_provider.delete_all_team_permissions("t1")
+
+    @pytest.mark.asyncio
+    async def test_delete_all_team_permissions_matches_from_and_to(self, connected_provider):
+        """Member edges point at the team; the team's own grants start from it."""
+        connected_provider.execute_query = AsyncMock(return_value=[])
+
+        await connected_provider.delete_all_team_permissions("t1")
+
+        query = connected_provider.execute_query.await_args.args[0]
+        assert "permission._to == @teamId OR permission._from == @teamId" in query
+        assert connected_provider.execute_query.await_args.kwargs["bind_vars"] == {"teamId": "teams/t1"}
 
 
 class TestGetTeamOwnerRemovalInfo:

@@ -8075,6 +8075,14 @@ class IGraphDBProvider(ABC):
         Returns ``{"removed": n}``; raises if anything is left."""
         raise NotImplementedError
 
+    async def remove_dangling_team_edges(self, batch_size: int = 1000) -> dict:
+        """Delete every edge that starts or ends at a team that no longer exists.
+        An older team delete removed the team document and only the member edges,
+        so the team's grants stayed behind. Only a backend that can keep an edge
+        without its vertex implements this. Returns ``{"removed": n, "by_collection":
+        {name: n}}``."""
+        raise NotImplementedError
+
     async def normalize_folder_mime_types(self, batch_size: int = 1000) -> dict:
         """Write ``MimeTypes.FOLDER`` on every folder record (its File type node
         says ``isFile = false``) that carries another mimeType. Returns

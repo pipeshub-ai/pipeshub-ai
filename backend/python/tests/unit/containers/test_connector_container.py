@@ -453,6 +453,7 @@ _BACKGROUND = {
     "links": "run_record_link_migration",
     "folders": "run_folder_mime_type_migration",
     "artifacts": "run_artifact_deleted_at_backfill",
+    "teams": "run_dangling_team_edges_migration",
     "hierarchy": "run_hierarchy_backfill_migration",
     "redundant": "run_redundant_group_edges_migration",
     "repos": "run_local_repo_browse_migration",
@@ -488,7 +489,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "artifacts", "hierarchy", "redundant", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "hierarchy", "redundant", "repos", "listing", "order"]
         migrations["sleep"].assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -503,7 +504,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "artifacts", "links", "hierarchy", "redundant", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "links", "hierarchy", "redundant", "repos", "listing", "order"]
         migrations["sleep"].assert_awaited_once_with(KH_MIGRATION_RETRY_SECONDS)
 
     @pytest.mark.asyncio
@@ -531,7 +532,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=False) is False
 
-        assert migrations["tried"] == ["links", "folders", "artifacts"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams"]
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "neo4j"})
@@ -573,7 +574,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "artifacts", "hierarchy", "redundant", "repos", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "hierarchy", "redundant", "repos", "repos", "listing", "order"]
 
     @pytest.mark.asyncio
     async def test_the_local_repository_step_is_given_the_publisher(self, migrations) -> None:

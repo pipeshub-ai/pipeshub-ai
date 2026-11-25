@@ -35,6 +35,7 @@ import { setActivityRepository } from '../../../../src/libs/repositories/activit
 import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
+import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
 
@@ -3135,6 +3136,40 @@ describe('UserController', () => {
       await controller.checkUserExistsByEmail(req, res, next);
 
       expect(res.json.calledWith([])).to.be.true;
+    });
+  });
+
+  describe('removeDeletedUserFromProjects', () => {
+    const orgId = '507f1f77bcf86cd799439012';
+    const userId = '507f1f77bcf86cd799439011';
+    const project = { _id: 'p1', orgId } as any;
+
+    it('revokes the KB grant of each linked project before leaving every project', async () => {
+      (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
+      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+
+      await (controller as any).removeDeletedUserFromProjects(req, orgId, userId);
+
+      expect(revoke.calledOnceWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
+      expect(leave.calledOnceWith(orgId, userId)).to.be.true;
+      expect(revoke.calledBefore(leave)).to.be.true;
+    });
+
+    it('keeps the memberships when a revoke fails, so a retry finds the same projects', async () => {
+      (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
+      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').rejects(new Error('kb down'));
+      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+
+      let thrown: unknown;
+      try {
+        await (controller as any).removeDeletedUserFromProjects(req, orgId, userId);
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect((thrown as Error)?.message).to.equal('kb down');
+      expect(leave.called).to.be.false;
     });
   });
 

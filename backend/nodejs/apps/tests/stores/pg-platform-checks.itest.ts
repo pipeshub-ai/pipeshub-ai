@@ -512,6 +512,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await sql('ALTER TABLE platform.outbox_away RENAME TO outbox');
         }
       });
+
+      it('removes used reset links an hour past expiry and change log rows past 14 days, in every organisation, and nothing newer', async () => {
+        const HOUR = 3600_000;
+        for (const [o, hash, expiresIn] of [
+          [A, 'expired', -2 * HOUR],
+          [B, 'expired', -2 * HOUR],
+          [A, 'just-expired', -HOUR / 2],
+          [A, 'live', HOUR],
+        ] as const)
+          await sql(
+            `INSERT INTO identity.used_reset_links (org_id, link_hash, user_id, expires_at, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, now(), now())`,
+            [o, hash, newId(), ago(-expiresIn)],
+          );
+        // the trim reads the oldest rows by id, so the planted rows go first
+        await sql('DELETE FROM platform.docstore_changes');
+        for (const [o, age] of [
+          [A, 15 * DAY],
+          [B, 15 * DAY],
+          [A, 13 * DAY],
+        ] as const)
+          await sql(
+            `INSERT INTO platform.docstore_changes (org_id, rel, pk, op, txid, at) VALUES ($1, 'content.documents', $2, 'U', 1, $3)`,
+            [o, newId(), ago(age)],
+          );
+
+        const removed = await sweeper.sweepOnce();
+
+        expect(removed.used_reset_links).to.equal(2);
+        expect(
+          (await sql('SELECT link_hash FROM identity.used_reset_links ORDER BY 1')).map((r) => r.link_hash),
+        ).to.deep.equal(['just-expired', 'live']);
+        expect(removed.docstore_changes).to.equal(2);
+        expect(
+          (await sql(`SELECT org_id FROM platform.docstore_changes WHERE rel = 'content.documents'`)).map((r) => r.org_id),
+        ).to.deep.equal([A]);
+        expect((await sweeper.sweepOnce()).docstore_changes).to.equal(0);
+      });
     });
 
     describe('the sign-in history trim', () => {

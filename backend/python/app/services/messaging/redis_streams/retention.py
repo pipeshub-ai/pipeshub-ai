@@ -48,11 +48,13 @@ def retained_streams() -> list[str]:
 
     Derived from the topic and lane configuration, never SCAN, so a topic added
     to ``Topic`` is covered; a Node-only topic must be added to ``_NODE_ONLY_TOPICS``
-    (a test cross-checks the Node ``BrokerTopic`` enum).
+    (a test cross-checks the Node ``BrokerTopic`` enum), and the edition's own streams
+    come from ``extra_retained_streams``.
     """
+    from app.edition_services import extra_retained_streams
     from app.services.messaging.messaging_factory import lane_topics_for
 
-    topics = [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS] + list(_NODE_ONLY_TOPICS)
+    topics = [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS] + list(_NODE_ONLY_TOPICS) + list(extra_retained_streams())
     return [stream for topic in topics for stream in lane_topics_for(topic, MessageBrokerType.REDIS)]
 
 

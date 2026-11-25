@@ -2964,6 +2964,36 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             raise RuntimeError(f"{left} record(s) still hold a redundant group edge")
         return {"removed": len(removed)}
 
+    async def remove_dangling_team_edges(self, batch_size: int = 1000) -> dict:
+        """See the interface. Batches per edge collection until one comes back short;
+        a full scan of each collection, done once."""
+        edge_collections = list(dict.fromkeys(
+            c for listed in await self._edge_collections_of_graph(GraphNames.KNOWLEDGE_GRAPH.value)
+            for c in self._logical_edge_collections(listed)
+        ))
+        query = """
+            FOR e IN @@coll
+                FILTER (STARTS_WITH(e._from, @prefix) AND DOCUMENT(e._from) == null)
+                    OR (STARTS_WITH(e._to, @prefix) AND DOCUMENT(e._to) == null)
+                LIMIT @limit
+                REMOVE e IN @@coll
+                RETURN 1"""
+        prefix = f"{CollectionNames.TEAMS.value}/"
+        by_collection: dict[str, int] = {}
+        for coll in edge_collections:
+            removed = 0
+            while True:
+                batch = await self.http_client.execute_aql(
+                    query, {"@coll": coll, "prefix": prefix, "limit": batch_size},
+                ) or []
+                removed += len(batch)
+                if len(batch) < batch_size:
+                    break
+            if removed:
+                self.logger.info(f"Removed {removed} dangling team edge(s) from {coll}")
+                by_collection[coll] = removed
+        return {"removed": sum(by_collection.values()), "by_collection": by_collection}
+
     async def split_link_edges(self, batch_size: int = 1000) -> dict:
         """See the interface. One scan for the links still in nodeRelations, then
         batches that move each into recordLinks under the upsert's key (two
@@ -29124,7 +29154,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         try:
             delete_query = f"""
             FOR permission IN {CollectionNames.PERMISSION.value}
-            FILTER permission._to == @teamId
+            FILTER permission._to == @teamId OR permission._from == @teamId
             REMOVE permission IN {CollectionNames.PERMISSION.value}
             RETURN OLD
             """
