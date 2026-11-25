@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long to check instead: `The value of the field "name" is longer than 100,000 characters, which is too long to check for HTML tags and scripts. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -2734,6 +2734,25 @@ components:
           type: array
           items:
             type: string
+        category:
+          type: string
+          nullable: true
+          enum: [communication, meetings, docs, projects, developer, data, sales, support, finance, design, automation, search, security]
+          description: The one category the server is listed under.
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: What people get done with it, in plain words (for example "Schedule meetings"). Search reads these.
+          example: [Schedule meetings, Find free time]
+        readOnly:
+          type: boolean
+          description: Every tool only looks things up.
+        matchedCapability:
+          type: string
+          description: |
+            Only in `GET /mcp-servers/catalog` results for a `search`: the capability the search
+            matched, to show why the server is listed.
         replacedBy:
           type: string
           nullable: true
@@ -6872,6 +6891,7 @@ components:
         - "SALESFORCE"
         - "S3"
         - "MINIO"
+        - "CLOUDFLARE R2"
         - "GCS"
         - "AZURE BLOB"
         - "AZURE FILES"
@@ -12937,12 +12957,18 @@ components:
     RetrieveRequest:
       type: object
       required: [query]
+      additionalProperties: false
+      description: |
+        A field not listed here is refused with `400 VALIDATION_ERROR` naming it
+        (`These fields aren't accepted here: maxChunkPerRecord.`), so a misspelt
+        option does not go unnoticed.
       properties:
         query:
           type: string
           minLength: 1
           maxLength: 100000
-          description: What to find. This text is always searched.
+          pattern: '\S'
+          description: What to find. This text is always searched. A query of only spaces is refused as an empty one is.
         limit:
           type: integer
           minimum: 1
@@ -12992,12 +13018,36 @@ components:
       properties:
         id:
           type: string
-          description: Stable for the same indexed block, for deduplication and caching.
+          description: |
+            `<virtual record id>:<block index>`, stable for the same indexed block, for
+            deduplication and caching. A record's summary, which is not one block of the
+            record, ends in `:summary`.
         text:
           type: string
+          description: |
+            The passage. A passage that is only a heading (`# Onboarding`) is put at the
+            start of the passage after it when both are in the result, instead of taking a
+            chunk of its own; the chunk then has that passage's `id` and citation.
         score:
           type: number
           nullable: true
+          description: |
+            Reciprocal-rank fusion of the semantic and keyword matches. Higher is better.
+            Scores order the chunks of one response and are not comparable across queries.
+            Among equal scores the passage that matched comes first, then its neighbours, nearest
+            first; any tie left keeps the search's own order, which equal scores in the index do
+            not change (ties there are broken by passage id). With `rewriteQuery` `false` (the
+            default), a query repeated while its embedding is cached
+            (`QUERY_EMBEDDING_CACHE_SECONDS`, 10 minutes by default; at most
+            `QUERY_EMBEDDING_CACHE_ENTRIES`, 2048, queries per server process) gives the same
+            chunks and scores on an unchanged index. With `rewriteQuery` `true`, the rewrite and
+            expansion run again on every request: the model's output can vary, and a step that
+            fails or times out is left out, so the chunks and scores can differ. When the embedding is computed again (the
+            cache is off, the entry expired or was evicted, or another process answers), or
+            after a re-index, they can differ slightly. They can also differ when passages
+            tied at the cut-off of a search leg run past the 4,096 that leg reads at most
+            (rare: mostly keyword matches on the same words): which of the tied passages are
+            read is then the search index's choice.
         record:
           type: object
           properties:
@@ -13023,11 +13073,14 @@ components:
             url:
               type: string
               nullable: true
-              description: Deep link to the passage (a `#:~:text=` fragment where the source supports one).
+              description: |
+                Deep link to the passage (a `#:~:text=` fragment where the source supports one),
+                as a full URL. An uploaded file, or a record whose source link is not shown,
+                links to its page in the web app (`<web app URL>/record/<recordId>`).
             recordUrl:
               type: string
               nullable: true
-              description: Link to the record itself.
+              description: Link to the record itself, as a full URL; as `url` for uploaded files.
             pageNum:
               type: array
               nullable: true
@@ -13419,6 +13472,11 @@ components:
           description: |
             Block type for this hit. Common values: `text`, `image`, `table_row`, `table`,
             `record_summary` (whole-record semantic summary — `block_index` is `null` for these hits).
+        block_sub_type:
+          type: string
+          description: |
+            What a text block is within its document, when the parser recorded it: `heading`,
+            `paragraph`, `list_item`, `quote`, `code`... Absent when it did not.
         block_index:
           type: integer
           nullable: true
@@ -43468,7 +43526,7 @@ paths:
         '404':
           description: |
             Record not found, not accessible to the caller, or in the trash. The message is
-            `Record <recordId> not found` in every case.
+            `Record not found` in every case.
           content:
             application/json:
               schema:
@@ -44303,7 +44361,7 @@ paths:
         refused with `400`.
 
         **Access:** a caller with no role on the knowledge base gets `404`
-        (`Knowledge base <kbId> not found`), a `READER` gets `403`.
+        (`Knowledge base not found`), a `READER` gets `403`.
 
         **Response:** Returns `id` and `name` for the created folder.
       operationId: createFolder
@@ -44412,9 +44470,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            - `Knowledge base <kbId> not found`: unknown knowledge base, or the caller holds no
+            - `Knowledge base not found`: unknown knowledge base, or the caller holds no
               role on it
-            - `Parent folder <folderId> not found in KB <kbId>`: `folderId` is not a folder of
+            - `The parent folder was not found in this knowledge base.`: `folderId` is not a folder of
               this knowledge base (unknown id, or a file)
           content:
             application/json:
@@ -44484,7 +44542,7 @@ paths:
         refused with `400`.
 
         **Access:** a caller with no role on the knowledge base gets `404`
-        (`Knowledge base <kbId> not found`), a `READER` gets `403`.
+        (`Knowledge base not found`), a `READER` gets `403`.
 
         **Response:** Returns `id` and `name` for the created folder.
       operationId: createSubfolder
@@ -44604,9 +44662,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            - `Knowledge base <kbId> not found`: unknown knowledge base, or the caller holds no
+            - `Knowledge base not found`: unknown knowledge base, or the caller holds no
               role on it
-            - `Parent folder <folderId> not found in KB <kbId>`: `folderId` is not a folder of
+            - `The parent folder was not found in this knowledge base.`: `folderId` is not a folder of
               this knowledge base (unknown id, or a file)
           content:
             application/json:
@@ -45081,9 +45139,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            - `Knowledge base <kbId> not found`: unknown knowledge base, or the caller holds no
+            - `Knowledge base not found`: unknown knowledge base, or the caller holds no
               role on it
-            - `Folder <folderId> was not found in knowledge base '<name>' (<kbId>). ...`
+            - `The folder was not found in knowledge base '<name>' (<kbId>). ...`
           content:
             application/json:
               schema:
@@ -45678,7 +45736,7 @@ paths:
 
             - `Knowledge base not found`: the knowledge base does not exist, or the caller holds
               no role on it
-            - `Record <recordId> not found in KB <kbId>`: the record is unknown or belongs to
+            - `The record was not found in this knowledge base.`: the record is unknown or belongs to
               another knowledge base
             - `Target folder <newParentId> not found in KB <kbId>`: the target is unknown or is a
               file
@@ -47225,7 +47283,7 @@ paths:
                   value:
                     error:
                       code: HTTP_BAD_REQUEST
-                      message: "Invalid UUID format for parent_id: abc"
+                      message: "Invalid UUID format for parent_id"
                 parent_of_another_kind:
                   summary: parentId exists but is not a node of the given parentType
                   value:
@@ -53500,7 +53558,22 @@ paths:
         model's rewritten and expanded versions.
 
         Nothing to find (no match, no accessible records, nothing indexed
-        yet) is a `200` with an empty `chunks` list.
+        yet) is a `200` with an empty `chunks` list and a `message` saying
+        why. When `filters` leave nothing the caller can read, the message
+        says so ("No documents you can access match these filters. ..."), so
+        a wrong id is not mistaken for an empty workspace.
+
+        `limit` is the most chunks returned. Fewer come back when fewer
+        passages match, or when a heading is joined to the passage after it
+        (see `RetrieveChunk.text`).
+
+        A search that takes longer than the server's search deadline (50
+        seconds by default) is stopped and answered `503`; see that response.
+        Every response, an error included, carries the request's id in the
+        `X-Request-Id` header: the caller's `X-Request-ID` with any character
+        outside `A-Za-z0-9._:-` removed and cut to 64 characters (`trace/42`
+        comes back as `trace42`), or a new one when none was sent or nothing
+        usable is left. Quote it when reporting a problem.
       operationId: retrieve
       x-pipeshub-sdk: true
       x-speakeasy-usage-example:
@@ -53537,19 +53610,23 @@ paths:
                 $ref: '#/components/schemas/RetrieveResponse'
         '400':
           description: |
-            Invalid request. `VALIDATION_ERROR` when `query` is missing, empty, not text or longer than
-            100,000 characters, `limit` or `maxChunksPerRecord` is not a whole number from 1 to 50 (a
+            Invalid request. `VALIDATION_ERROR` when `query` is missing, empty, only spaces or not text
+            (`Query is required.` for the first three), `limit` or `maxChunksPerRecord` is not a whole number from 1 to 50 (a
             numeric string such as `"8"` is refused too: unlike `POST /search`, these are not read as
             numbers), `filters` is not an object or holds a key the `Filters` schema does not list (the
             message names it and lists the allowed keys), an entry of `filters.apps`, `filters.kb`,
-            `filters.recordGroups`, `filters.records` or `filters.recordsExact` is not a UUID, more than 200
-            ids are sent across those keys, `filters.where` is sent at all, `rewriteQuery` is not a
-            boolean, or a date bound is empty or longer than 64 characters (`A date filter cannot be
-            empty`, `A date filter must be at most 64 characters`).
-            `HTTP_BAD_REQUEST` when the query contains a format specifier (`retrieve query contains
+            `filters.recordGroups`, `filters.records` or `filters.recordsExact` is not a UUID (the message
+            names the key and the id it takes, e.g. `Each id in filters.apps must be a connector instance
+            id (a UUID), not a connector type such as "JIRA". GET /api/v1/connectors/active lists them`),
+            more than 200 ids are sent across those keys, `filters.where` is sent at all, `rewriteQuery` is
+            not a boolean, a date bound is empty or longer than 64 characters (`A date filter cannot be
+            empty`, `A date filter must be at most 64 characters`), or the body has a field the request
+            does not take (`These fields aren't accepted here: foo.`).
+            `HTTP_BAD_REQUEST` when the query is longer than 100,000 characters (the app-wide filter
+            below refuses it first), contains a format specifier (`retrieve query contains
             potentially dangerous format specifiers. ...`), or from the search service when a date bound
             is not a date it accepts. Markup in `query` is not refused: the app-wide markup filter skips
-            this one field. Unknown body fields are dropped, not refused.
+            this one field.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -53601,7 +53678,10 @@ paths:
           description: |
             The AI search service could not be reached (for example, it is
             still starting), or the search index or the permission check is
-            temporarily unavailable.
+            temporarily unavailable. Also returned when the search ran past the
+            server's search deadline (`SEARCH_DEADLINE_SECONDS`, 50 by default)
+            and was stopped ("This search took too long, so it was stopped and
+            no results are shown. ..."): try again, or narrow it with filters.
           content:
             application/json:
               schema:
@@ -53705,7 +53785,8 @@ paths:
             an object, `filters` holds a key the `Filters` schema does not list (the message
             names it and lists the allowed keys), an
             entry of `filters.apps`, `filters.kb`, `filters.recordGroups`, `filters.records` or
-            `filters.recordsExact` is not a UUID (`Must be a valid UUID`), more than 200 ids are
+            `filters.recordsExact` is not a UUID (`Each id in filters.<key> must be ...`, naming the key
+            and the id it takes), more than 200 ids are
             sent across those keys (`At most 200 ids may be selected in one request`),
             `filters.entityFilters` is unusable, `filters.where` is sent at all
             (`filters.where is not supported yet`), `rewriteQuery` is not a boolean,
@@ -62680,7 +62761,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No toolset of this type is in the registry (`Toolset '<type>' not found in registry`).
+            No toolset of this type is in the registry (`Toolset not found in registry`).
           content:
             application/json:
               schema:
@@ -63754,7 +63835,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`); an agent the caller
+            No agent with this key that the caller can see (`Agent not found.`); an agent the caller
             has no access to answers the same.
           content:
             application/json:
@@ -63863,7 +63944,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`), or no instance with
+            No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
           content:
             application/json:
@@ -63965,7 +64046,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`), no instance with
+            No agent with this key that the caller can see (`Agent not found.`), no instance with
             this id in the caller's organization, or the agent has saved no credentials for it (`No existing
             credentials found for this instance. Please authenticate first.`).
           content:
@@ -64041,7 +64122,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`).
+            No agent with this key that the caller can see (`Agent not found.`).
           content:
             application/json:
               schema:
@@ -64116,7 +64197,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`), or no instance with
+            No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
           content:
             application/json:
@@ -64212,7 +64293,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |-
-            No agent with this key that the caller can see (`Agent '<key>' not found.`), or no instance with
+            No agent with this key that the caller can see (`Agent not found.`), or no instance with
             this id in the caller's organization.
           content:
             application/json:
@@ -65647,7 +65728,7 @@ paths:
         '404':
           description: |-
             No OAuth configuration with this id for this toolset type in the caller's organization (`OAuth
-            configuration '<id>' not found.`).
+            configuration not found.`).
           content:
             application/json:
               schema:
@@ -65720,7 +65801,7 @@ paths:
         '404':
           description: |-
             No OAuth configuration with this id for this toolset type in the caller's organization (`OAuth
-            configuration '<id>' not found.`).
+            configuration not found.`).
           content:
             application/json:
               schema:
@@ -65773,9 +65854,21 @@ paths:
             default: 50
         - name: search
           in: query
-          description: Matches name, description and tags.
+          description: |
+            Ranked: a name match first, then servers whose capabilities match (common synonyms
+            count, for less than the word itself), then the category, then servers whose description
+            or tags contain every word. In capabilities, the category, descriptions and tags, words
+            match only where a word starts ("sign" doesn't find "assign"); a name also matches
+            inside a word ("hub" finds GitHub). Without it, templates keep the catalog's order.
           schema:
             type: string
+            maxLength: 200
+        - name: category
+          in: query
+          description: Only templates in this category.
+          schema:
+            type: string
+            enum: [communication, meetings, docs, projects, developer, data, sales, support, finance, design, automation, search, security]
       responses:
         '200':
           description: One page of templates
@@ -65880,6 +65973,87 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No template with this type id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Unexpected failure in the gateway or in the connectors service.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /mcp-servers/popular:
+    get:
+      tags:
+        - MCP Server Catalog
+      summary: List the organization's most used MCP servers
+      description: |
+        The organization's servers that people signed in to with their own credentials, most used
+        first, with how many people. Counts only, never who. A server people reach through one
+        shared credential, or with no sign-in, keeps no per-person record and is not listed;
+        agents' own credentials are not counted. Personal servers are never listed, nor an
+        organization server the caller can't see in their own server list.
+      operationId: listPopularMcpServers
+      security:
+        - bearerAuth: []
+        - oauth2:
+            - mcp:read
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 6
+      responses:
+        '200':
+          description: Servers, most used first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  servers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        instanceId:
+                          type: string
+                        typeId:
+                          type: string
+                          nullable: true
+                          description: The catalog entry it was made from; null for a custom server.
+                        name:
+                          type: string
+                        people:
+                          type: integer
+                          minimum: 1
+                          description: How many people signed in to it.
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Forbidden — one of:
+            - the OAuth token lacks the `mcp:read` scope
+            - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: '`limit` is not a whole number from 1 to 50'
           content:
             application/json:
               schema:
@@ -69793,8 +69967,9 @@ paths:
         - Skills
       summary: Reject a skill candidate
       description: |
-        Discards a learning-loop candidate without creating a skill. The removal is blind:
-        an id that matches no pending candidate is answered with the same success.
+        Discards a pending learning-loop candidate of your organization without creating a skill.
+        An id that matches no pending candidate of your organization is answered with `404`, whoever
+        holds the id.
       operationId: rejectSkillCandidate
       security:
         - bearerAuth: []
@@ -69807,7 +69982,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Candidate rejected. An id that matches no candidate is also answered with success.
+          description: Candidate rejected.
           content:
             application/json:
               schema:
@@ -69832,6 +70007,12 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: Candidate not found (no pending candidate of your organization has this id)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
         '500':
           description: |
             Internal server error.
@@ -71192,7 +71373,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
         '404':
-          description: "No such resource. A name that matches no skill visible to the caller (missing, or another user's custom skill) and a path outside the skill (`../x`) are reported the same way: `Resource '<path>' not found for skill '<name>'`."
+          description: "No such resource. A name that matches no skill visible to the caller (missing, or another user's custom skill) and a path outside the skill (`../x`) are reported the same way: `Resource not found for this skill.`"
           content:
             application/json:
               schema:
@@ -71360,7 +71541,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
         '404':
-          description: "The skill is missing or is another user's custom skill (`Skill '<name>' not found`), or the skill has no resource at `path`, including a path outside the skill such as `../x` (`Resource '<path>' not found for skill '<name>'.`)"
+          description: "The skill is missing or is another user's custom skill (`Skill not found.`), or the skill has no resource at `path`, including a path outside the skill such as `../x` (`Resource not found for this skill.`)"
           content:
             application/json:
               schema:

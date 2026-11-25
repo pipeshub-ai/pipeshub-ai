@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import xss from 'xss';
 import { Logger } from '../services/logger.service';
 import { BadRequestError } from '../errors/http.errors';
+import { pathForLog } from './access-log.middleware';
 import {
   containsEncodedScriptTag,
   containsHTMLTag,
@@ -94,8 +95,8 @@ function describeField(path: string): string {
 function xssRejectionMessage(value: string, field: string): string {
   if (value.length > XSS_CHECK_MAX_LENGTH) {
     return (
-      `The value of ${field} is longer than ${XSS_CHECK_MAX_LENGTH.toLocaleString('en-US')} characters, ` +
-      `which is too long to check for HTML tags and scripts. Please shorten it and try again.`
+      `The value of ${field} is too long: it has more than ${XSS_CHECK_MAX_LENGTH.toLocaleString('en-US')} characters, ` +
+      `the most a value may have. Please shorten it and try again.`
     );
   }
   if (containsHTMLTag(value)) {
@@ -548,7 +549,7 @@ export const xssSanitizationMiddleware = (
     Logger.getInstance().error('XSS sanitization middleware error', {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
-      path: req.path,
+      path: pathForLog(req),
       method: req.method,
     });
 
