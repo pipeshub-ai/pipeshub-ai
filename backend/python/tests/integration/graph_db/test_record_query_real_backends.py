@@ -385,6 +385,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
+        # Every seeded record is written at version 1; nothing writes its source's own fields yet.
+        "version": 1, "sourceAttributes": None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -602,7 +604,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     for row in rows:
         assert set(row) == {"_key", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "people", "organizations", "links",
-                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType",
+                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
                             "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"

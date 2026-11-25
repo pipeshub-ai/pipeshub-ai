@@ -318,6 +318,25 @@ class SourcePerson(BaseModel):
         return not self.is_service_account and bool(self.source_id or self.email)
 
 
+#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
+#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
+#: schema without the field, never meets one it would reject. The next release turns it on.
+SOURCE_ATTRIBUTES_WRITE = False
+
+
+def parse_source_attributes(raw: object) -> dict[str, Any] | None:
+    """``TicketRecord.source_attributes`` from its stored JSON text; None when absent or unreadable."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class Record(BaseModel):
     # Core record properties
     id: str = Field(description="Unique identifier for the record", default_factory=lambda: str(uuid4()))
@@ -393,6 +412,10 @@ class Record(BaseModel):
     fetch_signed_url: str | None = None
     storage_document_id: str | None = Field(default=None, description="Storage service document ID for stored content (e.g. web crawl HTML)")
     preview_renderable: bool | None = True
+    # The source's own fields (custom fields), by attribute catalog key: what the record index files
+    # under that key. Stored on the record as JSON text, which every graph store holds. A source that hides a
+    # field per user must register that attribute restricted, so its values are never indexed.
+    source_attributes: dict[str, Any] | None = None
     is_shared: bool | None = False
     shared_with_me_record_group_ids: list[str] = Field(default_factory=list)
     # Write-time only. The connector listed every group the record is shared into,
@@ -598,6 +621,9 @@ class Record(BaseModel):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
+        if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
+            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base
 
     @staticmethod
@@ -653,6 +679,7 @@ class Record(BaseModel):
             external_record_id=arango_base_record["externalRecordId"],
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             version=arango_base_record["version"],
@@ -770,6 +797,7 @@ class FileRecord(Record):
             weburl=arango_base_record.get("webUrl"),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             created_at=arango_base_record["createdAtTimestamp"],
@@ -929,6 +957,7 @@ class MessageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1063,6 +1092,7 @@ class MailRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1133,6 +1163,7 @@ class WebpageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1242,6 +1273,7 @@ class LinkRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1336,6 +1368,7 @@ class CommentRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1593,6 +1626,7 @@ class TicketRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1720,6 +1754,7 @@ class ProjectRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1807,6 +1842,7 @@ class ProductRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),#optional
             external_record_group_id=record_doc.get("externalGroupId"),#optional
             record_group_id=record_doc.get("recordGroupId"),#optional
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"), #optional
             version=record_doc["version"], #required
@@ -2127,6 +2163,7 @@ class DealRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2330,6 +2367,7 @@ class SQLViewRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2434,6 +2472,7 @@ class SQLTableRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2564,6 +2603,7 @@ class SQLColumnRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
@@ -2779,6 +2819,7 @@ class PullRequestRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2980,6 +3021,7 @@ class ArtifactRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -3218,6 +3260,7 @@ class CodeFileRecord(Record):
             external_revision_id=arango_base_record.get("externalRevisionId"),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             record_group_type=arango_base_record.get("recordGroupType"),
@@ -3792,6 +3835,7 @@ class MeetingRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],

@@ -9403,7 +9403,8 @@ class IGraphDBProvider(ABC):
           ``_key``, ``recordName``, ``recordType``, ``connectorName``,
           ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
-          (``sourceLastModifiedTimestamp``);
+          (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
+          (the JSON text of the source's own fields, ``Record.source_attributes``);
           ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt}``
           from the Ticket node the record IS_OF_TYPE, or None;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals

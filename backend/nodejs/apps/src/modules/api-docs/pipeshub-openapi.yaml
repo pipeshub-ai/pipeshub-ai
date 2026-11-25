@@ -10281,6 +10281,12 @@ components:
             previewRenderable:
               type: boolean
               nullable: true
+            sourceAttributes:
+              type: string
+              nullable: true
+              description: |
+                The source's own fields (custom fields) as JSON text, keyed by
+                attribute catalog key (`<connector id>/<field id>`).
             isShared:
               type: boolean
               nullable: true
