@@ -1380,6 +1380,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.flat_storage_migration_task = spawn_detached(
         run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
     )
+    from app.services.janitor.registry import start_janitor
+    app.state.janitor_task = start_janitor(app_container, graph_provider)
 
     # PostgreSQL graph: project the change log into the typed graph, restamp, and take each connector to enforce. One service runs it (this one, the owner of graph writes).
     app.state.kg_worker = None
@@ -1430,7 +1432,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task",
+        "flat_storage_migration_task", "stale_sync_repair_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

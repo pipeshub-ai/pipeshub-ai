@@ -190,6 +190,7 @@ if TYPE_CHECKING:
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
@@ -356,3 +357,13 @@ def sync_executor_enabled() -> bool:
 def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object
     """Called as ``hook(org_id, connector_id)`` once a connector's graph delete is done. OSS: nothing more to clean."""
     return None
+
+
+async def janitor_settings_config(app_container: Any) -> "ConfigurationService":  # noqa: ANN401 - an untyped dependency-injection object
+    """The config service the janitor reads ``dataRetention`` through. OSS: the service's own."""
+    return app_container.config_service()
+
+
+async def janitor_extra_tasks(app_container: Any, graph_provider: "IGraphDBProvider | None") -> list["JanitorTask"]:  # noqa: ANN401 - an untyped dependency-injection object
+    """Janitor tasks an edition runs after the shared ones (``app.services.janitor.registry``). OSS: none."""
+    return []

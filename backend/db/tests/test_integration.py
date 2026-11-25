@@ -1111,6 +1111,9 @@ KV_MATRIX = [
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
     ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
     ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
+    ("connectors", "/services/janitor/heartbeat/state", True, True),                     # the janitor's task states (platform_0015)
+    ("query", "/services/janitor/heartbeat/state", True, False), ("indexing", "/services/janitor/heartbeat/state", False, False),
+    ("connectors", "/services/janitorx", True, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],

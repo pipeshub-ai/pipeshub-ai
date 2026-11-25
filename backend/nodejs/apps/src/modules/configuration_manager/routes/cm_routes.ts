@@ -48,6 +48,7 @@ import {
   setOneDriveCredentials,
   getConnectorConfig,
   getPlatformSettings,
+  getJanitorStatus,
   setPlatformSettings,
   getAvailablePlatformFeatureFlags,
   getEffectivePlatformFeatureFlags,
@@ -556,6 +557,14 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getPlatformSettings(serviceStore),
+  );
+
+  router.get(
+    '/platform/janitor',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    getJanitorStatus(serviceStore),
   );
 
   router.get(

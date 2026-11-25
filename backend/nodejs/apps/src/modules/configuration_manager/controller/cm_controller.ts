@@ -6,6 +6,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
@@ -1110,6 +1111,7 @@ const labsDecision = (save: {
   featureFlags?: Record<string, unknown>;
   notices?: unknown;
   agentHarness?: unknown;
+  dataRetention?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1140,6 +1142,7 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1179,6 +1182,7 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1191,6 +1195,7 @@ export const setPlatformSettings =
                 featureFlags,
                 notices,
                 agentHarness,
+                dataRetention,
                 expected,
               }),
             ),
@@ -1263,6 +1268,21 @@ export const getPlatformSettings =
         return;
       }
       res.status(200).json(settings).end();
+    } catch (error: any) {
+      next(error);
+    }
+  };
+
+/** Each janitor task's last run (both services), read from the saved task states. */
+export const getJanitorStatus =
+  (keyValueStoreService: Pick<KeyValueStoreService, 'get' | 'listKeysInDirectory'>) =>
+  async (
+    _req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      res.status(200).json(await readJanitorStatus(keyValueStoreService)).end();
     } catch (error: any) {
       next(error);
     }

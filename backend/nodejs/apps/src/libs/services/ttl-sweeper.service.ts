@@ -6,6 +6,9 @@ import { AGENT_CALL_EVENT_RETENTION_DAYS } from '../repositories/agent-call-even
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
 import { trimActivitiesPage } from '../repositories/activity/pg';
 import { replayWindowSeconds } from '../context/envelope';
+import { docStore } from '../repositories/store-select';
+import type { ResolvedRetention } from '../janitor/data-retention';
+import type { JanitorTask } from './janitor/types';
 
 const DEFAULT_INTERVAL_MS = 60_000;
 const BATCH = 5000;
@@ -44,6 +47,8 @@ interface Target {
   /** Deletes up to `$2` rows past the cutoff `$1`; the count of rows deleted is the row count. */
   sql: string;
   cutoff: (now: Date) => Date;
+  /** Takes precedence over `cutoff` when the janitor passes the `dataRetention` settings. */
+  cutoffFrom?: (r: ResolvedRetention, now: Date) => Date;
 }
 
 // Rows of an unpartitioned table are found by ctid; a partitioned table has no usable ctid, so its primary key stands in.
@@ -172,58 +177,86 @@ export class TtlSweeper {
 
   /** One pass over every target; a target that fails is logged and does not stop the others. Returns rows removed per target. */
   async sweepOnce(): Promise<Record<string, number>> {
-    if (this.running) return {};
+    return (await this.sweep(undefined, true)).removed;
+  }
+
+  /**
+   * One batch per target (the janitor's unit): `more` when a target removed a full batch, `failed` the targets that
+   * failed. The daily sign-in history trim runs inside it as before.
+   */
+  async sweepBatch(retention?: ResolvedRetention): Promise<{
+    removed: Record<string, number>;
+    more: boolean;
+    failed: number;
+  }> {
+    return this.sweep(retention, false);
+  }
+
+  private async sweep(
+    retention: ResolvedRetention | undefined,
+    untilDone: boolean,
+  ): Promise<{ removed: Record<string, number>; more: boolean; failed: number }> {
+    if (this.running) return { removed: {}, more: false, failed: 0 };
     this.running = true;
     const removed: Record<string, number> = {};
+    let more = false;
+    let failed = 0;
     try {
       const now = this.clock();
       for (const t of TARGETS) {
-        await this.guarded(t.name, removed, async () => {
+        const cutoff =
+          retention && t.cutoffFrom ? t.cutoffFrom(retention, now) : t.cutoff(now);
+        const ok = await this.guarded(t.name, removed, async () => {
           let n: number;
           let total = 0;
           do {
             n = await this.inJobs(
               async (k) =>
-                (await k.query(t.sql, [t.cutoff(now), BATCH])).rowCount ?? 0,
+                (await k.query(t.sql, [cutoff, BATCH])).rowCount ?? 0,
             );
             total += n;
-          } while (n === BATCH);
+          } while (untilDone && n === BATCH);
+          if (n === BATCH) more = true;
           return total;
         });
+        if (!ok) failed += 1;
       }
       if (now.getTime() >= this.nextActivitySweepMs) {
         // the day's slot is taken only by a trim that finished: a failed one (a lock timeout, a blip) stays due for the next tick
-        await this.guarded('user_activities', removed, async () => {
+        const ok = await this.guarded('user_activities', removed, async () => {
           const n = await this.trimActivities(
             new Date(now.getTime() - this.activityKeepMs),
           );
           this.nextActivitySweepMs = now.getTime() + ACTIVITY_SWEEP_EVERY_MS;
           return n;
         });
+        if (!ok) failed += 1;
       }
       const total = Object.values(removed).reduce((a, b) => a + b, 0);
       if (total > 0) this.logger.info('TTL sweep removed rows', removed);
     } finally {
       this.running = false;
     }
-    return removed;
+    return { removed, more, failed };
   }
 
   private async guarded(
     name: string,
     removed: Record<string, number>,
     run: () => Promise<number>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       removed[name] = await run();
       if (removed[name])
         docstoreMetrics.ttlSwept.inc({ target: name }, removed[name]);
+      return true;
     } catch (error) {
       docstoreMetrics.ttlSweepFailed.inc({ target: name });
       this.logger.error('TTL sweep failed', {
         target: name,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 
@@ -266,4 +299,31 @@ export class TtlSweeper {
   private inJobs<T>(fn: (k: Tx) => Promise<T>): Promise<T> {
     return system('ttl-sweeper', () => withJobsUow({ write: true }, fn));
   }
+}
+
+/**
+ * The sweeper as the janitor's `ttlSweep` task. Unleased, as before: every replica sweeps, which is harmless for
+ * `DELETE ... LIMIT`. Its rows are already past what any screen shows, so it has no dry-run count: in dry-run it
+ * skips the pass.
+ */
+export function createTtlSweepTask(
+  logger: Logger,
+  sweeper: TtlSweeper = new TtlSweeper(logger),
+): JanitorTask {
+  return {
+    name: 'ttlSweep',
+    intervalMs: DEFAULT_INTERVAL_MS,
+    leased: false,
+    defaultEnabled: true,
+    defaultDryRun: false,
+    settingKeys: [],
+    available: () => docStore() === 'postgres' && !!process.env.PG_JOBS_URL,
+    async runBatch(ctx) {
+      if (ctx.task.dryRun)
+        return { processed: 0, deleted: 0, skipped: 0, failed: 0, more: false };
+      const { removed, more, failed } = await sweeper.sweepBatch(ctx.settings);
+      const deleted = Object.values(removed).reduce((a, b) => a + b, 0);
+      return { processed: deleted, deleted, skipped: 0, failed, more };
+    },
+  };
 }

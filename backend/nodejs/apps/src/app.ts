@@ -48,7 +48,12 @@ import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
 import { useRunTokenMinter } from './libs/services/token-class';
 import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
-import { TtlSweeper } from './libs/services/ttl-sweeper.service';
+import {
+  JanitorRunner,
+  buildJanitorTasks,
+  janitorDisabled,
+  kvLeaseFactory,
+} from './libs/services/janitor';
 import { docStore } from './libs/repositories/store-select';
 import { IMessageProducer } from './libs/types/messaging.types';
 import { xssSanitizationMiddleware } from './libs/middlewares/xss-sanitization.middleware';
@@ -347,7 +352,7 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
-  private ttlSweeper: TtlSweeper | null = null;
+  private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
@@ -383,6 +388,26 @@ export class Application {
   private track(server: http.Server): http.Server {
     this.drains.push(trackRequests(server));
     return server;
+  }
+
+  private startJanitor(
+    configurationManagerConfig: ReturnType<typeof loadConfigurationManagerConfig>,
+  ): void {
+    if (janitorDisabled()) {
+      this.logger.info('Janitor not started: JANITOR_DISABLED=true');
+      return;
+    }
+    const kv = KeyValueStoreService.getInstance(configurationManagerConfig);
+    const deps = { logger: this.logger, kv };
+    this.janitor = new JanitorRunner({
+      tasks: buildJanitorTasks(deps, editionBoot),
+      settingsStore: async () =>
+        (await editionBoot.janitorSettingsStore?.(deps)) ?? kv,
+      stateStore: kv,
+      lease: kvLeaseFactory(kv),
+      logger: this.logger,
+    });
+    this.janitor.start();
   }
 
   async initialize(): Promise<void> {
@@ -589,11 +614,10 @@ export class Application {
       );
       this.outboxDispatcher.start();
 
-      // Mongo expires old notifications by itself; on PostgreSQL this does it (as the jobs role).
+      // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
+      this.startJanitor(configurationManagerConfig);
       if (docStore() === 'postgres' && process.env.PG_JOBS_URL) {
-        this.ttlSweeper = new TtlSweeper(this.logger);
-        this.ttlSweeper.start();
         configureInbox(new PgInbox());
       } else {
         // shortcut: MESSAGE_BROKER=postgres or KV_STORE_TYPE=postgres with MongoDB documents has no jobs pool here, so no inbox; add one when that layout ships
@@ -1443,8 +1467,8 @@ export class Application {
       // containers below are about to disconnect.
       await this.outboxDispatcher?.stop();
       this.outboxDispatcher = null;
-      await this.ttlSweeper?.stop();
-      this.ttlSweeper = null;
+      await this.janitor?.stop();
+      this.janitor = null;
 
       await NotificationContainer.dispose();
       await StorageContainer.dispose();

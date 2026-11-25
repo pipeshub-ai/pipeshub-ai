@@ -18,6 +18,12 @@ import {
   integerCheck,
   urlCheck,
 } from '../../../libs/utils/zod-formats';
+import {
+  DATA_RETENTION_BOUNDS,
+  DATA_RETENTION_KEYS,
+  DataRetentionKey,
+  JANITOR_TASK_NAME,
+} from '../../../libs/janitor/data-retention';
 
 export const baseStorageSchema = z.object({
   storageType: z.enum([
@@ -252,9 +258,40 @@ export const qdrantConfigSchema = z.object({
   }),
 });
 
+const retentionValue = (key: DataRetentionKey) => {
+  const [low, high] = DATA_RETENTION_BOUNDS[key];
+  return z.number().int().min(low).max(high).optional();
+};
+
+/** The shared `dataRetention` keys; an edition builds its own strict object from this shape plus its keys. */
+export const dataRetentionShape = {
+  ...(Object.fromEntries(
+    DATA_RETENTION_KEYS.map((key) => [key, retentionValue(key)]),
+  ) as Record<DataRetentionKey, ReturnType<typeof retentionValue>>),
+  tasks: z
+    .record(
+      z.string().regex(JANITOR_TASK_NAME),
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          dryRun: z.boolean().optional(),
+        })
+        .strict(),
+    )
+    .optional(),
+};
+
+export const dataRetentionSchema = z
+  .object(dataRetentionShape)
+  .strict()
+  .describe(
+    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole',
+  );
+
 // Platform settings schema (feature flags and upload limits)
 export const platformSettingsSchema = z.object({
   body: z.object({
+    dataRetention: dataRetentionSchema.optional(),
     fileUploadMaxSizeBytes: z
       .number()
       .check(integerCheck())

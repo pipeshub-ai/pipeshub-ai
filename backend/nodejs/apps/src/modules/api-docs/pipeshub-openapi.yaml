@@ -22652,6 +22652,78 @@ components:
                 `dismissed`: answered, never shown again.
         agentHarness:
           $ref: '#/components/schemas/AgentHarnessPlatformSettings'
+        dataRetention:
+          $ref: '#/components/schemas/DataRetention'
+
+    DataRetention:
+      type: object
+      additionalProperties: false
+      description: |
+        How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
+        Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
+        A stored value outside the bounds (edited by hand) is clamped by the readers.
+      properties:
+        softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
+        userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
+        mailLogDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days the sent-mail log is kept }
+        docstoreChangesDays: { type: integer, minimum: 7, maximum: 3650, default: 14, description: Days the document store change log is kept }
+        expiredAuthArtifactsDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days revoked or expired sign-in artifacts are kept }
+        abandonedUploadHours: { type: integer, minimum: 1, maximum: 8760, default: 24, description: Hours an upload never attached to anything is kept }
+        feedbackAttachmentDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days feedback attachments are kept }
+        fileVersionsKeep: { type: integer, minimum: 1, maximum: 1000, default: 10, description: Versions of a replaced file kept (a count) }
+        orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
+        tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
+        tasks:
+          type: object
+          description: |
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
+            uses its own defaults
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled: { type: boolean, description: Whether the task runs }
+              dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
+      example:
+        userActivitiesDays: 200
+        tasks:
+          heartbeat: { dryRun: true }
+
+    JanitorStatus:
+      type: object
+      additionalProperties: false
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures]
+            properties:
+              name: { type: string, example: heartbeat }
+              service: { type: string, enum: [python, node], description: The service that runs the task }
+              enabled: { type: boolean }
+              dryRun: { type: boolean, description: Whether the last run only counted what it would delete }
+              lastRunAt: { type: integer, nullable: true, description: Start of the last run, ms since the epoch }
+              lastFinishedAt: { type: integer, nullable: true, description: End of the last run that finished, ms since the epoch }
+              lastOutcome:
+                type: string
+                enum: [finished, paused, disabled, failed, lost_lease, settings_unreadable, '']
+                description: |
+                  `paused`: the run used its time or batch budget and continues on the next tick; `lost_lease`:
+                  another replica took the task over; `settings_unreadable`: the data retention settings could not
+                  be read, so nothing ran; empty before the first run.
+              lastCounts:
+                type: object
+                additionalProperties: false
+                properties:
+                  processed: { type: integer }
+                  deleted: { type: integer, description: Deleted, or would-delete in dry-run }
+                  skipped: { type: integer }
+                  failed: { type: integer }
+              consecutiveFailures: { type: integer }
+              backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
       type: object
@@ -83515,6 +83587,9 @@ paths:
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
+        `dataRetention` is optional; when sent it replaces the stored value as a whole, when omitted the stored
+        value is kept. A value outside its bounds, or an unknown key, is refused with 400.
+
         **Overrides (UX1):** `featureFlags` holds the flags the admin changed. A flag set to its
         release default follows that default from then on; a flag not sent keeps its stored choice.
         `fileUploadMaxSizeBytes` may be omitted to keep the stored limit. `notices.durableAgentDefault`
@@ -83560,6 +83635,8 @@ paths:
                     durableAgentDefault: { type: string, enum: [adopted, kept, dismissed] }
                 agentHarness:
                   $ref: '#/components/schemas/AgentHarnessPlatformSettings'
+                dataRetention:
+                  $ref: '#/components/schemas/DataRetention'
                 expected:
                   type: object
                   additionalProperties: false
@@ -83658,7 +83735,8 @@ paths:
       description: |
         Retrieve the file upload limit and the feature flags. Every known flag the store lacks is
         filled with its default, and flags stored under unknown names are returned as well. With
-        nothing saved, the default limit (31457280 bytes) is returned. The query string is not read.
+        nothing saved, the default limit (31457280 bytes) is returned. `dataRetention` holds every
+        retention key with its default filled in. The query string is not read.
       operationId: getPlatformSettings
       security:
         - bearerAuth: []
@@ -83696,6 +83774,60 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/platform/janitor:
+    get:
+      tags:
+        - Platform Settings
+      summary: Get background clean-up status
+      description: |
+        The last run of each background clean-up (janitor) task of the deployment, in both the connectors service
+        and the API service, read from each task's saved state. A task that has never run is not listed. The
+        windows the tasks use are `dataRetention` in the platform settings. The query string is not read.
+      operationId: getJanitorStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: Janitor task status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JanitorStatus'
+              example:
+                tasks:
+                  - name: heartbeat
+                    service: python
+                    enabled: true
+                    dryRun: false
+                    lastRunAt: 1764100000000
+                    lastFinishedAt: 1764100000120
+                    lastOutcome: finished
+                    lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
+                    consecutiveFailures: 0
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
