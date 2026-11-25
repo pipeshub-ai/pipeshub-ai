@@ -108,10 +108,8 @@ class ToolsetSource:
     async def load(
         self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
     ) -> list[SourcedTool]:
-        from app.agents.agent_loop.entity_search_tool import (
-            ENTITY_SEARCH_OFFERED_STATE_KEY,
-            NAMED_ENTITIES_ENABLED_STATE_KEY,
-            entity_search_tool_offered,
+        from app.agents.agent_loop.knowledge_graph_policy import (
+            decide_knowledge_graph_policy,
         )
         from app.agents.agent_loop.tool_loader import PipesHubToolLoader
         from app.agents.registry.toolset_registry import get_toolset_registry
@@ -127,14 +125,8 @@ class ToolsetSource:
         skip_apps = {"coding_sandbox", "database_sandbox"}
         if env.context.has_knowledge:
             skip_apps |= {"retrieval", "knowledgehub"}
-        # The factory's decision too, so KnowledgeGraph.tools_for_request offers search_by_entities as legacy does.
-        state = env.context.tool_state
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
-
-        state[NAMED_ENTITIES_ENABLED_STATE_KEY] = await is_named_entity_extraction_enabled(state.get("config_service"))
-        state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(state)
+        # The factory's decision too, so KnowledgeGraph.tools_for_request serves the entity tools as legacy does.
+        await decide_knowledge_graph_policy(env.context.tool_state)
         loaded = await PipesHubToolLoader().load(env.context, skip_apps=skip_apps)
         for tool_name in loaded.names():
             registry.adopt(loaded, tool_name)

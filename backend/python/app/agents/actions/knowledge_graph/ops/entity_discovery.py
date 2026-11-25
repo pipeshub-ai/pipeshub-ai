@@ -21,6 +21,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     remember_entities,
 )
 from app.agents.actions.knowledge_graph.views import _compact_date, _short, _trunc
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.models.source_dates import RecordDates
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.kinds import (
@@ -59,13 +60,7 @@ logger = logging.getLogger(__name__)
 
 NAMED_ENTITIES_DISABLED_MSG = "Named-entity lookup is not enabled."
 
-
-async def _named_entities_enabled(state: "ChatState") -> bool:
-    from app.services.featureflag.platform_settings import (
-        is_named_entity_extraction_enabled,
-    )
-
-    return await is_named_entity_extraction_enabled(state.get("config_service"))
+ENTITY_SEARCH_DISABLED_MSG = "Entity search is not enabled."
 
 _MAX_TOP_K = 25
 _DEFAULT_TOP_K = 10
@@ -223,6 +218,7 @@ async def _other_type_matches(
     requested_types: list[str],
     top_k: int,
     include_named: bool,
+    allowed_types: frozenset[str],
 ) -> _OtherTypes:
     """Entities of other types whose names match ``query``, when none of ``hits``
     (a search narrowed to some types) does. A model guesses the type of a name
@@ -245,6 +241,7 @@ async def _other_type_matches(
             _search_other_types(
                 store, graph, context, query, hits,
                 requested_types=requested_types, top_k=top_k, include_named=include_named,
+                allowed_types=allowed_types,
             ),
             timeout=SEARCH_DEADLINE_SECONDS,
         )
@@ -262,6 +259,7 @@ async def _search_other_types(
     requested_types: list[str],
     top_k: int,
     include_named: bool,
+    allowed_types: frozenset[str],
 ) -> _OtherTypes:
     try:
         cosines = await store.dense_similarities(query, [h.name for h in hits]) if hits else []
@@ -271,14 +269,14 @@ async def _search_other_types(
     if any(c >= MIN_TITLE_COSINE for c in cosines):
         return _OtherTypes()
     other_types = sorted(
-        SEARCHABLE_ENTITY_TYPES - set(requested_types) - (set() if include_named else {NAMED_ENTITY_TYPE})
+        (allowed_types & SEARCHABLE_ENTITY_TYPES) - set(requested_types) - (set() if include_named else {NAMED_ENTITY_TYPE})
     )
     if not other_types:
         return _OtherTypes()
     try:
         wider = await search_entities_for_user(
             store, graph, context, query, entity_types=other_types,
-            top_k=max(top_k, TITLE_SEARCH_TOP_K), include_named=include_named,
+            top_k=max(top_k, TITLE_SEARCH_TOP_K), include_named=include_named, allowed_types=allowed_types,
         )
         shown = {(h.entity_type, h.entity_id) for h in hits}
         candidates = [h for h in wider if (h.entity_type, h.entity_id) not in shown]
@@ -311,10 +309,10 @@ def _show(
         state,
         [
             {
-                "entityId": h.entity_id, "entityType": h.entity_type, "name": h.name,
+                "entityId": entity_id, "entityType": h.entity_type, "name": h.name,
                 "filterName": h.graph_filter_name,
             }
-            for h in hits
+            for h in hits for entity_id in h.ids
         ],
     )
     shortener = get_record_id_shortener_if_enabled(state)
@@ -369,23 +367,28 @@ async def execute_search_entities(
     graph_provider = state.get("graph_provider")
     if not entity_vector_store or not graph_provider:
         return False, _error("Entity search is not available in this deployment", retryable=True)
+    policy = knowledge_graph_policy_in(state)
+    if not policy.entity_tools:
+        return False, _error(ENTITY_SEARCH_DISABLED_MSG)
+    searchable = policy.entity_types
 
     requested = [str(t).strip().lower() for t in (entity_types or []) if str(t).strip()]
     kinds = [str(k).strip().lower() for k in (named_entity_kinds or []) if str(k).strip()]
     # A kind put in entity_types ("organization") was ignored, leaving only the
     # other types searched; it is a named-entity kind. One that is also an
-    # entity type ("person") stays one too, so it is searched with extraction off.
-    # Beside an explicit named_entity such a type means only the type: it must not narrow named_entity to its kind.
+    # entity type this request searches ("person" with people and companies on) stays one too, so it is
+    # searched with extraction off. Beside an explicit named_entity such a type means only the type: it must
+    # not narrow named_entity to its kind.
     named_asked = "named_entity" in requested
     kinds = list(dict.fromkeys([
-        *kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES and not (named_asked and t in SEARCHABLE_ENTITY_TYPES)),
+        *kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES and not (named_asked and t in searchable)),
     ]))
-    requested = [t for t in requested if t not in _ENTITY_KIND_NAMES or t in SEARCHABLE_ENTITY_TYPES]
+    requested = [t for t in requested if t not in _ENTITY_KIND_NAMES or t in searchable]
     kind_notes: list[str] = []
     asked_kinds = bool(kinds)
     if entity_search_offered:
         kinds, kind_notes = _searchable_kinds(kinds)
-    enabled = await _named_entities_enabled(state)
+    enabled = policy.named_entities
     if not enabled:
         wanted_named = asked_kinds or "named_entity" in requested
         requested = [t for t in requested if t != "named_entity"]
@@ -407,9 +410,9 @@ async def execute_search_entities(
             })
     elif kinds and "named_entity" not in requested:
         requested.append("named_entity")
-    valid_types = [t for t in dict.fromkeys(requested) if t in SEARCHABLE_ENTITY_TYPES]
+    valid_types = [t for t in dict.fromkeys(requested) if t in searchable]
     if requested and not valid_types:
-        supported = ", ".join(sorted(SEARCHABLE_ENTITY_TYPES))
+        supported = ", ".join(sorted(searchable))
         return False, _error(
             f"Unsupported entity_types {requested}; supported: {supported}. {_entity_types_note(requested)}"
         )
@@ -428,7 +431,7 @@ async def execute_search_entities(
             entity_types=valid_types or None,
             kinds=_with_related_kinds(kinds) or None,
             top_k=bounded_top_k,
-            include_named=enabled,
+            allowed_types=searchable,
         )
     except EntitySearchTimedOut:
         logger.warning("search_entities timed out", exc_info=True)
@@ -444,11 +447,11 @@ async def execute_search_entities(
         )
         return False, _error("Entity search failed — try again.", retryable=True)
 
-    ignored = sorted(set(requested) - SEARCHABLE_ENTITY_TYPES)
+    ignored = sorted(set(requested) - searchable)
     others, cut = await asyncio.gather(
         _other_type_matches(
             entity_vector_store, graph_provider, context, query, hits,
-            requested_types=valid_types, top_k=bounded_top_k,
+            requested_types=valid_types, top_k=bounded_top_k, allowed_types=searchable,
             # Named entities were asked for only by kinds this search cannot serve: searching every
             # kind now would answer the request the kind note just declined.
             include_named=enabled and not (asked_kinds and not kinds),
@@ -572,6 +575,9 @@ def _render_hits(
             "entityType": hit.entity_type,
             "name": _trunc(hit.name),
         }
+        if len(hit.ids) > 1:
+            # One person found as several nodes: any of the ids names them all.
+            item["entityIds"] = list(hit.ids)
         if with_kind and hit.kind:
             item["kind"] = hit.kind
         apps = sorted({

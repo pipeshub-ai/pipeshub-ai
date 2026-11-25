@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.agents.actions.knowledge_graph.test_find_records_by_value import (
     APP,
     _context,
@@ -31,7 +32,7 @@ _MANY = values._MAX_SCAN + 1000
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    monkeypatch.setattr(values, "_named_entities_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(values, "resolve_frontend_url", AsyncMock(return_value=None))
     context = AsyncMock(return_value=_context())
     monkeypatch.setattr(values, "load_entity_access_context", context)

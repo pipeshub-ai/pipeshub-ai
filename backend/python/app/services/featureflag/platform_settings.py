@@ -16,7 +16,7 @@ from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
 
@@ -39,6 +39,9 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_VECTOR_STORE_REBUILD: False,
     CONFIG.ENABLE_BETA_CONNECTORS: False,
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
+    CONFIG.KNOWLEDGE_GRAPH_TOOLS: True,
+    CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
@@ -83,7 +86,24 @@ async def read_platform_feature_flag(
     cannot be read. Without it, a read failure also returns the flag's release default
     (``PLATFORM_FLAG_DEFAULTS``).
     """
-    default = platform_flag_default(flag_name)
+    flags = await read_platform_feature_flags(
+        (flag_name,), config_service, use_cache=use_cache, fail_closed=fail_closed,
+    )
+    return flags[flag_name]
+
+
+async def read_platform_feature_flags(
+    flag_names: Iterable[str],
+    config_service: ConfigurationService,
+    *,
+    use_cache: bool = False,
+    fail_closed: bool = False,
+) -> dict[str, bool]:
+    """``read_platform_feature_flag`` for several flags from one read of the
+    settings: ``{flag: value}`` for every name, each one its release default
+    (``PLATFORM_FLAG_DEFAULTS``) when absent. A read failure answers every
+    default, or every flag False with ``fail_closed``."""
+    defaults = {name: platform_flag_default(name) for name in flag_names}
     try:
         if fail_closed:
             settings = await config_service.get_config(
@@ -95,18 +115,19 @@ async def read_platform_feature_flag(
             )
         flags = settings.get("featureFlags") if isinstance(settings, dict) else None
         if not isinstance(flags, dict):
-            return default
+            return dict(defaults)
         # Keys are normalized to upper-case, matching `EtcdProvider`.
         normalized = {str(k).upper(): v for k, v in flags.items()}
-        if str(flag_name).upper() not in normalized:
-            return default
-        return bool(normalized[str(flag_name).upper()])
+        return {
+            name: bool(normalized[str(name).upper()]) if str(name).upper() in normalized else default
+            for name, default in defaults.items()
+        }
     except Exception as e:
-        fallback = False if fail_closed else default
+        fallback = {name: False if fail_closed else default for name, default in defaults.items()}
         logger.error(
-            "Failed to read %s for feature flag %s; using %s: %s",
+            "Failed to read %s for feature flags %s; using %s: %s",
             PLATFORM_SETTINGS_KEY,
-            flag_name,
+            ", ".join(defaults),
             fallback,
             e,
             exc_info=True,
@@ -214,6 +235,44 @@ async def is_named_entity_extraction_enabled(config_service: ConfigurationServic
     if high_accuracy_mode():
         return True
     return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION)
+
+
+class KnowledgeGraphFlags(NamedTuple):
+    """The Labs flags that decide a request's knowledge-graph mode, read once."""
+
+    tools: bool
+    people_and_companies: bool
+    named_entities: bool
+    record_query: bool = False
+
+
+_KNOWLEDGE_GRAPH_FLAGS: tuple[str, ...] = (
+    CONFIG.KNOWLEDGE_GRAPH_TOOLS,
+    CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+    CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY,
+)
+
+
+async def knowledge_graph_flags(config_service: ConfigurationService | None = None) -> KnowledgeGraphFlags:
+    """``KNOWLEDGE_GRAPH_TOOLS``, ``KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES``,
+    ``KNOWLEDGE_GRAPH_RECORD_QUERY`` and the named-entity flag as
+    ``is_named_entity_extraction_enabled`` answers it: a pinned run's stages
+    first, the rest from one live read of the settings. Unreadable settings, or
+    no ``config_service``, answer the release defaults."""
+    pinned = {flag: pinned_stage(flag) for flag in _KNOWLEDGE_GRAPH_FLAGS}
+    unpinned = [flag for flag, value in pinned.items() if value is None]
+    if config_service is None or not unpinned:
+        flags = {flag: platform_flag_default(flag) for flag in unpinned}
+    else:
+        flags = await read_platform_feature_flags(unpinned, config_service)
+    flags.update({flag: value for flag, value in pinned.items() if value is not None})
+    return KnowledgeGraphFlags(
+        tools=flags[CONFIG.KNOWLEDGE_GRAPH_TOOLS],
+        people_and_companies=flags[CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES],
+        named_entities=high_accuracy_mode() or flags[CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION],
+        record_query=flags[CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY],
+    )
 
 
 async def is_artifact_write_enabled(config_service: ConfigurationService | None = None) -> bool:

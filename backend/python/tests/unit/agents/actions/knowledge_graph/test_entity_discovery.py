@@ -17,6 +17,10 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     LIMITED_SCOPE_NOTE,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
 )
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -29,6 +33,7 @@ from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
 from tests.support.settle import settle
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
     org_id="org-1",
@@ -127,7 +132,7 @@ class TestGuards:
     async def test_a_named_entity_search_with_the_flag_off_does_not_search_every_type(
         self, patched, monkeypatch, ask,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, text = await execute_search_entities(_state(), "acme", **ask)
         assert ok is False
         assert json.loads(text)["message"] == entity_discovery.NAMED_ENTITIES_DISABLED_MSG
@@ -135,7 +140,7 @@ class TestGuards:
 
     @pytest.mark.asyncio
     async def test_the_flag_off_drops_only_the_named_entity_type(self, patched, monkeypatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(
             _state(), "acme", entity_types=["named_entity", "topic"], named_entity_kinds=["currency"],
         )
@@ -145,11 +150,13 @@ class TestGuards:
 
     @pytest.mark.asyncio
     async def test_a_kind_given_as_an_entity_type_searches_named_entities(self, patched, monkeypatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, text = await execute_search_entities(_state(), "ValeHealth", entity_types=["organization", "record"])
         assert ok is True
         assert "ignoredEntityTypes" not in json.loads(text)
         _, search_kwargs = patched[1].call_args_list[0]
+        # The extractor files a product as its company and back, so a kind
+        # filter reaches the related kind too (#5003).
         assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == (
             ["organization", "record", "named_entity"], ["organization", "product"],
         )
@@ -158,7 +165,7 @@ class TestGuards:
     async def test_an_organisation_search_with_extraction_off_searches_the_organisation_entities(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(_state(), "Orrin Biotech", entity_types=["organization"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -171,7 +178,7 @@ class TestGuards:
         # "person" is both an entity type (the members records name) and a
         # named-entity kind: read as the kind alone, every people lookup failed
         # while extraction was off, the default.
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -181,7 +188,7 @@ class TestGuards:
     async def test_a_person_search_with_extraction_on_also_searches_named_people(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -192,11 +199,17 @@ class TestGuards:
     async def test_an_explicit_named_entity_search_is_not_narrowed_by_a_type_that_is_also_a_kind(
         self, patched, monkeypatch, entity_type,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, _ = await execute_search_entities(_state(), "Mira", entity_types=[entity_type, "named_entity"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
         assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == ([entity_type, "named_entity"], None)
+    async def test_the_taxonomy_mode_does_not_search_people_as_entities(self, patched, monkeypatch) -> None:
+        taxonomy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: taxonomy)
+        ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
+        assert ok is False
+        patched[1].assert_not_called()
 
     @pytest.mark.asyncio
     async def test_access_failure_is_a_failed_call_not_empty_results(self, patched) -> None:
@@ -552,7 +565,7 @@ class TestATypeFilterThatMatchesNoName:
     async def test_named_entities_asked_for_only_by_unservable_kinds_stay_out_of_the_fallback(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         patched[1].side_effect = [self.UNRELATED, [self.EPIC]]
         state = _state(entity_vector_store=_matching_store(*self._names("epic-1")))
 
@@ -781,7 +794,7 @@ class TestWhereEntitySearchIsOffered:
 
     @pytest.fixture(autouse=True)
     def _extraction_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
 
     @staticmethod
     async def _offered(**kwargs) -> tuple[bool, dict]:
@@ -914,7 +927,7 @@ class TestWithoutEntitySearch:
 
     @pytest.fixture(autouse=True)
     def _extraction_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
 
     @pytest.mark.asyncio
     async def test_kinds_go_to_the_search_with_the_kinds_their_names_are_filed_under(self, patched) -> None:
@@ -1056,3 +1069,17 @@ async def test_a_failed_query_embedding_is_logged_by_type_without_the_provider_t
         logging.WARNING, "EntityAccessError", "RateLimitError", None,
     )
     assert_text_free(caplog.records, *SENTINELS)
+class TestOnePersonManyNodes:
+    @pytest.mark.asyncio
+    async def test_a_person_found_as_several_nodes_is_one_result_with_every_id(self, patched) -> None:
+        ann = replace(_hit("u-ann", "person", records=[_row("r1")]), entity_ids=("u-ann", "u-ann-zd"))
+        patched[1].return_value = [ann, _hit("u-bob", "person")]
+        state = _state()
+
+        ok, text = await execute_search_entities(state, "ann")
+
+        results = json.loads(text)["results"]
+        assert ok and len(results) == 2
+        assert results[0]["entityId"] == "u-ann" and results[0]["entityIds"] == ["u-ann", "u-ann-zd"]
+        assert "entityIds" not in results[1]
+        assert {"u-ann", "u-ann-zd"} <= set(state[ENTITY_INDEX_CACHE_KEY])

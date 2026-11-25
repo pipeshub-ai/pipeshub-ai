@@ -1193,7 +1193,18 @@ class TestEntityFilterInBandC:
         assert "## Entity filter" in volatile and "## Entity filter" not in stable
         assert 'organization) whose name starts with "Northwind Logistics"' in volatile
         assert "Searches through `knowledgegraph__search` for this request" in volatile
-        assert "find_records_by_* lookups are not limited by it" in volatile
+        assert "Listing, browsing, fetching and the find_records_by_* lookups are not limited by it." in volatile
+
+    def test_with_record_query_on_the_line_names_find_records_too(self) -> None:
+        # find_records reads every record the turn may open, not the filtered search; it is named only where offered.
+        from app.agents.agent_loop.knowledge_graph_policy import KnowledgeGraphPolicy
+
+        with patch(
+            "app.agents.agent_loop.prompt_builder.knowledge_graph_policy_in",
+            lambda _state: KnowledgeGraphPolicy(record_query=True),
+        ):
+            _, volatile = self._blocks(self.FILTER, ["knowledgegraph__search"])
+        assert "Listing, browsing, fetching, find_records and the find_records_by_* lookups are not limited by it." in volatile
 
     def test_a_parent_that_searches_through_the_exploration_agent_is_told_too(self) -> None:
         """Composed modes (react, planExecute) give the parent only the delegate."""

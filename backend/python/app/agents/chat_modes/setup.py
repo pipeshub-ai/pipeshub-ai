@@ -36,6 +36,10 @@ from app.agents.agent_loop.answer_rules import (
     thorough_retrieval_enabled,
 )
 from app.agents.agent_loop.hooks import ensure_fetch_full_record_available
+from app.agents.agent_loop.knowledge_graph_policy import (
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+)
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
@@ -117,15 +121,16 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     prompt builder whether its fetch policy must ask for full reads to match.
 
     Reads each switch once, so the mode text and the fetch policy can never
-    disagree within a request. Entity tools are granted exactly when an
-    entity store is wired (`factory._initial_entity_tool_grant`)."""
+    disagree within a request. Entity tools are granted exactly when
+    `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
+    the knowledge-graph policy decided before this runs."""
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
     chat_state["instructions"] = with_mode_instructions(
         chat_state.get("instructions"), policy,
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
-        entity_tools=bool(chat_state.get("entity_vector_store")),
+        entity_tools=entity_tools_granted(chat_state),
     )
     chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
 
@@ -424,6 +429,7 @@ async def prepare_chat_state(
         chat_state, policy, web_search_config,
         sql_connector_ids=sql_connector_instance_ids(connector_instances, org_id),
     )
+    await decide_knowledge_graph_policy(chat_state)
     apply_mode_instructions(chat_state, policy)
     chat_state["custom_instructions"] = resolve_custom_instructions(system_prompts_config, policy)
     chat_state["citation_ref_mapper"] = ref_mapper

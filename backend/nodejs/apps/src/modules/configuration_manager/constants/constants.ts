@@ -218,6 +218,30 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     advanced: true,
   },
   {
+    key: 'KNOWLEDGE_GRAPH_TOOLS',
+    label: 'Knowledge Graph Entity Tools',
+    description:
+      "Let agents look up the knowledge graph's entities (departments, topics, record groups, record titles) and list or search the records connected to one, and tell them how in their instructions. Disable to remove these tools and that guidance; agents still search, browse and read records.",
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES',
+    label: 'People and Companies in the Knowledge Graph',
+    description:
+      'Let the knowledge graph entity tools also find colleagues and companies (and, with Extract Named Entities on, the organizations, products and places named in documents), and the records connected to them. Disable to limit those tools to departments, topics, record groups and record titles. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
+    label: 'Exact Record Queries in the Knowledge Graph',
+    description:
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
     key: 'ENABLE_ARTIFACT_WRITE',
     label: 'Store Content Revisions as Files',
     description:

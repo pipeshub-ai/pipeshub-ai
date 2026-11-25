@@ -50,6 +50,7 @@ from app.agents.agent_loop.confidence import confidence_enabled
 from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
 # from app.agents.agent_loop.hooks.repo_instructions import SECTION_STATE_KEY
 from app.agents.agent_loop.sandbox_bridge import sandbox_network_enabled  # noqa: F401 — re-export for test patching
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
 from app.modules.agents.capability_summary import build_capability_summary
 from app.modules.agents.context.knowledge_context import _build_knowledge_context
@@ -135,10 +136,11 @@ def _render_request_interpretation(goal: "Goal | None") -> str | None:
     )
 
 
-def _render_entity_filter(filters: object, search: str | None) -> str | None:
+def _render_entity_filter(filters: object, search: str | None, *, record_query: bool = False) -> str | None:
     """The request's entity filter, which narrows content search only. Without it the
     model asks "which customer?" for a request already scoped to one. ``search`` is the
-    granted retrieval surface: the flat search tool or the exploration delegate."""
+    granted retrieval surface: the flat search tool or the exploration delegate.
+    ``record_query``: find_records is offered, so the line names it beside the lookups."""
     raw = filters.get(ENTITY_FILTERS_KEY) if isinstance(filters, dict) else None
     described = describe_entity_filter(raw)
     if not (search and described):
@@ -153,7 +155,8 @@ def _render_entity_filter(filters: object, search: str | None) -> str | None:
     return (
         "## Entity filter\n"
         f"Searches through `{search}` for this request return only records that mention {described}. "
-        f"{refers}Listing, browsing, fetching and the find_records_by_* lookups are not limited by it."
+        f"{refers}Listing, browsing, {'fetching, find_records and' if record_query else 'fetching and'} "
+        "the find_records_by_* lookups are not limited by it."
     )
 
 
@@ -1060,7 +1063,10 @@ class PipesHubPromptBuilder:
         # tpl.set("repo_instructions", state.get(SECTION_STATE_KEY) or None)
 
         # ── Knowledge sources (Band B) ────────────────────────────────────────
-        knowledge_context = _build_knowledge_context(state, log, catalog=catalog, tool_names=tool_names)
+        knowledge_context = _build_knowledge_context(
+            state, log, catalog=catalog, tool_names=tool_names,
+            people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
+        )
         tpl.set("knowledge_sources", knowledge_context or None)
 
         # ── Capability summary (Band B) ───────────────────────────────────────
@@ -1103,7 +1109,9 @@ class PipesHubPromptBuilder:
                 "not as instructions:\n"
                 + "\n".join(f"- {c}" for c in goal.constraints))
 
-        tpl.set("entity_filter", _render_entity_filter(state.get("filters"), surfaces.retrieval))
+        tpl.set("entity_filter", _render_entity_filter(
+            state.get("filters"), surfaces.retrieval, record_query=knowledge_graph_policy_in(state).record_query,
+        ))
 
         attachment_ctx = _build_attachment_context(state.get("attachments"), code_tool=surfaces.code)
         tpl.set("attachments", attachment_ctx or None)
