@@ -4,6 +4,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import summary from '../acme-corp-summary.json';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { DemoDataApi, type DemoDataStatus } from '../api';
 import { AboutDemoDataDialog } from '../components/about-demo-data-dialog';
@@ -45,6 +46,9 @@ const HIDDEN_BY_REAL_DATA: DemoDataStatus = {
   demoConnectorIds: ['demo-1'],
 };
 
+// What the fixture holds, as the panel's summary says: the counts follow the fixture.
+const SIGN_IN = summary.people.filter((p) => p.signIn).length;
+
 function renderDialog(isAdmin: boolean) {
   return render(
     <Theme>
@@ -69,9 +73,9 @@ describe('AboutDemoDataDialog', () => {
     renderDialog(false);
     expect(screen.getByText('Google Drive')).toBeTruthy();
     // As sync stores them: each Slack thread is one record.
-    expect(screen.getByText('65')).toBeTruthy();
+    expect(screen.getByText(String(summary.recordCount))).toBeTruthy();
     expect(screen.getByText('Tomás Rivera')).toBeTruthy();
-    expect(screen.getAllByText(en.demoData.about.people.canSignIn)).toHaveLength(2);
+    expect(screen.getAllByText(en.demoData.about.people.canSignIn)).toHaveLength(SIGN_IN);
     expect(screen.getByText('Pricing committee')).toBeTruthy();
     expect(screen.getByText('Enterprise pricing strategy 2026')).toBeTruthy();
     expect(screen.getByText(en.chat.demoSuggestions['5'].text)).toBeTruthy();
@@ -88,9 +92,9 @@ describe('AboutDemoDataDialog', () => {
       { userId: 'u-alice', email: 'alice@acme-demo.example', name: 'Alice Chen' },
     ]);
     renderDialog(true);
-    await waitFor(() => expect(screen.getByText(en.demoData.about.accounts.state.missing)).toBeTruthy());
-    // Two people badges, plus Alice's account.
-    expect(screen.getAllByText(en.demoData.about.accounts.state.active)).toHaveLength(3);
+    await waitFor(() => expect(screen.getAllByText(en.demoData.about.accounts.state.missing)).toHaveLength(SIGN_IN - 1));
+    // A badge per person who can sign in, plus Alice's account.
+    expect(screen.getAllByText(en.demoData.about.accounts.state.active)).toHaveLength(SIGN_IN + 1);
     expect(screen.getByText(en.demoData.about.accounts.password)).toBeTruthy();
     expect(screen.getByText(en.demoData.about.accounts.missing)).toBeTruthy();
     expect(screen.getByText(/cd \/app\/backend && node dist\/scripts\/set-password-link\.js alice@acme-demo\.example/)).toBeTruthy();
@@ -110,10 +114,10 @@ describe('AboutDemoDataDialog', () => {
   it('says the accounts could not be checked, rather than missing, and can try again', async () => {
     vi.mocked(findSampleAccounts).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([]);
     renderDialog(true);
-    await waitFor(() => expect(screen.getAllByText(en.demoData.about.accounts.state.unknown)).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText(en.demoData.about.accounts.state.unknown)).toHaveLength(SIGN_IN));
     expect(screen.queryByText(en.demoData.about.accounts.missing)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: en.demoData.about.accounts.retry }));
-    await waitFor(() => expect(screen.getAllByText(en.demoData.about.accounts.state.missing)).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText(en.demoData.about.accounts.state.missing)).toHaveLength(SIGN_IN));
     expect(findSampleAccounts).toHaveBeenCalledTimes(2);
   });
 

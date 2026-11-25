@@ -4033,6 +4033,12 @@
         "typePrompt": "Type {{token}} to confirm."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Full test company",
+            "help": "Adds several hundred more records (engineering, sales, support and company work, and more people) to test the knowledge graph at volume. Syncing and indexing take several times longer."
+          }
+        },
         "web": {
           "url": {
             "label": "Start URL",

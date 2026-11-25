@@ -12,11 +12,13 @@ and that instance still has to end up with its records.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
 
 from app.connectors.sources.demo.connector import _people_to_create, _wait_for_members
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.settle import settle
 
 LOGGER = logging.getLogger(__name__)
@@ -57,13 +59,13 @@ async def test_waits_for_an_account_that_arrives_late() -> None:
 
 @pytest.mark.asyncio
 async def test_keeps_waiting_past_the_grace_once_one_persona_has_arrived() -> None:
-    """Alice being there means Bob is on his way, so he gets the longer wait."""
+    """Alice arriving while the sync waits means Bob is on his way, so he gets the longer wait."""
     calls: list[str] = []
 
     async def lookup(email: str) -> object | None:
         calls.append(email)
         if email == ALICE:
-            return object()
+            return object() if calls.count(ALICE) > 1 else None
         return object() if calls.count(BOB) > 4 else None
 
     missing = await _wait_for_members(
@@ -86,6 +88,25 @@ async def test_gives_up_on_personas_this_instance_never_creates() -> None:
     )
 
     assert missing == [ALICE, BOB]
+
+
+@on_virtual_time
+async def test_accounts_already_there_do_not_stretch_the_wait_for_ones_never_created() -> None:
+    """The full test company: the default personas have had accounts for a while, its own
+    sign-in personas get none from the first-run script. They get the grace, not the long wait.
+    On the loop's own clock, so the bound measures the wait's deadlines, not a busy host."""
+
+    async def lookup(email: str) -> object | None:
+        return object() if email == ALICE else None
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    missing = await _wait_for_members(
+        [ALICE, BOB], lookup, LOGGER, grace=0.05, timeout=5.0, poll=0.01
+    )
+
+    assert missing == [BOB]
+    assert loop.time() - started < 1.0
 
 
 @pytest.mark.asyncio

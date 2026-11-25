@@ -1,0 +1,46 @@
+# Acme Corp's cast beyond acme-corp.yaml: only the people, organisations, groups
+# and containers the default company's records name, so a first sync creates no
+# one it has nothing about. Everyone and everything else of the knowledge-graph
+# test company is in acme-corp.volume.d/11-cast.yaml.
+#
+# Existing members have no `team` field (acme-corp.yaml is frozen). Group membership comes only from `people[].groups`, so existing people
+# are not members of the groups added here. That matters only for sign-in personas,
+# all of which are new people with their memberships set below.
+
+groups:
+  # Open to all staff (not the contractor): the company wiki, help centre and #general.
+  - id: all-staff
+    name: All staff
+    installer_joins: true
+
+people:
+  # --- support -----------------------------------------------------------------
+  - id: chioma
+    name: Chioma Eze
+    email: chioma@acme-demo.example
+    title: Support engineer
+    team: support
+    kind: member
+    login: true
+    persona: support_eng
+    groups: [all-staff, support-readers]
+  - id: victor
+    name: Victor Alvarez
+    email: victor.alvarez@globex.example
+    title: VP engineering, Globex Corporation
+    kind: external
+    company: globex
+
+organizations:
+  # Customer. Its look-alike, Globus Partners, is a partner, not a customer.
+  - id: globex
+    name: Globex Corporation
+    aliases: ["Globex", "Globex Corp"]
+    domain: globex.example
+    crm: true
+
+containers:
+  # --- Zendesk groups ------------------------------------------------------------
+  # Tickets that name a requester and an assignee live here: the ServiceNow
+  # connector syncs knowledge articles only, so its records name nobody.
+  - { id: zendesk-support, system: ZENDESK, kind: group, name: Acme Support,     group: support-readers, web_url: https://zendesk.acme-demo.example/admin/people/team/groups/acme-support }

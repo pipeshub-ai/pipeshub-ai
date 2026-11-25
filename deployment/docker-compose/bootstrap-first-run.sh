@@ -17,8 +17,8 @@
 #   7. PIPESHUB_DEMO_DATA=1 only: create the bundled "Demo" connector (the
 #      Acme Corp sample company) and start its sync, so the instance has
 #      something to search before any real source is connected. With
-#      PIPESHUB_DEMO_PERSONAS=1 as well, first create Alice and Bob — the two
-#      sample employees who can sign in — with PIPESHUB_DEMO_PASSWORD.
+#      PIPESHUB_DEMO_PERSONAS=1 as well, first create the sample employees
+#      who can sign in (DEMO_SIGN_IN below) with PIPESHUB_DEMO_PASSWORD.
 #
 # Does not:
 #   - Connect Slack / Drive / Jira (browser OAuth)
@@ -68,7 +68,7 @@ Environment (also accepted in --env-file):
   PIPESHUB_LLM_ENDPOINT        ollama default http://host.docker.internal:11434
   PIPESHUB_LLM_DEPLOYMENT      azureOpenAI only: the deployment name
   PIPESHUB_DEMO_DATA           1 to load the Acme Corp demo data (Demo connector)
-  PIPESHUB_DEMO_PERSONAS       1 to also create Alice and Bob as sign-in users
+  PIPESHUB_DEMO_PERSONAS       1 to also create the demo's sign-in users
                                (needs DEMO_DATA=1, a business account, and
                                PIPESHUB_DEMO_PASSWORD; same complexity rule)
   PIPESHUB_DEMO_PASSWORD       starting password for the demo personas
@@ -454,10 +454,18 @@ printf '{"status":"configured"}' >"$WORKDIR/onboard.json"
 ph_request PUT "/api/v1/org/onboarding-status" "$WORKDIR/onboard.json" bearer
 
 # --- 7. optional demo data: the bundled Demo connector, synced once ---
+# The people of the demo's default company who sign in (`login: true` in the
+# fixture); test_demo_fixture.py keeps this list and the closing hint's
+# restricted question in step with the fixture.
+DEMO_SIGN_IN=(
+  "Alice Chen|alice@acme-demo.example"
+  "Bob Okafor|bob@acme-demo.example"
+  "Chioma Eze|chioma@acme-demo.example"
+)
 if [[ "$DEMO_PERSONAS" == "1" ]]; then
   # The sample employees, created before the sync so the connector's group
-  # memberships attach to real accounts. Emails match the bundled fixture.
-  for persona in "Alice Chen|alice@acme-demo.example" "Bob Okafor|bob@acme-demo.example"; do
+  # memberships attach to real accounts.
+  for persona in "${DEMO_SIGN_IN[@]}"; do
     PERSONA_NAME="${persona%%|*}" PERSONA_EMAIL="${persona#*|}" DEMO_PASSWORD="$DEMO_PASSWORD" \
       python3 - "$WORKDIR/persona.json" <<'PY'
 import json, os, sys
@@ -499,8 +507,10 @@ if [[ "$DEMO_DATA" == "1" ]]; then
   echo "Demo data: the Acme Corp connector is syncing; records index over the next minute or two."
   echo "Try: \"Why was the payment service architecture changed, and how was the decision made?\""
   if [[ "$DEMO_PERSONAS" == "1" ]]; then
-    echo "Personas: alice@acme-demo.example and bob@acme-demo.example can sign in with PIPESHUB_DEMO_PASSWORD."
-    echo "Ask both \"What is the enterprise pricing strategy for 2026?\" — only Bob is on the pricing committee."
+    sign_in=""
+    for persona in "${DEMO_SIGN_IN[@]}"; do sign_in="${sign_in:+$sign_in, }${persona#*|}"; done
+    echo "Personas: ${sign_in} can sign in with PIPESHUB_DEMO_PASSWORD."
+    echo "Ask Alice and Bob \"What is the enterprise pricing strategy for 2026?\" — only Bob is on the pricing committee."
   fi
 else
   echo "Next: Knowledge Base upload or Local FS, then pipeshub_search with backoff."

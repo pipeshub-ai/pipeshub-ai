@@ -4087,6 +4087,12 @@
         "typePrompt": "Escriba {{token}} para confirmar."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Empresa de prueba completa",
+            "help": "Añade varios cientos de registros más (trabajo de ingeniería, ventas, soporte y de toda la empresa, y más personas) para probar el grafo de conocimiento con más volumen. La sincronización y la indexación tardan varias veces más."
+          }
+        },
         "web": {
           "url": {
             "label": "URL de inicio",

@@ -4350,6 +4350,12 @@
         "typePrompt": "Pro potvrzení napište {{token}}."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Celá testovací firma",
+            "help": "Přidá několik set dalších záznamů (práci vývoje, obchodu, podpory a celé firmy a další lidi) pro testování znalostního grafu ve větším objemu. Synchronizace a indexování trvají několikrát déle."
+          }
+        },
         "web": {
           "url": {
             "label": "Počáteční URL",

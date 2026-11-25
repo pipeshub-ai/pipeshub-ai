@@ -1,16 +1,16 @@
 {
   "company": "Acme Corp",
-  "recordCount": 65,
+  "recordCount": 74,
   "tools": [
     {
       "name": "GitHub",
       "places": 2,
-      "records": 14
+      "records": 15
     },
     {
       "name": "Jira",
       "places": 3,
-      "records": 8
+      "records": 9
     },
     {
       "name": "Slack",
@@ -20,12 +20,37 @@
     {
       "name": "Google Drive",
       "places": 11,
-      "records": 22
+      "records": 23
     },
     {
       "name": "ServiceNow",
       "places": 2,
       "records": 6
+    },
+    {
+      "name": "Confluence",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Gmail",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Salesforce",
+      "places": 1,
+      "records": 2
+    },
+    {
+      "name": "Knowledge base",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Zendesk",
+      "places": 1,
+      "records": 1
     }
   ],
   "people": [
@@ -84,6 +109,22 @@
     {
       "name": "Tomás Rivera",
       "title": "People partner",
+      "signIn": false
+    },
+    {
+      "name": "Gina Moretti",
+      "title": "Head of Finance Systems, Vandelay",
+      "signIn": false
+    },
+    {
+      "name": "Chioma Eze",
+      "title": "Support engineer",
+      "email": "chioma@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Victor Alvarez",
+      "title": "VP engineering, Globex Corporation",
       "signIn": false
     }
   ],

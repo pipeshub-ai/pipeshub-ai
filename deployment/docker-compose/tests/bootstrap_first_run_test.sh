@@ -407,7 +407,7 @@ for case in "weak:weakpass" "long:$long_pw" "separator:$sep_pw"; do
   fi
 done
 
-echo "== PIPESHUB_DEMO_PERSONAS=1 creates Alice and Bob before the connector =="
+echo "== PIPESHUB_DEMO_PERSONAS=1 creates the sign-in personas before the connector =="
 bindir="$TMP_ROOT/bin-persona"
 CURL_LOG="$TMP_ROOT/persona.log"; export CURL_LOG
 : >"$CURL_LOG"
@@ -422,10 +422,16 @@ else
   fail "persona path exit 0"
   cat "$out"
 fi
-if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "2" ]]; then
-  pass "two persona users created"
+if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "3" ]]; then
+  pass "three persona users created"
 else
-  fail "two persona users created"
+  fail "three persona users created"
+fi
+if grep -q 'Personas: alice@acme-demo.example, bob@acme-demo.example, chioma@acme-demo.example can sign in' "$out" \
+   && grep -q 'pricing strategy for 2026?" — only Bob' "$out"; then
+  pass "closing hint names every persona and the restricted question"
+else
+  fail "closing hint names every persona and the restricted question"
 fi
 if grep -q '"email":"alice@acme-demo.example"' "$CURL_LOG" && grep -q '"email":"bob@acme-demo.example"' "$CURL_LOG" \
    && grep -q '"fullName":"Alice Chen"' "$CURL_LOG" && grep -q '"password":"Persona1!"' "$CURL_LOG"; then

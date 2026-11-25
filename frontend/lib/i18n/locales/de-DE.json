@@ -4042,6 +4042,12 @@
         "typePrompt": "Geben Sie zur Bestätigung {{token}} ein."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Vollständige Testfirma",
+            "help": "Fügt mehrere Hundert weitere Datensätze hinzu (Arbeit aus Entwicklung, Vertrieb, Support und dem ganzen Unternehmen sowie weitere Personen), um den Wissensgraphen mit größeren Datenmengen zu testen. Synchronisierung und Indexierung dauern um ein Mehrfaches länger."
+          }
+        },
         "web": {
           "url": {
             "label": "Start-URL",
