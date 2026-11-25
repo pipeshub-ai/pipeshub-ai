@@ -109,6 +109,35 @@ class TestReplaceByOrigin:
         assert "coalesce(old.origin, $inferred) = $origin" in query
         assert call.kwargs["parameters"]["labels"] == ["User", "Person"]
 
+    async def test_neo4j_notes_the_role_carriers_in_the_same_statement(self) -> None:
+        # record_people writes ticket, PR, mail and share roles through replace: a pair it writes first must reach
+        # the connector's carriers, or the recall check drops hits of that type once the backfill marked them exact.
+        p = _neo4j()
+        await p.replace_record_entity_relations("r", ["users"], "INFERRED", [self.EDGE])
+        (call,) = p.client.execute_query.await_args_list
+        assert p._NOTE_ROLE_CARRIERS in call.args[0]
+        assert call.args[0].index("DELETE old") < call.args[0].index(p._NOTE_ROLE_CARRIERS)
+        assert call.kwargs["parameters"]["probes"] == [{"rid": "r", "edge": "ASSIGNED_TO"}]
+
+    async def test_neo4j_notes_nothing_for_edges_that_carry_no_person_role(self) -> None:
+        p = _neo4j()
+        await p.replace_record_entity_relations("r", ["organizations"], "INFERRED", [])
+        assert p._NOTE_ROLE_CARRIERS not in p.client.execute_query.await_args.args[0]
+
+    async def test_arango_opens_its_own_transaction_on_the_apps_the_role_note_writes(self) -> None:
+        # The write notes, on the record's connector, which roles its record type carries: ArangoDB refuses a write
+        # to a collection the stream transaction did not declare.
+        p = _arango()
+        p.begin_transaction = AsyncMock(return_value="txn-1")
+        p.commit_transaction = AsyncMock()
+        # What the real client remembers of the transaction begin_transaction opened.
+        p.http_client.transaction_writes = lambda txn: frozenset(p.begin_transaction.await_args.args[1])
+        await p.replace_record_entity_relations("r", ["users"], "INFERRED", [self.EDGE])
+        read, write = p.begin_transaction.await_args.args
+        assert "apps" in write and "entityRelations" in write
+        notes = [c for c in p.http_client.execute_aql.await_args_list if c.args[0] == p._NOTE_ROLE_CARRIERS]
+        assert len(notes) == 1 and notes[0].kwargs["txn_id"] == "txn-1"
+
     async def test_neo4j_failed_write_issues_no_separate_delete(self) -> None:
         p = _neo4j()
         p.client.execute_query.side_effect = RuntimeError("boom")

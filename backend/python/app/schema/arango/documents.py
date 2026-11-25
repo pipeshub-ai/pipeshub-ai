@@ -217,6 +217,12 @@ app_schema = {
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
+            # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
+            # connector's records carry, exact once the backfill has set roleCarriersComplete.
+            "roleCarriers": {"type": ["array", "null"], "items": {"type": "string"}},
+            "roleCarriersComplete": {"type": ["boolean", "null"]},
+            # The last record id the backfill has read, so a stopped backfill resumes there.
+            "roleCarriersAfter": {"type": ["string", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
             "vectorMembershipBackfillFailures": {"type": ["integer", "null"]},
             "vectorMembershipBackfillAttempts": {"type": ["integer", "null"]},
@@ -319,7 +325,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 1
+APP_SCHEMA_GENERATION = 2
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

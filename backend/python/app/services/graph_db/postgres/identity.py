@@ -386,6 +386,28 @@ class IdentityMixin(PgBase):
             ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3""", [current_org_id(), wanted, max(1, limit)], None)
         return [dict(r) for r in rows]
 
+    async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises. Two reads: the asked nodes by key, then their email mates through the vetted read of graph_0006,
+        # since row-level security keeps a plain statement from the email indexes; the plain statement only past the function's bounds.
+        wanted = list(dict.fromkeys(str(i) for i in ids or [] if i))
+        if not org_id or not wanted or not self._mine(org_id):
+            return []
+        org = current_org_id()
+        asked = await self._id_rows("""/* pipeshub:graph.get_person_nodes */ SELECT coll, id, doc, lower(doc->>'email') AS email FROM graph.nodes
+            WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[])""", [org, wanted], None)
+        found = {(r["coll"], r["id"]): _doc(r["doc"]) for r in asked}
+        emails = sorted({r["email"] for r in asked if r["email"]})
+        if emails:
+            mates = await self._principals_by_email(["users", "person"], emails, None)
+            if mates is None:
+                mates = await self._id_rows("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[])""", [org, emails], None)
+            for r in mates:
+                found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
+        # By id then collection in byte order, as COLLATE "C" and the other stores' ordering.
+        nodes = sorted(found.items(), key=lambda kv: (kv[0][1], kv[0][0]))[:max(1, limit)]
+        return [{"id": i, "collection": c, "name": d.get("fullName"), "email": d.get("email")} for (c, i), d in nodes]
+
     async def get_graph_user_keys_by_mongo_user_ids_all_orgs(self, user_ids: list[str], *, chunk_size: int) -> dict[str, str]:
         """Every active org in turn, each bound by ``for_org`` from this enumeration (the database filters on the bound org); the answers are joined."""
         from app.core.org_context import for_org, peek, system

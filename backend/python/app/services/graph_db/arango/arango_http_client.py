@@ -76,6 +76,8 @@ class ArangoQueryError(Exception):
 # "[1200]" the per-document checks write.
 _CONFLICT_RE = re.compile(r'"errorNum"\s*:\s*1200\b|\[1200\]')
 _WRITE_CONFLICT_ATTEMPTS = 6
+# Open stream transactions whose write set is remembered; far above the concurrent writers of one process.
+_TRACKED_TRANSACTIONS = 4096
 
 _W = TypeVar("_W")
 _Reply = list[Any] | dict[str, Any]  # per-item answers, or one answer for the whole call
@@ -316,6 +318,13 @@ class ArangoHTTPClient:
         self.apps_guard: RecordSchemaGuard | None = None
         # The same for the record groups schema.
         self.record_group_guard: RecordSchemaGuard | None = None
+        # The collections each open stream transaction may write, so a call can tell
+        # whether a write it adds would be refused there (errorNum 1652).
+        self._transaction_writes: dict[str, frozenset[str]] = {}
+
+    def transaction_writes(self, txn_id: str) -> frozenset[str] | None:
+        """The collections *txn_id* registered for write, or None for a transaction this client did not begin."""
+        return self._transaction_writes.get(txn_id)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """
@@ -512,6 +521,10 @@ class ArangoHTTPClient:
 
             result = await resp.json()
             txn_id = result["result"]["id"]
+            if len(self._transaction_writes) >= _TRACKED_TRANSACTIONS:
+                # One the caller never ended; the server has expired it long since.
+                self._transaction_writes.pop(next(iter(self._transaction_writes)), None)
+            self._transaction_writes[txn_id] = frozenset([*write, *(exclusive or [])])
             self.logger.debug(f"Transaction started: {txn_id}")
             return txn_id
 
@@ -534,6 +547,7 @@ class ArangoHTTPClient:
                 error = await resp.text()
                 raise Exception(f"Failed to commit transaction: {error}")
 
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction committed: {txn_id}")
 
 
@@ -546,6 +560,7 @@ class ArangoHTTPClient:
             txn_id: Transaction ID returned by begin_transaction
         """
         if self.record_guard is not None and self.record_guard.is_abort_confirmed(txn_id):
+            self._transaction_writes.pop(txn_id, None)
             return  # the server confirmed the abort a schema refusal made; one that did not is sent again here
         url = f"{self.base_url}/_db/{self.database}/_api/transaction/{txn_id}"
 
@@ -557,6 +572,7 @@ class ArangoHTTPClient:
 
             if self.record_guard is not None:
                 self.record_guard.mark_abort_confirmed(txn_id)
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction aborted: {txn_id}")
 
 

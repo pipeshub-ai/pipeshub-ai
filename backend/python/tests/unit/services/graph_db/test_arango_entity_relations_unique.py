@@ -53,8 +53,40 @@ async def test_cleanup_keeps_the_oldest_and_loops_until_clean() -> None:
 
 async def test_unique_violation_on_insert_is_success() -> None:
     p = _provider()
-    p.http_client.execute_aql = AsyncMock(side_effect=[_unique_violation(), [EDGE]])
+    p.http_client.execute_aql = AsyncMock(side_effect=[_unique_violation(), [EDGE], []])
     assert await p.batch_create_entity_relations([EDGE]) is True
+    # The insert, its retry, then the note of the role the record's type carries.
+    assert p.http_client.execute_aql.await_count == 3
+    assert p.http_client.execute_aql.await_args_list[2].args[0] == p._NOTE_ROLE_CARRIERS
+
+
+async def test_a_transaction_that_may_write_apps_notes_the_role_in_it() -> None:
+    p = _provider()
+    p.http_client.transaction_writes = MagicMock(return_value=frozenset({"entityRelations", "apps"}))
+    p.http_client.execute_aql = AsyncMock(side_effect=[[EDGE], []])
+    await p.batch_create_entity_relations([EDGE], transaction="txn1")
+    note = p.http_client.execute_aql.await_args_list[1]
+    assert note.args[0] == p._NOTE_ROLE_CARRIERS and note.kwargs["txn_id"] == "txn1"
+
+
+async def test_a_transaction_that_writes_only_the_edges_reads_the_pairs_in_it_and_notes_them_on_their_own() -> None:
+    # ArangoDB refuses a write to a collection the stream transaction did not register (errorNum 1652).
+    p = _provider()
+    p.http_client.transaction_writes = MagicMock(return_value=frozenset({"entityRelations"}))
+    added = [{"app": "a1", "added": ["TICKET:CREATED_BY"]}]
+    p.http_client.execute_aql = AsyncMock(side_effect=[[EDGE], added, []])
+    await p.batch_create_entity_relations([EDGE], transaction="txn1")
+    _, listing, note = p.http_client.execute_aql.await_args_list
+    assert listing.args[0] == p._LIST_ROLE_CARRIERS and listing.kwargs["txn_id"] == "txn1"
+    assert "UPDATE" not in listing.args[0]
+    assert note.args == (p._ADD_ROLE_CARRIERS, {"notes": added}) and note.kwargs.get("txn_id") is None
+
+
+async def test_nothing_new_to_note_writes_nothing_outside_the_transaction() -> None:
+    p = _provider()
+    p.http_client.transaction_writes = MagicMock(return_value=frozenset({"entityRelations"}))
+    p.http_client.execute_aql = AsyncMock(side_effect=[[EDGE], []])
+    await p.batch_create_entity_relations([EDGE], transaction="txn1")
     assert p.http_client.execute_aql.await_count == 2
 
 

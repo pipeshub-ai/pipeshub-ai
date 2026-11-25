@@ -44,6 +44,7 @@ UNTOUCHED = {
     "backfill_block_name_folded": "Block nodes",
     "backfill_code_path_scope": "a code file's connector and group copy, and a record group's repoKey (no name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
+    "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
     "batch_update_connector_status": "an App's status",
@@ -239,6 +240,8 @@ NO_DOCUMENT_HANDED_OUT = {
     "get_team_permissions_and_owner_count": "Teams nodes and permission edges",
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
+    "backfill_role_carriers": "returns whether the backfill is done",
+    "get_person_nodes": "returns rows of named fields of User and Person nodes",
 }
 
 

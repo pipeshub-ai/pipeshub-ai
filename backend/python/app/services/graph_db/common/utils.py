@@ -10,9 +10,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
-    EntityRelations,
     OriginTypes,
     RecordRelations,
+)
+from app.modules.retrieval.record_fields import (
+    PERSON_EDGES_FROM_PERSON,
+    PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
 
@@ -359,19 +362,40 @@ def agent_update_document(agent_updates: dict[str, Any], user_id: str, now_ms: i
             document["models"] = models
     return document
 
-# A person (User node) as a listable entity: the connector-written relations
-# linking a person to a record, by the direction they are stored in.
+
+# A person as a listable entity: the connector-written relations linking a
+# person to a record (record_fields), by the direction most connectors store
+# them in. Listings match either direction (``person_query_ref``).
 PERSON_ENTITY_TYPE = "person"
-PERSON_EDGES_TO_USER: tuple[str, ...] = tuple(r.value for r in (
-    EntityRelations.ASSIGNED_TO, EntityRelations.REPORTED_BY,
-    EntityRelations.CREATED_BY, EntityRelations.LEAD_BY,
-    EntityRelations.AUTHORED_BY, EntityRelations.OWNED_BY,
-    EntityRelations.REVIEWED_BY, EntityRelations.ADDRESSED_TO,
-    EntityRelations.LAST_MODIFIED_BY, EntityRelations.SHARED_WITH,
-))
-PERSON_EDGES_FROM_USER: tuple[str, ...] = tuple(r.value for r in (
-    EntityRelations.MENTIONED_IN, EntityRelations.INVOLVED_IN,
-))
+PERSON_EDGES_TO_USER: tuple[str, ...] = PERSON_EDGES_TO_PERSON
+PERSON_EDGES_FROM_USER: tuple[str, ...] = PERSON_EDGES_FROM_PERSON
+_PERSON_EDGES: tuple[str, ...] = (*PERSON_EDGES_TO_USER, *PERSON_EDGES_FROM_USER)
+PERSON_ROLE_EDGE_TYPES: frozenset[str] = frozenset(_PERSON_EDGES)
+
+
+def role_carrier_probes(edges: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """``{rid, edge}`` for each person-role edge in ``edges`` (a record and a
+    user or person, either shape, either direction): what
+    ``batch_create_entity_relations`` notes in the record's connector as a
+    role its record type carries."""
+    records = CollectionNames.RECORDS.value
+    people = (CollectionNames.USERS.value, CollectionNames.PEOPLE.value)
+    seen: dict[tuple[str, str], dict[str, str]] = {}
+    for edge in edges:
+        edge_type = edge.get("edgeType")
+        if edge_type not in PERSON_ROLE_EDGE_TYPES:
+            continue
+        if "_from" in edge and "_to" in edge:
+            from_coll, _, from_id = str(edge["_from"]).partition("/")
+            to_coll, _, to_id = str(edge["_to"]).partition("/")
+        else:
+            from_coll, from_id = edge.get("from_collection"), edge.get("from_id")
+            to_coll, to_id = edge.get("to_collection"), edge.get("to_id")
+        record_id = (from_id if from_coll == records and to_coll in people
+                     else to_id if to_coll == records and from_coll in people else None)
+        if record_id:
+            seen.setdefault((record_id, edge_type), {"rid": record_id, "edge": edge_type})
+    return list(seen.values())
 
 
 _FULL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
@@ -384,20 +408,30 @@ def is_full_address(text: str) -> bool:
 
 def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
     """The person fields of a ``person`` ref as a candidate query reads them:
-    its user ids, and its edge types kept to the allow-list of each direction
-    (Record->User ``outTypes``, User->Record ``inTypes``). A ref naming
-    neither (a person entity from search) links by every person relation."""
-    person_ids = list(dict.fromkeys(str(i) for i in ref.get("personIds") or () if i))
-    # A person from search is a User node: the ref id stands for it when no node list is given.
-    user_ids = list(dict.fromkeys(str(i) for i in ref.get("userIds") or ([] if person_ids else [ref.get("id")]) if i))
+    its user and person node ids, and its edge types kept to the person
+    allow-list. A role is one edge type whichever way a connector stored it,
+    so each named type is matched in both directions: Record->person
+    ``outTypes`` and person->Record ``inTypes`` carry the same list. The far
+    end must be a users or people node, which keeps a record group's
+    MENTIONED_IN out. A ref naming neither key (a person entity from search)
+    links by every person relation."""
+    if "userIds" not in ref and "personIds" not in ref:
+        # A person entity from search: its id is a member's or an outsider's node, whichever holds it. A
+        # listing that knows which passes the lists, so a member and an outsider sharing an id stay apart.
+        user_ids = person_ids = [str(ref["id"])] if ref.get("id") else []
+    else:
+        person_ids = list(dict.fromkeys(str(i) for i in ref.get("personIds") or () if i))
+        user_ids = list(dict.fromkeys(str(i) for i in ref.get("userIds") or ([] if person_ids else [ref.get("id")]) if i))
     if "outTypes" not in ref and "inTypes" not in ref:
-        return {"userIds": user_ids, "personIds": person_ids,
-                "outTypes": list(PERSON_EDGES_TO_USER), "inTypes": list(PERSON_EDGES_FROM_USER)}
+        edge_types = list(_PERSON_EDGES)
+    else:
+        named = {*(ref.get("outTypes") or ()), *(ref.get("inTypes") or ())}
+        edge_types = [t for t in _PERSON_EDGES if t in named]
     return {
         "userIds": user_ids,
         "personIds": person_ids,
-        "outTypes": [t for t in PERSON_EDGES_TO_USER if t in (ref.get("outTypes") or ())],
-        "inTypes": [t for t in PERSON_EDGES_FROM_USER if t in (ref.get("inTypes") or ())],
+        "outTypes": edge_types,
+        "inTypes": list(edge_types),
     }
 
 
