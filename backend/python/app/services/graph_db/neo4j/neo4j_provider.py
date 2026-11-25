@@ -13251,6 +13251,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         created_transaction = False
+        destructive_started = False
 
         try:
             self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
@@ -13320,6 +13321,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # strand the connector without them. A failure partway leaves the
             # connector node in place (it is deleted last), so a retry re-collects
             # and finishes what is left.
+            # With a caller's transaction the caller rolls back, so nothing is half done.
+            destructive_started = transaction is None
             deleted_blocks = await self.delete_blocks_by_connector_id(connector_id)
 
             # Phase 2: Delete in per-batch auto-commits (see above)
@@ -13540,6 +13543,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="_delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
+                "partial": destructive_started,
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -20150,6 +20154,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 WHERE doc.scope = $scope
                 AND doc.createdBy = $user_id
                 AND toLower(trim(doc.name)) = $normalized_name
+                AND coalesce(doc.status, '') <> $deleting
                 {exclude_filter}
                 RETURN doc.id AS id
                 LIMIT 1
@@ -20159,6 +20164,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "user_id": user_id,
                     "normalized_name": normalized_name,
                     "exclude_id": exclude_connector_id,
+                    "deleting": APP_STATUS_DELETING,
                 }
             else:  # team scope
                 # For team scope: check existence within organization's team connectors
@@ -20168,6 +20174,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
                 AND toLower(trim(doc.name)) = $normalized_name
+                AND coalesce(doc.status, '') <> $deleting
                 {exclude_filter}
                 RETURN doc.id AS id
                 LIMIT 1
@@ -20177,6 +20184,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "scope": scope,
                     "normalized_name": normalized_name,
                     "exclude_id": exclude_connector_id,
+                    "deleting": APP_STATUS_DELETING,
                 }
 
             results = await self.client.execute_query(
@@ -21448,16 +21456,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
         WHERE gatedApp.orgId = {org} AND gatedApp.accessLimit IS NULL
+          AND coalesce(gatedApp.status, '') <> '{APP_STATUS_DELETING}'
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
                OR {_kb_edge_role_ok('gateRel')})
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
         WHERE kh_linkedApp.orgId = {org} AND kh_linkedApp.accessLimit IS NULL
+          AND coalesce(kh_linkedApp.status, '') <> '{APP_STATUS_DELETING}'
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
         WHERE kh_limitedApp.accessLimit IS NOT NULL AND {_cypher_app_of_org("kh_limitedApp", org)}
+          AND coalesce(kh_limitedApp.status, '') <> '{APP_STATUS_DELETING}'
           AND {_cypher_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps

@@ -36,6 +36,7 @@ from app.core.org_context import for_org, spawn_in_request
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
+from app.modules.record_metadata.schemas import delete_connector_schemas
 from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
@@ -154,6 +155,14 @@ async def release_connector_storage(
     if org_config_service is not None and not await delete_connector_credentials(
         logger, org_config_service, connector_id
     ):
+        completed = False
+    # The schema registry writes through the service-wide store, for KBs as for connectors.
+    try:
+        if not await delete_connector_schemas(config_service, connector_id):
+            logger.warning("Metadata schemas not deleted | connector=%s", connector_id)
+            completed = False
+    except Exception:
+        logger.warning("Metadata schemas not deleted | connector=%s", connector_id, exc_info=True)
         completed = False
     try:
         if completed:
@@ -367,9 +376,10 @@ def _connector_finisher(
     logger: Logger,
     graph_provider: IGraphDBProvider,
     kafka_service: KafkaService,
+    on_deleted: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
-    """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events.
-    The storage release is the next pass's. Never raises."""
+    """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
+    and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
             try:
@@ -397,6 +407,13 @@ def _connector_finisher(
                 except Exception as e:
                     log_cleanup_publish_failure(logger, event, f"connector {connector_id}", e)
             await free_lane_of_deleted_connector(logger, connector_id)
+            if on_deleted is not None:
+                # Still a success: a failed finish runs the whole graph delete again, and what the hook
+                # cleans is healed by the next connector delete of the org.
+                try:
+                    await on_deleted(org_id, connector_id)
+                except Exception:
+                    logger.warning("connector_deleted_hook failed | org=%s connector=%s", org_id, connector_id, exc_info=True)
             return {"success": True}
         except Exception:
             logger.exception("Connector delete could not be finished | org=%s connector=%s", org_id, connector_id)
@@ -410,6 +427,7 @@ async def run_storage_release_loop(
     graph_provider: IGraphDBProvider,
     *,
     config_service_for: Callable[[str], Awaitable[ConfigurationService]] | None = None,
+    on_connector_deleted: Callable[[str, str], Awaitable[None]] | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
 ) -> None:
     logger = app_container.logger()
@@ -435,7 +453,9 @@ async def run_storage_release_loop(
                     finish_kb_delete=_kb_finisher(
                         logger, graph_provider, app_container.kafka_service(), app_container.config_service(),
                     ),
-                    finish_connector_delete=_connector_finisher(logger, graph_provider, app_container.kafka_service()),
+                    finish_connector_delete=_connector_finisher(
+                        logger, graph_provider, app_container.kafka_service(), on_connector_deleted,
+                    ),
                     lease_held=lambda kb_id: lease_is_held(app_container.config_service(), kb_id),
                 )
                 outcome = await reconciler.tick()

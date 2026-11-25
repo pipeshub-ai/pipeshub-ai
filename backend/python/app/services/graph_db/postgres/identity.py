@@ -32,6 +32,7 @@ from app.services.graph_db.common.utils import (
     dedupe_agents_by_id,
     is_full_address,
 )
+from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     NotImplementedInPostgres,
@@ -883,8 +884,9 @@ class IdentityMixin(PgBase):
               AND n.doc->>'scope' = $4 AND lower(regexp_replace(n.doc->>'name', '^\\s+|\\s+$', '', 'g')) = lower(regexp_replace($3, '^\\s+|\\s+$', '', 'g'))
               AND (($5::boolean AND n.doc->>'createdBy' = $6) OR (NOT $5::boolean AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = 'orgAppRelation'
                     AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)))
-              AND ($7::text IS NULL OR n.id <> $7) LIMIT 1""",
-                                  [current_org_id(), collection, instance_name, scope, scope == "personal", user_id, exclude_connector_id or None], transaction)
+              AND ($7::text IS NULL OR n.id <> $7) AND coalesce(n.doc->>'status', '') <> $8 LIMIT 1""",
+                                  [current_org_id(), collection, instance_name, scope, scope == "personal", user_id, exclude_connector_id or None,
+                                   APP_STATUS_DELETING], transaction)
         return bool(rows)
 
     @_soft(0)

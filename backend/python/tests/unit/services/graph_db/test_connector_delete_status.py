@@ -1,0 +1,211 @@
+"""Connector delete across the graph providers: a failure after deleting started reports
+``partial`` (so the connector stays DELETING), and a DELETING connector is out of the gate."""
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.permissions import PermissionsMixin
+
+_COLLECTED = {
+    "record_keys": ["r1"],
+    "record_group_keys": ["rg1"],
+    "role_keys": [],
+    "group_keys": [],
+    "virtual_record_ids": [],
+}
+
+
+def _neo4j() -> Neo4jProvider:
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client = AsyncMock()
+    provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB"})
+    provider._collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
+    provider._get_all_edge_collections = AsyncMock(return_value=[])
+    provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
+    provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
+    provider._stash_connector_delete_handles = AsyncMock(return_value=(["rg1"], None))
+    provider.delete_blocks_by_connector_id = AsyncMock(return_value=0)
+    provider.rollback_transaction = AsyncMock()
+    return provider
+
+
+def _arango() -> ArangoHTTPProvider:
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.http_client = AsyncMock()
+    provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "WEB"})
+    provider._collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
+    provider._get_all_edge_collections = AsyncMock(return_value=["permission"])
+    provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
+    provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
+    provider._delete_edges_by_connector_id = AsyncMock(return_value=(3, []))
+    provider.remove_authenticated_as = AsyncMock()
+    provider.rollback_transaction = AsyncMock()
+    return provider
+
+
+class TestNeo4jPartialDelete:
+    @pytest.mark.asyncio
+    async def test_delete_failure_after_blocks_reports_partial(self) -> None:
+        provider = _neo4j()
+        provider.begin_transaction = AsyncMock(side_effect=RuntimeError("server gone"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        provider.delete_blocks_by_connector_id.assert_awaited_once_with("c1")
+        assert result["success"] is False
+        assert result["partial"] is True
+
+    @pytest.mark.asyncio
+    async def test_delete_failure_in_blocks_reports_partial(self) -> None:
+        provider = _neo4j()
+        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=RuntimeError("memory limit"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        assert result == {"success": False, "partial": True, "error": "Failed to delete connector instance: memory limit"}
+
+    @pytest.mark.asyncio
+    async def test_delete_failure_before_blocks_not_partial(self) -> None:
+        provider = _neo4j()
+        provider._stash_connector_delete_handles = AsyncMock(side_effect=RuntimeError("stash failed"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        provider.delete_blocks_by_connector_id.assert_not_awaited()
+        assert result["success"] is False
+        assert result["partial"] is False
+
+    @pytest.mark.asyncio
+    async def test_delete_with_caller_txn_never_partial(self) -> None:
+        provider = _neo4j()
+        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=RuntimeError("boom"))
+
+        result = await provider.delete_connector_instance("c1", "org1", transaction="caller-txn")
+
+        assert result["success"] is False
+        assert result["partial"] is False
+
+    @pytest.mark.asyncio
+    async def test_missing_connector_is_not_partial(self) -> None:
+        provider = _neo4j()
+        provider.get_document = AsyncMock(return_value=None)
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        assert result["success"] is False
+        assert not result.get("partial")
+
+
+class TestArangoPartialDelete:
+    @pytest.mark.asyncio
+    async def test_delete_failure_after_edge_phase_reports_partial(self) -> None:
+        provider = _arango()
+        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=RuntimeError("arango gone"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        provider._delete_edges_by_connector_id.assert_awaited_once()
+        assert result["success"] is False
+        assert result["partial"] is True
+
+    @pytest.mark.asyncio
+    async def test_edges_are_not_rolled_back_by_a_caller_txn(self) -> None:
+        provider = _arango()
+        provider._delete_isoftype_targets_from_collected = AsyncMock(side_effect=RuntimeError("txn aborted"))
+
+        result = await provider.delete_connector_instance("c1", "org1", transaction="caller-txn")
+
+        assert result["success"] is False
+        assert result["partial"] is True
+
+    @pytest.mark.asyncio
+    async def test_delete_failure_before_edge_phase_not_partial(self) -> None:
+        provider = _arango()
+        provider._collect_connector_entities = AsyncMock(side_effect=RuntimeError("read failed"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        provider._delete_edges_by_connector_id.assert_not_awaited()
+        assert result["success"] is False
+        assert result["partial"] is False
+
+
+class TestGateExcludesDeletingApps:
+    def test_neo4j_gate_excludes_deleting_apps(self) -> None:
+        cypher = Neo4jProvider._kh_gate_cypher()
+        assert f"coalesce(gatedApp.status, '') <> '{APP_STATUS_DELETING}'" in cypher
+        assert f"coalesce(kh_linkedApp.status, '') <> '{APP_STATUS_DELETING}'" in cypher
+
+    def test_arango_gate_excludes_deleting_apps(self) -> None:
+        aql = ArangoHTTPProvider._kh_gate_aql()
+        assert f'linked.status != "{APP_STATUS_DELETING}"' in aql
+        assert f'gated.status != "{APP_STATUS_DELETING}"' in aql
+
+    @pytest.mark.asyncio
+    async def test_access_gate_filters_deleting(self) -> None:
+        statements: list[tuple[str, tuple]] = []
+
+        async def fetch(sql: str, *args: object) -> list[dict]:
+            statements.append((sql, args))
+            if "pipeshub:graph.access_exist" in sql:
+                return [{"id": i} for i in args[2]]
+            if "pipeshub:graph.access_gate_edges" in sql:
+                return [{"to_id": "live"}, {"to_id": "going"}]
+            if "pipeshub:graph.access_gate " in sql:
+                return [{"id": "live"}]
+            return []
+
+        tx = MagicMock()
+        tx.fetchval = AsyncMock()
+        tx.fetch = fetch
+
+        gate = await PermissionsMixin._gate(MagicMock(), tx, "org1", "u1")
+
+        assert gate is not None
+        assert gate[1] == ["live"]
+        sql, args = next(s for s in statements if "pipeshub:graph.access_gate " in s[0])
+        assert "coalesce(a.doc->>'status', '') <> $3" in sql
+        assert args[-1] == APP_STATUS_DELETING
+
+
+class TestNameCheckIgnoresDeletingApps:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_neo4j_name_check_ignores_deleting(self, scope: str) -> None:
+        provider = _neo4j()
+        provider.client.execute_query = AsyncMock(return_value=[])
+
+        assert await provider.check_connector_name_exists("apps", " Same ", scope, org_id="org1", user_id="u1") is False
+
+        query = provider.client.execute_query.await_args.args[0]
+        params = provider.client.execute_query.await_args.kwargs["parameters"]
+        assert "coalesce(doc.status, '') <> $deleting" in query
+        assert params["deleting"] == APP_STATUS_DELETING and params["normalized_name"] == "same"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_arango_name_check_ignores_deleting(self, scope: str) -> None:
+        provider = _arango()
+        provider.execute_query = AsyncMock(return_value=["c2"])
+
+        assert await provider.check_connector_name_exists("apps", "Same", scope, org_id="org1", user_id="u1") is True
+
+        query = provider.execute_query.await_args.args[0]
+        bind_vars = provider.execute_query.await_args.kwargs["bind_vars"]
+        assert "FILTER doc.status != @deleting" in query
+        assert bind_vars["deleting"] == APP_STATUS_DELETING
+
+    @pytest.mark.asyncio
+    async def test_postgres_name_check_ignores_deleting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import app.services.graph_db.postgres.identity as identity
+        monkeypatch.setattr(identity, "current_org_id", lambda: "org1")
+        provider = MagicMock(_mine=MagicMock(return_value=True), _id_rows=AsyncMock(return_value=[]))
+
+        assert await identity.IdentityMixin.check_connector_name_exists(provider, "apps", "Same", "team", org_id="org1") is False
+
+        sql, args, _ = provider._id_rows.await_args.args
+        assert "coalesce(n.doc->>'status', '') <> $8" in sql
+        assert args[7] == APP_STATUS_DELETING

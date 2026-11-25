@@ -252,6 +252,7 @@ from app.services.featureflag.platform_settings import (
     read_platform_feature_flag,
 )
 from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions import access_status
 from app.services.permissions.currency import MODE_KEY, chosen_mode
@@ -4064,8 +4065,8 @@ async def _connector_schedule_state(
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
 
-    ``missing``: no such connector. ``unreadable``: its settings could not be read, so the caller
-    keeps the schedule it has and asks again later.
+    ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
+    could not be read, so the caller keeps the schedule it has and asks again later.
     """
     try:
         # Raising: a read that failed must not look like a connector that is gone.
@@ -4081,6 +4082,7 @@ async def _connector_schedule_state(
         "orgId": _app_org(doc, fallback_org_id),
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
+        "deleting": doc.get("status") == APP_STATUS_DELETING,
     }
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
@@ -4619,6 +4621,34 @@ def _sent_oauth_app_values(auth_config: dict[str, Any], connector_type: str) -> 
     return values
 
 
+def _matching_oauth_app(
+    apps: list[dict[str, Any]],
+    name: str,
+    org_id: str,
+    owner_user_id: str | None,
+    auth_config: dict[str, Any],
+    connector_type: str,
+) -> tuple[int | None, dict[str, Any] | None]:
+    """The owner's app with this name and the client ID the request sends, with its index; (None, None) when none.
+
+    Re-entering the same client (a connector created again after its delete, which keeps the app)
+    then updates that app instead of failing on its name. Only the client ID decides, never a secret,
+    and a type whose OAuth fields have no client ID never matches.
+    """
+    client_id = _sent_oauth_app_values(auth_config, connector_type).get(AuthFieldKeys.CLIENT_ID)
+    if client_id is None:
+        return None, None
+    for idx, app in enumerate(apps):
+        if (
+            app.get(OAUTH_INSTANCE_NAME) == name
+            and app.get("orgId") == org_id
+            and oauth_app_owner(app) == owner_user_id
+            and _oauth_field_value(app.get(OAuthConfigKeys.CONFIG) or {}, AuthFieldKeys.CLIENT_ID) == client_id
+        ):
+            return idx, app
+    return None, None
+
+
 # OAuth app fields that hold an address the server sends the client secret or tokens to.
 _OAUTH_APP_ADDRESS_FIELDS = frozenset({
     AuthFieldKeys.INSTANCE_URL, AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL, AuthFieldKeys.LOGIN_URL,
@@ -4702,6 +4732,13 @@ async def _plan_oauth_app_write(
             ),
             (None, None),
         )
+    if existing is None:
+        existing_index, existing = _matching_oauth_app(
+            apps, requested_name or instance_name, org_id,
+            user_id if _is_personal_scope(connector_scope) else None, auth_config, connector_type,
+        )
+        if existing is not None:
+            oauth_app_id = existing.get("_id")
     # An app the caller may not link is treated as one that does not exist.
     if existing and not _may_link_oauth_app(existing, user_id=user_id, connector_scope=connector_scope):
         existing_index, existing = None, None

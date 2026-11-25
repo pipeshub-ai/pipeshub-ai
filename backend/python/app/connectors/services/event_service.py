@@ -1894,6 +1894,31 @@ class EventService:
             )
         await free_lane_of_deleted_connector(self.logger, connector_id)
 
+    async def _run_connector_deleted_hook(self, org_id: str, connector_id: str) -> None:
+        """The edition's cleanup once a connector's graph rows are gone. A failure is logged, never raised:
+        the next connector delete of the org heals what it would have cleaned."""
+        # Imported when used: the edition module loads every service of the edition.
+        from app.edition_services import connector_deleted_hook
+        try:
+            hook = connector_deleted_hook(self.app_container)
+            if hook is not None:
+                await hook(org_id, connector_id)
+        except Exception as e:
+            self.logger.error(f"connector_deleted_hook failed for connector {connector_id}: {e}")
+
+    def _cancel_token_refresh(self, connector_id: str) -> None:
+        """Stop this process's token refresh timer; a timer on another process finds the connector DELETING and saves nothing."""
+        # Imported when used: the startup service loads every token service, which this module does not otherwise need.
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+        try:
+            refresh_service = startup_service.get_token_refresh_service()
+            if refresh_service is not None:
+                refresh_service.cancel_connector_refresh(connector_id)
+        except Exception as e:
+            self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
+
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
@@ -1968,6 +1993,7 @@ class EventService:
                 await coordinator.cancel_and_wait(connector_id)
             await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
             await self._await_remote_sync_stop(connector_id)
+            self._cancel_token_refresh(connector_id)
 
             # The pushed files are the connector's own data and go with it, BEFORE the graph rows: once those are gone nothing could say
             # whose files they were. A removal that fails fails the delete here (logged), which puts the connector back from DELETING so the
@@ -2031,6 +2057,7 @@ class EventService:
                     await self._send_cleanup_events(connector_id, build_gone_connector_cleanup_events(
                         org_id=org_id, connector_id=connector_id, connector_name=(current or {}).get("type"),
                     ))
+                    await self._run_connector_deleted_hook(org_id, connector_id)
                     return True
                 if result.get("partial"):
                     # Part of it is gone and the app's grants with it: reverting the status would show an active connector nobody can open.
@@ -2069,6 +2096,7 @@ class EventService:
                 virtual_record_ids=result.get("virtual_record_ids", []),
             )
             await self._send_cleanup_events(connector_id, events)
+            await self._run_connector_deleted_hook(org_id, connector_id)
 
             # Shared content is handed over before the connector's storage goes,
             # and its credentials go with it; an unfinished release keeps its

@@ -94,6 +94,7 @@ from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
     configure_app,
+    connector_deleted_hook,
     create_coordinator,
     get_connector_registry_cls,
     get_data_entities_processor_cls,
@@ -1353,7 +1354,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         return config_service
 
     app.state.storage_release_task = spawn_detached(
-        run_storage_release_loop(app_container, graph_provider, config_service_for=_org_config_service),
+        run_storage_release_loop(
+            app_container, graph_provider, config_service_for=_org_config_service,
+            on_connector_deleted=connector_deleted_hook(app_container),
+        ),
         name="storage_release",
     )
 

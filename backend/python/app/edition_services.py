@@ -178,6 +178,7 @@ def get_data_entities_processor_cls():
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable
 
     from fastapi import FastAPI
     from langchain_core.embeddings import Embeddings
@@ -339,3 +340,8 @@ async def stop_sync_reaper(task) -> None:
 
 def sync_executor_enabled() -> bool:
     return False
+
+
+def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object
+    """Called as ``hook(org_id, connector_id)`` once a connector's graph delete is done. OSS: nothing more to clean."""
+    return None

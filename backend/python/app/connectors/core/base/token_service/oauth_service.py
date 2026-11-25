@@ -600,6 +600,9 @@ class OAuthProvider:
         except OAuthStoreUnavailableError:
             # Saving without the rest of the record would wipe it; every caller saves the token itself.
             return token
+        if not config:
+            # A credentials-only record is never valid; writing one would revive the key of a deleted owner.
+            return token
 
         # Best effort: callers verify the write and retry it. A copy, because
         # get_config hands back the cached dict and a failed write must not change it.

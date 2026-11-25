@@ -86743,6 +86743,9 @@ paths:
                         unreadable:
                           type: boolean
                           description: Only with connectorIds. Its settings could not be read; sync is null.
+                        deleting:
+                          type: boolean
+                          description: Only with connectorIds. The connector is being deleted.
                         sync:
                           type: object
                           nullable: true

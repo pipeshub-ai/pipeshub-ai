@@ -2618,6 +2618,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER doc.scope == @scope
                     FILTER doc.createdBy == @user_id
                     FILTER LOWER(TRIM(doc.name)) == @normalized_name
+                    FILTER doc.status != @deleting
                     {exclude_filter}
                     LIMIT 1
                     RETURN doc._key
@@ -2627,6 +2628,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "scope": scope,
                     "user_id": user_id,
                     "normalized_name": normalized_name,
+                    "deleting": APP_STATUS_DELETING,
                 }
             else:  # team scope
                 query = f"""
@@ -2636,6 +2638,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER doc._id == edge._to
                         FILTER doc.scope == @scope
                         FILTER LOWER(TRIM(doc.name)) == @normalized_name
+                        FILTER doc.status != @deleting
                         {exclude_filter}
                         LIMIT 1
                         RETURN doc._key
@@ -2646,6 +2649,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "org_id": f"{CollectionNames.ORGS.value}/{org_id}",
                     "scope": scope,
                     "normalized_name": normalized_name,
+                    "deleting": APP_STATUS_DELETING,
                 }
 
             if exclude_connector_id:
@@ -14368,6 +14372,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Dict with success status, deletion counts, and virtualRecordIds for Qdrant
         """
         created_transaction = False
+        destructive_started = False
         try:
             self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
 
@@ -14420,6 +14425,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # (edges pointing to deleted nodes) don't break data integrity and can be
             # cleaned up later if needed. The critical part is deleting nodes atomically.
             self.logger.debug(f"🗑️ Deleting edges for connector {connector_id} (non-transactional)")
+            # Even a caller's transaction cannot roll these edges back.
+            destructive_started = True
             deleted_edges, failed_edge_collections = await self._delete_edges_by_connector_id(
                 None,  # No transaction - run each query independently
                 connector_id,
@@ -14722,6 +14729,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
+                "partial": destructive_started,
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -21205,11 +21213,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER kh_link._from == u._id
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
                 FILTER linked != null AND linked.orgId == {org} AND linked.accessLimit == null
+                    AND linked.status != "{APP_STATUS_DELETING}"
                 RETURN linked._key
         )
         LET kh_limited_apps = (
             FOR kh_lim IN {CollectionNames.APPS.value}
                 FILTER kh_lim.accessLimit != null AND {_aql_app_of_org("kh_lim", org)}
+                    AND kh_lim.status != "{APP_STATUS_DELETING}"
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )
@@ -21224,6 +21234,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
                     FILTER gated != null AND gated.orgId == {org} AND gated.accessLimit == null
+                        AND gated.status != "{APP_STATUS_DELETING}"
                     RETURN gated._key
         )
         """
