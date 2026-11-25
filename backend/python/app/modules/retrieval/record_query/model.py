@@ -28,6 +28,8 @@ from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cur
 MAX_ROWS = 50
 MAX_GROUPS = 20
 MAX_DESCRIBED_VALUES = 20
+# Longest attribute name describe looks up; a lookup names one attribute, not a sentence.
+MAX_ATTRIBUTE_LOOKUP_CHARS = 100
 _RANGE_KINDS = (FieldKind.DATE, FieldKind.NUMBER)
 _LIST_KINDS = (FieldKind.VALUE, FieldKind.TEXT, FieldKind.RECORD)
 _DAY_MS = 86_400_000
@@ -366,10 +368,24 @@ class RecordQuery(_Strict):
     @field_validator("describe")
     @classmethod
     def _describable(cls, names: list[str]) -> list[str]:
-        for name in names:
-            if field(name).kind not in (FieldKind.VALUE, FieldKind.TEXT):
-                raise ValueError(f"describe lists values of value fields; {name} is {field(name).kind.value}")
-        return names
+        """A declared value field lists its values; any other name is looked up in the attribute catalog."""
+        kept: list[str] = []
+        for raw in names:
+            name = " ".join(str(raw).split())
+            if name in FIELDS:
+                if FIELDS[name].kind not in (FieldKind.VALUE, FieldKind.TEXT):
+                    raise ValueError(f"describe lists values of value fields; {name} is {FIELDS[name].kind.value}")
+            elif not name or len(name) > MAX_ATTRIBUTE_LOOKUP_CHARS:
+                raise ValueError(f"describe takes a field name or an attribute name of at most "
+                                 f"{MAX_ATTRIBUTE_LOOKUP_CHARS} characters")
+            if name not in kept:
+                kept.append(name)
+        return kept
+
+    @property
+    def attribute_lookups(self) -> list[str]:
+        """``describe`` names that are not declared fields: attributes to find in the catalog."""
+        return [n for n in self.describe if n not in FIELDS]
 
 
 class Group(BaseModel):

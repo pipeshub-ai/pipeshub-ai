@@ -29,6 +29,7 @@ from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import people_of
+from app.modules.retrieval.record_fields import FIELDS
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
     ROLE_OF_EDGE,
@@ -282,6 +283,8 @@ def _first_use_doc(row: Row) -> dict[str, Any]:
 def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]:
     out: dict[str, list[Group]] = {}
     for name in query.describe:
+        if name not in FIELDS:  # an attribute lookup, answered from the catalog by the caller
+            continue
         counts = Counter(str(v) for r in matched if (v := field_value(r, name)) is not None)
         out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
     return out

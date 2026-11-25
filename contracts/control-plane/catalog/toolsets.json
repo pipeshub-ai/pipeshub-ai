@@ -9054,11 +9054,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.f7ed2ecf8fc9",
+      "ref": "toolset:pipeshub/knowledgegraph@c.37cd54b69f4b",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.f7ed2ecf8fc9",
+      "version": "c.37cd54b69f4b",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9461,7 +9461,7 @@
                 {
                   "name": "describe",
                   "type": "array",
-                  "description": "Value fields whose values among the matches to list, with counts (top 20).",
+                  "description": "Value fields whose values among the matches to list, with counts (top 20); any other name looks up the attributes of that name.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9498,7 +9498,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:cd745b989f6565024e3694396f71f340f4676bf2968b2f962747e109f153c0be"
+            "digest": "sha256:a8f133c4d2e7781e19d05669e9579cb41c1cf730473399c757a0eef76c0570f3"
           },
           {
             "name": "find_records_by_value",
@@ -9924,7 +9924,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:c5c268f1278ca8a7c47d085e480ea350ffb113e9f963d5af812d668402c67b6d",
+      "descriptorSetDigest": "sha256:090ac00a8c9fc2fdbfc9b6e509448eff882480e47934d8c0108355fea460ac43",
       "deprecated": false,
       "createdAt": 0
     },

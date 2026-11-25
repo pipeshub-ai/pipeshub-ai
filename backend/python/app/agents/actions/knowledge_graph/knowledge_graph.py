@@ -1314,7 +1314,9 @@ class KnowledgeGraph:
             + _MENTIONS_CONDITION_TEXT
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
             f"Fields: {_record_field_guide()}.\nRoles: {_record_roles_guide()}.\n"
-            "Values are not listed here: pass describe=[field] to get a field's values among the matches. "
+            "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
+            "which finds the attributes of that name in the sources the user can open. "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
@@ -1345,7 +1347,10 @@ class KnowledgeGraph:
             ),
             ToolParameter(
                 name="describe", type=ParameterType.ARRAY, required=False, items={"type": "string"},
-                description="Value fields whose values among the matches to list, with counts (top 20).",
+                description=(
+                    "Value fields whose values among the matches to list, with counts (top 20); "
+                    "any other name looks up the attributes of that name."
+                ),
             ),
             ToolParameter(
                 name="top", type=ParameterType.INTEGER, required=False, default=10,

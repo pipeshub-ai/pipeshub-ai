@@ -32,6 +32,7 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
+from app.modules.record_index.lookup import describe_attributes
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
@@ -210,6 +211,10 @@ async def execute_find_records(
                 recall_task.cancel()
             raise
         caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid)
+        attribute_lines = await describe_attributes(
+            state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
+            context.app_names, correlation_id=qid,
+        )
     except QueryNotRunnable as exc:
         return False, str(exc)
     except EntityAccessError:
@@ -256,7 +261,7 @@ async def execute_find_records(
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
-                        judged=judged, caller_note=caller_note)
+                        judged=judged, caller_note=caller_note, attribute_lines=attribute_lines)
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -484,7 +489,7 @@ def render(
     query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
-    judged: JudgeOutcome | None = None, caller_note: str = "",
+    judged: JudgeOutcome | None = None, caller_note: str = "", attribute_lines: list[str] | None = None,
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
@@ -536,6 +541,7 @@ def render(
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
+    lines += attribute_lines or []
     if result.rows:
         start = result.offset
         order = "" if query.sort == NEWEST else f", {query.sort}"
