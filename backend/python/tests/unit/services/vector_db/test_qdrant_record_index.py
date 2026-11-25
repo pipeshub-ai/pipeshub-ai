@@ -1,0 +1,178 @@
+"""The Qdrant record index (``qdrant/record_index.py``) without a server: filters, index settings and write outcomes."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from qdrant_client.http.models import Filter, NestedCondition
+
+from app.services.vector_db.filters import ScopeFilter
+from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.qdrant import record_index as qri
+from app.services.vector_db.qdrant.qdrant import QdrantService
+from app.services.vector_db.record_index import (
+    AllOf,
+    AnyOf,
+    DateRange,
+    KeywordIn,
+    NoneOf,
+    NumberRange,
+    RecordIndexDocument,
+    RecordIndexQuery,
+)
+
+SCOPE = ScopeFilter(current=frozenset({"jira-1"}), readable_groups=frozenset({"g1"}), version=5, generation=0)
+
+
+def _dump(obj: Any) -> Any:  # noqa: ANN401
+    return obj.model_dump(exclude_none=True, by_alias=True) if hasattr(obj, "model_dump") else obj
+
+
+def test_access_fields_keep_their_hnsw_links_and_attributes_do_not() -> None:
+    links = {name for name, _, hnsw in qri.PAYLOAD_INDEXES if hnsw}
+    assert {"orgId", "connectorIds", "recordGroupIds", "rootRecordGroupIds", "aclScope", "pathIds", "scopeStamp"} <= links
+    assert not links & {"attr_kw", "attr_num[].k", "attr_num[].v", "attr_date[].k", "attr_date[].v", "recordId"}
+
+
+def test_every_index_is_on_disk_and_the_hnsw_flag_is_sent_only_where_the_server_takes_it() -> None:
+    assert qri.index_schema("keyword", hnsw=False, hnsw_flag=True) == {"type": "keyword", "on_disk": True, "enable_hnsw": False}
+    assert "enable_hnsw" not in qri.index_schema("keyword", hnsw=False, hnsw_flag=False)
+    assert qri.index_schema("integer", hnsw=True, hnsw_flag=True)["range"] is True
+    assert qri._parse_version("1.20.0") >= qri.HNSW_FLAG_MIN_SERVER > qri._parse_version("v1.15.5")
+
+
+def test_the_org_field_is_a_plain_keyword_index_with_its_filter_links() -> None:
+    (org,) = [(kind, hnsw) for name, kind, hnsw in qri.PAYLOAD_INDEXES if name == "orgId"]
+    assert org == ("keyword", True)
+    for hnsw_flag in (True, False):
+        schema = qri.index_schema("keyword", hnsw=True, hnsw_flag=hnsw_flag)
+        assert schema["type"] == "keyword" and set(schema) <= {"type", "on_disk", "enable_hnsw"}
+
+
+def test_a_number_range_matches_key_and_value_in_one_element() -> None:
+    cond = qri.condition_to_qdrant(NumberRange("jira-1/c1", gte=3, lte=8))
+    assert isinstance(cond, NestedCondition)
+    nested = _dump(cond)["nested"]
+    assert nested["key"] == "attr_num"
+    must = nested["filter"]["must"]
+    assert must[0] == {"key": "k", "match": {"value": "jira-1/c1"}}
+    assert must[1]["key"] == "v" and must[1]["range"] == {"gte": 3.0, "lte": 8.0}
+    assert _dump(qri.condition_to_qdrant(DateRange("created", gte=1)))["nested"]["key"] == "attr_date"
+
+
+def test_keywords_and_boolean_trees_translate() -> None:
+    kw = _dump(qri.condition_to_qdrant(KeywordIn("status", ("DONE", "CLOSED"))))
+    assert kw == {"key": "attr_kw", "match": {"any": ["status=DONE", "status=CLOSED"]}}
+    tree = qri.condition_to_qdrant(AllOf((KeywordIn("a", ("1",)), AnyOf((KeywordIn("b", ("2",)),)), NoneOf((KeywordIn("c", ("3",)),)))))
+    dumped = _dump(tree)
+    assert len(dumped["must"]) == 3 and "should" in dumped["must"][1] and "must_not" in dumped["must"][2]
+
+
+def test_any_of_nothing_matches_nothing_not_everything() -> None:
+    cond = _dump(qri.condition_to_qdrant(AnyOf(())))
+    assert cond == {"key": "orgId", "match": {"any": []}}
+
+
+def test_every_query_is_held_to_its_org_schema_and_scope() -> None:
+    flt = qri.query_filter(RecordIndexQuery("org", SCOPE, KeywordIn("status", ("DONE",)), ("jira-1",)))
+    assert isinstance(flt, Filter)
+    must = _dump(flt)["must"]
+    assert must[0] == {"key": "orgId", "match": {"value": "org"}}
+    assert must[1]["key"] == "schemaVersion"
+    assert "must" in must[2]  # the scope tree
+    assert must[3]["key"] == "connectorIds" and must[4]["key"] == "attr_kw"
+
+
+def test_a_scope_that_trusts_nothing_admits_nothing() -> None:
+    flt = _dump(qri.query_filter(RecordIndexQuery("org", ScopeFilter(generation=-1))))
+    assert flt["must"][2] == {"key": "metadata.orgId", "match": {"any": []}}
+
+
+class _Http:
+    def __init__(self, status: str, version: str = "1.20.0") -> None:
+        self.status = status
+        self.version = version
+        self.requests: list[tuple[str, str, Any]] = []
+
+    async def request(self, *, type_: type, method: str, url: str, json: Any = None) -> dict:  # noqa: ANN401
+        self.requests.append((method, url, json))
+        return {"result": {"status": self.status}}
+
+
+class _Client:
+    def __init__(self, status: str, version: str = "1.20.0") -> None:
+        self.http = type("H", (), {"client": _Http(status, version)})()
+        self.created: list[dict] = []
+        self.version = version
+
+    async def info(self) -> Any:  # noqa: ANN401
+        if not self.version:
+            raise ConnectionError("no answer")
+        return type("VersionInfo", (), {"version": self.version})()
+
+    async def create_collection(self, **kw: Any) -> None:  # noqa: ANN401
+        self.created.append(kw)
+
+
+class _Service:
+    def __init__(self, status: str, version: str = "1.20.0") -> None:
+        self.client = _Client(status, version)
+        self.version_reads = 0
+
+    async def server_version(self) -> str | None:
+        # The store's own reader, over this fake client: the index must not read the version some other way.
+        self.version_reads += 1
+        return await QdrantService.server_version(self)  # type: ignore[arg-type]
+
+    async def collection_exists(self, name: str) -> bool:
+        return False
+
+    def get_service_client(self) -> _Client:
+        return self.client
+
+
+def _doc() -> RecordIndexDocument:
+    return RecordIndexDocument("org", "r1", 2, "jira-1", "JIRA", "TICKET", ["status=DONE"])
+
+
+def test_only_a_completed_write_counts_as_written() -> None:
+    done = asyncio.run(qri.QdrantRecordIndex(_Service("completed")).upsert([_doc()]))  # type: ignore[arg-type]
+    assert done.completed and done.written == 1
+    pending = asyncio.run(qri.QdrantRecordIndex(_Service("wait_timeout")).upsert([_doc()]))  # type: ignore[arg-type]
+    assert not pending.completed and pending.written == 0 and pending.status == "wait_timeout"
+    acked = asyncio.run(qri.QdrantRecordIndex(_Service("acknowledged")).delete("org", ["r1"]))  # type: ignore[arg-type]
+    assert not acked.completed
+
+
+def test_a_write_waits_and_names_its_timeout_and_points_have_no_vector() -> None:
+    service = _Service("completed")
+    asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()]))  # type: ignore[arg-type]
+    method, url, body = service.client.http.client.requests[0]
+    assert method == "PUT" and "wait=true" in url and f"timeout={qri.WRITE_WAIT_SECONDS}" in url
+    assert body["points"][0]["vector"] == {} and body["points"][0]["id"] == qri.point_id("org", "r1")
+
+
+def test_point_ids_are_stable_and_differ_by_org() -> None:
+    assert qri.point_id("org", "r1") == qri.point_id("org", "r1") != qri.point_id("org2", "r1")
+
+
+def test_a_store_without_a_record_index_says_so() -> None:
+    assert IVectorDBService.record_index(object()) is None  # type: ignore[arg-type]
+
+
+def test_the_collection_gets_one_optimizer_thread_and_the_hnsw_flag_follows_the_server_version() -> None:
+    # "" is a server that does not answer info(): it gets the schema every version accepts
+    for version, flagged in (("1.20.0", True), ("1.15.5", False), ("", False)):
+        service = _Service("completed", version)
+        index = qri.QdrantRecordIndex(service)  # type: ignore[arg-type]
+        asyncio.run(index.ensure_collection())
+        assert service.version_reads == 1, "the version is read through QdrantService.server_version"
+        created = service.client.created[0]
+        assert created["vectors_config"] == {} and created["optimizers_config"].max_optimization_threads == 1
+        schemas = [body["field_schema"] for method, url, body in service.client.http.client.requests if "/index" in url]
+        assert len(schemas) == len(qri.PAYLOAD_INDEXES)
+        assert all(("enable_hnsw" in s) is flagged for s in schemas)
+        assert all(s["on_disk"] for s in schemas)
+        asyncio.run(index.ensure_collection())
+        assert service.version_reads == 1, "and only once per index"
