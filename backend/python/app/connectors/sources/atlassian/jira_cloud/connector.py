@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
 from logging import Logger
 from typing import (
+    TYPE_CHECKING,
     Any,
     NamedTuple,
     Optional,
@@ -150,6 +151,11 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.custom_attributes import (
+    catalog_definitions,
+    fetched_definitions,
+    issue_attributes,
+)
 from app.connectors.sources.atlassian.jira_cloud.comment_access import (
     COMMENT_RECORD_PREFIX,
     attachments_only_in_restricted_comments,
@@ -159,6 +165,7 @@ from app.connectors.sources.atlassian.jira_cloud.comment_access import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.models import entities
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -187,6 +194,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.record_index.stores import ConfigCatalogStore
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
     NotificationOutcome,
@@ -344,6 +352,9 @@ PARENT_LEVEL_FIELDS: list[str] = ["security", "project", "issuetype"]
 # bounds this far forward (UTC+14 the furthest east), so nothing is cut off.
 UNKNOWN_TIMEZONE_LOWER_MARGIN: timedelta = timedelta(hours=12)
 UNKNOWN_TIMEZONE_UPPER_MARGIN: timedelta = timedelta(hours=14)
+
+if TYPE_CHECKING:
+    from app.modules.record_index.catalog import AttributeDefinition
 
 # JQL query constants
 # ``comment`` is fetched so inline-image detection sees comment bodies at sync time. Without
@@ -715,6 +726,10 @@ class JiraConnector(BaseConnector):
         # Issue security, per project id for the current sync, and the member list of each
         # scheme (projects share schemes, so a scheme is read once per sync).
         self._issue_security: dict[str, IssueSecurityContext] = {}
+        # Custom fields kept as record attributes this sync, by Jira field id (`_load_attribute_fields`), and
+        # whether this sync read the site's field list at all.
+        self._attribute_fields: dict[str, AttributeDefinition] = {}
+        self._attribute_fields_read = False
         self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
@@ -1260,6 +1275,7 @@ class JiraConnector(BaseConnector):
             )
 
             # 7. Sync issues (incremental via checkpoint), then deletions
+            await self._load_attribute_fields()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
@@ -5776,7 +5792,7 @@ class JiraConnector(BaseConnector):
                         jql=jql,
                         next_page_token=next_page_token,
                         max_results=page_size,
-                        fields=ISSUE_SEARCH_FIELDS + self._issue_security_fields(project_id),
+                        fields=self._issue_search_fields(project_id),
                         expand=ISSUE_SEARCH_EXPAND,
                     )
                 except (httpx.ReadTimeout, httpx.PoolTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
@@ -5889,6 +5905,55 @@ class JiraConnector(BaseConnector):
 
             # Use token for next page (valid during this sync session)
             next_page_token = new_page_token
+
+    async def _load_attribute_fields(self) -> None:
+        """Read the site's custom fields and register them in the attribute catalog: one call and one store write
+        per sync. Once records store attribute values (``entities.SOURCE_ATTRIBUTES_WRITE``), every issue search
+        also asks for the first ``MAX_FETCHED_ATTRIBUTES`` of them; until then it asks for none, since each one is
+        a field in every issue of every page and nothing would keep it. A failure leaves the sync without
+        attributes for this run, never failed."""
+        self._attribute_fields = {}
+        self._attribute_fields_read = False
+        try:
+            response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
+            if response.status != HttpStatusCode.OK.value:
+                self.logger.warning("Jira custom fields not read (HTTP %s): issues sync without attributes", response.status)
+                return
+            payload = response.json()
+            definitions, left_out = catalog_definitions(
+                payload if isinstance(payload, list) else [], connector_id=self.connector_id,
+                connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
+            )
+            await ConfigCatalogStore(self.config_service).save_scope(
+                self.data_entities_processor.org_id, self.connector_id, definitions,
+            )
+        except Exception as exc:
+            self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
+            return
+        if left_out:
+            self.logger.warning("Jira custom fields: %d registered, %d left out past the catalog's bound",
+                                len(definitions), left_out)
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            self.logger.debug("Jira custom fields: %d registered; values are not asked for yet", len(definitions))
+            return
+        fetched = fetched_definitions(definitions)
+        self._attribute_fields = {d.field_id: d for d in fetched}
+        self._attribute_fields_read = True
+        self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
+                         len(definitions), len(fetched))
+
+    def _issue_search_fields(self, project_id: str) -> list[str]:
+        """The fields an issue search asks for: the fixed ones, the ones issue security reads, and the catalog's."""
+        return list(dict.fromkeys(
+            [*ISSUE_SEARCH_FIELDS, *self._issue_security_fields(project_id), *sorted(self._attribute_fields)]))
+
+    def _source_attributes(self, issue_data: dict[str, Any], existing: Record | None) -> dict[str, Any] | None:
+        """The ticket's custom field values; empty clears what it holds. A sync that could not read the field list
+        asked Jira for none of them, so it keeps what the ticket holds instead of clearing it."""
+        if not self._attribute_fields_read:
+            stored = getattr(existing, "source_attributes", None)
+            return stored if isinstance(stored, dict) else None
+        return dict(issue_data.get("source_attributes") or {})
 
     def _issue_security_fields(self, project_id: str) -> list[str]:
         """Custom fields named by level holders (reporter-like fields), which the grants read."""
@@ -6333,6 +6398,7 @@ class JiraConnector(BaseConnector):
             "updated_at": updated_at,
             "resolved_at": resolved_at,
             "due_date": due_date,
+            "source_attributes": issue_attributes(fields, self._attribute_fields),
         }
 
     async def _build_issue_records(
@@ -6519,6 +6585,7 @@ class JiraConnector(BaseConnector):
             source_status=issue_data.get("source_status"),
             resolved_at=issue_data.get("resolved_at"),
             due_date=issue_data.get("due_date"),
+            source_attributes=self._source_attributes(issue_data, existing_record),
             type=issue_type,
             creator_email=creator_email,
             creator_name=creator_name,
@@ -8660,6 +8727,8 @@ class JiraConnector(BaseConnector):
                 source_status=issue_data.get("source_status"),
                 resolved_at=issue_data.get("resolved_at"),
                 due_date=issue_data.get("due_date"),
+                # A refresh asks Jira for fewer fields than a sync; what it did not read stays as stored.
+                source_attributes=issue_data.get("source_attributes") or getattr(record, "source_attributes", None),
                 type=issue_data.get("issue_type"),
                 creator_email=issue_data["creator_email"],
                 creator_name=issue_data["creator_name"],
