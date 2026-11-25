@@ -53,6 +53,7 @@ from app.models.entities import (
     Status,
     TicketRecord,
 )
+from app.models.work_state import StateCategory
 from app.connectors.utils.value_mapper import map_priority, map_type
 
 from .common.utils import (
@@ -151,6 +152,22 @@ def _status_from_issue(issue: Any) -> str:
     if reason == "duplicate":
         return Status.CANCELLED.value
     return Status.DONE.value
+
+
+# GitHub's close reasons; a reason it adds later is left to the normalised status.
+_CATEGORY_BY_CLOSE_REASON = {
+    "completed": StateCategory.DONE,
+    "not_planned": StateCategory.CANCELLED,
+    "duplicate": StateCategory.CANCELLED,
+}
+
+
+def _state_category_from_issue(issue: object) -> StateCategory | None:
+    state = (getattr(issue, "state", None) or "").lower()
+    if state != "closed":
+        return StateCategory.OPEN
+    reason = (getattr(issue, "state_reason", None) or "").lower()
+    return _CATEGORY_BY_CLOSE_REASON.get(reason)
 
 
 def _updated_before(item: object, bound: datetime | None) -> bool:
@@ -557,6 +574,7 @@ class IssuesSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=issue.html_url,
                 status=_status_from_issue(issue),
+                state_category=_state_category_from_issue(issue),
                 external_revision_id=str(epoch_ms_or_now(issue.updated_at)),
                 preview_renderable=False,
                 type=issue_type,

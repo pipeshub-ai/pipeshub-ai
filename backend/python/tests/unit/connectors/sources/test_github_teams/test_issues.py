@@ -23,6 +23,7 @@ from app.connectors.core.registry.filters import Filter, FilterCollection, SyncF
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.models.entities import TicketRecord
+from app.models.work_state import StateCategory
 
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -937,6 +938,34 @@ class TestProcessIssueToTicket:
             make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
         )
         assert ru.record.status == expected
+
+    @pytest.mark.parametrize(("state", "reason", "expected"), [
+        ("open", None, StateCategory.OPEN),
+        ("open", "reopened", StateCategory.OPEN),
+        ("reopened", None, StateCategory.OPEN),
+        ("closed", "completed", StateCategory.DONE),
+        ("closed", "not_planned", StateCategory.CANCELLED),
+        ("closed", "duplicate", StateCategory.CANCELLED),
+        ("closed", None, None),
+        ("closed", "some_future_reason", None),
+    ])
+    async def test_state_reason_is_the_sources_category(
+        self, state: str, reason: str | None, expected: StateCategory | None,
+    ) -> None:
+        """The close reason is GitHub's own category; a closed issue with no reason
+        GitHub names is left to the normalised status."""
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(
+            make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
+        )
+        assert ru.record.state_category == expected
+
+    async def test_a_closed_issue_without_a_reason_is_stored_as_done(self) -> None:
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(
+            make_repo(repo_id=42), _issue(number=7, state="closed"),
+        )
+        assert ru.record.to_arango_record()["stateCategory"] == "done"
 
     async def test_does_not_look_up_the_existing_record(self) -> None:
         """Identity and versioning belong to the processor: _process_record

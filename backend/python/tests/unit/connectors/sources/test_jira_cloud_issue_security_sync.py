@@ -73,6 +73,8 @@ def _connector() -> JiraConnector:
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_record_group_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
+    # Read when the field list is unknown, to keep the sprints and points stored.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=None)
     cs = MagicMock()
     cs.get_config = AsyncMock()
     c = JiraConnector(logging.getLogger("test.jira.sec"), dep, MagicMock(), cs, "conn-sec", "team", "user-1")

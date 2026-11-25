@@ -90,6 +90,7 @@ from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
 from .filters import FiltersHelper
 from .issue_reconciler import IssueReconciler
 from .issues import IssuesSync
+from .milestones import MilestonesSync
 from .projects import ProjectsSync
 from .pull_requests import PullRequestsSync
 from .record_removal import RecordRemover
@@ -270,6 +271,7 @@ class GitHubTeamsConnector(BaseConnector):
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
         self.issues = IssuesSync(self)
+        self.milestones = MilestonesSync(self)
         self.pull_requests = PullRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.filters = FiltersHelper(self)

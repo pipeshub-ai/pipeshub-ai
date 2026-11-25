@@ -1,5 +1,6 @@
 """Tests for app.connectors.sources.salesforce.connector."""
 
+import inspect
 import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timezone
@@ -57,6 +58,7 @@ from app.connectors.sources.salesforce.connector import (
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
+from app.models.work_state import StateCategory
 from app.sources.client.salesforce.salesforce import SalesforceResponse
 from tests.support.data_store import runs_in_its_transaction
 
@@ -1089,6 +1091,35 @@ class TestBuildCaseRecord:
         })
         record = connector._build_case_record(case)
         assert "00001236" in record.record_name
+
+
+class TestCaseStateCategory:
+    """Case rows as the SOQL query returns them, IsClosed included."""
+
+    @pytest.mark.parametrize(("status", "is_closed", "category"), [
+        ("Closed", True, StateCategory.DONE),
+        # An org's own closed status: IsClosed, not the name, says it is closed.
+        ("Resolved - No Fix", True, StateCategory.DONE),
+        ("New", False, StateCategory.NOT_STARTED),
+        ("In Progress", False, StateCategory.IN_PROGRESS),
+        ("Working", False, StateCategory.OPEN),
+        ("Escalated", False, StateCategory.OPEN),
+        # A status named like a closed one on an open case is still open.
+        ("Done", False, StateCategory.OPEN),
+        ("Working", None, None),
+    ])
+    def test_is_closed_decides_done(self, status: str, is_closed: bool | None, category: StateCategory | None) -> None:
+        case = SalesforceCase.model_validate({
+            "Id": "case-9", "CaseNumber": "00009999", "Subject": "Sync stalls",
+            "Status": status, "IsClosed": is_closed, "AccountId": "acc-1",
+        })
+        record = _make_connector()._build_case_record(case)
+        assert record.state_category == category
+        assert record.status == status
+
+    def test_the_case_queries_select_is_closed(self) -> None:
+        source = inspect.getsource(SalesforceConnector)
+        assert source.count("SystemModstamp, IsClosed FROM Case") == 2
 
 
 # ===========================================================================

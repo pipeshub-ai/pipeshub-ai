@@ -52,6 +52,9 @@ class FakeRecordsDb:
         self.fail_writes_for: set[str] = set()
         # External ids per collection that the full sync in progress wrote or noted as kept.
         self.full_sync_seen: dict[str, set[str]] | None = None
+        self.content_updates: list[str] = []
+        self.kept: list[str] = []
+        self.full_sync = False
 
     # ------------------------------------------------------------------ reads
 
@@ -161,6 +164,18 @@ class FakeRecordsDb:
                     for p in permissions
                 ]
 
+    async def on_record_content_update(self, record: Record, permissions: list[Permission] | None = None) -> None:
+        self.content_updates.append(record.external_record_id)
+        self.records[record.external_record_id] = record
+        if permissions is not None:
+            self.record_permissions[record.external_record_id] = list(permissions)
+
+    def full_sync_running(self, connector_id: str) -> bool:
+        return self.full_sync or self.full_sync_seen is not None
+
+    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+        return self.records.get(external_record_id)
+
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         for ext_id, record in list(self.records.items()):
             if record.id == record_id:
@@ -206,6 +221,7 @@ class FakeRecordsDb:
             self.full_sync_seen[collection].add(str(external_id))
 
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept.extend(record_ids)
         for record_id in record_ids:
             record = self.record_by_id(record_id)
             if record is not None:

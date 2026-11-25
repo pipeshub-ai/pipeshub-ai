@@ -1,0 +1,160 @@
+"""Reading where a Jira issue stands from the fields the issue search returns."""
+
+import pytest
+
+from app.connectors.sources.atlassian.jira.work_fields import (
+    WorkFieldIds,
+    jira_state_category,
+    sprint_names,
+    story_points_of,
+    with_stored_work_fields,
+    work_field_ids,
+    work_fields_of,
+)
+from app.models.entities import Record, RecordType, TicketRecord
+from app.models.work_state import StateCategory
+
+SPRINT_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+FLOAT_SCHEMA = "com.atlassian.jira.plugin.system.customfieldtypes:float"
+ESTIMATE_SCHEMA = "com.pyxis.greenhopper.jira:jsw-story-points"
+
+
+def field(field_id: str, name: str, custom: str | None) -> dict:
+    schema = {"type": "number"}
+    if custom:
+        schema["custom"] = custom
+    return {"id": field_id, "name": name, "custom": bool(custom), "schema": schema}
+
+
+def status(key: str | None, name: str = "Status") -> dict:
+    return {"name": name, "statusCategory": {"key": key, "name": name} if key else None}
+
+
+class TestFieldDiscovery:
+    def test_ids_come_from_each_sites_own_field_list(self) -> None:
+        site_a = [
+            field("summary", "Summary", None),
+            field("customfield_10020", "Sprint", SPRINT_SCHEMA),
+            field("customfield_10016", "Story point estimate", ESTIMATE_SCHEMA),
+        ]
+        site_b = [
+            field("customfield_10104", "Sprint", SPRINT_SCHEMA),
+            field("customfield_10106", "Story Points", FLOAT_SCHEMA),
+        ]
+
+        assert work_field_ids(site_a) == WorkFieldIds(("customfield_10020",), ("customfield_10016",))
+        assert work_field_ids(site_b) == WorkFieldIds(("customfield_10104",), ("customfield_10106",))
+
+    def test_both_story_point_fields_are_kept_when_a_site_has_both(self) -> None:
+        ids = work_field_ids([
+            field("customfield_10016", "Story point estimate", ESTIMATE_SCHEMA),
+            field("customfield_10028", "Story Points", FLOAT_SCHEMA),
+        ])
+
+        assert ids.story_points == ("customfield_10016", "customfield_10028")
+
+    def test_a_float_field_with_another_name_is_not_story_points(self) -> None:
+        ids = work_field_ids([field("customfield_10050", "Budget", FLOAT_SCHEMA)])
+
+        assert ids == WorkFieldIds()
+        assert ids.custom_fields() == []
+
+    def test_a_field_list_that_is_not_a_list_finds_nothing(self) -> None:
+        assert work_field_ids({"errorMessages": ["no"]}) == WorkFieldIds()
+
+
+class TestStateCategory:
+    @pytest.mark.parametrize(("key", "expected"), [
+        ("new", StateCategory.NOT_STARTED),
+        ("indeterminate", StateCategory.IN_PROGRESS),
+        ("done", StateCategory.DONE),
+        ("undefined", None),
+        (None, None),
+    ])
+    def test_jira_status_category_maps_to_the_shared_one(self, key, expected) -> None:
+        assert jira_state_category(status(key), None) is expected
+
+    @pytest.mark.parametrize("resolution", ["Won't Do", "won’t do", "WONT FIX", "Duplicate", "Cannot Reproduce", "Declined"])
+    def test_done_with_a_not_to_be_done_resolution_is_cancelled(self, resolution) -> None:
+        assert jira_state_category(status("done"), {"name": resolution}) is StateCategory.CANCELLED
+
+    def test_done_with_a_done_resolution_stays_done(self) -> None:
+        assert jira_state_category(status("done"), {"name": "Done"}) is StateCategory.DONE
+
+    def test_a_reopened_issue_that_kept_its_resolution_is_not_cancelled(self) -> None:
+        assert jira_state_category(status("indeterminate"), {"name": "Duplicate"}) is StateCategory.IN_PROGRESS
+
+    def test_no_status_is_unknown(self) -> None:
+        assert jira_state_category(None, None) is None
+
+
+class TestSprints:
+    def test_cloud_sprints_put_the_active_one_first_then_future_then_closed_newest_first(self) -> None:
+        value = [
+            {"id": 3, "name": "ENG Sprint 3", "state": "closed", "completeDate": "2026-10-14T16:00:00.000Z"},
+            {"id": 6, "name": "ENG Sprint 6", "state": "future"},
+            {"id": 5, "name": "ENG Sprint 5", "state": "active", "startDate": "2026-10-28T09:00:00.000Z"},
+            {"id": 4, "name": "ENG Sprint 4", "state": "closed", "completeDate": "2026-10-28T08:00:00.000Z"},
+        ]
+
+        assert sprint_names(value) == ["ENG Sprint 5", "ENG Sprint 6", "ENG Sprint 4", "ENG Sprint 3"]
+
+    def test_data_center_sprint_strings_are_parsed_and_keep_commas_in_names(self) -> None:
+        value = [
+            "com.atlassian.greenhopper.service.sprint.Sprint@6f1a2b3c[id=11,rapidViewId=2,state=CLOSED,"
+            "name=Sprint 11, hardening,startDate=2026-09-01T09:00:00.000+02:00,endDate=2026-09-14T17:00:00.000+02:00,"
+            "completeDate=2026-09-15T10:00:00.000+02:00,activatedDate=<null>,sequence=11,goal=,autoStartStop=false]",
+            "com.atlassian.greenhopper.service.sprint.Sprint@7a8b9c0d[id=12,rapidViewId=2,state=ACTIVE,"
+            "name=Sprint 12,startDate=2026-09-15T09:00:00.000+02:00,endDate=2026-09-28T17:00:00.000+02:00,"
+            "completeDate=<null>,activatedDate=<null>,sequence=12,goal=Ship search,autoStartStop=false]",
+        ]
+
+        assert sprint_names(value) == ["Sprint 12", "Sprint 11, hardening"]
+
+    def test_closed_sprints_without_dates_fall_back_to_the_newest_id(self) -> None:
+        value = [{"id": 1, "name": "A", "state": "closed"}, {"id": 2, "name": "B", "state": "closed"}]
+
+        assert sprint_names(value) == ["B", "A"]
+
+    @pytest.mark.parametrize("value", [None, [], "garbage", [{"state": "active"}], ["not a sprint"]])
+    def test_no_or_unreadable_sprints_give_none(self, value) -> None:
+        assert sprint_names(value) == []
+
+
+class TestStoryPoints:
+    def test_the_first_filled_field_wins(self) -> None:
+        fields = {"customfield_10016": None, "customfield_10028": 8}
+
+        assert story_points_of(fields, ("customfield_10016", "customfield_10028")) == 8.0
+
+    @pytest.mark.parametrize("value", [None, "5", True])
+    def test_a_missing_or_non_numeric_value_is_none(self, value) -> None:
+        assert story_points_of({"customfield_10016": value}, ("customfield_10016",)) is None
+
+
+class TestWorkFields:
+    def test_unreadable_field_list_leaves_sprints_and_points_to_the_stored_ticket(self) -> None:
+        work = work_fields_of({"status": status("new"), "labels": ["x"]}, None)
+        stored = TicketRecord(
+            org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1", version=0,
+            origin="CONNECTOR", connector_name="JIRA", connector_id="c", mime_type="text/plain",
+            iterations=["Sprint 5"], story_points=3.0,
+        )
+
+        kept = with_stored_work_fields(work, stored)
+
+        assert kept["iterations"] == ["Sprint 5"] and kept["story_points"] == 3.0
+        assert kept["labels"] == ["x"] and kept["state_category"] is StateCategory.NOT_STARTED
+
+    def test_a_new_ticket_with_an_unreadable_field_list_has_none(self) -> None:
+        kept = with_stored_work_fields(work_fields_of({}, None), None)
+
+        assert "iterations" not in kept and "story_points" not in kept
+
+    def test_a_base_record_supplies_nothing(self) -> None:
+        stored = Record(
+            org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1", version=0,
+            origin="CONNECTOR", connector_name="JIRA", connector_id="c", mime_type="text/plain",
+        )
+
+        assert "iterations" not in with_stored_work_fields(work_fields_of({}, None), stored)

@@ -84,6 +84,7 @@ def _connector(cls: type[JiraConnector] = JiraConnector) -> JiraConnector:
     dep = MagicMock()
     dep.org_id = "org-1"
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.on_records_deleted_cascade = AsyncMock(return_value={"deleted_records": []})
     config = MagicMock()

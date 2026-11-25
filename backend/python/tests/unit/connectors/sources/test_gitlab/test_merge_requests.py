@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.sources.gitlab.merge_requests import MergeRequestsSync
+from app.models.work_state import StateCategory
 
 from .conftest import make_mock_connector, failed_res
 
@@ -626,3 +627,36 @@ class TestMergeRequestMentions:
         mr.merged_at = mr.closed_at = None
         ru = await MergeRequestsSync(c)._process_mr_to_pull_request(mr)
         assert ru.record.related_external_records == []
+
+
+class TestMergeRequestStateCategory:
+    """A merge request as the REST listing returns it; draft is a flag on an opened one."""
+
+    async def _record(self, state: str, draft: bool = False) -> object:
+        mr = _make_mr(state=state)
+        mr.draft = draft
+        mr.merge_status = "can_be_merged"
+        mr.assignees, mr.reviewers, mr.merged_by = [], [], None
+        mr.merged_at = mr.closed_at = None
+        c = make_mock_connector()
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        ru = await MergeRequestsSync(c)._process_mr_to_pull_request(mr)
+        assert ru is not None
+        return ru.record
+
+    @pytest.mark.parametrize(("state", "draft", "category"), [
+        ("opened", False, StateCategory.OPEN),
+        ("opened", True, StateCategory.OPEN),
+        ("locked", False, StateCategory.OPEN),
+        ("merged", False, StateCategory.DONE),
+        ("closed", False, StateCategory.CANCELLED),
+    ])
+    async def test_the_state_sets_the_state_category(self, state: str, draft: bool, category: StateCategory) -> None:
+        record = await self._record(state, draft)
+        assert record.status == state
+        assert record.state_category == category
+        assert record.to_arango_record()["stateCategory"] == category.value
+
+    async def test_a_state_gitlab_adds_later_maps_nothing(self) -> None:
+        record = await self._record("archived")
+        assert record.to_arango_record()["stateCategory"] is None

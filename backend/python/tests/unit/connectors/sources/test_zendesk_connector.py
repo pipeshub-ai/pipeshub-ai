@@ -53,6 +53,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from tests.support.data_store import runs_in_its_transaction
 
@@ -1082,6 +1083,26 @@ class TestTicketStatusAndType:
         assert record.status == Status.OPEN
         assert record.source_status == "In Progress"
         assert "(Zendesk: In Progress)" in record.to_llm_context()
+
+    @pytest.mark.parametrize(("status", "category"), [
+        ("new", StateCategory.NOT_STARTED),
+        ("open", StateCategory.IN_PROGRESS),
+        ("pending", StateCategory.IN_PROGRESS),
+        ("hold", StateCategory.IN_PROGRESS),
+        ("solved", StateCategory.DONE),
+        ("closed", StateCategory.DONE),
+    ])
+    async def test_the_status_category_is_the_sources_category(
+        self, zendesk_connector, status: str, category: StateCategory,
+    ) -> None:
+        # A custom status sits in one of these six, so its label never changes the category.
+        zendesk_connector._custom_status_labels = {"501": "Waiting on engineering"}
+
+        record, _ = await zendesk_connector._ticket_to_record({
+            "id": 602, "subject": "Category", "group_id": 7, "status": status, "custom_status_id": 501,
+        })
+
+        assert record.state_category == category
 
     async def test_without_custom_statuses_the_category_is_kept(self, zendesk_connector) -> None:
         record, _ = await zendesk_connector._ticket_to_record({

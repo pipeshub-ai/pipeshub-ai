@@ -30,6 +30,7 @@ from app.connectors.core.base.sync_point.sync_point import FailedItems
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import Record, RecordGroupType, RecordType, Status, TicketRecord, ItemType
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -51,6 +52,21 @@ _WORK_ITEMS_SUFFIX = "-work-items"
 _CONFIDENTIAL_SUFFIX = "-confidential-work-items"
 # GitLab's issue.state words. Any other state is kept as GitLab spells it.
 _ISSUE_STATUS = {"opened": Status.OPEN, "closed": Status.CLOSED}
+# The REST API gives no close reason, so a closed issue is done.
+_ISSUE_CATEGORY = {"opened": StateCategory.OPEN, "closed": StateCategory.DONE}
+
+
+def _title_of(value: object) -> str | None:
+    """A milestone's or iteration's title; None when absent (an iteration from a
+    cadence has none)."""
+    title = value.get("title") if isinstance(value, dict) else None
+    return title.strip() or None if isinstance(title, str) else None
+
+
+def _people(value: object) -> list[dict[str, Any]]:
+    """The people on an issue that carry a GitLab user id."""
+    found = value if isinstance(value, list) else [value]
+    return [p for p in found if isinstance(p, dict) and p.get("id") is not None]
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -224,6 +240,12 @@ class IssuesSync:
                     Connectors.GITLAB_PERSONAL.value,
                 )
             )
+            # Ids, not emails: AppUser.source_user_id is the GitLab user id, and
+            # record_people resolves ASSIGNED_TO and REPORTED_BY edges against it.
+            assignees = _people(getattr(issue, "assignees", None))
+            author = next(iter(_people(getattr(issue, "author", None))), None)
+            iteration = _title_of(getattr(issue, "iteration", None))
+            weight = getattr(issue, "weight", None)
             suffix = _WORK_ITEMS_SUFFIX if personal or not is_confidential else _CONFIDENTIAL_SUFFIX
             external_group_id = f"{issue.project_id}{suffix}"
             ticket_record = TicketRecord(
@@ -246,7 +268,17 @@ class IssuesSync:
                 external_revision_id=str(parse_timestamp(issue.updated_at)),
                 preview_renderable=False,
                 type=issue_type,
+                state_category=_ISSUE_CATEGORY.get(issue.state),
                 labels=list(issue.labels),
+                milestone=_title_of(getattr(issue, "milestone", None)),
+                iterations=[iteration] if iteration else [],
+                story_points=weight if isinstance(weight, (int, float)) and not isinstance(weight, bool) else None,
+                is_email_hidden=True,
+                assignee_source_id=[str(a["id"]) for a in assignees],
+                assignee=(assignees[0].get("name") or assignees[0].get("username")) if assignees else None,
+                reporter_source_id=str(author["id"]) if author else None,
+                reporter_name=(author.get("name") or author.get("username")) if author else None,
+                creator_name=(author.get("name") or author.get("username")) if author else None,
                 inherit_permissions=True,
                 resolved_at=datetime_to_epoch_ms(getattr(issue, "closed_at", None)),
                 # A calendar date, "2026-06-10": stored as midnight UTC.

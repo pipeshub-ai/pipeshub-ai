@@ -3903,3 +3903,173 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
         await personal._sync_project_issues(db.record_groups["10000"], [], None)
 
         assert set(db.kept_records) == {stored["1001"], stored["attachment_200"]}
+
+
+SPRINT_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+FLOAT_SCHEMA = "com.atlassian.jira.plugin.system.customfieldtypes:float"
+
+
+def dc_field_list(sprint_id: str, points_id: str) -> httpx.Response:
+    """GET /rest/api/2/field as Data Center answers it, with this instance's custom field ids."""
+    return json_response([
+        {"id": "summary", "name": "Summary", "custom": False, "navigable": True, "schema": {"type": "string", "system": "summary"}},
+        {"id": EPIC_FIELD, "name": "Epic Link", "custom": True, "schema": {"type": "any", "custom": DC_EPIC_LINK_SCHEMA_CUSTOM}},
+        {"id": "customfield_10005", "name": "Rank", "custom": True,
+         "schema": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
+        {"id": "customfield_10300", "name": "Budget", "custom": True, "schema": {"type": "number", "custom": FLOAT_SCHEMA}},
+        {"id": sprint_id, "name": "Sprint", "custom": True,
+         "schema": {"type": "array", "items": "string", "custom": SPRINT_SCHEMA, "customId": int(sprint_id.split("_")[1])}},
+        {"id": points_id, "name": "Story Points", "custom": True,
+         "schema": {"type": "number", "custom": FLOAT_SCHEMA, "customId": int(points_id.split("_")[1])}},
+    ])
+
+
+def dc_sprint(sid: int, state: str, name: str, complete: str = "<null>") -> str:
+    """Data Center's v2 API writes each sprint as the Java object's string form."""
+    return (
+        f"com.atlassian.greenhopper.service.sprint.Sprint@{sid:08x}[id={sid},rapidViewId=4,state={state},name={name},"
+        f"startDate=2026-09-01T09:00:00.000+02:00,endDate=2026-09-14T17:00:00.000+02:00,completeDate={complete},"
+        f"activatedDate=2026-09-01T09:05:00.000+02:00,sequence={sid},goal=,autoStartStop=false]"
+    )
+
+
+def dc_wont_do_issue(iid: str, key: str, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    ticket = issue(iid, key, updated)
+    ticket["fields"].update({
+        "status": {"name": "Closed", "id": "6", "statusCategory": {"id": 3, "key": "done", "colorName": "green", "name": "Done"}},
+        "resolution": {"id": "10002", "name": "Won't Do", "description": "This will not be worked on."},
+        "resolutiondate": ts(3),
+        "labels": ["backend", "q4-goal"],
+        "components": [{"id": "10100", "name": "API"}, {"id": "10101", "name": "Search"}],
+        "fixVersions": [{"id": "10200", "name": "8.2.0", "released": False}, {"id": "10201", "name": "8.3.0", "released": False}],
+        sprint_id: [
+            dc_sprint(21, "CLOSED", "ENG Sprint 21, hardening", "2026-09-15T10:00:00.000+02:00"),
+            dc_sprint(22, "ACTIVE", "ENG Sprint 22"),
+        ],
+        points_id: 3.5,
+    })
+    return ticket
+
+
+def dc_plain_issue(iid: str, key: str, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    ticket = issue(iid, key, updated)
+    ticket["fields"].update({
+        "status": {"name": "Open", "id": "1", "statusCategory": {"id": 2, "key": "new", "colorName": "blue-gray", "name": "To Do"}},
+        "resolution": None, "labels": [], "components": [], "fixVersions": [], sprint_id: None, points_id: None,
+    })
+    return ticket
+
+
+class TestWorkStatusFields:
+    """State category, releases, components, labels, sprints and story points are kept from the search answer."""
+
+    @pytest.mark.parametrize(("sprint_id", "points_id"), [
+        ("customfield_10101", "customfield_10106"),
+        ("customfield_12310", "customfield_12312"),
+    ])
+    async def test_a_sync_stores_them_from_this_instances_own_fields(
+        self, jira, db, store, search, sprint_id, points_id
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/field", dc_field_list(sprint_id, points_id))
+        search.add("ENG", 0, [
+            dc_wont_do_issue("1001", "ENG-1", ts(3), sprint_id, points_id),
+            dc_plain_issue("1002", "ENG-2", ts(4), sprint_id, points_id),
+        ])
+        connector, _ = await make_connector(db, store)
+
+        await connector.run_sync()
+
+        closed, plain = tickets(db)["1001"], tickets(db)["1002"]
+        assert closed.state_category == "cancelled"
+        assert closed.fix_versions == ["8.2.0", "8.3.0"]
+        assert closed.components == ["API", "Search"]
+        assert closed.labels == ["backend", "q4-goal"]
+        assert closed.iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"], "the active sprint first"
+        assert closed.story_points == 3.5
+        assert plain.state_category == "not_started"
+        assert (plain.fix_versions, plain.components, plain.labels, plain.iterations) == ([], [], [], [])
+        assert plain.story_points is None
+
+        asked = json.loads(jira.calls("POST", f"{API}/search")[0].content)["fields"]
+        assert {"labels", "components", "fixVersions", "resolution", sprint_id, points_id, EPIC_FIELD} <= set(asked)
+        assert "*all" not in asked and "customfield_10300" not in asked, "a float field named otherwise is not points"
+        assert len(jira.calls("GET", f"{API}/field")) == 2, "at init (hierarchy and work fields), then the run's start"
+
+    async def test_a_sprint_or_estimate_change_is_saved_on_the_next_sync(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/field", dc_field_list("customfield_10101", "customfield_10106"))
+        search.add("ENG", 0, [dc_plain_issue("1001", "ENG-1", ts(3), "customfield_10101", "customfield_10106")])
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        assert tickets(db)["1001"].iterations == []
+
+        search.pages.clear()
+        search.add("ENG", 0, [dc_wont_do_issue("1001", "ENG-1", ts(5), "customfield_10101", "customfield_10106")])
+        await connector.run_sync()
+
+        saved = tickets(db)["1001"]
+        assert saved.version == 1
+        assert saved.iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"]
+        assert saved.story_points == 3.5
+        assert saved.state_category == "cancelled"
+        assert len(jira.calls("GET", f"{API}/field")) == 3, "at init, then once at each run's start"
+
+    async def test_an_unreadable_field_list_keeps_the_stored_sprints_and_points(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/field", dc_field_list("customfield_10101", "customfield_10106"))
+        search.add("ENG", 0, [dc_wont_do_issue("1001", "ENG-1", ts(3), "customfield_10101", "customfield_10106")])
+        first, _ = await make_connector(db, store)
+        await first.run_sync()
+
+        jira.on("GET", f"{API}/field", json_response({"errorMessages": ["Internal server error"]}, status=500))
+        edited = dc_plain_issue("1001", "ENG-1", ts(5), "customfield_10101", "customfield_10106")
+        edited["fields"]["labels"] = ["triaged"]
+        search.pages.clear()
+        search.add("ENG", 0, [edited])
+        second, _ = await make_connector(db, store)
+        await second.run_sync()
+
+        assert second._work_field_ids is None
+        assert len(jira.calls("GET", f"{API}/field")) == 4, "init and run start, for each connector"
+        saved = tickets(db)["1001"]
+        assert saved.version == 1
+        assert saved.iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"], "unknown is not empty"
+        assert saved.story_points == 3.5
+        assert saved.labels == ["triaged"], "fields the search returned are still saved"
+
+    async def test_a_field_created_between_runs_is_read_by_the_next_run(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        full = json.loads(dc_field_list("customfield_10101", "customfield_10106").content)
+        without_points = [f for f in full if f["id"] != "customfield_10106"]
+        jira.on("GET", f"{API}/field", json_response(without_points))
+        search.add("ENG", 0, [dc_plain_issue("1001", "ENG-1", ts(3), "customfield_10101", "customfield_10106")])
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        assert "customfield_10106" not in json.loads(jira.calls("POST", f"{API}/search")[0].content)["fields"]
+
+        jira.on("GET", f"{API}/field", json_response(full))
+        search.pages.clear()
+        search.add("ENG", 0, [dc_wont_do_issue("1001", "ENG-1", ts(5), "customfield_10101", "customfield_10106")])
+        await connector.run_sync()
+
+        asked = json.loads(jira.calls("POST", f"{API}/search")[-1].content)["fields"]
+        assert "customfield_10106" in asked, "the same connector instance reads the new field"
+        assert tickets(db)["1001"].story_points == 3.5
+
+    async def test_a_failed_read_keeps_the_last_good_field_list(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/field", dc_field_list("customfield_10101", "customfield_10106"))
+        search.add("ENG", 0, [dc_plain_issue("1001", "ENG-1", ts(3), "customfield_10101", "customfield_10106")])
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+
+        jira.on("GET", f"{API}/field", json_response({"errorMessages": ["Internal server error"]}, status=500))
+        search.pages.clear()
+        search.add("ENG", 0, [dc_wont_do_issue("1001", "ENG-1", ts(5), "customfield_10101", "customfield_10106")])
+        await connector.run_sync()
+
+        asked = json.loads(jira.calls("POST", f"{API}/search")[-1].content)["fields"]
+        assert {"customfield_10101", "customfield_10106", EPIC_FIELD} <= set(asked)
+        assert tickets(db)["1001"].iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"]
+        assert tickets(db)["1001"].story_points == 3.5

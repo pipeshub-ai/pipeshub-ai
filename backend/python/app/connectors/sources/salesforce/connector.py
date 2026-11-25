@@ -119,6 +119,8 @@ from app.models.blocks import (
     GroupType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory, state_category_of
+from app.connectors.utils.value_mapper import map_status
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -321,7 +323,7 @@ class SalesforceOpportunity(BaseModel):
     Type: Optional[str] = None
     OwnerId: Optional[str] = None
     IsWon: Optional[bool] = None
-    IsClosed: Optional[bool] = None
+    IsClosed: bool | None = None
     IsDeleted: Optional[bool] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
@@ -361,6 +363,7 @@ class SalesforceCase(BaseModel):
     Contact: Optional[Dict[str, Any]] = None
     CreatedBy: Optional[Dict[str, Any]] = None
     IsDeleted: Optional[bool] = None
+    IsClosed: bool | None = None
     SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
@@ -2984,7 +2987,7 @@ class SalesforceConnector(BaseConnector):
                 base_cases_soql = (
                     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
                     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp FROM Case"
+                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case"
                 )
                 _case_extra_where: list[str] = _date_bound_conditions(
                     "CreatedDate", opp_case_created_after_ms, opp_case_created_before_ms
@@ -3774,6 +3777,19 @@ class SalesforceConnector(BaseConnector):
         )
         return deal_record
 
+    @staticmethod
+    def _case_state_category(case_row: SalesforceCase) -> StateCategory | None:
+        """IsClosed is set by the org's own case status definitions, so it decides
+        done; an open case's status names only how far it got."""
+        if case_row.IsClosed is None:
+            return None
+        if case_row.IsClosed:
+            return StateCategory.DONE
+        category = state_category_of(map_status(case_row.Status))
+        if category in (None, StateCategory.DONE.value, StateCategory.CANCELLED.value):
+            return StateCategory.OPEN
+        return StateCategory(category)
+
     def _build_case_record(self, case_row: SalesforceCase) -> TicketRecord:
         """
         Build a TicketRecord (CASE) from a raw Salesforce Case API row.
@@ -3815,6 +3831,7 @@ class SalesforceConnector(BaseConnector):
             connector_id=self.connector_id,
             mime_type=MimeTypes.BLOCKS.value,
             status=case_row.Status,
+            state_category=self._case_state_category(case_row),
             priority=case_row.Priority,
             type=case_row.Type,
             assignee=owner.get("Name"),
@@ -4012,7 +4029,7 @@ class SalesforceConnector(BaseConnector):
                 soql = (
                     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
                     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp FROM Case "
+                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
