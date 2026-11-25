@@ -3041,17 +3041,10 @@ export const getAIModelsConfig =
 
 export const getInternalAIModelsConfig =
   (keyValueStoreService: KeyValueStoreService) =>
-  async (
-    _req: AuthenticatedServiceRequest,
-    res: Response,
-    next: NextFunction,
-  ) => {
+  async (_req: AuthenticatedServiceRequest, res: Response, next: NextFunction) => {
     try {
       const aiConfig = await readStoredAiModelsConfig(keyValueStoreService);
-      res
-        .status(200)
-        .json(aiConfig ?? {})
-        .end();
+      res.status(200).json(aiConfig ?? {}).end();
     } catch (error: any) {
       next(error);
     }
@@ -3062,9 +3055,7 @@ export const getAIModelsProviders =
   (keyValueStoreService: KeyValueStoreService) =>
   async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const aiModels = await new AiModelsConfigRepository(
-        keyValueStoreService,
-      ).read();
+      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
 
       if (!aiModels) {
         res.status(200).json({
@@ -3619,36 +3610,36 @@ export const addAIModelProvider =
 
       const modelFriendlyName = configuration.modelFriendlyName;
       let modelKey = '';
-      await aiModelsRepository(keyValueStoreService, save, req, [modelType]).mutate(
-        (aiModels) => {
-          const existingKeys = new Set(
-            AI_MODEL_TYPES.flatMap((type) =>
-              (aiModels[type] ?? []).map((config) => config.modelKey),
-            ),
-          );
-          do {
-            modelKey = randomUUID();
-          } while (existingKeys.has(modelKey));
+      await aiModelsRepository(keyValueStoreService, save, req, [
+        modelType,
+      ]).mutate((aiModels) => {
+        const existingKeys = new Set(
+          AI_MODEL_TYPES.flatMap((type) =>
+            (aiModels[type] ?? []).map((config) => config.modelKey),
+          ),
+        );
+        do {
+          modelKey = randomUUID();
+        } while (existingKeys.has(modelKey));
 
-          const newConfig = {
-            provider,
-            configuration,
-            modelKey,
-            isMultimodal,
-            isDefault,
-            isReasoning,
-            contextLength,
-            ...(modelFriendlyName && { modelFriendlyName }),
-          };
+        const newConfig = {
+          provider,
+          configuration,
+          modelKey,
+          isMultimodal,
+          isDefault,
+          isReasoning,
+          contextLength,
+          ...(modelFriendlyName && { modelFriendlyName }),
+        };
 
-          if (isDefault) {
-            for (const config of aiModels[modelType] ?? []) {
-              config.isDefault = false;
-            }
+        if (isDefault) {
+          for (const config of aiModels[modelType] ?? []) {
+            config.isDefault = false;
           }
-          aiModels[modelType]!.push(newConfig);
-        },
-      );
+        }
+        aiModels[modelType]!.push(newConfig);
+      });
 
       // Emit an event specific to the model type so downstream services
       // refresh the right cache. Embedding changes MUST NOT use the LLM
@@ -3881,33 +3872,33 @@ export const updateAIModelProvider =
       const modelFriendlyName = configuration.modelFriendlyName;
       let saved: AIModelsConfig;
       try {
-        saved = await aiModelsRepository(keyValueStoreService, save, req, [targetModelType]).mutate(
-          (latest) => {
-            const current = findModelEntry(latest, modelKey);
-            if (!current || current.modelType !== targetModelType) {
-              throw new AiModelsWriteAborted();
-            }
-            // A credential rotation can land during the health check; keep its keys.
-            current.model.configuration = mergeAiModelCredentials(
-              configuration,
-              current.model.configuration as Record<string, unknown>,
-            );
-            current.model.isMultimodal = isMultimodal;
-            current.model.isDefault = isDefault;
-            current.model.isReasoning = isReasoning;
-            current.model.contextLength = contextLength || null;
-            if (modelFriendlyName !== undefined) {
-              current.model.modelFriendlyName = modelFriendlyName;
-            }
-            if (isDefault) {
-              for (const config of latest[current.modelType] ?? []) {
-                if (config.modelKey !== modelKey) {
-                  config.isDefault = false;
-                }
+        saved = await aiModelsRepository(keyValueStoreService, save, req, [
+          targetModelType,
+        ]).mutate((latest) => {
+          const current = findModelEntry(latest, modelKey);
+          if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // A credential rotation can land during the health check; keep its keys.
+          current.model.configuration = mergeAiModelCredentials(
+            configuration,
+            current.model.configuration as Record<string, unknown>,
+          );
+          current.model.isMultimodal = isMultimodal;
+          current.model.isDefault = isDefault;
+          current.model.isReasoning = isReasoning;
+          current.model.contextLength = contextLength || null;
+          if (modelFriendlyName !== undefined) {
+            current.model.modelFriendlyName = modelFriendlyName;
+          }
+          if (isDefault) {
+            for (const config of latest[current.modelType] ?? []) {
+              if (config.modelKey !== modelKey) {
+                config.isDefault = false;
               }
             }
-          },
-        );
+          }
+        });
       } catch (error) {
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({
@@ -4144,32 +4135,32 @@ export const deleteAIModelProvider =
       let wasDefault = deletedModel.isDefault || false;
 
       try {
-        await aiModelsRepository(keyValueStoreService, save, req, [targetModelType]).mutate(
-          (latest) => {
-            const current = findModelEntry(latest, modelKey);
-            if (!current || current.modelType !== targetModelType) {
-              throw new AiModelsWriteAborted();
-            }
-            // The agent-usage check can take seconds. A concurrent default
-            // change lands in this document, so the flag has to come from it.
-            const removedWasDefault = current.model.isDefault === true;
-            wasDefault = removedWasDefault;
-            latest[current.modelType]?.splice(current.index, 1);
-            const remaining = latest[current.modelType] ?? [];
-            if (removedWasDefault && remaining.length > 0) {
-              const nextDefault = remaining[0];
-              if (nextDefault) nextDefault.isDefault = true;
-            }
-            if (latest.modelRoles) {
-              for (const roleName of Object.keys(latest.modelRoles)) {
-                const role = latest.modelRoles[roleName];
-                if (role?.modelKey === modelKey) {
-                  delete latest.modelRoles[roleName];
-                }
+        await aiModelsRepository(keyValueStoreService, save, req, [
+          targetModelType,
+        ]).mutate((latest) => {
+          const current = findModelEntry(latest, modelKey);
+          if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // The agent-usage check can take seconds. A concurrent default
+          // change lands in this document, so the flag has to come from it.
+          const removedWasDefault = current.model.isDefault === true;
+          wasDefault = removedWasDefault;
+          latest[current.modelType]?.splice(current.index, 1);
+          const remaining = latest[current.modelType] ?? [];
+          if (removedWasDefault && remaining.length > 0) {
+            const nextDefault = remaining[0];
+            if (nextDefault) nextDefault.isDefault = true;
+          }
+          if (latest.modelRoles) {
+            for (const roleName of Object.keys(latest.modelRoles)) {
+              const role = latest.modelRoles[roleName];
+              if (role?.modelKey === modelKey) {
+                delete latest.modelRoles[roleName];
               }
             }
-          },
-        );
+          }
+        });
       } catch (error) {
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({
@@ -4345,18 +4336,18 @@ export const updateDefaultAIModel =
       }
 
       try {
-        await aiModelsRepository(keyValueStoreService, save, req, [targetModelType]).mutate(
-          (latest) => {
-            const current = findModelEntry(latest, modelKey);
-            if (!current || current.modelType !== targetModelType) {
-              throw new AiModelsWriteAborted();
-            }
-            for (const config of latest[current.modelType] ?? []) {
-              config.isDefault = false;
-            }
-            current.model.isDefault = true;
-          },
-        );
+        await aiModelsRepository(keyValueStoreService, save, req, [
+          targetModelType,
+        ]).mutate((latest) => {
+          const current = findModelEntry(latest, modelKey);
+          if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          for (const config of latest[current.modelType] ?? []) {
+            config.isDefault = false;
+          }
+          current.model.isDefault = true;
+        });
       } catch (error) {
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({
@@ -5338,11 +5329,7 @@ export const updateModelRoles =
           ['roles'],
         ).mutate((aiModels) => {
           for (const [roleName, assignment] of Object.entries(roles)) {
-            if (
-              !assignment ||
-              typeof assignment !== 'object' ||
-              Array.isArray(assignment)
-            ) {
+            if (!assignment || typeof assignment !== 'object' || Array.isArray(assignment)) {
               rejection = `Role "${roleName}" assignment must be an object`;
               throw new AiModelsWriteAborted();
             }
@@ -5360,9 +5347,7 @@ export const updateModelRoles =
             }
 
             const bucket = aiModels[modelType];
-            const exists =
-              Array.isArray(bucket) &&
-              bucket.some((m) => m.modelKey === modelKey);
+            const exists = Array.isArray(bucket) && bucket.some((m) => m.modelKey === modelKey);
             if (!exists) {
               rejection = `Role "${roleName}": no model with key "${modelKey}" found in "${modelType}"`;
               throw new AiModelsWriteAborted();

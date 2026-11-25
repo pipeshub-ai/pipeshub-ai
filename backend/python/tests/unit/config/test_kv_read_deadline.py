@@ -43,6 +43,7 @@ async def test_a_raising_read_of_a_paused_store_is_a_503_within_the_deadline() -
         await _service().get_config(
             "/services/oauth/linear", use_cache=False, raise_on_error=True
         )
+    # wall-clock-ok: the unguarded read hangs for the store's own timeout, the deadline is 50 ms
     assert time.monotonic() - started < 2
 
 
@@ -54,6 +55,7 @@ async def test_a_read_for_update_of_a_paused_store_is_a_503_within_the_deadline(
         await _service().update_config(
             "/services/oauth/linear", lambda current: current
         )
+    # wall-clock-ok: the unguarded read hangs for the store's own timeout, the deadline is 50 ms
     assert time.monotonic() - started < 2
 
 
@@ -77,6 +79,7 @@ async def test_a_listing_of_a_paused_store_is_a_503_within_the_listing_deadline(
     with pytest.raises(ConfigStoreUnavailable):
         await _service().list_keys_in_directory("/services/toolsets/")
     # Node's KV_LIST_TIMEOUT_FACTOR (6) times the 50 ms set here.
+    # wall-clock-ok: the unguarded read hangs for the store's own timeout, the deadline is 50 ms
     assert 0.3 <= time.monotonic() - started < 2
 
 

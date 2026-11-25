@@ -18,6 +18,7 @@ from app.agents.credential_target import (
 from app.agents.mcp import service as mcp_service
 from app.api.routes import mcp_servers
 from app.api.routes.mcp_servers import authenticate_instance, update_instance
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
 if TYPE_CHECKING:
@@ -43,14 +44,14 @@ INSTANCE = {
 
 
 @pytest.fixture(autouse=True)
-def _caller_is_admin() -> Iterator[None]:
+def _caller_is_admin() -> Iterator[str]:
     with (
         patch.object(
             mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)
         ),
         patch.object(mcp_servers, "_assert_can_write_credentials", new=AsyncMock()),
     ):
-        yield
+        yield from bind_test_org()
 
 
 def _payload(**fields: Any) -> Any:  # noqa: ANN401

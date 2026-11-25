@@ -44,7 +44,7 @@ class KvConfig:
         self.data[key] = copy.deepcopy(value)
         return True
 
-    async def update_config(self, key: str, mutate: Any, *, default: object = None, **_: object) -> bool:
+    async def update_config(self, key: str, mutate: Any, *, default: object = None, **_: object) -> bool:  # noqa: ANN401
         """The service's compare-and-set: the change is applied again to what another writer stored meanwhile."""
         while True:
             read = await self.get_config(key, default)

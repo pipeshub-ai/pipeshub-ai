@@ -141,6 +141,9 @@ KNOWN = {
     "/migrations/file_type_requeue_outbox/": "requeueOutboxEntry",
     "/migrations/service_account_kind_v1": "serviceAccountKindState",
     "/migrations/agent_versions_v1": "migrationFlag",
+    # Their writers compose the key, so the scan of literals below does not see them.
+    "/migrations/agent_toolset_instances_v1": "appliedLedger",
+    "/migrations/control_plane_credential_bindings_v1": "importLedger",
     "/migrations/etcd_to_redis": None,  # Node writes the bare text true straight to Redis, never through a cipher
     "/migrations/legacy_plaintext_secret_reencrypt_v1": "migrationFlag",
     **{f"/migrations/{name}": "migrationFlag" for name in (

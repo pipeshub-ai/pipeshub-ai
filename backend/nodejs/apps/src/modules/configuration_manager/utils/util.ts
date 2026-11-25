@@ -5,10 +5,7 @@ import {
   PlatformFeatureFlagDef,
 } from '../constants/constants';
 import { KB_UPLOAD_LIMITS } from '../../knowledge_base/constants/kb.constants';
-import {
-  decodeStored,
-  updateConfig,
-} from '../../../libs/secrets/updateConfig';
+import { decodeStored, updateConfig } from '../../../libs/secrets/updateConfig';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { EDITION_PLATFORM_FEATURE_FLAGS } from '../../../edition';
 import { Logger } from '../../../libs/services/logger.service';
@@ -21,7 +18,10 @@ import {
   readFlagState,
 } from './flag-overrides';
 import { GENERATION_KEY, nextGeneration } from './artifactRollout';
-import { ConfigConflict, SecretUnavailable } from '../../../libs/errors/encryption.errors';
+import {
+  ConfigConflict,
+  SecretUnavailable,
+} from '../../../libs/errors/encryption.errors';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 
 const logger = Logger.getInstance({

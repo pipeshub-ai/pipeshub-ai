@@ -18,7 +18,6 @@ from app.agents.mcp.service import (
     load_org_instances,
     resolve_effective_user_auth,
 )
-from app.config.configuration_service import ConfigStoreUnavailable
 
 
 def _instance(**overrides) -> dict:

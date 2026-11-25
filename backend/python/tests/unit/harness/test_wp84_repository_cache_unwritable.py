@@ -108,7 +108,7 @@ class _Store:
         self.written: list[tuple[str, dict[str, object]]] = []
         self.fails = fails
 
-    async def update_config(self, key: str, mutate: Any) -> bool:
+    async def update_config(self, key: str, mutate: Any) -> bool:  # noqa: ANN401
         if self.fails:
             raise ConnectionError("store down")
         self.written.append((key, mutate(None)))

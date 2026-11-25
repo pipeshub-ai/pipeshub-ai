@@ -74,6 +74,7 @@ describe('OutageGuardedKeyValueStore', () => {
       expect(
         error.metadata?.reason ?? error.toJSON?.().metadata?.reason,
       ).to.equal('timeout');
+      // wall-clock-ok: the unguarded call never settles, the deadline is milliseconds
       expect(Date.now() - started).to.be.lessThan(1000);
     });
   }
