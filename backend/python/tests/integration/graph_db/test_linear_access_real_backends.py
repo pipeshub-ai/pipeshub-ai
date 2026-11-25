@@ -37,6 +37,7 @@ from app.connectors.core.sync.sync_runner import (
 )
 from app.connectors.sources.linear import connector as connector_module
 from app.connectors.sources.linear.connector import LinearConnector
+from app.connectors.sources.linear.cycles import cycle_external_id
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
@@ -47,6 +48,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.linear_workspace import (
     Attachment,
     Comment,
+    Cycle,
     Document,
     Issue,
     LinearWorkspace,
@@ -189,14 +191,14 @@ class _Env:
 
     # ------------------------------------------------------------------ the oracle
 
-    def in_scope(self, item: Issue | Project) -> bool:
-        """Whether the sync filters cover an issue or project. What they leave out may stay
-        stored, but nobody may read it."""
+    def in_scope(self, item: Issue | Project | Cycle) -> bool:
+        """Whether the sync filters cover an issue, project or cycle. What they leave out may
+        stay stored, but nobody may read it."""
         values = self.config["filters"]["sync"]["values"]
         team_filter = values.get("team_ids") or {}
         team_ids = set(team_filter.get("value") or [])
         if team_ids:
-            teams = {item.team.id} if isinstance(item, Issue) else {t.id for t in item.teams}
+            teams = {t.id for t in item.teams} if isinstance(item, Project) else {item.team.id}
             excluding = team_filter.get("operator") == "not_in"
             if (teams <= team_ids) if excluding else not (teams & team_ids):
                 return False
@@ -212,7 +214,7 @@ class _Env:
         return {t.id for t in self.ws.teams if self.ws.can_see_team(self.ws.sync_user, t)
                 and (not team_ids or ((t.id not in team_ids) if excluding else (t.id in team_ids)))}
 
-    def readers(self, item: Issue | Project) -> set[str]:
+    def readers(self, item: Issue | Project | Cycle) -> set[str]:
         """Emails of the users PipesHub shows an issue or project to. Linear shows a project
         in several teams to the readers of any of them; PipesHub does so for the teams it
         syncs, as a team outside the sync adds no readers."""
@@ -224,9 +226,12 @@ class _Env:
             return set()
         return {u.email for u in self.ws.users if any(self.ws.can_see_team(u, t) for t in teams)}
 
-    def owners(self, doc: dict[str, Any]) -> list[Issue | Project]:
-        """The Linear issues or projects a record's content comes from."""
+    def owners(self, doc: dict[str, Any]) -> list[Issue | Project | Cycle]:
+        """The Linear issues, projects or cycles a record's content comes from."""
         external_id = str(doc.get("externalRecordId") or "")
+        for cycle in self.ws.cycles:
+            if external_id == cycle_external_id(cycle.id):
+                return [] if cycle.archived_at else [cycle]
         for issue in self.ws.issues:
             if external_id == issue.id or any(external_id == c.id for c in [*issue.attachments, *issue.documents]):
                 return [issue]
@@ -665,6 +670,33 @@ async def test_a_deactivated_person_outside_the_organization_reads_nothing(env: 
 
 
 # ---------------------------------------------------------------------- projects in several teams
+
+async def test_a_cycle_is_an_iteration_its_team_reads_and_its_issues_name(env: _Env) -> None:
+    """A team's cycle is an ITERATION record its team's readers read, named in its issues'
+    iterations; one archived on Linear is withdrawn by the next listing."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", visibility="private", members=[p["sync"], p["alice"]])
+    ws.team("OPS", members=[p["sync"], p["bob"]])
+    sprint = ws.cycle(eng, name="Sprint 7")
+    unnamed = ws.cycle(eng)
+    issue = ws.issue(eng, "Ship the importer", cycle=sprint)
+
+    await env.sync()
+
+    iterations = {d["recordName"] for d in await env.records() if d["recordType"] == "ITERATION"}
+    assert iterations == {"Sprint 7", f"Cycle {unnamed.number}"}
+    ticket = await env.graph.get_document((await env.record(issue.id))["id"], CollectionNames.TICKETS.value)
+    assert ticket["iterations"] == ["Sprint 7"]
+    await env.assert_matches_linear()
+
+    sprint.archived_at = ws.tick()
+    await env.sync()
+
+    assert {d["recordName"] for d in await env.records() if d["recordType"] == "ITERATION"} == {
+        f"Cycle {unnamed.number}"}
+    await env.assert_matches_linear()
+
 
 async def test_a_project_is_readable_through_every_team_it_belongs_to(env: _Env) -> None:
     """A project in several teams, with its documents, links and files, is readable by the

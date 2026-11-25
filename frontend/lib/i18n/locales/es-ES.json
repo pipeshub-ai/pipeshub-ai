@@ -6790,6 +6790,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "Biblioteca de documentos de SharePoint",
         "LINK": "Enlace",
         "PROJECT": "Proyecto",
+        "RELEASE": "Versión",
+        "ITERATION": "Iteración",
         "PULL_REQUEST": "Pull request",
         "MEETING": "Reunión",
         "PRODUCT": "Producto",

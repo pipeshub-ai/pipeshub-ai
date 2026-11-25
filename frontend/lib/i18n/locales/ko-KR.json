@@ -6761,6 +6761,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint 문서 라이브러리",
         "LINK": "링크",
         "PROJECT": "프로젝트",
+        "RELEASE": "릴리스",
+        "ITERATION": "이터레이션",
         "PULL_REQUEST": "풀 리퀘스트",
         "MEETING": "회의",
         "PRODUCT": "제품",

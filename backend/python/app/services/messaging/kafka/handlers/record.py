@@ -48,7 +48,7 @@ from app.exceptions.indexing_exceptions import (
     ProviderRateLimitedTooLongError,
 )
 from app.models.blocks import BlocksContainer, SemanticMetadata
-from app.models.entities import EntityType
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
 from app.models.record_convert import convert_record_dict_to_record
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
@@ -197,6 +197,7 @@ from app.utils.user_errors import (
     ENRICHMENT_FAILED,
     ENRICHMENT_STOPPED_CONNECTOR_OFF,
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
+    FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
     RETRIES_EXHAUSTED,
     STORED_CONTENT_DAMAGED,
@@ -902,6 +903,8 @@ class RecordEventHandler(BaseEventService):
             return "the record's content is already stored at its current revision", True
         if is_folder_record(record, payload.get("mimeType")):
             return "a folder has no content to parse", False
+        if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+            return "a release or iteration has no content to parse", False
         user_id = payload.get("requestedByUserId")
         if not user_id:
             return "the event names no requesting user", False
@@ -3074,6 +3077,19 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+            if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+                # Marked done as a folder is, so a reindex of one is a no-op too.
+                self.logger.debug(f"Skipping indexing for {record.get('recordType')} record {record_id}: fields only")
+                await self.__update_document_status(
+                    record_id=record_id,
+                    indexing_status=ProgressStatus.COMPLETED.value,
+                    extraction_status=ProgressStatus.COMPLETED.value,
+                    reason=FIELDS_ONLY_NOTHING_TO_INDEX,
+                )
+                note(outcome="skipped", reason="fields_only")
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             if vector_db_only and event_type == EventTypes.REINDEX_RECORD.value:

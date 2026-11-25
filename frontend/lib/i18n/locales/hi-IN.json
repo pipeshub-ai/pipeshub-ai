@@ -6714,6 +6714,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint दस्तावेज़ लाइब्रेरी",
         "LINK": "लिंक",
         "PROJECT": "प्रोजेक्ट",
+        "RELEASE": "रिलीज़",
+        "ITERATION": "इटरेशन",
         "PULL_REQUEST": "पुल रिक्वेस्ट",
         "MEETING": "मीटिंग",
         "PRODUCT": "उत्पाद",

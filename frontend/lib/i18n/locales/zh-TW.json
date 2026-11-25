@@ -6761,6 +6761,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint 文件庫",
         "LINK": "連結",
         "PROJECT": "專案",
+        "RELEASE": "版本",
+        "ITERATION": "迭代",
         "PULL_REQUEST": "提取要求",
         "MEETING": "會議",
         "PRODUCT": "產品",

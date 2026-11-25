@@ -6711,6 +6711,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint-Dokumentbibliothek",
         "LINK": "Link",
         "PROJECT": "Projekt",
+        "RELEASE": "Release",
+        "ITERATION": "Iteration",
         "PULL_REQUEST": "Pull Request",
         "MEETING": "Besprechung",
         "PRODUCT": "Produkt",

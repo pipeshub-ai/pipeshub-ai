@@ -6761,6 +6761,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint 文档库",
         "LINK": "链接",
         "PROJECT": "项目",
+        "RELEASE": "版本",
+        "ITERATION": "迭代",
         "PULL_REQUEST": "拉取请求",
         "MEETING": "会议",
         "PRODUCT": "产品",

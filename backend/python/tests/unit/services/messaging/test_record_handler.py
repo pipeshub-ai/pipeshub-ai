@@ -25,6 +25,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     IndexingError,
 )
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.services.graph_db.interface.graph_db_provider import (
     promoted_duplicate_extraction_status,
@@ -5605,6 +5606,46 @@ class TestFullHappyPath:
 # ===================================================================
 # Folder record skip
 # ===================================================================
+
+class TestFieldsOnlyRecordSkip:
+    """A release or iteration is its fields: every event that would index it marks it done and never reaches
+    parsing, classification or embedding, whatever started it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_type", sorted(FIELDS_ONLY_RECORD_TYPES))
+    @pytest.mark.parametrize("event_type", [
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+    ])
+    async def test_it_is_marked_done_without_running_the_pipeline(self, record_type: str, event_type: str) -> None:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        record = {
+            "_key": "r1",
+            "virtualRecordId": "vr1",
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "recordType": record_type,
+            "mimeType": MimeTypes.BLOCKS.value,
+        }
+        gp.get_document = AsyncMock(return_value=record)
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        handler.event_processor.on_event = MagicMock(side_effect=AssertionError("the pipeline ran"))
+
+        payload = {"recordId": "r1", "mimeType": MimeTypes.BLOCKS.value, "extension": "unknown",
+                   **({"forceReindex": True} if event_type == EventTypes.REINDEX_RECORD.value else {})}
+        events = await _collect_events(handler, event_type, payload)
+
+        assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
+        handler.event_processor.on_event.assert_not_called()
+        updates = gp.update_node.call_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["extractionStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["reason"] == user_errors.FIELDS_ONLY_NOTHING_TO_INDEX
+
+    def test_only_releases_and_iterations_are_fields_only(self) -> None:
+        assert FIELDS_ONLY_RECORD_TYPES == frozenset({"RELEASE", "ITERATION"})
+
 
 class TestFolderRecordSkip:
     """Folder / tree-node records are marked COMPLETED without indexing."""

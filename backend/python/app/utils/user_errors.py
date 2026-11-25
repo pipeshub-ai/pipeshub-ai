@@ -94,6 +94,7 @@ ENRICHMENT_STOPPED_CONNECTOR_REMOVED = (
     "finished adding extra details such as its topics and categories."
 )
 FOLDER_NOTHING_TO_INDEX = "Folders have no content of their own to index."
+FIELDS_ONLY_NOTHING_TO_INDEX = "Releases and iterations are found by their fields; they have no content of their own to index."
 ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
