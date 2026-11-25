@@ -4,14 +4,23 @@ and what both providers share to build them; see ``docs/record-query.md``."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
-from app.modules.retrieval.record_fields import ORGANIZATION_EDGES, PERSON_EDGES
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    LIST_FIELDS,
+    ORGANIZATION_EDGES,
+    PERSON_EDGES,
+)
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPES
 
 if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
+
+# The Ticket list properties a pushed ``lists`` entry may name; any other is
+# refused, since the name is written into the query.
+PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset(str(FIELDS[name].property) for name in LIST_FIELDS)
 
 # People, organisations and links read per row: hydration runs once per
 # window row, so a record linked to thousands of others stays one bounded read.
@@ -35,10 +44,19 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "ORGANIZATION_EDGES", "PERSON_EDGES",
-    "CandidateKey", "RecordCandidates", "Seed", "classification_failed", "classification_pending", "classified_entities", "matches_nothing",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "WALK_RELATION", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
+    "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "matches_nothing",
     "record_query_seed",
 ]
+
+
+def pushed_list_property(entry: dict[str, Any]) -> str:
+    """The property of a pushed ``lists`` entry; a ValueError for any other name."""
+    prop = str(entry.get("property") or "")
+    if prop not in PUSHED_LIST_PROPERTIES:
+        raise ValueError(f"not a list property: {prop!r}")
+    return prop
 
 
 def classification_pending(row: dict[str, Any]) -> bool:
@@ -63,13 +81,69 @@ class CandidateKey(NamedTuple):
     sort_ts: int
 
 
+class WalkEdge(NamedTuple):
+    """A record a ``walk`` reached and one record directly above it in
+    the walk: its PARENT_CHILD parent, or the root it is a member of over a
+    link. A record with several parents in the walk has an edge for each."""
+
+    id: str
+    parent_id: str
+    connector_id: str
+
+
 @dataclass(frozen=True)
 class RecordCandidates:
     """Every candidate the scan read, newest first then id; ``capped`` means
-    the scan stopped at its cap, so these are not all the matches."""
+    the scan stopped at its cap, so these are not all the matches. With an
+    ``walk`` pushdown, ``walk`` is the walk the candidates were drawn from
+    (not an access decision: the engine prunes it) and ``walk_capped`` says
+    the walk stopped at its node cap."""
 
     keys: list[CandidateKey] = field(default_factory=list)
     capped: bool = False
+    walk: tuple[WalkEdge, ...] = ()
+    walk_capped: bool = False
+
+
+# The node relation a walk follows; attachments and every other relation stay
+# out, as do records of a type the walk does not enter.
+WALK_RELATION = "PARENT_CHILD"
+# Edges a walk reads per node it may keep: a diamond reaches one
+# record from several parents, and each edge counts against the bound.
+WALK_EDGES_PER_NODE = 2
+# Parents a backend that reads a walked record's parents reads for each one.
+WALK_PARENTS_PER_RECORD = 20
+
+
+def walk_levels(pushed: Pushdown) -> int:
+    """Levels a provider walks: one past the depth, so the engine can say
+    readable work lies deeper without the provider deciding what is readable."""
+    return int(pushed["walk"]["depth"]) + 1
+
+
+def with_walked_records(pushed: Pushdown, edges: tuple[WalkEdge, ...]) -> Pushdown:
+    """``pushed`` with the walked records as the id set the scan starts from."""
+    walked = sorted({e.id for e in edges})
+    rest = {k: v for k, v in pushed.items() if k != "walk"}
+    return cast("Pushdown", {**rest, "records": [walked, *pushed.get("records", [])]})
+
+
+def bounded_walk(roots: list[str], edges: list[WalkEdge], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
+    """``edges`` kept to the first ``cap`` records they reach, in walk order,
+    each once, and whether a record was dropped. An edge to a root, or from a
+    record that is neither a root nor kept, is dropped too."""
+    root_set = set(roots)
+    kept: dict[str, None] = {}
+    capped = False
+    for edge in edges:
+        if edge.id in root_set or edge.id in kept:
+            continue
+        if len(kept) >= cap:
+            capped = True
+            continue
+        kept[edge.id] = None
+    known = root_set | kept.keys()
+    return tuple(dict.fromkeys(e for e in edges if e.id in kept and e.parent_id in known)), capped
 
 
 @dataclass(frozen=True)
@@ -113,6 +187,8 @@ def matches_nothing(pushed: Pushdown) -> bool:
     if any(k in pushed and not pushed[k] for k in ("sources", "record_types", "containers")):
         return True
     if any(not ids for ids in pushed.get("records", [])):
+        return True
+    if "walk" in pushed and not pushed["walk"]["ids"]:
         return True
     return (
         any(not p["ids"] or not p["edges"] for p in pushed.get("people", []))

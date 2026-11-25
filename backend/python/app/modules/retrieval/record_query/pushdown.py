@@ -6,15 +6,27 @@ link, an entity, and the records a text mention resolved to. They narrow the sca
 condition again on the returned rows, so pushing one down never changes an
 answer, only how many candidates are read. Field conditions such as status
 or amount stay in the evaluator, where unknown values are counted.
+
+A state category or list-field ``in`` goes down too, as a prune of known misses only:
+the scan drops a record whose type node stores a value outside the wanted
+ones and keeps every record it cannot judge (no stored state category, no stored
+list, no type node), which the evaluator then state categories from the status or
+counts unknown. A negated one or one inside ``any_of`` stays up: dropping
+known misses is only safe for a condition that must hold.
+
+A condition an extension added goes down as what it resolved to: its own
+conditions, as if written, and its walk as the roots to walk from; one not
+resolved, or resolved to nothing, as a condition that names nothing.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from app.modules.retrieval.record_fields import role_edges
+from app.modules.retrieval.record_fields import LIST_FIELDS, field, role_edges
 from app.modules.retrieval.record_query.model import (
     EntityCondition,
+    ExtensionCondition,
     FieldCondition,
     LinkCondition,
     MentionCondition,
@@ -36,6 +48,18 @@ class PushedLinks(TypedDict):
     relation: str | None
 
 
+class PushedList(TypedDict):
+    property: str  # the Ticket node's list property, from the registry
+    values: list[str]  # upper case; any of them
+
+
+class PushedWalk(TypedDict):
+    ids: list[str]  # the roots
+    link_relations: list[str]  # RECORD_LINK relations a walk follows one hop out of a root
+    depth: int  # PARENT_CHILD levels below a root that count
+    record_types: list[str]  # the record types a walk enters; every other record ends it
+
+
 class Pushdown(TypedDict, total=False):
     """Every key present must hold (AND); a list inside one key is any of it (OR).
 
@@ -54,6 +78,14 @@ class Pushdown(TypedDict, total=False):
     - ``entities``: each ``{"type", "id"}`` must be connected as for
       ``get_entity_candidate_records``; for a type only classification links
       (``CLASSIFIED_ENTITY_TYPES``), a record not classified yet also passes.
+    - ``state_categories``: each entry is a list of state categories; a record whose Ticket or
+      Project node stores a ``stateCategory`` outside it is dropped, every
+      other record (none stored, no such node) passes.
+    - ``lists``: a record whose Ticket node stores ``property`` with none of
+      ``values`` (compared upper case; an empty list too) is dropped, every
+      other record (property absent, no Ticket node) passes.
+    - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
+      are candidates; the provider returns the walk's edges with them.
     """
 
     sources: list[str]
@@ -66,6 +98,9 @@ class Pushdown(TypedDict, total=False):
     links: list[PushedLinks]
     records: list[list[str]]
     entities: list[dict[str, str]]
+    state_categories: list[list[str]]
+    lists: list[PushedList]
+    walk: PushedWalk
 
 
 _LIST_FIELDS = {"source": "sources", "record_type": "record_types", "container": "containers"}
@@ -75,38 +110,59 @@ _WINDOW_FIELDS = ("created", "updated")
 def pushdown(query: RecordQuery) -> Pushdown:
     out: dict[str, Any] = {}
     for cond in query.where:
-        if isinstance(cond, FieldCondition) and cond.field in _LIST_FIELDS and cond.in_:
-            key = _LIST_FIELDS[cond.field]
-            values = cond.in_ if cond.field == "container" else [v.upper() for v in cond.in_]
-            # Two conditions on one field must both hold: keep what they share.
-            out[key] = sorted(set(out[key]) & set(values)) if key in out else values
-        elif isinstance(cond, FieldCondition) and cond.field in _WINDOW_FIELDS:
-            start, end = cond.bounds_ms()
-            if cond.field in out:
-                # Both windows must hold: the later start and the earlier end.
-                starts = [x for x in (start, out[cond.field][0]) if x is not None]
-                ends = [x for x in (end, out[cond.field][1]) if x is not None]
-                start, end = (max(starts) if starts else None), (min(ends) if ends else None)
-            out[cond.field] = [start, end]
-        elif isinstance(cond, PersonCondition):
-            out.setdefault("people", []).append(
-                PushedPeople(edges=list(role_edges(cond.person.role)), ids=list(cond.person.ids or ())),
-            )
-        elif isinstance(cond, OrganizationCondition):
-            out.setdefault("organizations", []).append(list(cond.organization.ids))
-        elif isinstance(cond, LinkCondition):
-            out.setdefault("links", []).append(PushedLinks(ids=list(cond.linked_to.ids), relation=cond.linked_to.relation))
-        elif isinstance(cond, EntityCondition):
-            out.setdefault("entities", []).append({"type": cond.entity.type, "id": cond.entity.id})
-        elif isinstance(cond, MentionCondition) and cond.record_ids is not None:
-            out.setdefault("records", []).append(sorted(cond.record_ids))
+        _push(cond, out)
     return Pushdown(**out)
+
+
+def _push(cond: object, out: dict[str, Any]) -> None:
+    if isinstance(cond, FieldCondition) and cond.field in _LIST_FIELDS and cond.in_:
+        key = _LIST_FIELDS[cond.field]
+        values = cond.in_ if cond.field == "container" else [v.upper() for v in cond.in_]
+        # Two conditions on one field must both hold: keep what they share.
+        out[key] = sorted(set(out[key]) & set(values)) if key in out else values
+    elif isinstance(cond, FieldCondition) and cond.field == "state_category" and cond.in_:
+        out.setdefault("state_categories", []).append(list(dict.fromkeys(cond.in_)))
+    elif isinstance(cond, FieldCondition) and cond.field in LIST_FIELDS and cond.in_:
+        out.setdefault("lists", []).append(PushedList(
+            property=str(field(cond.field).property), values=sorted({v.upper() for v in cond.in_}),
+        ))
+    elif isinstance(cond, FieldCondition) and cond.field in _WINDOW_FIELDS:
+        start, end = cond.bounds_ms()
+        if cond.field in out:
+            # Both windows must hold: the later start and the earlier end.
+            starts = [x for x in (start, out[cond.field][0]) if x is not None]
+            ends = [x for x in (end, out[cond.field][1]) if x is not None]
+            start, end = (max(starts) if starts else None), (min(ends) if ends else None)
+        out[cond.field] = [start, end]
+    elif isinstance(cond, PersonCondition):
+        out.setdefault("people", []).append(
+            PushedPeople(edges=list(role_edges(cond.person.role)), ids=list(cond.person.ids or ())),
+        )
+    elif isinstance(cond, OrganizationCondition):
+        out.setdefault("organizations", []).append(list(cond.organization.ids))
+    elif isinstance(cond, LinkCondition):
+        out.setdefault("links", []).append(PushedLinks(ids=list(cond.linked_to.ids), relation=cond.linked_to.relation))
+    elif isinstance(cond, EntityCondition):
+        out.setdefault("entities", []).append({"type": cond.entity.type, "id": cond.entity.id})
+    elif isinstance(cond, MentionCondition) and cond.record_ids is not None:
+        out.setdefault("records", []).append(sorted(cond.record_ids))
+    elif isinstance(cond, ExtensionCondition):
+        resolved = cond.resolution
+        if resolved is None or resolved.matches_nothing:
+            out.setdefault("records", []).append([])
+            return
+        for part in resolved.conditions:
+            _push(part, out)
+        if resolved.walk is not None:
+            walk = resolved.walk
+            out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),
+                                     depth=walk.depth, record_types=sorted(walk.record_types))
 
 
 def is_selective(pushed: Pushdown) -> bool:
     """Whether the scan is narrowed by something indexed beyond source and type."""
     return any(pushed.get(k) for k in ("containers", "created", "updated", "people", "organizations", "links",
-                                        "records", "entities"))
+                                        "records", "entities", "walk"))
 
 
-__all__ = ["PushedLinks", "PushedPeople", "Pushdown", "is_selective", "pushdown"]
+__all__ = ["PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]

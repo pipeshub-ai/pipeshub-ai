@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app import edition_config
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -40,26 +41,35 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import (
+    CommentRecord,
     DealRecord,
     FileRecord,
     Person,
+    ProjectRecord,
+    PullRequestRecord,
     Record,
     RecordType,
     TicketRecord,
+    WebpageRecord,
 )
+from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
+from app.modules.retrieval.record_query import extensions
 from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedLinks,
     PushedPeople,
+    pushdown,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     CandidateKey,
+    WalkEdge,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.real_graph import (
@@ -79,20 +89,23 @@ ARANGO_DB = "record_query_it"
 logger = logging.getLogger("record-query-it")
 
 C = CollectionNames
-ZENDESK, JIRA, SALESFORCE = Connectors.ZENDESK, Connectors.JIRA, Connectors.SALESFORCE
+ZENDESK, JIRA, SALESFORCE, LINEAR = Connectors.ZENDESK, Connectors.JIRA, Connectors.SALESFORCE, Connectors.LINEAR
 
 
 @dataclass
 class Spec:
     """One seeded record and what the graph holds for it."""
 
-    kind: str  # ticket | deal | file
+    kind: str  # ticket | deal | file | project
     connector: Connectors
     group: str | None
     created: int | None
     updated: int
     ticket: dict[str, Any] | None = None
     deal: dict[str, Any] | None = None
+    project: dict[str, Any] | None = None
+    # Synced before state categories were stored: the Ticket node has no stateCategory.
+    legacy: bool = False
     readable: bool = True
     deleted: bool = False
     placeholder: bool = False
@@ -104,13 +117,20 @@ class Spec:
 
 # Groups: root > child > grandchild (Zendesk), jira, account (Salesforce).
 GROUP_PARENT = {"root": None, "child": "root", "grandchild": "child", "jira": None, "account": None}
-GROUP_APP = {"root": ZENDESK, "child": ZENDESK, "grandchild": ZENDESK, "jira": JIRA, "account": SALESFORCE}
+GROUP_APP = {"root": ZENDESK, "child": ZENDESK, "grandchild": ZENDESK, "jira": JIRA, "account": SALESFORCE,
+             "linear": LINEAR}
 
 
 def _ticket(status: str | None, source_status: str | None, priority: str | None,
-            resolved: int | None = None, due: int | None = None) -> dict[str, Any]:
+            resolved: int | None = None, due: int | None = None, *, category: str | None = None,
+            item_type: str | None = None, labels: list[str] | None = None, milestone: str | None = None,
+            releases: list[str] | None = None, components: list[str] | None = None,
+            iterations: list[str] | None = None, points: float | None = None) -> dict[str, Any]:
+    """The row's ticket as the graph holds it; the state category as a write stores it."""
     return {"status": status, "sourceStatus": source_status, "priority": priority,
-            "resolvedAt": resolved, "dueAt": due}
+            "resolvedAt": resolved, "dueAt": due, "stateCategory": state_category_of(status, category),
+            "type": item_type, "labels": labels or [], "milestone": milestone, "fixVersions": releases or [],
+            "components": components or [], "iterations": iterations or [], "storyPoints": points}
 
 
 SPECS: dict[str, Spec] = {
@@ -140,6 +160,24 @@ SPECS: dict[str, Spec] = {
                     other_org=True),
 }
 LIVE = [name for name, s in SPECS.items() if not (s.deleted or s.placeholder or s.other_org)]
+
+# Tickets and a project of their own connector, outside every other
+# test's scope (``Graph.connector_ids``): w3 was synced before state categories were
+# stored, w4's status maps to no state category.
+WORK_SPECS: dict[str, Spec] = {
+    "w1": Spec("ticket", LINEAR, "linear", 3_100, 41_000, ticket=_ticket(
+        "DONE", "Won't do", "HIGH", category="cancelled", item_type="FEATURE", labels=["Checkout", "web"],
+        milestone="M1", releases=["2.0", "2.1"], components=["Payments"], iterations=["S2", "S1"], points=5)),
+    "w2": Spec("ticket", LINEAR, "linear", 3_200, 42_000, ticket=_ticket(
+        "IN_PROGRESS", "In Progress", "MEDIUM", item_type="STORY", releases=["2.0"], points=3)),
+    "w3": Spec("ticket", LINEAR, "linear", 3_300, 43_000, ticket=_ticket("CLOSED", "Closed", "LOW",
+                                                                        item_type="BUG"), legacy=True),
+    "w4": Spec("ticket", LINEAR, "linear", 3_400, 44_000, ticket=_ticket("UNKNOWN", "Ready for triage", None,
+                                                                        item_type="TASK")),
+    "p1": Spec("project", LINEAR, "linear", 3_500, 45_000, project={
+        "status": "Started", "priority": "HIGH", "leadName": "Lee", "health": "AT_RISK", "progress": 0.4,
+        "startAt": 86_400_000, "targetAt": 172_800_000, "completedAt": None, "stateCategory": "in_progress"}),
+}
 
 # (record, person, edge type); "ann" and "bob" are members, "pete" a Person
 # node, "zed" another org's member and "xena" another org's Person. Ann is
@@ -178,6 +216,10 @@ class Graph:
     org: str
     other: str
     connectors: dict[Connectors, str] = field(default_factory=dict)
+    work_app: str = ""
+
+    def app(self, connector: Connectors) -> str:
+        return self.work_app if connector is LINEAR else self.connectors[connector]
 
     def rid(self, name: str) -> str:
         return f"{self.org}-{name}"
@@ -209,7 +251,7 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
     org = g.other if spec.other_org else g.org
     base: dict[str, Any] = {
         "id": g.rid(name), "org_id": org, "external_record_id": g.rid(name), "record_name": f"{name} title",
-        "origin": OriginTypes.CONNECTOR, "connector_name": spec.connector, "connector_id": g.connectors[spec.connector],
+        "origin": OriginTypes.CONNECTOR, "connector_name": spec.connector, "connector_id": g.app(spec.connector),
         "version": 1, "source_created_at": spec.created, "source_updated_at": spec.updated,
         "weburl": f"https://example.test/{name}", "is_deleted": spec.deleted, "is_placeholder": spec.placeholder,
         "extraction_status": spec.extraction,
@@ -219,7 +261,16 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
     if spec.kind == "ticket":
         t = spec.ticket or {}
         return TicketRecord(**base, record_type=RecordType.TICKET, status=t["status"], source_status=t["sourceStatus"],
-                            priority=t["priority"], resolved_at=t["resolvedAt"], due_date=t["dueAt"])
+                            priority=t["priority"], resolved_at=t["resolvedAt"], due_date=t["dueAt"],
+                            state_category=t["stateCategory"], type=t["type"], labels=t["labels"],
+                            milestone=t["milestone"], fix_versions=t["fixVersions"], components=t["components"],
+                            iterations=t["iterations"], story_points=t["storyPoints"])
+    if spec.kind == "project":
+        pj = spec.project or {}
+        return ProjectRecord(**base, record_type=RecordType.PROJECT, status=pj["status"], priority=pj["priority"],
+                             lead_name=pj["leadName"], health=pj["health"], progress=pj["progress"],
+                             start_date=pj["startAt"], target_date=pj["targetAt"], completed_at=pj["completedAt"],
+                             state_category=pj["stateCategory"])
     if spec.kind == "deal":
         d = spec.deal or {}
         return DealRecord(**base, record_type=RecordType.DEAL, amount=d["amount"], close_date=d["closeDate"],
@@ -232,7 +283,7 @@ async def _seed(g: Graph) -> None:
     await graph.batch_upsert_nodes([
         {"id": key, "orgId": g.org, "name": connector.value, "type": connector.value, "appGroup": connector.value,
          "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
-        for connector, key in g.connectors.items()
+        for connector, key in [*g.connectors.items(), (LINEAR, g.work_app)]
     ], C.APPS.value)
     await graph.batch_upsert_nodes([
         {"id": g.nid(n), "userId": g.nid(n), "orgId": g.other if n in FOREIGN_PEOPLE else g.org,
@@ -251,14 +302,16 @@ async def _seed(g: Graph) -> None:
     ], C.ORGS.value)
     await graph.batch_upsert_nodes([
         {"id": g.gid(name), "orgId": g.org, "groupName": name, "groupType": "PROJECT",
-         "connectorName": GROUP_APP[name].value, "connectorId": g.connectors[GROUP_APP[name]],
+         "connectorName": GROUP_APP[name].value, "connectorId": g.app(GROUP_APP[name]),
          "externalGroupId": g.gid(name), "createdAtTimestamp": 1}
-        for name in GROUP_PARENT
+        for name in GROUP_APP
     ], C.RECORD_GROUPS.value)
     await graph.create_taxonomy_node_if_absent(C.TOPICS.value, {
         "id": g.topic, "name": "Payments", "normalizedName": "payments", "orgId": g.org,
     })
-    await graph.batch_upsert_records([_record(g, name, spec) for name, spec in SPECS.items()])
+    await graph.batch_upsert_records([_record(g, name, spec) for name, spec in {**SPECS, **WORK_SPECS}.items()])
+    for name in (n for n, spec in WORK_SPECS.items() if spec.legacy):
+        await _drop_state_category(g, g.rid(name))
 
     def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
         return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
@@ -266,18 +319,19 @@ async def _seed(g: Graph) -> None:
 
     # The hierarchy the access check walks: app > group > nested group > record.
     hierarchy: list[tuple[str, str, str, str]] = []  # (child, child collection, parent, parent collection)
-    for name, parent in GROUP_PARENT.items():
+    for name in GROUP_APP:
+        parent = GROUP_PARENT.get(name)
         if parent is None:
-            hierarchy.append((g.gid(name), C.RECORD_GROUPS.value, g.connectors[GROUP_APP[name]], C.APPS.value))
+            hierarchy.append((g.gid(name), C.RECORD_GROUPS.value, g.app(GROUP_APP[name]), C.APPS.value))
         else:
             hierarchy.append((g.gid(name), C.RECORD_GROUPS.value, g.gid(parent), C.RECORD_GROUPS.value))
-    for name, spec in SPECS.items():
+    for name, spec in {**SPECS, **WORK_SPECS}.items():
         if spec.other_org:
             continue
         if spec.group:
             hierarchy.append((g.rid(name), C.RECORDS.value, g.gid(spec.group), C.RECORD_GROUPS.value))
         else:
-            hierarchy.append((g.rid(name), C.RECORDS.value, g.connectors[spec.connector], C.APPS.value))
+            hierarchy.append((g.rid(name), C.RECORDS.value, g.app(spec.connector), C.APPS.value))
     await graph.batch_create_edges([
         edge(parent, pcol, child, ccol, relationshipType="PARENT_CHILD") for child, ccol, parent, pcol in hierarchy
     ], C.NODE_RELATIONS.value)
@@ -291,11 +345,11 @@ async def _seed(g: Graph) -> None:
     ann = g.nid("ann")
     await graph.batch_create_edges([
         edge(ann, C.USERS.value, key, C.APPS.value, syncState="COMPLETED", lastSyncUpdate=1)
-        for key in g.connectors.values()
+        for key in [*g.connectors.values(), g.work_app]
     ], C.USER_APP_RELATION.value)
     await graph.batch_create_edges([
         edge(ann, C.USERS.value, g.rid(name), C.RECORDS.value, type="USER", role="READER")
-        for name in LIVE if SPECS[name].readable
+        for name in [*LIVE, *WORK_SPECS] if {**SPECS, **WORK_SPECS}[name].readable
     ], C.PERMISSION.value)
 
     collection = {"user": C.USERS.value, "person": C.PEOPLE.value}
@@ -323,6 +377,19 @@ async def _seed(g: Graph) -> None:
     ], C.BELONGS_TO_TOPIC.value)
 
 
+async def _drop_state_category(g: Graph, record_id: str) -> None:
+    """Take the state category off a stored ticket, as a ticket synced before state categories were holds none."""
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query(
+            "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(t:Ticket) REMOVE t.stateCategory", parameters={"id": record_id},
+        )
+        return
+    await g.graph.http_client.execute_aql(
+        f"UPDATE {{_key: @id}} WITH {{stateCategory: null}} IN {C.TICKETS.value} OPTIONS {{keepNull: false}}",
+        {"id": record_id},
+    )
+
+
 async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
     if isinstance(graph, Neo4jProvider):
         await graph.client.execute_query(
@@ -339,7 +406,8 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
     for docs in (
-        C.RECORDS.value, C.TICKETS.value, C.DEALS.value, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
+        C.RECORDS.value, C.TICKETS.value, C.DEALS.value, C.PROJECTS.value, C.PULLREQUESTS.value, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
+        C.COMMENTS.value, C.FILES.value,
         C.RECORD_GROUPS.value, C.APPS.value, C.TOPICS.value,
     ):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
@@ -358,7 +426,8 @@ async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         if disconnect is not None:
             stack.push_async_callback(disconnect)
         org = f"org-rq-{uuid.uuid4().hex[:10]}"
-        g = Graph(graph, org, f"{org}-x", {c: f"{org}-app-{c.value.lower()}" for c in (ZENDESK, JIRA, SALESFORCE)})
+        g = Graph(graph, org, f"{org}-x", {c: f"{org}-app-{c.value.lower()}" for c in (ZENDESK, JIRA, SALESFORCE)},
+                  work_app=f"{org}-app-linear")
         stack.push_async_callback(_cleanup, graph, org)
         await _seed(g)
         yield g
@@ -379,10 +448,11 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
     return {
         "_key": g.rid(name), "recordName": f"{name} title",
         "recordType": {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind],
-        "connectorName": spec.connector.value, "connectorId": g.connectors[spec.connector],
+        "connectorName": spec.connector.value, "connectorId": g.app(spec.connector),
         "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
+        "project": None, "pullRequest": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1; nothing writes its source's own fields yet.
@@ -444,6 +514,15 @@ def _holds(g: Graph, name: str, pushed: Pushdown, within: list[dict[str, list[st
             return False
     if not all(row["_key"] in ids for ids in pushed.get("records", [])):
         return False
+    # Known misses only: no stored state category or list, or no Ticket node, passes.
+    ticket = spec.ticket or {}
+    if any(ticket.get("stateCategory") is not None and ticket["stateCategory"] not in categories
+           for categories in pushed.get("state_categories", [])):
+        return False
+    for entry in pushed.get("lists", []):
+        stored = ticket.get(entry["property"])
+        if stored is not None and not any(v.upper() in entry["values"] for v in stored):
+            return False
     if not all(_entity_holds(g, name, e) or (waiting and e["type"] in CLASSIFIED_ENTITY_TYPES)
                for e in pushed.get("entities", [])):
         return False
@@ -558,6 +637,9 @@ def _cases(g: Graph) -> dict[str, Pushdown]:
             people=[PushedPeople(edges=list(PERSON_EDGES), ids=[ann, bob])],
         ),
         "records_foreign": Pushdown(records=[["no-such-record"]]),
+        "state_categories": Pushdown(state_categories=[["open", "not_started"]]),
+        "state_categories_and_record_type": Pushdown(state_categories=[["in_progress"]], record_types=["TICKET"]),
+        "lists": Pushdown(lists=[{"property": "labels", "values": ["NONE-SUCH"]}]),
         "nothing_matches": Pushdown(sources=["ZENDESK"], record_types=["DEAL"]),
         "empty_choice": Pushdown(sources=[]),
     }
@@ -594,6 +676,10 @@ async def test_the_reference_cases_select_what_they_say(seeded: Graph) -> None:
     assert keys("people_any_role_person_node") == ["t1", "d2"]
     assert keys("links_either_direction") == ["t3"]
     assert keys("created_open_end") == ["t2", "t1", "t3"]
+    # t3 stores no state category and stays; t2 (done) and t4 (in progress) are known misses.
+    assert keys("state_categories_and_record_type") == ["t4", "t3"]
+    assert "t1" in keys("state_categories") and "t4" not in keys("state_categories") and "f1" in keys("state_categories")
+    assert not {"t1", "t3", "t4", "t5"} & set(keys("lists")) and "f1" in keys("lists")
 
 
 async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
@@ -603,14 +689,17 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert set(by_key) == set(LIVE)
     for row in rows:
         assert set(row) == {"_key", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
-                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "people", "organizations", "links",
+                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
                             "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
-                                      "resolvedAt": None, "dueAt": None}
+                                      "resolvedAt": None, "dueAt": None, "stateCategory": None, "type": None,
+                                      "labels": [], "milestone": None, "fixVersions": [], "components": [],
+                                      "iterations": [], "storyPoints": None}
+    assert by_key["t1"]["ticket"]["stateCategory"] == "open" and by_key["t1"]["project"] is None
     assert by_key["t2"]["ticket"]["resolvedAt"] == 70_000
     assert by_key["t1"]["ticket"]["dueAt"] == 90_000
     assert by_key["t5"]["createdAt"] is None and by_key["t5"]["recordGroupId"] is None
@@ -968,7 +1057,7 @@ def _carried(g: Graph) -> dict[str, frozenset[str]]:
         if spec.other_org:
             continue
         record_type = {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind]
-        out[g.connectors[spec.connector]].add(f"{record_type}:{edge_type}")
+        out[g.app(spec.connector)].add(f"{record_type}:{edge_type}")
     return {k: frozenset(v) for k, v in out.items()}
 
 
@@ -1055,3 +1144,531 @@ async def test_a_new_pair_written_in_a_transaction_that_writes_only_the_record_a
     ], transaction=txn)
     await g.graph.commit_transaction(txn)
     assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"DEAL:REVIEWED_BY"}
+
+
+# ---------------------------------------------------------------- tickets and projects
+
+
+def _work_context(g: Graph) -> EntityAccessContext:
+    return EntityAccessContext(
+        org_id=g.org, user_key=g.nid("ann"), app_level_app_ids=frozenset(),
+        record_level_app_ids=frozenset({g.work_app}), record_group_ids=frozenset(),
+        app_names={g.work_app: "Product Linear"},
+    )
+
+
+async def test_work_item_and_project_rows_carry_their_state_category_lists_and_project(seeded: Graph) -> None:
+    g = seeded
+    rows = await g.graph.get_record_query_rows(g.org, record_ids=[g.rid(n) for n in WORK_SPECS], pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    assert set(by_key) == set(WORK_SPECS)
+    for name in ("w1", "w2", "w4"):
+        assert by_key[name]["ticket"] == WORK_SPECS[name].ticket, name
+        assert by_key[name]["project"] is None
+    assert by_key["w1"]["ticket"]["stateCategory"] == "cancelled"
+    assert by_key["w4"]["ticket"]["stateCategory"] is None
+    # Synced before state categories were stored: none on the node, the status is still there.
+    assert by_key["w3"]["ticket"]["stateCategory"] is None and by_key["w3"]["ticket"]["status"] == "CLOSED"
+    assert by_key["p1"]["ticket"] is None and by_key["p1"]["deal"] is None
+    assert by_key["p1"]["project"] == WORK_SPECS["p1"].project
+
+
+async def test_state_categories_lists_points_and_project_fields_query_alike_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    async def run(**query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(query), window=2)
+
+    def keys(result: Any) -> list[str]:  # noqa: ANN401
+        return [r["record_id"].removeprefix(f"{g.org}-") for r in result.rows]
+
+    done = await run(where=[{"field": "record_type", "in": ["issue"]}, {"field": "state_category", "in": ["done"]}])
+    # w3 has no stored state category and takes its state category from its CLOSED status; w4's status maps to none.
+    assert keys(done) == ["w3"] and done.total == 1
+    assert done.no_state_category == {"Ready for triage": 1} and done.unknown == {"state_category": 1}
+
+    by_category = await run(where=[{"field": "record_type", "in": ["issue"]}], group_by={"field": "state_category"})
+    assert [(grp.key, grp.count) for grp in by_category.groups] == [("cancelled", 1), ("done", 1), ("in_progress", 1)]
+    assert [(grp.label, grp.count) for grp in by_category.unassigned] == [("no state category: status 'Ready for triage'", 1)]
+
+    release = await run(where=[{"field": "release", "in": ["2.0"]}], aggregate={"op": "sum", "field": "points"},
+                        group_by={"field": "release"})
+    assert keys(release) == ["w2", "w1"] and release.value == 8.0
+    assert [(grp.key, grp.count) for grp in release.groups] == [("2.0", 2), ("2.1", 1)]
+
+    sprint = await run(where=[{"field": "sprint", "in": ["s1"]}, {"field": "labels", "in": ["WEB"]},
+                              {"field": "component", "in": ["payments"]}, {"field": "item_type", "in": ["feature"]},
+                              {"field": "milestone", "in": ["m1"]}])
+    assert keys(sprint) == ["w1"]
+
+    projects = await run(where=[{"field": "health", "in": ["AT_RISK"]}, {"field": "progress", "to": 0.5},
+                                {"field": "target_date", "from": "1970-01-03", "to": "1970-01-03"},
+                                {"field": "state_category", "in": ["in_progress"]}])
+    assert keys(projects) == ["p1"] and projects.rows[0]["state_category"] == "in_progress (Product Linear: Started)"
+    # Project fields never judge a ticket: unknown, not a miss. w1 and w3 are misses
+    # on their state category; w2 is in progress, so only its project fields are unknown.
+    assert projects.unknown == {"health": 2, "progress": 2, "target_date": 2, "state_category": 1}
+
+
+async def test_a_state_category_or_release_filter_stays_exact_under_a_cap_its_misses_would_exceed(seeded: Graph) -> None:
+    """Four Linear tickets, cap three: the scan prunes the misses on a stored state category
+    and keeps w3 (no stored state category, done by its status) and w4 (unmapped)."""
+    g = seeded
+
+    async def run(where: list[dict[str, Any]]) -> Any:  # noqa: ANN401
+        return await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(
+            {"where": [{"field": "record_type", "in": ["issue"]}, *where]}), scan_cap=3, window=2)
+
+    done = await run([{"field": "state_category", "in": ["done"]}])
+    assert done.approximate is False and done.total == 1
+    assert [r["record_id"] for r in done.rows] == [g.rid("w3")]
+    assert done.no_state_category == {"Ready for triage": 1}
+
+    release = await run([{"field": "release", "in": ["2.0"]}])
+    assert release.approximate is False and release.total == 2
+
+    # Negated, nothing is pruned: the cap is hit and the total says so.
+    not_done = await run([{"not": {"field": "state_category", "in": ["done"]}}])
+    assert not_done.approximate is True
+
+
+async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_evaluator_reads(seeded: Graph) -> None:
+    """A merged pull request stores done; one stored before state categories were is
+    read from its normalised status; a state category filter's scan drops the known
+    miss and keeps the one with no stored state category for the evaluator."""
+    g = seeded
+    app = f"{g.org}-app-code"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.GITHUB,
+            "connector_id": app, "version": 1, "source_created_at": 1, "source_updated_at": 1,
+            "indexing_status": ProgressStatus.COMPLETED.value}
+    merged = PullRequestRecord(**base, id=f"{g.org}-pr-merged", external_record_id="pr-1",
+                               record_name="Merged PR", record_type=RecordType.PULL_REQUEST, status="DONE")
+    dropped = PullRequestRecord(**base, id=f"{g.org}-pr-dropped", external_record_id="pr-2",
+                                record_name="Dropped PR", record_type=RecordType.PULL_REQUEST, status="CANCELLED")
+    old = PullRequestRecord(**base, id=f"{g.org}-pr-old", external_record_id="pr-3",
+                            record_name="Old PR", record_type=RecordType.PULL_REQUEST, status="DONE")
+    await g.graph.batch_upsert_records([merged, dropped, old])
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query(
+            "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(p:Prs) REMOVE p.stateCategory", parameters={"id": old.id},
+        )
+    else:
+        await g.graph.http_client.execute_aql(
+            f"UPDATE {{_key: @id}} WITH {{stateCategory: null}} IN {C.PULLREQUESTS.value} OPTIONS {{keepNull: false}}",
+            {"id": old.id},
+        )
+    ids = [merged.id, dropped.id, old.id]
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(g.org, record_ids=ids, pushdown=Pushdown())}
+    assert rows[merged.id]["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
+    assert rows[dropped.id]["pullRequest"]["stateCategory"] == "cancelled"
+    assert rows[old.id]["pullRequest"] == {"status": "DONE", "stateCategory": None}
+    assert all(rows[i]["ticket"] is None and rows[i]["project"] is None for i in ids)
+    assert state_category(rows[old.id]) == "done"
+
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate(
+            {"where": [{"field": "state_category", "in": ["done"]}]})),
+    )
+    assert sorted(k.id for k in found.keys) == sorted([merged.id, old.id])
+
+
+# ---------------------------------------------------------------- walk
+
+
+@dataclass
+class NodeSpec:
+    kind: str  # ticket | page | comment | file
+    desk: bool = False
+    readable: bool = True
+
+
+# Tracker tickets nested under R (A3 restricted with B2 readable below it, M
+# under both A1 and A3), comments and files hanging off them, an attachment and
+# a ten-record chain; and a help-desk article H linking two desk tickets (one
+# with a child ticket) and a tracker ticket, besides a BLOCKS link the walk
+# does not follow.
+NODES: dict[str, NodeSpec] = {
+    "R": NodeSpec("ticket"), "A1": NodeSpec("ticket"), "A2": NodeSpec("ticket"),
+    "A3": NodeSpec("ticket", readable=False), "B1": NodeSpec("ticket"), "B2": NodeSpec("ticket"),
+    "M": NodeSpec("ticket"),
+    "C1": NodeSpec("comment"), "C2": NodeSpec("comment"),
+    "F1": NodeSpec("file"), "FX": NodeSpec("file"),
+    **{f"K{i}": NodeSpec("ticket") for i in range(10)},
+    "H": NodeSpec("page", desk=True),
+    "L1": NodeSpec("ticket", desk=True), "L2": NodeSpec("ticket", desk=True),
+    "L1a": NodeSpec("ticket", desk=True),
+    "J1": NodeSpec("ticket"), "X": NodeSpec("ticket", desk=True),
+}
+CHILDREN = [("R", "A1"), ("R", "A2"), ("R", "A3"), ("A1", "B1"), ("A3", "B2"), ("A1", "M"), ("A3", "M"),
+            ("R", "C1"), ("A1", "C2"), ("A2", "FX"), ("L1", "L1a"),
+            *((f"K{i}", f"K{i + 1}") for i in range(9))]
+ATTACHMENTS = [("A2", "F1")]
+LINKS = [("H", "L1", "LINKED_TO"), ("H", "L2", "LINKED_TO"), ("H", "J1", "LINKED_TO"), ("H", "X", "BLOCKS"),
+         ("R", "J1", "LINKED_TO")]
+# The record types a walk here enters: comments and files end it.
+WALKED_TYPES = frozenset({"TICKET", "WEBPAGE"})
+WALKED_KINDS = frozenset({"ticket", "page"})
+WALK_DEPTH = extensions.MAX_WALK_DEPTH
+
+
+def _walk_apps(g: Graph) -> tuple[str, str]:
+    return f"{g.org}-app-walk-tracker", f"{g.org}-app-walk-desk"
+
+
+def _walk_id(g: Graph, name: str) -> str:
+    return f"{g.org}-walk-{name}"
+
+
+def _group_of(g: Graph, spec: NodeSpec) -> str:
+    return g.gid("walk-desk" if spec.desk else "walk-tracker")
+
+
+def _walk_record(g: Graph, name: str, spec: NodeSpec) -> Record:
+    tracker, desk = _walk_apps(g)
+    base: dict[str, Any] = {
+        "id": _walk_id(g, name), "org_id": g.org, "external_record_id": _walk_id(g, name),
+        "record_name": f"{name} title", "origin": OriginTypes.CONNECTOR,
+        "connector_name": ZENDESK if spec.desk else JIRA, "connector_id": desk if spec.desk else tracker,
+        "version": 1, "source_created_at": 1_000, "source_updated_at": 1_000 + len(name) * 10 + sum(map(ord, name)),
+        "extraction_status": ProgressStatus.COMPLETED.value, "indexing_status": ProgressStatus.COMPLETED.value,
+        "record_group_id": _group_of(g, spec),
+    }
+    if spec.kind == "ticket":
+        return TicketRecord(**base, record_type=RecordType.TICKET, status="OPEN", type="TASK",
+                            state_category=state_category_of("OPEN", None))
+    if spec.kind == "page":
+        return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
+    if spec.kind == "comment":
+        return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
+
+
+async def _seed_walk(g: Graph) -> None:
+    graph = g.graph
+    tracker, desk = _walk_apps(g)
+    await graph.batch_upsert_nodes([
+        {"id": key, "orgId": g.org, "name": c.value, "type": c.value, "appGroup": c.value, "scope": "team",
+         "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for c, key in ((JIRA, tracker), (ZENDESK, desk))
+    ], C.APPS.value)
+    groups = {"walk-tracker": (JIRA, tracker, "PROJECT"), "walk-desk": (ZENDESK, desk, "KB")}
+    await graph.batch_upsert_nodes([
+        {"id": g.gid(name), "orgId": g.org, "groupName": name, "groupType": group_type, "connectorName": c.value,
+         "connectorId": key, "externalGroupId": g.gid(name), "createdAtTimestamp": 1}
+        for name, (c, key, group_type) in groups.items()
+    ], C.RECORD_GROUPS.value)
+    await graph.batch_upsert_records([_walk_record(g, name, spec) for name, spec in NODES.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    R, G = C.RECORDS.value, C.RECORD_GROUPS.value
+    hierarchy = [(g.gid(name), G, key, C.APPS.value) for name, (_, key, _) in groups.items()]
+    hierarchy += [(_walk_id(g, n), R, _group_of(g, s), G) for n, s in NODES.items()]
+    await graph.batch_create_edges(
+        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in hierarchy]
+        + [edge(_walk_id(g, p), R, _walk_id(g, c), R, relationshipType="PARENT_CHILD") for p, c in CHILDREN]
+        + [edge(_walk_id(g, p), R, _walk_id(g, c), R, relationshipType="ATTACHMENT") for p, c in ATTACHMENTS],
+        C.NODE_RELATIONS.value,
+    )
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in hierarchy], C.BELONGS_TO.value)
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in hierarchy if cc == R],
+                                   C.INHERIT_PERMISSIONS.value)
+    ann = g.nid("ann")
+    await graph.batch_create_edges([
+        edge(ann, C.USERS.value, key, C.APPS.value, syncState="COMPLETED", lastSyncUpdate=1) for key in (tracker, desk)
+    ], C.USER_APP_RELATION.value)
+    await graph.batch_create_edges([
+        edge(ann, C.USERS.value, _walk_id(g, n), R, type="USER", role="READER") for n, s in NODES.items() if s.readable
+    ], C.PERMISSION.value)
+    await graph.batch_create_edges([
+        edge(_walk_id(g, a), R, _walk_id(g, b), R, relationshipType=rel) for a, b, rel in LINKS
+    ], C.RECORD_LINKS.value)
+
+
+def _walk_context(g: Graph) -> EntityAccessContext:
+    tracker, desk = _walk_apps(g)
+    return EntityAccessContext(
+        org_id=g.org, user_key=g.nid("ann"), app_level_app_ids=frozenset(),
+        record_level_app_ids=frozenset({tracker, desk}), record_group_ids=frozenset(),
+        app_names={tracker: "Tracker", desk: "Help desk"},
+    )
+
+
+def _links_from(root: str) -> tuple[str, ...]:
+    """The link relations a walk from ``root`` follows: an article walks its links, a ticket does not."""
+    return ("LINKED_TO",) if NODES[root].kind == "page" else ()
+
+
+def _expected_edges(root: str, levels: int) -> set[tuple[str, str]]:
+    """Every (child, parent) edge a walk from ``root`` should return, access
+    aside: its links one hop, then PARENT_CHILD into walked kinds, ``levels``
+    levels down."""
+    out: set[tuple[str, str]] = set()
+    seen, frontier = {root}, [root]
+    for level in range(levels):
+        pairs = [(p, c) for p, c in CHILDREN if p in frontier]
+        if level == 0:
+            pairs += [(a, b) for a, b, rel in LINKS if a == root and rel in _links_from(root)]
+        reached = []
+        for parent, child in pairs:
+            if NODES[child].kind in WALKED_KINDS:
+                out.add((child, parent))
+                if child not in seen:
+                    seen.add(child)
+                    reached.append(child)
+        frontier = reached
+    return out
+
+
+def _expected_levels(root: str, depth: int = WALK_DEPTH) -> dict[str, int]:
+    """Each record reachable from ``root`` through readable records, by its level."""
+    edges = _expected_edges(root, depth + 1)
+    seen, frontier, levels = {root}, [root], {}
+    for level in range(1, depth + 1):
+        reached = []
+        for child, parent in sorted(edges):
+            if parent in frontier and child not in seen and NODES[child].readable:
+                seen.add(child)
+                levels[child] = level
+                reached.append(child)
+        frontier = reached
+    return levels
+
+
+@pytest.mark.parametrize("root", ["R", "A1", "A3", "K0", "H", "L1", "B1"])
+async def test_the_walk_equals_the_reference_on_every_backend(seeded: Graph, root: str) -> None:
+    g = seeded
+    await _seed_walk(g)
+    pushed = Pushdown(walk={"ids": [_walk_id(g, root)], "link_relations": list(_links_from(root)), "depth": WALK_DEPTH,
+                            "record_types": sorted(WALKED_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-walk-"
+    walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+    assert walked == _expected_edges(root, WALK_DEPTH + 1)
+    assert found.walk_capped is False
+    # Candidates are the walked records, comments and files never among them.
+    assert {k.id.removeprefix(prefix) for k in found.keys} == {c for c, _ in walked}
+    tracker, desk = _walk_apps(g)
+    assert all(isinstance(e, WalkEdge) and e.connector_id in (tracker, desk) for e in found.walk)
+
+
+class _Reachable:
+    """A test condition: the records a walk from a record reaches, an article's links included."""
+
+    name = "reachable_from"
+    description = ""
+
+    def __init__(self) -> None:
+        from pydantic import BaseModel
+
+        class Value(BaseModel):
+            id: str
+
+        self.model = Value
+
+    async def resolve(self, value: Any, ctx: extensions.ResolveContext) -> extensions.Resolution:  # noqa: ANN401
+        rows = await ctx.read_rows([value.id])
+        if not rows:
+            return extensions.Resolution()
+        links = ("LINKED_TO",) if rows[0]["recordType"] == "WEBPAGE" else ()
+        return extensions.Resolution(walk=extensions.Walk((value.id,), WALKED_TYPES, WALK_DEPTH, links))
+
+    def record_ids(self, value: Any) -> list[str]:  # noqa: ANN401
+        return [value.id]
+
+    def with_record_ids(self, value: Any, ids: list[str]) -> Any:  # noqa: ANN401
+        return value
+
+    def summary(self, value: Any, resolution: Any, walk: Any) -> str | None:  # noqa: ANN401
+        return None
+
+
+@pytest.fixture
+def reachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("test:REACHABLE",), raising=False)
+    monkeypatch.setattr(extensions, "_load", lambda path: extensions.RecordQueryExtension(conditions=(_Reachable(),)))
+    extensions.registry.cache_clear()
+    yield
+    extensions.registry.cache_clear()
+
+
+@pytest.mark.usefixtures("reachable")
+@pytest.mark.parametrize("root", ["R", "A1", "K0", "H", "L1"])
+async def test_a_walk_counts_what_the_reference_counts_through_readable_records(seeded: Graph, root: str) -> None:
+    g = seeded
+    await _seed_walk(g)
+    readable = {_walk_id(g, n) for n, s in NODES.items() if s.readable}
+    admitted = await g.graph.check_access(g.nid("ann"), g.org, node_ids=sorted(_walk_id(g, n) for n in NODES))
+    assert set(admitted.node_ids) == readable
+    result = await run_record_query(g.graph, _walk_context(g), RecordQuery.model_validate(
+        {"where": [{"reachable_from": {"id": _walk_id(g, root)}}], "limit": 50}), window=3)
+    expected = _expected_levels(root)
+    assert {r["record_id"].removeprefix(f"{g.org}-walk-") for r in result.rows} == set(expected)
+    assert result.total == len(expected) and result.approximate is False
+
+
+@pytest.mark.usefixtures("reachable")
+async def test_a_root_the_user_cannot_open_counts_nothing_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_walk(g)
+    result = await run_record_query(g.graph, _walk_context(g), RecordQuery.model_validate(
+        {"where": [{"reachable_from": {"id": _walk_id(g, "A3")}}]}))
+    assert result.total == 0 and not result.rows
+
+
+# ---------------------------------------------------------------- inside
+
+
+# A shared drive (DRIVE_TREE: name -> (parent, kind, readable)): folder D holds
+# a file, a sub-folder two deep, a folder ann cannot open with a file she can,
+# a page with a comment and a sub-page, and a ticket with a file of its own.
+# Folder H, which she cannot open, holds a file she can.
+DRIVE_TREE: dict[str, tuple[str | None, str, bool]] = {
+    "D": (None, "folder", True), "Da": ("D", "file", True),
+    "Dsub": ("D", "folder", True), "Dsub-b": ("Dsub", "file", True),
+    "Dsub-deep": ("Dsub", "folder", True), "Dsub-deep-c": ("Dsub-deep", "file", True),
+    "Dhidden": ("D", "folder", False), "Dhidden-h": ("Dhidden", "file", True),
+    "Dpage": ("D", "page", True), "Dpage-comment": ("Dpage", "comment", True), "Dpage-child": ("Dpage", "page", True),
+    "Dticket": ("D", "ticket", True), "Dticket-t": ("Dticket", "file", True),
+    "H": (None, "folder", False), "Hx": ("H", "file", True),
+}
+
+
+def _drive_app(g: Graph) -> str:
+    return f"{g.org}-app-inside-drive"
+
+
+def _drive_id(g: Graph, name: str) -> str:
+    return f"{g.org}-inside-{name}"
+
+
+def _drive_record(g: Graph, name: str, kind: str) -> Record:
+    base: dict[str, Any] = {
+        "id": _drive_id(g, name), "org_id": g.org, "external_record_id": _drive_id(g, name),
+        "record_name": f"{name} title", "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.GOOGLE_DRIVE,
+        "connector_id": _drive_app(g), "version": 1, "source_created_at": 1_000,
+        "source_updated_at": 2_000 + sum(map(ord, name)),
+        "extraction_status": ProgressStatus.COMPLETED.value, "indexing_status": ProgressStatus.COMPLETED.value,
+        "record_group_id": g.gid("inside-drive"),
+    }
+    if kind == "page":
+        return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
+    if kind == "comment":
+        return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    if kind == "ticket":
+        return TicketRecord(**base, record_type=RecordType.TICKET, status="OPEN", type="TASK",
+                            state_category=state_category_of("OPEN", None))
+    return FileRecord(**base, record_type=RecordType.FILE, is_file=kind == "file")
+
+
+async def _seed_drive(g: Graph) -> None:
+    graph, app, group = g.graph, _drive_app(g), g.gid("inside-drive")
+    await graph.batch_upsert_nodes([
+        {"id": app, "orgId": g.org, "name": "DRIVE", "type": Connectors.GOOGLE_DRIVE.value, "appGroup": "Google",
+         "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+    ], C.APPS.value)
+    await graph.batch_upsert_nodes([
+        {"id": group, "orgId": g.org, "groupName": "inside-drive", "groupType": "DRIVE",
+         "connectorName": Connectors.GOOGLE_DRIVE.value, "connectorId": app, "externalGroupId": group,
+         "createdAtTimestamp": 1},
+    ], C.RECORD_GROUPS.value)
+    await graph.batch_upsert_records([_drive_record(g, n, kind) for n, (_, kind, _) in DRIVE_TREE.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    R, G = C.RECORDS.value, C.RECORD_GROUPS.value
+    belongs = [(group, G, app, C.APPS.value)] + [(_drive_id(g, n), R, group, G) for n in DRIVE_TREE]
+    await graph.batch_create_edges(
+        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in belongs]
+        + [edge(_drive_id(g, parent), R, _drive_id(g, n), R, relationshipType="PARENT_CHILD")
+           for n, (parent, _, _) in DRIVE_TREE.items() if parent],
+        C.NODE_RELATIONS.value,
+    )
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.BELONGS_TO.value)
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs if cc == R],
+                                   C.INHERIT_PERMISSIONS.value)
+    ann = g.nid("ann")
+    await graph.batch_create_edges([
+        edge(ann, C.USERS.value, app, C.APPS.value, syncState="COMPLETED", lastSyncUpdate=1),
+    ], C.USER_APP_RELATION.value)
+    await graph.batch_create_edges([
+        edge(ann, C.USERS.value, _drive_id(g, n), R, type="USER", role="READER")
+        for n, (_, _, readable) in DRIVE_TREE.items() if readable
+    ], C.PERMISSION.value)
+
+
+def _drive_context(g: Graph) -> EntityAccessContext:
+    return EntityAccessContext(
+        org_id=g.org, user_key=g.nid("ann"), app_level_app_ids=frozenset(),
+        record_level_app_ids=frozenset({_drive_app(g)}), record_group_ids=frozenset(),
+        app_names={_drive_app(g): "Drive"},
+    )
+
+
+@pytest.fixture
+def default_extensions() -> None:
+    extensions.registry.cache_clear()
+    yield
+    extensions.registry.cache_clear()
+
+
+async def _inside(g: Graph, root: str, *more: dict[str, Any], **value: Any) -> Any:  # noqa: ANN401
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": _drive_id(g, root), **value}}, *more], "limit": 50})
+    result = await run_record_query(g.graph, _drive_context(g), query, window=4)
+    return {r["record_id"].removeprefix(f"{g.org}-inside-") for r in result.rows}, result
+
+
+async def test_the_inside_walk_enters_content_only_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_drive(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "D")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+    # Access aside: every folder, file and page below D, never the comment, the ticket or the file below it.
+    assert walked == {(n, parent) for n, (parent, kind, _) in DRIVE_TREE.items()
+                      if parent and parent.startswith("D") and kind in ("folder", "file", "page")
+                      and not n.startswith("Dticket")}
+    assert found.walk_capped is False
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_counts_what_ann_can_open_through_folders_she_can_open(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    ids, result = await _inside(g, "D")
+    assert ids == {"Da", "Dsub", "Dsub-b", "Dsub-deep", "Dsub-deep-c", "Dpage", "Dpage-child"}
+    assert result.total == 7 and result.approximate is False
+    assert result.notes[0].startswith("Inside D title: 7 records found, 3 levels down")
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_honours_depth_and_other_conditions_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    ids, result = await _inside(g, "D", depth=1)
+    assert ids == {"Da", "Dsub", "Dpage"} and "more than 1 level down is not counted" in result.notes[0]
+    pages, _ = await _inside(g, "D", {"field": "record_type", "in": ["WEBPAGE"]})
+    assert pages == {"Dpage", "Dpage-child"}
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    admitted = await g.graph.check_access(g.nid("ann"), g.org, node_ids=[_drive_id(g, "Hx"), _drive_id(g, "H")])
+    assert set(admitted.node_ids) == {_drive_id(g, "Hx")}
+    for root in ("H", "Dhidden"):
+        ids, result = await _inside(g, root)
+        assert (ids, result.total, result.notes) == (set(), 0, [])

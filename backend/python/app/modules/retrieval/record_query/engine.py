@@ -6,6 +6,10 @@ A total is exact unless the scan cap or the deadline stopped the scan, and
 then it says so (``approximate``), but only once the scan admitted a record:
 before that, saying so would tell of records the user cannot read. A provider
 or access failure raises ``EntityAccessError``, never an empty answer.
+
+A condition an extension added (``extensions``) is resolved before the scan.
+Its walk is decided strictly: the walk stops at every record the user cannot
+open, so nothing below one counts and nothing about it is said.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import logging
 import time
 import uuid
 from collections import Counter
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.entity_filters import (
@@ -33,14 +38,25 @@ from app.modules.retrieval.record_fields import FIELDS
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
     ROLE_OF_EDGE,
+    STATE_CATEGORY,
     aggregate_value,
     field_value,
     groups,
+    is_work_item,
+    raw_status,
+    state_category,
     tally,
     unassigned,
 )
+from app.modules.retrieval.record_query.extensions import (
+    Resolution,
+    ResolveContext,
+    WalkSummary,
+    registry,
+)
 from app.modules.retrieval.record_query.model import (
     MAX_DESCRIBED_VALUES,
+    ExtensionCondition,
     Group,
     MentionCondition,
     PersonCondition,
@@ -49,14 +65,18 @@ from app.modules.retrieval.record_query.model import (
     walk_conditions,
 )
 from app.modules.retrieval.record_query.paging import page
-from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.record_query.pushdown import Pushdown, pushdown
 from app.services.graph_db.common.record_query_rows import classification_pending
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
+    from app.services.graph_db.common.record_query_rows import (
+        RecordCandidates,
+        WalkEdge,
+    )
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -110,9 +130,10 @@ async def run_record_query(
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
     )
-    pushed = pushdown(query)
     started = time.monotonic()
     deadline = started + deadline_seconds
+    query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds)
+    pushed = pushdown(query)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     try:
@@ -126,14 +147,18 @@ async def run_record_query(
         raise EntityAccessError("Record query failed") from exc
     logger.debug("record query %s: scan done candidates=%d capped=%s ms=%d", qid, len(found.keys), found.capped,
                  (time.monotonic() - started) * 1000)
+    walk = await _walk(graph_provider, context, query, found, connector_ids, window=window, deadline=deadline,
+                       query_id=qid)
     admitted_rows: list[Row] = []
-    approximate, checked = found.capped, 0
+    approximate, checked = found.capped or (walk is not None and walk.approximate), 0
     for start in range(0, len(found.keys), window):
         if start and time.monotonic() >= deadline:
             approximate = True
             break
         keys = found.keys[start:start + window]
-        admitted = await admitted_node_ids(graph_provider, context, (k.id for k in keys))
+        # A walked candidate was decided with the walk; one it does not reach is out.
+        admitted = (walk.members if walk is not None else
+                    await admitted_node_ids(graph_provider, context, (k.id for k in keys)))
         ids = [k.id for k in keys if k.id in admitted]
         try:
             rows = await graph_provider.get_record_query_rows(
@@ -149,14 +174,156 @@ async def run_record_query(
         checked += len(keys)
     # A scan stopped among records none of which the user can read reads as one
     # that found nothing: "approximate" would say such records exist.
-    result = _result(query, admitted_rows, approximate=approximate and bool(admitted_rows))
+    seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
+    result = _result(query, admitted_rows, approximate=approximate and seen_any, app_names=context.app_names)
     result.connector_ids, result.resolved_query = connector_ids, query
+    result.notes = _notes(query, walk, approximate=approximate and seen_any)
     logger.info(
         "record query %s org=%s scanned=%d checked=%d admitted=%d total=%d approximate=%s not_classified=%d ms=%d",
         qid, context.org_id, len(found.keys), checked, len(admitted_rows), result.total, result.approximate,
         result.unknown.get(NOT_CLASSIFIED, 0), (time.monotonic() - started) * 1000,
     )
     return result
+
+
+def _added(query: RecordQuery) -> list[ExtensionCondition]:
+    return [c for c in query.where if isinstance(c, ExtensionCondition)]
+
+
+async def resolve_extensions(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
+    timeout_seconds: float = DEADLINE_SECONDS,
+) -> RecordQuery:
+    """``query`` with every added condition resolved by its extension. An
+    extension reads rows only through the access check, so a record the user
+    cannot open reads exactly as an id that names nothing."""
+    if not _added(query):
+        return query
+    resolved = query.model_copy(deep=True)
+
+    async def read_rows(ids: list[str]) -> list[Row]:
+        admitted = await admitted_node_ids(graph_provider, context, ids)
+        wanted = [i for i in ids if i in admitted]
+        try:
+            return await graph_provider.get_record_query_rows(
+                context.org_id, record_ids=wanted, pushdown=Pushdown(),
+                timeout_seconds=timeout_seconds + _SERVER_GRACE_SECONDS,
+            ) if wanted else []
+        except Exception as exc:
+            logger.debug("record query id=%s extension: row read failed", query_id)
+            raise EntityAccessError("Record query failed") from exc
+
+    async def from_readable_roots(resolution: Resolution) -> Resolution:
+        # The walk is pruned at every record the user cannot open, its roots too: an extension that names a root
+        # without reading it must not count what lies below a record the user cannot see. A walk with no readable
+        # root matches nothing, as an id that names nothing does.
+        if resolution.walk is None:
+            return resolution
+        roots = resolution.walk.root_ids
+        admitted = await admitted_node_ids(graph_provider, context, list(roots)) if roots else frozenset()
+        kept = tuple(r for r in roots if r in admitted)
+        if not kept:
+            return Resolution(note=resolution.note)
+        return resolution if kept == roots else replace(resolution, walk=replace(resolution.walk, root_ids=kept))
+
+    ctx = ResolveContext(context=context, read_rows=read_rows, query_id=query_id)
+    conditions = registry().conditions
+    for cond in _added(resolved):
+        resolution = await from_readable_roots(await conditions[cond.name].resolve(cond.value, ctx))
+        cond.resolve(resolution)
+        logger.debug("record query id=%s extension %s: conditions=%d walk=%s nothing=%s", query_id, cond.name,
+                     len(resolution.conditions), resolution.walk is not None, resolution.matches_nothing)
+    if sum(c.resolution.walk is not None for c in _added(resolved)) > 1:
+        raise QueryNotRunnable("only one condition per query may walk the hierarchy; ask for one at a time")
+    return resolved
+
+
+@dataclass(frozen=True)
+class HierarchyWalk:
+    """The part of a walk the user may count: ``members`` (records the user
+    can open, reached from a root through records they can open, within the
+    depth), each one's level, whether readable records lie below the depth,
+    and whether a bound stopped the walk or its access check."""
+
+    members: frozenset[str]
+    levels: dict[str, int]
+    deeper: bool
+    approximate: bool
+
+
+def prune_walk(roots: Iterable[str], edges: Iterable[WalkEdge], admitted: frozenset[str], depth: int) -> HierarchyWalk:
+    """Breadth first from ``roots`` over ``edges``, entering admitted records
+    only: a record the user cannot open ends the walk there, so its subtree
+    counts only where another readable path reaches it."""
+    children: dict[str, list[str]] = {}
+    for edge in edges:
+        children.setdefault(edge.parent_id, []).append(edge.id)
+    seen = set(roots)
+    frontier, level, levels = list(seen), 0, {}
+    while frontier and level <= depth:
+        level += 1
+        reached = []
+        for parent in frontier:
+            for child in children.get(parent, ()):
+                if child not in seen and child in admitted:
+                    seen.add(child)
+                    levels[child] = level
+                    reached.append(child)
+        frontier = reached
+    members = {n: lv for n, lv in levels.items() if lv <= depth}
+    return HierarchyWalk(frozenset(members), members, deeper=len(members) < len(levels), approximate=False)
+
+
+def _walking(query: RecordQuery) -> ExtensionCondition | None:
+    return next((c for c in _added(query) if c.resolution is not None and c.resolution.walk is not None), None)
+
+
+async def _walk(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, found: RecordCandidates,
+    connector_ids: list[str], *, window: int, deadline: float, query_id: str,
+) -> HierarchyWalk | None:
+    """The walk the scan returned, pruned at every record the access check
+    refuses, and its members set on the condition for the evaluator. None
+    when the query walks nothing."""
+    cond = _walking(query)
+    if cond is None:
+        return None
+    spec = cond.resolution.walk
+    ids = sorted({e.id for e in found.walk})
+    admitted: set[str] = set()
+    stopped = False
+    for start in range(0, len(ids), window):
+        if start and time.monotonic() >= deadline:
+            # Unchecked records are not admitted: the walk stops short, never wide.
+            stopped = True
+            break
+        admitted |= await admitted_node_ids(graph_provider, context, ids[start:start + window])
+    walk = prune_walk(spec.root_ids, found.walk, frozenset(admitted), spec.depth)
+    in_scope = {e.id for e in found.walk if e.connector_id in set(connector_ids)}
+    walk = HierarchyWalk(walk.members, {n: lv for n, lv in walk.levels.items() if n in in_scope}, walk.deeper,
+                         approximate=found.walk_capped or stopped)
+    cond.set_walk_members(walk.members)
+    logger.debug("record query id=%s walk: walked=%d admitted=%d members=%d deeper=%s approximate=%s",
+                 query_id, len(ids), len(admitted), len(walk.members), walk.deeper, walk.approximate)
+    return walk
+
+
+def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool) -> list[str]:
+    """What each added condition says it counted."""
+    out = []
+    conditions = registry().conditions
+    for cond in _added(query):
+        if cond.resolution.matches_nothing:
+            # An id the user cannot open reads as one that names nothing: nothing to say.
+            continue
+        summary = None
+        if cond.resolution.walk is not None and walk is not None:
+            summary = WalkSummary(items=len(walk.levels), levels=max(walk.levels.values(), default=0),
+                                  depth=cond.resolution.walk.depth, deeper=walk.deeper, approximate=approximate)
+        line = conditions[cond.name].summary(cond.value, cond.resolution, summary)
+        if line:
+            out.append(line)
+    return out
 
 
 class QueryNotRunnable(ValueError):
@@ -257,19 +424,30 @@ async def resolve_people(
     return resolved
 
 
-def _result(query: RecordQuery, admitted: list[Row], *, approximate: bool) -> RecordQueryResult:
+def _result(
+    query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
+) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
     value, _ = aggregate_value(query, matched) if query.aggregate.op != "count" else (float(len(matched)), 0)
+    added = registry().aggregates.get(query.aggregate.op)
     shown, start, next_cursor = page(
         matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value,
     )
     waiting = {r["_key"]: r for r in [*shown, *found.not_classified] if classification_pending(r)}
+    no_state_category = Counter(found.no_state_category)
+    grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
+    if STATE_CATEGORY in query.describe and not grouped_by_state_category:
+        # A grouping by state category lists these as its unassigned groups already.
+        no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
-        total=len(matched), approximate=approximate, value=value, groups=groups(query, matched),
+        total=len(matched), approximate=approximate, value=value,
+        extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
+        groups=groups(query, matched),
         unassigned=unassigned(query, matched),
-        unknown=dict(found.unknown), described=_described(query, matched),
-        rows=[row_view(r) for r in shown], offset=start, next_cursor=next_cursor,
+        unknown=dict(found.unknown), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
+        no_state_category_unjudged=sum(found.no_state_category.values()),
+        rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
@@ -285,7 +463,13 @@ def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]
     for name in query.describe:
         if name not in FIELDS:  # an attribute lookup, answered from the catalog by the caller
             continue
-        counts = Counter(str(v) for r in matched if (v := field_value(r, name)) is not None)
+        counts: Counter[str] = Counter()
+        for row in matched:
+            value = field_value(row, name)
+            if isinstance(value, list):
+                counts.update(set(value))
+            elif value is not None:
+                counts[str(value)] += 1
         out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
     return out
 
@@ -294,18 +478,50 @@ def _day(epoch_ms: int | None) -> str | None:
     return None if epoch_ms is None else dt.datetime.fromtimestamp(epoch_ms / 1000, tz=dt.UTC).date().isoformat()
 
 
-def row_view(row: Row) -> dict[str, Any]:
-    """A row as the agent reads it: names, not ids, first; empty values left out."""
-    ticket, deal = row.get("ticket") or {}, row.get("deal") or {}
+def _state_category_view(row: Row, app_names: Mapping[str, str]) -> str | None:
+    """A record's state category, with the source's own status name when that says
+    something else ("done (Jira: Won't do)", the app named as the user named
+    it, else its connector); "not mapped" when its status maps to none, never
+    a guess."""
+    if not is_work_item(row):
+        return None
+    category = state_category(row)
+    ticket, project = row.get("ticket") or {}, row.get("project") or {}
+    named = ticket.get("sourceStatus") or project.get("status")
+    if category is None:
+        return "not mapped" if (named or ticket.get("status")) else None
+    if not named or str(named).strip().lower().replace(" ", "_").replace("-", "_") == category:
+        return category
+    source = app_names.get(str(row.get("connectorId") or "")) or row.get("connectorName") or "source"
+    return f"{category} ({source}: {named})"
+
+
+def _percent(share: float | None) -> str | None:
+    return None if share is None else f"{round(float(share) * 100)}%"
+
+
+def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """A row as the agent reads it: names, not ids, first; empty values left
+    out. ``app_names`` (connector id to the app's name) names the source in a state category."""
+    ticket, deal, project = row.get("ticket") or {}, row.get("deal") or {}, row.get("project") or {}
     people: dict[str, list[str]] = {}
     for p in row.get("people") or []:
         role = ROLE_OF_EDGE.get(p["role"], p["role"].lower())
         people.setdefault(role, []).append(p.get("name") or p["id"])
     view = {
-        "title": row.get("recordName"), "type": row.get("recordType"), "source": row.get("connectorName"),
-        "status": ticket.get("sourceStatus") or ticket.get("status"), "priority": ticket.get("priority"),
+        "title": row.get("recordName"), "type": row.get("recordType"), "item_type": ticket.get("type"),
+        "source": row.get("connectorName"),
+        "status": ticket.get("sourceStatus") or ticket.get("status") or project.get("status"),
+        "state_category": _state_category_view(row, app_names or {}), "priority": ticket.get("priority") or project.get("priority"),
         "created": _day(row.get("createdAt")), "updated": _day(row.get("updatedAt")),
-        "resolved": _day(ticket.get("resolvedAt")), "amount": deal.get("amount"),
+        "resolved": _day(ticket.get("resolvedAt")),
+        "releases": ticket.get("fixVersions"), "milestone": ticket.get("milestone"),
+        "iterations": ticket.get("iterations"), "components": ticket.get("components"),
+        "labels": ticket.get("labels"), "points": ticket.get("storyPoints"),
+        "health": project.get("health"), "progress": _percent(project.get("progress")),
+        "lead": project.get("leadName"), "start_date": _day(project.get("startAt")),
+        "target_date": _day(project.get("targetAt")), "completed": _day(project.get("completedAt")),
+        "amount": deal.get("amount"),
         "outcome": field_value(row, "deal_outcome"), "close_date": deal.get("closeDate"),
         "people": {k: sorted(set(v)) for k, v in people.items()} or None,
         "organizations": sorted({o.get("name") or o["id"] for o in row.get("organizations") or []}) or None,
@@ -317,5 +533,6 @@ def row_view(row: Row) -> dict[str, Any]:
 
 __all__ = [
     "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "QueryNotRunnable", "resolve_mentions", "resolve_people", "row_view", "run_record_query",
+    "HierarchyWalk", "QueryNotRunnable", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "row_view", "run_record_query",
 ]

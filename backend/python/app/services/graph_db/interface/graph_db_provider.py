@@ -2768,13 +2768,16 @@ class IGraphDBProvider(ABC):
         *,
         sweep_before: int | None = None,
         transaction: str | None = None,
+        state_field: str = "entityIndexState",
     ) -> dict | None:
         """One app or org whose entity index projection is not at ``marker``.
 
         ``collection`` is ``apps`` or ``organizations``; apps being deleted
         are skipped. With ``sweep_before`` (epoch ms), an org whose stale-point
         sweep last finished before it, or never, is also returned. See
-        ``app.modules.indexing.entity_index_rebuild``.
+        ``app.modules.indexing.entity_index_rebuild``. ``state_field`` names
+        the marker field: ``entityIndexState``, or ``entityFacetsState`` (apps
+        only) for the facet backfill.
 
         Raises:
             ValueError: for any other collection.
@@ -9377,9 +9380,15 @@ class IGraphDBProvider(ABC):
 
         The query is built from fixed fragments and parameters only.
 
+        With a ``walk`` key, the records walked from its roots (links one hop,
+        then PARENT_CHILD into ``record_types``, one level past ``depth``, at
+        most ``scan_cap`` records) are the only candidates, and the walk
+        itself is returned as ``walk`` edges: every edge between walked
+        records, deciding nothing about access.
+
         Returns:
-            ``RecordCandidates(keys, capped)``, ``keys`` a list of
-            ``CandidateKey(id, sort_ts)``.
+            ``RecordCandidates(keys, capped, walk, walk_capped)``, ``keys``
+            a list of ``CandidateKey(id, sort_ts)``.
 
         Raises:
             Exception: on any query failure, including the timeout.
@@ -9405,8 +9414,18 @@ class IGraphDBProvider(ABC):
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);
-          ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt}``
-          from the Ticket node the record IS_OF_TYPE, or None;
+          ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt,
+          stateCategory, type, labels, milestone, fixVersions, components,
+          iterations, storyPoints}`` from the Ticket node the record
+          IS_OF_TYPE, or None; ``stateCategory`` is None on a ticket stored
+          before categories were, and the evaluator reads its status instead;
+          ``project``: ``{status, priority, leadName, health, progress,
+          startAt, targetAt, completedAt, stateCategory}`` from the Project
+          node (the dates its ``startDateTimestamp``,
+          ``targetDateTimestamp``, ``completedAtTimestamp``), or None;
+          ``pullRequest``: ``{status, stateCategory}`` from the pull request
+          node, or None; a missing ``stateCategory`` is read from the status
+          as ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
           ``people``: ``[{role, id, name}]``, one per person edge, ``role``
