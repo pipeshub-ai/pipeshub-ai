@@ -63,7 +63,7 @@ FENCED = {  # the points of a record being indexed: under the virtual record's l
 SWEEP = {("modules/indexing/stray_sweep.py", "sweep_stray_points")}   # runs under apply's lease, with a fence around each call
 GRAPH_CHECKED = {   # the last record of a virtual record, or a connector, went away: the graph is re-read before deleting
     ("modules/indexing/run.py", "purge_connector"),
-    ("modules/indexing/run.py", "bulk_delete_embeddings"),
+    ("modules/indexing/run.py", "_delete_guarded_chunk"),
     ("services/vector_db/membership.py", "_drop_points_where_no_record_remains"),
     ("services/vector_db/membership.py", "_rewrite_or_delete_locked"),
 }

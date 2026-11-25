@@ -299,6 +299,35 @@ class TestDedup:
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
         assert live in queries[1]
 
+    async def test_update_queued_duplicates_status_ignores_deleted_ref(self, backend) -> None:
+        """A reference in the trash is losing its vectors: its copies are not promoted onto them."""
+        provider = _arango() if backend == "arango" else _neo4j()
+
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+        queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
+        live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
+        assert len(queries) == 1, "no copy is looked up for a reference that is not live"
+        assert live in queries[0]
+
+
+async def test_postgres_update_queued_duplicates_status_ignores_deleted_ref() -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres.sync_state import SyncStateMixin
+
+    provider = object.__new__(SyncStateMixin)
+    provider.logger = logging.getLogger("t")
+    provider._one = AsyncMock(return_value=None)
+    provider._q = AsyncMock()
+
+    with for_org("o1", job="t"):
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+    sql = provider._one.await_args.args[0]
+    assert "coalesce((doc->>'isDeleted')::boolean, false) = false" in sql
+    assert sql.startswith("/* pipeshub:graph.queued_duplicates_ref */")
+    provider._q.assert_not_awaited()
+
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 class TestFailedRecords:

@@ -1345,18 +1345,24 @@ async def _fenced(what: str) -> AsyncIterator[None]:
 async def hold_virtual_record(owner: str, org_id: str | None, virtual_record_id: str | None) -> AsyncIterator[None]:
     """Hold the lease on the virtual record for the body (unless this task already holds it, or none is bound), with the handle
     published so every delete under it confirms the lease. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
+    from app.modules.indexing.vrid_guard import guarded_scope, is_guarded, lease_key
+
     leases = VectorStore.vrid_leases
-    if _HELD_LEASE.get() is not None or leases is None or not leases.bound or not org_id or not virtual_record_id:
+    if (
+        _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id)
+        or leases is None or not leases.bound or not org_id or not virtual_record_id
+    ):
         yield
         return
     try:
         async with leases.hold(
-            f"vrid:{org_id}:{virtual_record_id}", owner=owner,
+            lease_key(org_id, virtual_record_id), owner=owner,
             wait_s=messaging_env.record_lease_wait_seconds, still_current=_always_current,
         ) as handle:
             token = _HELD_LEASE.set(handle)
             try:
-                yield
+                with guarded_scope(org_id, [virtual_record_id]):
+                    yield
             finally:
                 _HELD_LEASE.reset(token)
     except RecordBusy as e:  # the lease stayed busy past the wait, or was lost: not a failure of this record

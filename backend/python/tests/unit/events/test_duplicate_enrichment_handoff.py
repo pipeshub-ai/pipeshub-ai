@@ -121,6 +121,7 @@ def store() -> RecordsStore:
 def processor(store: RecordsStore) -> EventProcessor:
     pipeline_host = MagicMock()
     pipeline_host.indexing_pipeline = AsyncMock()
+    pipeline_host.indexing_pipeline.vector_db_service.count_points = AsyncMock(return_value=1)
     pipeline_host.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
     return EventProcessor(MagicMock(), pipeline_host, store, MagicMock())
 

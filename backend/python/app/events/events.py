@@ -88,6 +88,7 @@ from app.modules.indexing.record_diagnostics import (
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_progress import carried_counters, current_progress
+from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.parse_engine.inspection import (
     InspectedFacts,
     inspect_facts,
@@ -101,6 +102,7 @@ from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untruste
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
 from app.modules.transformers.pipeline import IndexingPipeline
@@ -189,6 +191,14 @@ def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
             if rest:
                 return rest[:1]
     return b""
+
+# Test aid for widening the race window on a dev stack: a pause under the duplicate attach's guard, after the twin is read again.
+DEDUP_ATTACH_TEST_DELAY_SECONDS = float(os.getenv("DEDUP_ATTACH_TEST_DELAY_SECONDS") or 0)
+
+
+class AttachAborted(IndexingError):
+    """The twin's virtual record had no points left once this record was attached: the attach is undone and the record is
+    indexed itself."""
 
 
 def _record_key(doc: dict[str, Any] | None) -> str | None:
@@ -1975,6 +1985,14 @@ class EventProcessor:
                 and not keeps_old_copy,
             )
 
+        if await self._twin_connector_gone(match.record):
+            # Its points and stored content are about to be purged with the connector: neither reused nor waited on.
+            self.logger.info(
+                "Duplicate %s: twin connector gone or deleting; indexing %s itself",
+                _record_key(match.record), _record_key(doc),
+            )
+            return DedupDecision()
+
         if match.is_processed:
             return await self._reuse_finished_duplicate(
                 doc, match, before_reusing_status, content_rev=content_rev, scans_for_secrets=scans_for_secrets
@@ -2029,7 +2047,11 @@ class EventProcessor:
                 f"Could not re-read duplicate {twin_key} after queueing {_record_key(doc)}",
                 details={"record_id": _record_key(doc), "duplicate_id": twin_key},
             ) from e
-        if twin is None or not self._still_a_same_collection_copy(twin, doc, md5_checksum, current_collection):
+        if (
+            twin is None
+            or not self._still_a_same_collection_copy(twin, doc, md5_checksum, current_collection)
+            or await self._twin_connector_gone(twin)
+        ):
             # Deleted, or its content or org changed since it was selected: no
             # completion of it will promote this record, and its identity is
             # not this record's to copy.
@@ -2056,6 +2078,47 @@ class EventProcessor:
             twin_key, twin.get("indexingStatus"), _record_key(doc),
         )
         return DedupDecision()
+
+    async def _twin_connector_gone(self, twin: Mapping[str, Any]) -> bool:
+        return await connector_gone(self.graph_provider, twin.get("connectorId"))
+
+    async def _reread_twin(self, match: DuplicateMatch, doc: dict[str, Any]) -> dict[str, Any] | None:
+        """The finished twin as it is now, or None when it no longer stands for ``doc``: gone, in the trash, not finished, or
+        its content, org or virtual record changed since it was selected. A failed read raises."""
+        twin_key = _record_key(match.record)
+        try:
+            twin = await self.graph_provider.get_document(twin_key, CollectionNames.RECORDS.value, raise_on_error=True)
+        except Exception as e:
+            raise IndexingError(
+                f"Could not re-read duplicate {twin_key} before reusing it for {_record_key(doc)}",
+                details={"record_id": _record_key(doc), "duplicate_id": twin_key},
+            ) from e
+        if (
+            not twin
+            or not is_live_record(twin)
+            or not is_finished(twin)
+            or twin.get("virtualRecordId") != match.record.get("virtualRecordId")
+            or twin.get("md5Checksum") != match.record.get("md5Checksum")
+            or twin.get("orgId") != match.record.get("orgId")
+        ):
+            return None
+        return twin
+
+    async def _vrid_has_points_in(self, org_id: str, virtual_record_id: str, collection: str | None) -> bool:
+        """Whether the org has a point of the virtual record in the collection. A store that cannot answer raises: an unread
+        store is never taken for one with points."""
+        pipeline = getattr(self.processor, "indexing_pipeline", None)
+        vector_db = getattr(pipeline, "vector_db_service", None)
+        if vector_db is None or not collection:
+            return True
+        flt = await vector_db.filter_collection(must={"orgId": org_id, "virtualRecordId": virtual_record_id})
+        try:
+            return await vector_db.count_points(collection, flt) > 0
+        except NotImplementedError:
+            page = await vector_db.scroll(
+                collection_name=collection, scroll_filter=flt, limit=1, with_payload=["metadata.virtualRecordId"]
+            )
+            return bool(getattr(page, "points", None))
 
     def _still_a_same_collection_copy(
         self,
@@ -2096,48 +2159,77 @@ class EventProcessor:
                 rebuild_shared_vrid=doc.get("virtualRecordId") == attached_vrid
             )
 
-        if (
-            attached_vrid
-            and match.record.get("indexingStatus") == ProgressStatus.COMPLETED.value
-            and not await self._vrid_has_stored_content(doc.get("orgId") or "", attached_vrid)
-        ):
-            # The twin's stored content is gone (e.g. deleted with the connector
-            # that indexed it first). Reusing its VRID would leave this record
-            # unreadable, and every re-index would skip against the same twin.
-            # Indexing instead rewrites the content and re-points the mapping,
-            # which heals every record sharing that VRID.
-            self.logger.warning(
-                "Duplicate %s has no stored content for VRID %s; indexing %s instead of reusing it",
-                _record_key(match.record), attached_vrid, _record_key(doc),
-            )
-            return DedupDecision(
-                rebuild_shared_vrid=doc.get("virtualRecordId") == attached_vrid
-            )
-
         if match.same_collection and not await self._twin_shares_parser(doc, match.record):
             return DedupDecision()
 
-        if match.same_collection:
-            # The vectors this record needs already exist.
-            if before_reusing_status is not None:
-                await before_reusing_status()
-            await self._attach_to_finished_twin(match.record, doc, content_rev=content_rev)
-        else:
-            # With the old copy kept, the twin's vrid is not taken before the run: that write is what dropped the old copy.
-            # The record indexes under a vrid of its own and keeps serving its old copy until it commits.
-            keeps_old_copy = doc.get("hasIndexedCopy") is True and await keep_old_copy.swap_allowed(self.config_service)
-            if attached_vrid and not keeps_old_copy:
-                # Same content, different collection: reuse the content
-                # identity (and with it the stored blob), but leave
-                # indexingStatus alone so this record still gets vectors of its
-                # own in its own collection. A twin with no virtualRecordId has
-                # no identity to lend, and writing its None would blank ours.
-                self._require_persisted(
-                    await self.update_record_fields(doc, {"virtualRecordId": attached_vrid}),
-                    "Failed to persist duplicate record fields",
-                    doc,
+        if match.same_collection and before_reusing_status is not None:
+            # Outside the guard: it writes only this record's own derived data, and can take a while.
+            await before_reusing_status()
+
+        org_id = doc.get("orgId") or ""
+        current_collection = self._resolve_write_collection(doc) if match.same_collection else None
+        # The twin is read again and its copy is taken under the virtual record's guard, which every delete of
+        # its points or stored content holds from its holder read on: the twin cannot go between the two.
+        async with guard_virtual_record(f"dedup:{_record_key(doc)}", org_id, attached_vrid):
+            twin = await self._reread_twin(match, doc)
+            if twin is None or await self._twin_connector_gone(twin):
+                self.logger.info(
+                    "Duplicate %s no longer stands for %s (gone, changed, or its connector is deleting); indexing it itself",
+                    _record_key(match.record), _record_key(doc),
                 )
-            await self._copy_twin_edges(match.record, doc)
+                return DedupDecision()
+            if match.same_collection and not self._resolves_to_same_collection(twin, current_collection):
+                return DedupDecision()
+            if DEDUP_ATTACH_TEST_DELAY_SECONDS > 0:
+                await asyncio.sleep(DEDUP_ATTACH_TEST_DELAY_SECONDS)
+            completed = bool(attached_vrid) and twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
+            if completed and match.same_collection and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection):
+                # The twin's vectors were deleted under it (a delete or purge that won the guard first): copying its status
+                # would leave this record COMPLETED with nothing to find it by.
+                self.logger.warning(
+                    "Duplicate %s has no vector points for VRID %s; indexing %s instead of reusing it",
+                    _record_key(twin), attached_vrid, _record_key(doc),
+                )
+                return DedupDecision(rebuild_shared_vrid=doc.get("virtualRecordId") == attached_vrid)
+            if completed and not await self._vrid_has_stored_content(org_id, attached_vrid):
+                # The twin's stored content is gone (e.g. deleted with the connector
+                # that indexed it first). Reusing its VRID would leave this record
+                # unreadable, and every re-index would skip against the same twin.
+                # Indexing instead rewrites the content and re-points the mapping,
+                # which heals every record sharing that VRID.
+                self.logger.warning(
+                    "Duplicate %s has no stored content for VRID %s; indexing %s instead of reusing it",
+                    _record_key(twin), attached_vrid, _record_key(doc),
+                )
+                return DedupDecision(
+                    rebuild_shared_vrid=doc.get("virtualRecordId") == attached_vrid
+                )
+
+            if match.same_collection:
+                # The vectors this record needs already exist.
+                try:
+                    await self._attach_to_finished_twin(
+                        twin, doc, content_rev=content_rev, verify_points_in=current_collection if completed else None
+                    )
+                except AttachAborted as aborted:
+                    self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), aborted)
+                    return DedupDecision()
+            else:
+                # With the old copy kept, the twin's vrid is not taken before the run: that write is what dropped the old copy.
+                # The record indexes under a vrid of its own and keeps serving its old copy until it commits.
+                keeps_old_copy = doc.get("hasIndexedCopy") is True and await keep_old_copy.swap_allowed(self.config_service)
+                if attached_vrid and not keeps_old_copy:
+                    # Same content, different collection: reuse the content
+                    # identity (and with it the stored blob), but leave
+                    # indexingStatus alone so this record still gets vectors of its
+                    # own in its own collection. A twin with no virtualRecordId has
+                    # no identity to lend, and writing its None would blank ours.
+                    self._require_persisted(
+                        await self.update_record_fields(doc, {"virtualRecordId": attached_vrid}),
+                        "Failed to persist duplicate record fields",
+                        doc,
+                    )
+                await self._copy_twin_edges(twin, doc)
         self.logger.debug(
             "Duplicate record %s resolved (same_collection=%s)",
             _record_key(match.record),
@@ -2175,7 +2267,12 @@ class EventProcessor:
             ) from exc
 
     async def _attach_to_finished_twin(
-        self, twin: Mapping[str, Any], doc: dict[str, Any], *, content_rev: str | None = None
+        self,
+        twin: Mapping[str, Any],
+        doc: dict[str, Any],
+        *,
+        content_rev: str | None = None,
+        verify_points_in: str | None = None,
     ) -> None:
         """Make ``doc`` a copy of a finished twin in the same collection.
 
@@ -2184,6 +2281,12 @@ class EventProcessor:
         edge copy or the membership sync into a permanent one: the record
         claimed to be indexed while its connectorId was missing from the
         VRID's points.
+
+        With ``verify_points_in``, the VRID must still have points in that
+        collection after the membership sync, or ``AttachAborted`` is raised with
+        the identity restored: a connector purge deletes points by their
+        membership alone, without the virtual record's guard, so one may have
+        landed between the VRID write and the sync.
         """
         target_key = _record_key(doc)
         vrid = twin.get("virtualRecordId")
@@ -2226,6 +2329,11 @@ class EventProcessor:
                 # have written some of the points.
                 sync_attempted = True
                 await self.sync_vector_membership(vrid)
+                if verify_points_in and not await self._vrid_has_points_in(doc.get("orgId") or "", vrid, verify_points_in):
+                    raise AttachAborted(
+                        f"virtual record {vrid} has no points left after the attach",
+                        details={"record_id": target_key, "virtual_record_id": vrid},
+                    )
             # Before the status: the copy has no `record`/`record_group` point yet, and the taxonomy points it now
             # shares carry only the twin's connectorId/recordGroupId. The handler acknowledges a redelivered event
             # for a COMPLETED record, so a flip handed back after the status was written would never run this again.

@@ -75,6 +75,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("events/events.py", "EventProcessor._dispatch_event", "update_record_fields"): ATTEMPT_START,
     ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors", "update_node"): NO_RUN_FIELDS,
     ("migrations/file_type_requeue/migration.py", "_walk_connector", "transition_unsupported"): STATUS_VAR,
+    ("modules/indexing/points_repair.py", "_requeue", "compare_and_set_indexing_status"): CAS,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
     ("modules/pipeline/duplicates.py", "QueuedCopies._release_one", "update_queued_duplicates_status"): STATUS_VAR,
     ("modules/pipeline/state.py", "GraphHeadlineStatusWriter.set_headline", "compare_and_set_record_fields"): STATUS_VAR,

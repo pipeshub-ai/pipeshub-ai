@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import EventTypes, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    CollectionNames,
+    EventTypes,
+    OriginTypes,
+    ProgressStatus,
+    RecordTypes,
+)
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
 from app.modules.indexing.refresh_intent import live_intent, stored_intent, with_intent
 from app.services.graph_db.common.record_visibility import (
@@ -21,7 +27,9 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ["is_parked_duplicate", "record_event", "reembeds_from_storage", "republish_eligible"]
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+__all__ = ["forced_reindex_event", "is_parked_duplicate", "record_event", "reembeds_from_storage", "republish_eligible"]
 
 
 def reembeds_from_storage(record: Mapping[str, object]) -> bool:
@@ -92,6 +100,25 @@ def record_event(
     # A record that holds a live Force reindex request is re-sent as that refresh, whatever built the event.
     with_intent(payload, record, now_ms)
     return event_type, payload
+
+
+async def forced_reindex_event(
+    graph_provider: IGraphDBProvider, record: Mapping[str, object], *, refresh_paid_outputs: bool
+) -> dict[str, object]:
+    """The forced re-index (a ``newRecord`` event) of a record whose indexed copy cannot be trusted. ``refresh_paid_outputs``
+    pays again for its stored model outputs too. A failed read of its file raises."""
+    record_key = record.get("_key") or record.get("id")
+    file_record = None
+    if record.get("recordType") == RecordTypes.FILE.value:
+        file_record = await graph_provider.get_document(record_key, CollectionNames.FILES.value, raise_on_error=True)
+    payload = await graph_provider._create_reindex_event_payload(record, file_record)
+    payload["forceReindex"] = True
+    payload["refreshPaidOutputs"] = refresh_paid_outputs
+    return {
+        "eventType": EventTypes.NEW_RECORD.value,
+        "timestamp": get_epoch_timestamp_in_ms(),
+        "payload": payload,
+    }
 
 
 def is_parked_duplicate(record: Mapping[str, object], *, restored_upload: bool = False) -> bool:

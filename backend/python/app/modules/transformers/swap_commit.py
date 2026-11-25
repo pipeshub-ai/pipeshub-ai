@@ -28,6 +28,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.stray_sweep import BLOCK_ID_FIELD, sweep_max_points
+from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline import parser_identity
 from app.services.cache.invalidation_hooks import notify_record_vrid_moved
 from app.services.graph_db.common.record_visibility import (
@@ -505,10 +506,12 @@ class SwapCommitter:
         await vs.purge_record_vectors(swap.org_id, swap.old_vrid, record)
 
     async def _release_unheld(self, org_id: str, vrid: str) -> None:
-        """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself)."""
+        """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself), under the copy's
+        guard so a duplicate cannot attach to it in between."""
         graph, vs = self.o.graph_provider, self.o.vector_store
-        await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
-        await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
+        async with guard_virtual_record(f"swap-release:{vrid}", org_id, vrid):
+            await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
+            await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
 
     # ------------------------------------------------------------------ failure
 

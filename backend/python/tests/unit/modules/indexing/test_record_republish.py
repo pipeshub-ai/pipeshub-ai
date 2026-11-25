@@ -73,6 +73,32 @@ def test_pushed_records_are_eligible() -> None:
     assert is_parked_duplicate(_row(version=2, virtualRecordId="vr", md5Checksum="abc"))
 
 
+@pytest.mark.parametrize("refresh", [True, False], ids=["refresh paid outputs", "keep paid outputs"])
+@pytest.mark.parametrize("record_type", ["FILE", "WEBPAGE"])
+async def test_forced_reindex_event_shape(refresh: bool, record_type: str) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.config.constants.arangodb import CollectionNames
+    from app.modules.indexing.record_republish import forced_reindex_event
+
+    record = {"_key": "r1", "recordType": record_type, "orgId": "o"}
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"_key": "r1", "extension": "pdf"})
+    graph._create_reindex_event_payload = AsyncMock(return_value={"recordId": "r1", "orgId": "o"})
+
+    event = await forced_reindex_event(graph, record, refresh_paid_outputs=refresh)
+
+    assert event["eventType"] == EventTypes.NEW_RECORD.value
+    assert isinstance(event["timestamp"], int)
+    assert event["payload"] == {"recordId": "r1", "orgId": "o", "forceReindex": True, "refreshPaidOutputs": refresh}
+    if record_type == "FILE":
+        graph.get_document.assert_awaited_once_with("r1", CollectionNames.FILES.value, raise_on_error=True)
+        assert graph._create_reindex_event_payload.await_args.args == (record, {"_key": "r1", "extension": "pdf"})
+    else:
+        graph.get_document.assert_not_awaited()
+        assert graph._create_reindex_event_payload.await_args.args == (record, None)
+
+
 def test_the_predicate_without_the_pushed_rule_finds_none(monkeypatch) -> None:
     """Negative control: with the pushed rule off, no pushed row is eligible (the behaviour before P3-08)."""
     from app.modules.indexing import record_republish

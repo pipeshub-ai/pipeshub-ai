@@ -11515,10 +11515,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 f"🔍 Finding QUEUED duplicate records for record {record_id}"
             )
 
-            # First get the record info for the reference record
+            # First get the record info for the reference record. Only a live one
+            # promotes: a reference in the trash is losing its vectors.
             record_query = f"""
             FOR record IN {CollectionNames.RECORDS.value}
                 FILTER record._key == @record_id
+                FILTER {aql_live_record("record")}
                 RETURN record
             """
 
@@ -11533,7 +11535,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 with contextlib.suppress(IndexError, StopIteration):
                     ref_record = results[0]
             if not ref_record:
-                self.logger.debug(f"No record found for {record_id}, skipping queued duplicate update")
+                self.logger.debug(f"No live record found for {record_id}, skipping queued duplicate update")
                 return 0
 
             md5_checksum = ref_record.get("md5Checksum")

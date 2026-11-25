@@ -200,7 +200,8 @@ class SyncStateMixin(PgBase):
         updated; -1 on a failure; 0 when the reference record has no md5 or org, or its enrichment has not ended."""
         org = current_org_id()
         try:
-            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2", org, record_id, transaction=transaction)
+            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2"
+                                  " AND coalesce((doc->>'isDeleted')::boolean, false) = false", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
             extraction_status = promoted_duplicate_extraction_status(new_indexing_status, _arango(ref, "records"))

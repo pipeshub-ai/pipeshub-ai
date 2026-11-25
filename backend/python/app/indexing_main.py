@@ -68,6 +68,14 @@ from app.modules.indexing.named_entity_persist_retry import (
     retry_pending_named_entity_persists,
 )
 from app.modules.indexing.named_entity_sweep import run_named_entity_sweep_loop
+from app.modules.indexing.points_repair import (
+    MODE_OFF as REPAIR_MODE_OFF,
+)
+from app.modules.indexing.points_repair import (
+    RepairSettings,
+    repair_completed_without_points,
+    vector_rebuild_running,
+)
 from app.modules.indexing.rate_limit_deferral import (
     deferral_due,
     is_deferred_until_later,
@@ -831,6 +839,15 @@ async def recover_in_progress_records(
                 except Exception as exc:
                     _org_pass_failed(logger, "orphan_mapping_sweep", org_id, exc)
             await _clean_mappings_without_org(graph_provider=graph_provider, pipeline=pipeline, logger=logger, page_size=page_size)
+            total_records += await _repair_records_without_points(
+                app_container=app_container,
+                graph_provider=graph_provider,
+                pipeline=pipeline,
+                producer=retry_producer,
+                run_coordination=run_coordination,
+                org_ids=org_ids,
+                logger=logger,
+            )
 
         # A primary whose handler could not copy its taxonomy to promoted
         # duplicates keeps duplicateReconcilePending; a redelivery finds
@@ -1253,6 +1270,8 @@ async def _sweep_orphaned_virtual_record_mappings(
     rather than all at once. The cursor is per-process and resets on restart —
     acceptable, since nothing here is required to be timely.
     """
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
     swept = 0
     offset = _orphan_sweep_cursor.get(org_id, 0)
     pages_scanned = 0
@@ -1335,6 +1354,9 @@ async def _sweep_orphaned_virtual_record_mappings(
             try:
                 with for_org(org_of[vrid], job="orphan-sweep"):
                     outcome = await pipeline.rewrite_or_delete_vector_membership(vrid)
+            except VirtualRecordBusy:
+                logger.debug("Orphaned virtual record %s is held by another task; next pass", vrid)
+                continue
             except Exception as exc:
                 logger.error(
                     "Failed to clean up orphaned vectors for virtual record %s: %s",
@@ -1366,6 +1388,49 @@ async def _sweep_orphaned_virtual_record_mappings(
 
 
 
+async def _repair_records_without_points(
+    *,
+    app_container: IndexingAppContainer,
+    graph_provider: IGraphDBProvider,
+    pipeline: "IndexingPipeline",
+    producer: "IMessagingProducer",
+    run_coordination: Callable[[Awaitable[Any]], Awaitable[Any]],
+    org_ids: list[str],
+    logger: logging.Logger,
+) -> int:
+    """Re-index, per organisation and within its budget, the COMPLETED records whose virtual record lost its points (see
+    ``points_repair``). Returns how many were re-queued."""
+    settings = RepairSettings.from_env()
+    if settings.mode == REPAIR_MODE_OFF:
+        return 0
+    config_service = app_container.config_service()
+
+    async def publish(topic: str, event: dict[str, Any]) -> object:
+        payload = event["payload"]
+        return await run_coordination(producer.send_event(
+            topic=topic, event_type=event["eventType"], payload=payload, key=str(payload.get("recordId") or ""),
+        ))
+
+    requeued = 0
+    for org_id in org_ids:
+        try:
+            with for_org(org_id, job="points_repair"):
+                result = await repair_completed_without_points(
+                    org_id=org_id,
+                    graph_provider=graph_provider,
+                    pipeline=pipeline,
+                    publish=publish,
+                    config_service=config_service,
+                    logger=logger,
+                    settings=settings,
+                    rebuild_running=partial(vector_rebuild_running, config_service),
+                )
+            requeued += result.requeued if result is not None else 0
+        except Exception as exc:
+            _org_pass_failed(logger, "points_repair", org_id, exc)
+    return requeued
+
+
 _unscoped_mapping_cursor = 0
 
 
@@ -1381,6 +1446,8 @@ async def _clean_mappings_without_org(
     are that sweep's. Returns how many were cleaned up.
     """
     global _unscoped_mapping_cursor  # noqa: PLW0603 - per process, like the per-organisation cursors
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
     mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     swept, offset = 0, _unscoped_mapping_cursor
     try:
@@ -1412,6 +1479,9 @@ async def _clean_mappings_without_org(
                     for owner in sorted(owners):
                         with for_org(owner, job="orphan-sweep"):
                             outcome = await pipeline.rewrite_or_delete_vector_membership(vrid)
+                except VirtualRecordBusy:
+                    logger.debug("Org-less mapping %s is held by another task; next pass", vrid)
+                    continue
                 except Exception as exc:      # the rest of the page is still cleaned; this one is tried again next pass
                     logger.error("Failed to clean up the orphaned vectors of org-less mapping %s: %s", vrid, exc)
                     continue

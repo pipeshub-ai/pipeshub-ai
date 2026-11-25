@@ -6,9 +6,10 @@ these tests provide additional coverage for edge cases and boundary conditions.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
@@ -59,7 +60,30 @@ def _make_event_processor():
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
+    _twin_reads_as_selected(ep)
     return ep, logger, processor, graph_provider
+
+
+def _twin_reads_as_selected(ep) -> None:
+    """The twin re-read under the guard sees it as selected, with its points in place (both are covered by test_dedup_guard)."""
+
+    async def as_selected(match, _doc) -> dict:
+        return dict(match.record)
+
+    ep._reread_twin = as_selected
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
+
+
+@pytest.fixture(autouse=True)
+def _unguarded_dedup() -> Iterator[None]:
+    """Most records here name no org, which the guard needs; the guard itself is covered by test_dedup_guard."""
+
+    @contextlib.asynccontextmanager
+    async def no_guard(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        yield None
+
+    with patch("app.events.events.guard_virtual_record", no_guard):
+        yield
 
 
 def _make_event_payload(
@@ -558,6 +582,7 @@ def _make_multi_collection_event_processor():
         config_service,
         collection_strategy=_PerConnectorNameStrategy(),
     )
+    _twin_reads_as_selected(ep)
     return ep, graph_provider
 
 
