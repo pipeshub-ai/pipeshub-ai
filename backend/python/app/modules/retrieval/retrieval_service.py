@@ -650,7 +650,8 @@ class RetrievalService:
             self.logger.debug("Getting LLM")
             ai_models = await self.config_service.get_config(
                 config_node_constants.AI_MODELS.value,
-                use_cache=use_cache
+                use_cache=use_cache,
+                raise_on_error=True,
             )
             llm_configs = (ai_models or {}).get("llm") or []
             if not llm_configs:
@@ -698,7 +699,7 @@ class RetrievalService:
         """
         try:
             ai_models = await self.config_service.get_config(
-                config_node_constants.AI_MODELS.value, use_cache=use_cache
+                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True
             )
             embedding_configs = (ai_models or {}).get("embedding")
             config_hash = embedding_config_hash(embedding_configs)
@@ -750,7 +751,8 @@ class RetrievalService:
             # First try to get from AI_MODELS config
             ai_models = await self.config_service.get_config(
                 config_node_constants.AI_MODELS.value,
-                use_cache=use_cache
+                use_cache=use_cache,
+                raise_on_error=True,
             )
             embedding_configs = (ai_models or {}).get("embedding") or []
             if embedding_configs:

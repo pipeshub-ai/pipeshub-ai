@@ -506,3 +506,29 @@ async def test_the_model_readers_raise_a_settings_store_outage(service, mock_con
     for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
         with pytest.raises(ConfigStoreUnavailable):
             await read()
+
+
+async def test_the_model_readers_raise_when_the_real_settings_service_cannot_reach_its_store(
+    service, logger, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A read that answers its default here embeds the query with the built-in model and searches another model's vectors.
+    import asyncio
+
+    from app.config.configuration_service import (
+        ConfigStoreUnavailable,
+        ConfigurationService,
+    )
+
+    class Paused:
+        async def get_key(self, key: str, **_: object) -> None:
+            await asyncio.Event().wait()  # _no_backoff patches asyncio.sleep
+
+    monkeypatch.setenv("KV_OPERATION_TIMEOUT_MS", "50")
+    monkeypatch.setenv("SECRET_KEY", "k")
+    with patch.object(ConfigurationService, "_start_watch"):
+        service.config_service = ConfigurationService(logger, Paused())
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()
