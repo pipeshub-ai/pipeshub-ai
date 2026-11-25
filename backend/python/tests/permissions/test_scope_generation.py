@@ -100,17 +100,17 @@ async def test_a_process_that_starts_after_another_created_the_generation_but_be
     a = config_service()
     b = another_process(a)
     at_gate, release = asyncio.Event(), asyncio.Event()
-    real_set = a.set_config
+    real_update = a.update_config
 
-    async def gated(key: str, value: object, *args: object, **kwargs: object) -> bool:
-        if key == ENABLED_KEY and value is True:
+    async def gated(key: str, *args: object, **kwargs: object) -> object:
+        if key == ENABLED_KEY:
             at_gate.set()
             await release.wait()
-        return await real_set(key, value, *args, **kwargs)
+        return await real_update(key, *args, **kwargs)  # type: ignore[arg-type]
 
-    a.set_config = gated  # type: ignore[method-assign]
+    a.update_config = gated  # type: ignore[method-assign]
     first = asyncio.create_task(init_scope_generation(a, log, ON))
-    await at_gate.wait()
+    await asyncio.wait_for(at_gate.wait(), 5)
     assert await current_generation(b) == 1 and await b.get_config(ENABLED_KEY, use_cache=False) is not True
     second = await init_scope_generation(b, log, ON)
     release.set()
