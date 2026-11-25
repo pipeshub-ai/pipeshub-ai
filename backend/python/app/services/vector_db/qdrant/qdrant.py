@@ -56,6 +56,7 @@ from app.services.vector_db.filters import (
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
+    split_metadata_keys,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -1140,15 +1141,20 @@ class QdrantService(IVectorDBService):
             return
         # A plain id list fails the whole call with a 404 if any id is missing;
         # an id filter skips those, as the interface requires.
-        await self.client.set_payload(  # type: ignore
-            collection_name=collection_name,
-            payload=payload,
-            points=FilterSelector(filter=Filter(must=[
-                HasIdCondition(has_id=list(point_ids)),
-                QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
-            ])),
-            wait=True,
-        )
+        points = FilterSelector(filter=Filter(must=[
+            HasIdCondition(has_id=list(point_ids)),
+            QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
+        ]))
+        top, nested = split_metadata_keys(payload)
+        if top:
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=top, points=points, wait=True,
+            )
+        if nested:
+            # Qdrant takes a dotted key literally; ``key`` merges into the nested object instead.
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=nested, points=points, key="metadata", wait=True,
+            )
 
     generation_fence = True
 

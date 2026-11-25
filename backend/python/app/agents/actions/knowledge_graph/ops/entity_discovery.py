@@ -22,6 +22,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
 )
 from app.agents.actions.knowledge_graph.views import _compact_date, _short, _trunc
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.config.constants.arangodb import CollectionNames, EntityRelations
 from app.models.source_dates import RecordDates
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.kinds import (
@@ -35,6 +36,7 @@ from app.modules.retrieval.entity_permissions import (
     ORGANIZATION_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
     RECORD_ENTITY_TYPE,
+    RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessContext,
@@ -42,6 +44,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+    admitted_node_ids,
     search_entities_for_user,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
@@ -80,11 +83,26 @@ INCOMPLETE_NOTE = (
 )
 
 
+# Said only when it changes the answer: a kind search whose unfiltered candidates filled their request while an app's
+# kind facets are still being written, so an entity of the kind may rank below them.
+PREPARING_NOTE = (
+    "Some sources are still being prepared for searches by kind, so only their closest matches were checked and an "
+    "entity of this kind you can reach may be missing. Every result listed is one you can access. Search again "
+    "with a more specific name, or later."
+)
+
+
 def _mark_incomplete(payload: dict[str, Any], hits: list[EntityHit], *, others_incomplete: bool = False) -> None:
     # Only ``EntitySearchHits`` reports a cut-short search; any other list is complete.
-    if others_incomplete or (isinstance(hits, EntitySearchHits) and hits.incomplete):
+    searched = hits if isinstance(hits, EntitySearchHits) else None
+    notes = []
+    if others_incomplete or (searched is not None and searched.timed_out):
+        notes.append(INCOMPLETE_NOTE)
+    if searched is not None and searched.preparing:
+        notes.append(PREPARING_NOTE)
+    if notes:
         payload["incomplete"] = True
-        payload["incompleteNote"] = INCOMPLETE_NOTE
+        payload["incompleteNote"] = " ".join(notes)
 
 
 # The MCP search cannot be narrowed to people or organisations, and the note is the same on
@@ -302,6 +320,7 @@ async def _no_other_types() -> _OtherTypes:
 
 def _show(
     state: "ChatState", context: EntityAccessContext, hits: list[EntityHit], *, with_kind: bool,
+    details: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Render ``hits`` for the agent and remember what it was shown, so later
     calls can resolve the entity ids and the record ids it may cite."""
@@ -316,7 +335,7 @@ def _show(
         ],
     )
     shortener = get_record_id_shortener_if_enabled(state)
-    results, shown_record_ids = _render_hits(hits, context, shortener, with_kind=with_kind)
+    results, shown_record_ids = _render_hits(hits, context, shortener, with_kind=with_kind, details=details)
     names = {h.entity_id: h.name for h in hits}
     names.update(
         (r["_key"], r.get("recordName") or "") for h in hits for r in h.records if r.get("_key")
@@ -373,6 +392,14 @@ async def execute_search_entities(
     searchable = policy.entity_types
 
     requested = [str(t).strip().lower() for t in (entity_types or []) if str(t).strip()]
+    # A kind a domain pack declares is records or record groups, not an entity
+    # type of its own: the policy names the org's kinds, and the search maps
+    # them per app.
+    declared = frozenset(policy.entity_kinds)
+    custom_kinds = [t for t in dict.fromkeys(requested) if t in declared] if (
+        {RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE} & searchable
+    ) else []
+    requested = [t for t in requested if t not in declared]
     kinds = [str(k).strip().lower() for k in (named_entity_kinds or []) if str(k).strip()]
     # A kind put in entity_types ("organization") was ignored, leaving only the
     # other types searched; it is a named-entity kind. One that is also an
@@ -396,14 +423,14 @@ async def execute_search_entities(
         kind_notes = []
         # An empty type list means "every type"; never let the flag turn a
         # named-entity search into that.
-        if wanted_named and not requested:
+        if wanted_named and not requested and not custom_kinds:
             return False, _error(NAMED_ENTITIES_DISABLED_MSG)
     elif asked_kinds and not kinds:
         # Only kinds this search cannot serve: an empty kind list would widen
         # the named-entity part to every kind, so it is left out, and the other
         # entity types asked for are still searched.
         requested = [t for t in requested if t != "named_entity"]
-        if not requested:
+        if not requested and not custom_kinds:
             return True, json.dumps({
                 "status": "success", "message": "No accessible entities matched", "results": [],
                 "kindNotes": kind_notes,
@@ -411,8 +438,8 @@ async def execute_search_entities(
     elif kinds and "named_entity" not in requested:
         requested.append("named_entity")
     valid_types = [t for t in dict.fromkeys(requested) if t in searchable]
-    if requested and not valid_types:
-        supported = ", ".join(sorted(searchable))
+    if requested and not valid_types and not custom_kinds:
+        supported = ", ".join(sorted(searchable | declared))
         return False, _error(
             f"Unsupported entity_types {requested}; supported: {supported}. {_entity_types_note(requested)}"
         )
@@ -430,6 +457,7 @@ async def execute_search_entities(
             query,
             entity_types=valid_types or None,
             kinds=_with_related_kinds(kinds) or None,
+            custom_kinds=custom_kinds or None,
             top_k=bounded_top_k,
             allowed_types=searchable,
         )
@@ -461,7 +489,8 @@ async def execute_search_entities(
 
     payload: dict[str, Any] = {"status": "success"}
     if hits:
-        payload["results"] = _show(state, context, hits, with_kind=entity_search_offered)
+        payload["results"] = _show(state, context, hits, with_kind=entity_search_offered,
+                                   details=await _kind_details(graph_provider, context, hits))
     else:
         # With matches of other types, only the types asked for came up empty.
         message = "No accessible entities of the types asked for matched" if others.hits else "No accessible entities matched"
@@ -559,12 +588,63 @@ def _searchable_kinds(requested: list[str]) -> tuple[list[str], list[str]]:
     return kinds, notes
 
 
+_LEAD_EDGE = EntityRelations.LEAD_BY.value
+
+
+async def _kind_details(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+) -> dict[str, dict[str, Any]]:
+    """What tells kind hits of one name apart, by entity id: state category, status,
+    health, lead, last activity and container, read for the kept record hits
+    only (already admitted, at most ``_MAX_TOP_K``) in one rows call. The
+    container is named only when the access check admits it; a hidden one is
+    left out, never named. A failed read leaves the hits as found."""
+    ids = [h.entity_id for h in hits if h.custom_kind and h.entity_type == RECORD_ENTITY_TYPE][:_MAX_TOP_K]
+    # A store that cannot serve the rows read keeps the hits as found, without a warning on every search.
+    if not ids or not graph_provider.serves("get_record_query_rows"):
+        return {}
+    try:
+        rows = await graph_provider.get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+        container_ids = sorted({str(r["recordGroupId"]) for r in rows or [] if r.get("recordGroupId")})
+        admitted = await admitted_node_ids(graph_provider, context, container_ids) if container_ids else frozenset()
+        groups = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", sorted(admitted),
+            return_fields=["id", "groupName", "name"], raise_on_error=True,
+        ) if admitted else []
+    except Exception:
+        logger.warning("search_entities: kind details unavailable org=%s ids=%d", context.org_id, len(ids),
+                       exc_info=True)
+        return {}
+    container_names = {
+        str(g.get("id") or g.get("_key")): name
+        for g in groups or [] if (name := g.get("groupName") or g.get("name"))
+    }
+    details: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        typed = row.get("ticket") or row.get("project") or row.get("pullRequest") or {}
+        project = row.get("project") or {}
+        lead = project.get("leadName") or next(
+            (p.get("name") for p in row.get("people") or [] if p.get("role") == _LEAD_EDGE and p.get("name")), None,
+        )
+        detail = {
+            "stateCategory": typed.get("stateCategory"),
+            "status": typed.get("status"),
+            "health": project.get("health"),
+            "lead": lead,
+            "updated": _compact_date(row.get("updatedAt")),
+            "container": container_names.get(str(row.get("recordGroupId") or "")),
+        }
+        details[str(row.get("_key"))] = {k: v for k, v in detail.items() if v}
+    return details
+
+
 def _render_hits(
     hits: list[EntityHit],
     context: EntityAccessContext,
     shortener: "RecordIdShortener | None",
     *,
     with_kind: bool = False,
+    details: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     results: list[dict[str, Any]] = []
     shown_record_ids: list[str] = []
@@ -587,6 +667,11 @@ def _render_hits(
         })
         if apps:
             item["apps"] = apps
+        if hit.custom_kind:
+            # Native: the source holds it as this kind (a domain pack's KindRule).
+            item.update({"foundAs": hit.custom_kind, "origin": "native", **(details or {}).get(hit.entity_id, {})})
+            if "apps" not in item and hit.custom_kind_app_id in context.app_names:
+                item["apps"] = [context.app_names[hit.custom_kind_app_id]]
         if hit.entity_type == RECORD_ENTITY_TYPE:
             item["entityId"] = _short(hit.entity_id, shortener)
             if not hit.indexed:

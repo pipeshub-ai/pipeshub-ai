@@ -23,6 +23,7 @@ from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
+from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
     ParseNowStatus,
     current_run,
@@ -523,6 +524,8 @@ class SinkOrchestrator(Transformer):
         if isinstance(record.record_name, str) and record.record_name.strip():
             entities.append(EntityRecord.for_record(
                 record.id, record.record_name, record.org_id, record.connector_id, record.record_group_id,
+                record_type=record.record_type,
+                item_type=record.type if isinstance(record, TicketRecord) else None,
             ))
         if record.record_group_id:
             try:
@@ -536,6 +539,7 @@ class SinkOrchestrator(Transformer):
             if isinstance(group_name, str) and group_name.strip():
                 entities.append(EntityRecord.for_record_group(
                     record.record_group_id, group_name, record.org_id, record.connector_id,
+                    group_type=(group_doc or {}).get("groupType"),
                 ))
         if entities:
             try:
@@ -727,8 +731,12 @@ class SinkOrchestrator(Transformer):
             identities: list[EntityRecord] = []
             record_name = record_doc.get("recordName")
             if record_name and record_name.strip():
+                item_types = await item_types_of(self.graph_provider, [str(record_key)]) if has_item_type(
+                    record_doc.get("recordType"),
+                ) else {}
                 identities.append(EntityRecord.for_record(
                     str(record_key), record_name, org_id, connector_id, record_group_id,
+                    record_type=record_doc.get("recordType"), item_type=item_types.get(str(record_key)),
                 ))
 
             if record_group_id:
@@ -742,7 +750,7 @@ class SinkOrchestrator(Transformer):
                 )
                 if group_name and group_name.strip():
                     identities.append(EntityRecord.for_record_group(
-                        record_group_id, group_name, org_id, connector_id,
+                        record_group_id, group_name, org_id, connector_id, group_type=group_doc.get("groupType"),
                     ))
 
             failed = 0

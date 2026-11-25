@@ -53,7 +53,7 @@ import time
 import uuid
 import weakref
 from collections import Counter, OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -66,6 +66,7 @@ from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
 )
+from app.models.entities import ENTITY_FACET_FIELDS
 from app.modules.indexing.embed_resume import POINT_PRECISION
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
@@ -158,6 +159,7 @@ class EntityWriteOutcome:
     """What one ``upsert_entities_batch`` call did, one count per entity."""
 
     written: int = 0
+    # The vector was kept: only membership or facet fields were written.
     membership_only: int = 0
     unchanged: int = 0
     skipped: int = 0
@@ -173,6 +175,17 @@ class EntitySearchPass:
     record_group_ids: frozenset[str] = frozenset()
     connector_ids: frozenset[str] = frozenset()
     org_wide: bool = False
+
+
+@dataclass(frozen=True)
+class EntityFacetRequest:
+    """One extra request of every pass: points of ``entity_type`` whose facet
+    fields (``EntityRecord.facets``) hold one of the values given for each, of
+    ``connector_ids`` when given. No facets is every point of the type."""
+
+    entity_type: str
+    facets: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    connector_ids: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -225,7 +238,7 @@ def _recreate_lock_key(collection: str) -> str:
 
 _STRING_METADATA_FIELDS = (
     "entityId", "entityType", "orgId", "name", "canonicalName", "domain", "typeCategory", "level",
-    "kind",
+    "kind", *ENTITY_FACET_FIELDS,
     EMBEDDING_MODEL_FIELD,
 )
 
@@ -295,6 +308,22 @@ def _type_groups(
         else:
             split.append((must, must_not))
     return split
+
+
+def _facet_must(request: EntityFacetRequest) -> dict[str, Any]:
+    must: dict[str, Any] = {f"metadata.{facet}": list(values) for facet, values in request.facets}
+    if request.connector_ids is not None:
+        must[CONNECTOR_IDS_FIELD] = sorted(request.connector_ids)
+    return must
+
+
+class EntityPassHits(list[dict[str, Any]]):
+    """One pass's hits. ``full_facet_requests``: the positions in ``facet_requests`` whose request returned as many
+    hits as it asked for, so points of its filter may rank below what came back."""
+
+    def __init__(self, hits: Iterable[dict[str, Any]] = (), *, full_facet_requests: frozenset[int] = frozenset()) -> None:
+        super().__init__(hits)
+        self.full_facet_requests = full_facet_requests
 
 
 def _interleave(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -958,6 +987,7 @@ class EntityVectorStore:
             # The guard counts points by this tag; Redis cannot filter a field its index does not have.
             (EMBED_PRECISION_FIELD, {"type": "keyword"}),
             (EMBED_EPOCH_FIELD, {"type": "keyword"}),
+            *((f"metadata.{facet}", {"type": "keyword"}) for facet in ENTITY_FACET_FIELDS),
             (CONNECTOR_IDS_FIELD, {"type": "keyword"}),
             (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
         ]:
@@ -1310,18 +1340,24 @@ class EntityVectorStore:
                 else:
                     connector_ids = self._union_ids([], entity.connector_ids)
                     record_group_ids = self._union_ids([], entity.record_group_ids)
-                if existing is not None and self._same_content(existing, entity, fingerprint, pinned):
-                    if (
+                facets = self._facets_to_add(existing, entity, fingerprint, pinned) if existing is not None else None
+                if facets is not None:
+                    membership_moved = (
                         list(existing["connectorIds"]) != connector_ids
                         or list(existing["recordGroupIds"]) != record_group_ids
-                    ):
+                    )
+                    if membership_moved or facets:
                         self._raise_if_model_changed(generation)
                         # The stored vector is still right; only the arrays
-                        # move. Written by id: a search-based update cannot
-                        # see a point the index has not refreshed yet.
+                        # or facets move. Written by id: a search-based update
+                        # cannot see a point the index has not refreshed yet.
                         await self.vector_db_service.update_payload_by_ids(
                             collection, [self._stored_id(point_id, fence)],
-                            {CONNECTOR_IDS_FIELD: connector_ids, RECORD_GROUP_IDS_FIELD: record_group_ids},
+                            {
+                                **({CONNECTOR_IDS_FIELD: connector_ids, RECORD_GROUP_IDS_FIELD: record_group_ids}
+                                   if membership_moved else {}),
+                                **{f"metadata.{facet}": value for facet, value in facets.items()},
+                            },
                             org_id=entity.org_id,
                         )
                         outcome.membership_only += 1
@@ -1436,9 +1472,9 @@ class EntityVectorStore:
         not already match (per ``states``)."""
         changed = [
             e for e in entities
-            if not self._same_content(
+            if self._facets_to_add(
                 states.get(self._point_id(e.org_id, e.entity_type.value, e.entity_id)) or {}, e, fingerprint, precision,
-            )
+            ) is None
         ]
         return await self._embed_entities(changed) if changed else {}
 
@@ -1634,6 +1670,34 @@ class EntityVectorStore:
             and metadata == entity.to_vector_payload()
         )
 
+    @classmethod
+    def _facets_to_add(
+        cls, existing: dict[str, Any], entity: EntityRecord, fingerprint: str, precision: str | None = None,
+    ) -> dict[str, str] | None:
+        """The facet fields to write when the stored point differs from
+        ``entity`` in nothing but facets it lacks or holds another value of
+        (none when it differs in nothing); None when it must be rewritten. A
+        point written before facets existed thus gets them without being
+        re-embedded."""
+        if cls._same_content(existing, entity, fingerprint, precision):
+            return {}
+        if not existing.get("exists") or existing.get("page_content") != entity.embedding_text:
+            return None
+        stored = dict(existing.get("metadata") or {})
+        stored_precision = stored.pop(POINT_PRECISION, None)
+        if precision and stored_precision in (FP32, INT8) and stored_precision != precision:
+            return None
+        stored.pop(POINT_EPOCH, None)
+        if stored.pop(EMBEDDING_MODEL_FIELD, None) != fingerprint:
+            return None
+        wanted = entity.to_vector_payload()
+        stored_facets = {f: stored.pop(f) for f in ENTITY_FACET_FIELDS if f in stored}
+        wanted_facets = {f: wanted.pop(f) for f in ENTITY_FACET_FIELDS if f in wanted}
+        # A facet the entity no longer has cannot be removed by a merge.
+        if stored != wanted or not set(stored_facets) <= set(wanted_facets):
+            return None
+        return {f: v for f, v in wanted_facets.items() if stored_facets.get(f) != v}
+
     @staticmethod
     def _union_ids(existing: list[str], new: list[str]) -> list[str]:
         """Dedup, order-preserving union."""
@@ -1644,6 +1708,34 @@ class EntityVectorStore:
                 seen.add(value)
                 merged.append(value)
         return merged
+
+    async def update_entity_facets(
+        self, org_id: str, entity_type: str, facets_by_id: dict[str, dict[str, str]],
+    ) -> int:
+        """Write facet fields onto existing points of ``entity_type``, by entity
+        id, leaving their text, vector and membership alone; ids with no point
+        are skipped. One write per distinct set of facets. Returns the writes
+        made (0 when the org has no collection). Raises on a vector DB failure."""
+        wanted = {entity_id: facets for entity_id, facets in facets_by_id.items() if entity_id and facets}
+        if not org_id or not wanted:
+            return 0
+        collection = await self._existing_collection(org_id)
+        if collection is None:
+            return 0
+        # Under the ids the points are stored under: a collection reset before facets existed holds its points under
+        # ids made for the reset's token (``Fence.point_id``), and a write by logical id would miss every one of them
+        # without an error. A reset after this read rewrites every point with its facets.
+        fence = await self._guard().capture(collection)
+        by_facets: dict[tuple[tuple[str, str], ...], list[str]] = {}
+        for entity_id, facets in wanted.items():
+            by_facets.setdefault(tuple(sorted(facets.items())), []).append(
+                self._stored_id(self._point_id(org_id, entity_type, entity_id), fence),
+            )
+        for facets, point_ids in by_facets.items():
+            await self.vector_db_service.update_payload_by_ids(
+                collection, point_ids, {f"metadata.{facet}": value for facet, value in facets}, org_id=org_id,
+            )
+        return len(by_facets)
 
     # ------------------------------------------------------------------
     # Public API — delete
@@ -2158,6 +2250,7 @@ class EntityVectorStore:
         entity_types: list[str] | None = None,
         kinds: list[str] | None = None,
         include_named: bool = True,
+        facet_requests: list[EntityFacetRequest] | None = None,
         top_k: int = 10,
         score_threshold: float = _CONFIDENCE_THRESHOLD,
     ) -> list[list[dict[str, Any]]]:
@@ -2185,15 +2278,21 @@ class EntityVectorStore:
         only on ties; fused scores are ranks within each request, so the
         result stays roughly alternating.
 
+        ``facet_requests`` add one request each per pass, after the type
+        requests; with no ``entity_types`` they are the only requests. Each
+        pass's list is an ``EntityPassHits`` naming the facet requests that
+        came back full.
+
         Each hit is ``{entityId, entityType, name, canonicalName, kind, score,
-        connectorIds, recordGroupIds}``; aliases are a matching aid and are
-        not returned (KG-17).
+        connectorIds, recordGroupIds}`` plus the point's facet fields
+        (``recordType``, ``itemType``, ``groupType``) it has; aliases are a
+        matching aid and are not returned (KG-17).
 
         Raises on a vector DB failure so callers can tell it apart from "no
         match".
         """
         await self._ensure_initialized()
-        results: list[list[dict[str, Any]]] = [[] for _ in passes]
+        results: list[list[dict[str, Any]]] = [EntityPassHits() for _ in passes]
         if not query.strip() or not org_id or not passes:
             return results
         searchable = [
@@ -2211,7 +2310,16 @@ class EntityVectorStore:
         from app.services.vector_db.models import FusionMethod, HybridSearchRequest
 
         dense_vec, sparse_vec = await self._query_vectors(query)
-        groups = _type_groups(entity_types, by_kind=bool(kinds), include_named=include_named)
+        groups: list[tuple[Any, Any, dict[str, Any]]] = [
+            (must, must_not, {})
+            for must, must_not in (
+                _type_groups(entity_types, by_kind=bool(kinds), include_named=include_named)
+                if entity_types or not facet_requests else []
+            )
+        ]
+        groups.extend((request.entity_type, None, _facet_must(request)) for request in facet_requests or ())
+        limit = max(1, -(-top_k // len(groups)))
+        facet_start = len(groups) - len(facet_requests or ())
         requests = []
         for index in searchable:
             scope = passes[index]
@@ -2220,8 +2328,8 @@ class EntityVectorStore:
                 should[RECORD_GROUP_IDS_FIELD] = sorted(scope.record_group_ids)
             if scope.connector_ids:
                 should[CONNECTOR_IDS_FIELD] = sorted(scope.connector_ids)
-            for must_types, must_not_types in groups:
-                must: dict[str, Any] = {"metadata.orgId": org_id}
+            for must_types, must_not_types, facet_must in groups:
+                must: dict[str, Any] = {"metadata.orgId": org_id, **facet_must}
                 if must_types is not None:
                     must["metadata.entityType"] = must_types  # list → "any of" filter
                 if kinds and must_types == ["named_entity"]:
@@ -2234,7 +2342,7 @@ class EntityVectorStore:
                     sparse_query=sparse_vec,
                     text_query=query,
                     filter=await self.vector_db_service.filter_collection(**filter_kwargs),
-                    limit=max(1, -(-top_k // len(groups))),
+                    limit=limit,
                     fusion_method=FusionMethod.RRF,
                     with_payload=True,
                 ))
@@ -2255,7 +2363,12 @@ class EntityVectorStore:
                 [self._search_hit(hit) for hit in hits if hit.score >= score_threshold]
                 for hits in batch[position * len(groups):(position + 1) * len(groups)]
             ]
-            results[index] = _interleave(per_group)[:top_k]
+            # Counted after the score floor: a point below the last one returned scores no higher, so a request cut by
+            # the floor left nothing above it unreturned.
+            full = frozenset(
+                i - facet_start for i in range(facet_start, len(groups)) if len(per_group[i]) >= limit
+            )
+            results[index] = EntityPassHits(_interleave(per_group)[:top_k], full_facet_requests=full)
         return results
 
     async def dense_similarities(self, query: str, texts: list[str]) -> list[float]:
@@ -2286,6 +2399,7 @@ class EntityVectorStore:
             "name": meta.get("name", hit.payload.get("page_content", "")),
             "canonicalName": meta.get("canonicalName"),
             "kind": meta.get("kind"),
+            **{facet: meta[facet] for facet in ENTITY_FACET_FIELDS if meta.get(facet)},
             "score": round(hit.score, 4),
             "connectorIds": hit.payload.get(CONNECTOR_IDS_FIELD) or [],
             "recordGroupIds": hit.payload.get(RECORD_GROUP_IDS_FIELD) or [],

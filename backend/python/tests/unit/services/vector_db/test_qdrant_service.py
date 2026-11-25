@@ -977,6 +977,18 @@ class TestUpdatePayloadByIds:
         assert (by_org.key, by_org.match.value) == ("metadata.orgId", "o1")
 
     @pytest.mark.asyncio
+    async def test_a_dotted_metadata_key_merges_into_the_metadata_object(self, connected_service) -> None:
+        """Qdrant takes ``metadata.recordType`` literally, as a new top-level key no filter reads."""
+        await connected_service.update_payload_by_ids(
+            "entities", ["p1"], {"connectorIds": ["c1"], "metadata.recordType": "PROJECT"}, org_id="o1",
+        )
+
+        top, nested = [call.kwargs for call in connected_service.client.set_payload.await_args_list]
+        assert top["payload"] == {"connectorIds": ["c1"]} and top.get("key") is None
+        assert nested["payload"] == {"recordType": "PROJECT"} and nested["key"] == "metadata"
+        assert nested["points"].filter.must[0].has_id == ["p1"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("org", [None, "", "  "])
     async def test_a_missing_org_raises(self, connected_service, org) -> None:
         with pytest.raises(OrgRequired):

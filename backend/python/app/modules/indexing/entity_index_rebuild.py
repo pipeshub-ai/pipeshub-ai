@@ -12,7 +12,12 @@ projects what the graph already holds, with no extraction or LLM call:
   reaches;
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
   gone or belongs to another org (deleted record groups and users, rejected
-  stale winners).
+  stale winners);
+- per connector, once its projection is done: a payload-only backfill writing
+  each record and record group point's facets (``entity_facets``) onto the
+  points already there, with no embedding, until its ``entityFacetsState`` is
+  ``ENTITY_FACETS_MARKER``. Entity search filters on facets only for
+  connectors that are done.
 
 A document is done when its ``entityIndexState`` equals the current marker,
 ``v<version>:<embedding fingerprint>`` (``ENTITY_INDEX_VERSION`` for
@@ -44,14 +49,23 @@ from app.connectors.services.entity_cleanup_intents import (
     reschedule_pending_entity_cleanup,
 )
 from app.core.org_context import for_org, system
-from app.models.entities import EntityRecord, EntityType
+from app.models.entities import EntityRecord, EntityType, facet_value
 from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
+from app.modules.indexing.entity_facets import (
+    ENTITY_FACETS_MARKER,
+    EntityFacetsState,
+    has_item_type,
+    item_types_of,
+)
 from app.modules.indexing.entity_projection import project_taxonomy_nodes
 from app.modules.indexing.vector_membership_backfill import (
     LeaderLock,
     VectorMembershipBackfillLeaderLock,
 )
-from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.services.graph_db.entity_index_queries import (
+    APP_STATUS_DELETING,
+    ENTITY_FACETS_STATE_FIELD,
+)
 from app.services.messaging.record_titles import clean_record_title
 from app.services.messaging.utils import MessagingUtils
 from app.utils.loop_share import LoopShare
@@ -262,6 +276,11 @@ class _Pass:
         return _int(self._progress(EntityIndexState.ERRORS))
 
 
+def _stored_org(doc: dict[str, Any]) -> str:
+    """The org a stored node belongs to: the data being projected, not the acting org."""
+    return _text(doc.get("orgId"))
+
+
 def _in_org(org_id: str) -> contextlib.AbstractContextManager:
     """The org a pass runs in; an app that names none keeps the caller's scope (the stores that do not need one)."""
     return for_org(org_id, job="entity_index_rebuild") if org_id else contextlib.nullcontext()
@@ -296,7 +315,7 @@ class EntityIndexRebuilder:
 
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
-        ``taxonomy`` or ``sweep``."""
+        ``facets``, ``taxonomy`` or ``sweep``."""
         if not await self.lock.try_acquire():
             return "not_leader"
         if await self._reconcile_entity_cleanup():
@@ -314,9 +333,17 @@ class EntityIndexRebuilder:
         with system("entity_index_rebuild"):
             app = await self.graph.get_entity_index_candidate(_APPS, marker)
         if app and (key := _key_of(app)):
-            with _in_org(_text(app.get("orgId"))):      # the app's stored owner, not the pass key
+            with _in_org(_stored_org(app)):      # the app's stored owner, not the pass key
                 await self._run_page(_Pass(_APPS, key, app, CONNECTOR_SOURCES, marker))
             return "connector"
+        with system("entity_index_rebuild"):
+            app = await self.graph.get_entity_index_candidate(
+                _APPS, ENTITY_FACETS_MARKER, state_field=ENTITY_FACETS_STATE_FIELD,
+            )
+        if app and (key := _key_of(app)):
+            with _in_org(_stored_org(app)):
+                await self._facets_page(key, app)
+            return "facets"
 
         marker = entity_index_marker(fingerprint, stamp, version=ORG_PASS_VERSION)
         sweep_before = self.now_ms() - SWEEP_INTERVAL_MS
@@ -487,7 +514,7 @@ class EntityIndexRebuilder:
     @staticmethod
     def _owner_org(run: _Pass) -> str:
         # The app's stored owner, which the cleanup must name; data being cleaned up, not the acting org.
-        return _text(run.doc.get("orgId"))
+        return _stored_org(run.doc)
 
     async def _record_cleanup_intent(self, run: _Pass) -> None:
         org_id = self._owner_org(run)
@@ -636,12 +663,23 @@ class EntityIndexRebuilder:
             ):
                 continue
             if phase == _RECORD_GROUPS:
-                entities.append(EntityRecord.for_record_group(key, name, org_id, run.key))
+                entities.append(EntityRecord.for_record_group(
+                    key, name, org_id, run.key, group_type=row.get("groupType"),
+                ))
                 continue
             # Every live record, indexed or not: a record is findable by name before its content is indexed.
             entities.append(EntityRecord.for_record(
                 key, name, org_id, run.key, _text(row.get("recordGroupId")) or None,
+                record_type=row.get("recordType"),
             ))
+        if phase == _RECORDS:
+            item_types = await item_types_of(
+                self.graph, (e.entity_id for e in entities if has_item_type(e.record_type)),
+            )
+            entities = [
+                e.model_copy(update={"item_type": item_types[e.entity_id]}) if e.entity_id in item_types else e
+                for e in entities
+            ]
         failed = 0
         for org_id, ids in trashed.items():
             try:
@@ -669,6 +707,85 @@ class EntityIndexRebuilder:
             graph=self.graph, store=self.store, org_id=run.key, collection=phase,
             rows=rows, logger=self.logger, before_write=_still_leader,
         )
+
+    # ------------------------------------------------------------------
+    # Facet backfill
+    # ------------------------------------------------------------------
+
+    async def _facets_page(self, key: str, app: dict[str, Any]) -> None:
+        """One page of an app's facet backfill: record groups, then records,
+        keyset-paged by key from the cursor on the app document."""
+        phase = app.get(EntityFacetsState.PHASE)
+        phase = phase if phase in CONNECTOR_SOURCES else CONNECTOR_SOURCES[0]
+        after_key = app.get(EntityFacetsState.AFTER_KEY) if app.get(EntityFacetsState.PHASE) == phase else None
+        after_key = after_key if isinstance(after_key, str) and after_key else None
+        try:
+            rows = await self.graph.page_entity_index_source(phase, key, after_key, self.page_size)
+            written = await self._write_facets(phase, rows)
+            if not await self.lock.refresh():
+                raise _LostLeadership
+        except _LostLeadership:
+            self.logger.warning("entity_index_rebuild: lost leadership during facets | app=%s; state not recorded", key)
+            return
+        except Exception:
+            errors = _int(app.get(EntityFacetsState.ERRORS)) + 1
+            update: dict[str, Any] = {EntityFacetsState.ERRORS: errors}
+            if errors >= MAX_TICK_ERRORS:
+                self.logger.error(
+                    "entity_index_rebuild: facets given up after %d consecutive errors | app=%s phase=%s; "
+                    "searches of this app keep reading kinds from the graph",
+                    errors, key, phase,
+                )
+                update |= {
+                    EntityFacetsState.STATE: ENTITY_FACETS_MARKER, EntityFacetsState.EXHAUSTED: True,
+                    EntityFacetsState.PHASE: None, EntityFacetsState.AFTER_KEY: None, EntityFacetsState.ERRORS: 0,
+                }
+            try:
+                await self.graph.update_node(key, _APPS, update)
+            except Exception:
+                self.logger.warning("entity_index_rebuild: could not record the facets error | app=%s", key,
+                                    exc_info=True)
+            raise
+        self.logger.info(
+            "entity_index_rebuild: facets page done | app=%s phase=%s after=%s rows=%d writes=%d",
+            key, phase, after_key, len(rows), written,
+        )
+        last_key = _key_of(rows[-1]) if rows else None
+        if len(rows) >= self.page_size and last_key:
+            await self.graph.update_node(key, _APPS, {
+                EntityFacetsState.PHASE: phase, EntityFacetsState.AFTER_KEY: last_key, EntityFacetsState.ERRORS: 0,
+            })
+            return
+        index = CONNECTOR_SOURCES.index(phase)
+        if index + 1 < len(CONNECTOR_SOURCES):
+            await self.graph.update_node(key, _APPS, {
+                EntityFacetsState.PHASE: CONNECTOR_SOURCES[index + 1], EntityFacetsState.AFTER_KEY: None,
+                EntityFacetsState.ERRORS: 0,
+            })
+            return
+        self.logger.info("entity_index_rebuild: facets complete | app=%s marker=%s", key, ENTITY_FACETS_MARKER)
+        await self.graph.update_node(key, _APPS, {
+            EntityFacetsState.STATE: ENTITY_FACETS_MARKER, EntityFacetsState.EXHAUSTED: False,
+            EntityFacetsState.PHASE: None, EntityFacetsState.AFTER_KEY: None, EntityFacetsState.ERRORS: 0,
+        })
+
+    async def _write_facets(self, phase: str, rows: list[dict]) -> int:
+        field = "groupType" if phase == _RECORD_GROUPS else "recordType"
+        by_org: dict[str, dict[str, dict[str, str]]] = {}
+        for row in rows:
+            key, org_id, value = _key_of(row), _stored_org(row), facet_value(row.get(field))
+            if key and org_id and value:
+                by_org.setdefault(org_id, {})[key] = {field: value}
+        if phase == _RECORDS:
+            typed = {k: facets for of_org in by_org.values() for k, facets in of_org.items()
+                     if has_item_type(facets["recordType"])}
+            for record_id, item_type in (await item_types_of(self.graph, typed)).items():
+                typed[record_id]["itemType"] = item_type
+        entity_type = EntityType.RECORD_GROUP.value if phase == _RECORD_GROUPS else EntityType.RECORD.value
+        written = 0
+        for org_id, facets_by_id in sorted(by_org.items()):
+            written += await self.store.update_entity_facets(org_id, entity_type, facets_by_id)
+        return written
 
     # ------------------------------------------------------------------
     # Sweep

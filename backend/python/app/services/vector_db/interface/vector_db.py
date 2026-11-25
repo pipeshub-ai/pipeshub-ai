@@ -381,6 +381,7 @@ class IVectorDBService(ABC):
         org_id: str,
     ) -> None:
         """Merge ``payload`` into the points of ``org_id`` with these ids, by id.
+        A ``metadata.<key>`` key sets that one key of the point's metadata.
 
         Ids that belong to another org are left alone, as if they did not exist; a
         missing or blank ``org_id`` raises ``OrgRequired``.

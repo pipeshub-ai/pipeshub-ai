@@ -9,6 +9,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import entity_discovery, entity_filters
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     INCOMPLETE_NOTE,
+    PREPARING_NOTE,
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
@@ -253,6 +254,21 @@ class TestResultsTheDeadlineCutShort:
         payload = json.loads(text)
         assert ok is True and payload["results"] == []
         assert payload["incomplete"] is True and "may be missing" in payload["incompleteNote"]
+
+    @pytest.mark.asyncio
+    async def test_a_kind_search_while_facets_are_pending_says_the_kind_is_still_being_prepared(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([], preparing=True)
+        ok, text = await execute_search_entities(_state(), "atlas")
+        payload = json.loads(text)
+        assert ok is True and payload["results"] == []
+        assert payload["incomplete"] is True and payload["incompleteNote"] == PREPARING_NOTE
+        assert "still being prepared" in PREPARING_NOTE and "time ran out" not in PREPARING_NOTE.lower()
+
+    @pytest.mark.asyncio
+    async def test_a_search_both_cut_short_and_preparing_gives_both_reasons(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([], incomplete=True, preparing=True)
+        payload = json.loads((await execute_search_entities(_state(), "atlas"))[1])
+        assert INCOMPLETE_NOTE in payload["incompleteNote"] and PREPARING_NOTE in payload["incompleteNote"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("hits", [EntitySearchHits([_hit("t1", "topic")]), [_hit("t1", "topic")], []])
