@@ -762,6 +762,8 @@ RECORD_TYPE_COLLECTION_MAPPING = {
     "INLINE_COMMENT": CollectionNames.COMMENTS.value,
     "LINK": CollectionNames.LINKS.value,
     "PROJECT": CollectionNames.PROJECTS.value,
+    "RELEASE": CollectionNames.PROJECTS.value,
+    "ITERATION": CollectionNames.PROJECTS.value,
     "PRODUCT": CollectionNames.PRODUCTS.value,
     "DEAL": CollectionNames.DEALS.value,
     "DATABASE": CollectionNames.WEBPAGES.value,

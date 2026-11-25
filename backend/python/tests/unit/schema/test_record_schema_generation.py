@@ -36,6 +36,7 @@ PINNED = {
     8: "38cb8cba9a68b08cd185a0e5384b2f785d564d87d4975ceb30b208614f957b7b",  # + CLOUDFLARE R2 connectorName
     9: "eea21e16acad8d9b84cbe912b9c2d9fb1e7919bfc4739b33685ce402f1ddef82",  # + editionFields, chat-attachment uploader fields
     10: "c7b7a4670be2c017e24a076cb1623f65ba42c17cbbc3150d3dd451900282c407",  # + sourceAttributes
+    11: "6e0ca0870b30b973c26fcbc669b1d8ccdf62c46f28acbbd22bf4ee57a25ec4b9",  # recordType + RELEASE, ITERATION
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -45,6 +46,7 @@ RECORD_GROUPS_PINNED = {
 APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
     2: "56378b43a297d9a8397a0fb19ea00aebedaf4b479b1d6c0da48db9afe9a5855c",  # roleCarriers, roleCarriersComplete, roleCarriersAfter
+    3: "79784a4bbb31f1284548d0924a05b02ff89e4e90171e00773157a45d30824211",  # entityFacetsState, Phase, AfterKey, Errors, Exhausted
 }
 
 

@@ -1000,10 +1000,14 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
 # Matches BlobStorage.VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE: the graph accepts an IN
 # list, but an unbounded one turns one slow query into a timeout.
 GRAPH_BATCH_CHUNK_SIZE = 500
+# Record types whose own fields live on the projects node.
+_PROJECT_STORED_TYPES = frozenset({RecordType.PROJECT.value, RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 collection_map = {
                     RecordType.TICKET.value: "tickets",
                     RecordType.PROJECT.value: "projects",
+                    RecordType.RELEASE.value: "projects",
+                    RecordType.ITERATION.value: "projects",
                     RecordType.FILE.value: "files",
                     RecordType.MAIL.value: "mails",
                     RecordType.LINK.value: "links",
@@ -1085,34 +1089,11 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         }
 
         if record_type == RecordType.TICKET.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.TICKET,
-                "status": graph_doc.get("status"),
-                "source_status": graph_doc.get("sourceStatus"),
-                "priority": graph_doc.get("priority"),
-                "type": graph_doc.get("type"),
-                "delivery_status": graph_doc.get("deliveryStatus"),
-                "assignee": graph_doc.get("assignee"),
-                "assignee_email": graph_doc.get("assigneeEmail"),
-                "reporter_name": graph_doc.get("reporterName"),
-                "reporter_email": graph_doc.get("reporterEmail"),
-                "creator_name": graph_doc.get("creatorName"),
-                "creator_email": graph_doc.get("creatorEmail"),
-                "labels": graph_doc.get("labels"),
-                "milestone": graph_doc.get("milestone"),
-                "resolved_at": graph_doc.get("resolvedAtTimestamp"),
-                "due_date": graph_doc.get("dueDateTimestamp"),
-            }
+            specific_args = {"record_type": RecordType.TICKET, **TicketRecord.fields_from_arango(graph_doc)}
             return TicketRecord(**base_args, **specific_args)
 
-        elif record_type == RecordType.PROJECT.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.PROJECT,
-                "status": graph_doc.get("status"),
-                "priority": graph_doc.get("priority"),
-                "lead_name": graph_doc.get("leadName"),
-                "lead_email": graph_doc.get("leadEmail"),
-            }
+        elif record_type in _PROJECT_STORED_TYPES and graph_doc:
+            specific_args = {"record_type": RecordType(record_type), **ProjectRecord.fields_from_arango(graph_doc)}
             return ProjectRecord(**base_args, **specific_args)
 
         elif record_type == RecordType.FILE.value and graph_doc:
@@ -1214,6 +1195,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 "last_commit_sha": graph_doc.get("lastCommitSha"),
                 "merged_at": graph_doc.get("mergedAtTimestamp"),
                 "closed_at": graph_doc.get("closedAtTimestamp"),
+                "state_category": graph_doc.get("stateCategory"),
             }
             return PullRequestRecord(**base_args, **specific_args)
         else:
@@ -2173,6 +2155,8 @@ _STATUS_RECORD_TYPES = frozenset({
     RecordType.TICKET.value,
     RecordType.PULL_REQUEST.value,
     RecordType.PROJECT.value,
+    RecordType.RELEASE.value,
+    RecordType.ITERATION.value,
 })
 # A status phrase is one line of data, like a linked record's name.
 _MAX_STATUS_CHARS = 160
