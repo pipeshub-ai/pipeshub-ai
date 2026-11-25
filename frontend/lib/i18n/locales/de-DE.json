@@ -1371,6 +1371,7 @@
     "sidebarRunning": "Wird im Hintergrund verarbeitet",
     "sidebarRunningOpen": "Wird verarbeitet",
     "pinFailed": "Der Chat konnte nicht angeheftet werden",
+    "answerInProgressSidebar": "Warten Sie, bis die Antwort fertig ist, oder drücken Sie zuerst auf Stopp.",
     "unpinFailed": "Der Chat konnte nicht gelöst werden",
     "export": {
       "menuItem": "Exportieren",
@@ -3854,6 +3855,8 @@
       "saveConfig": "Konfiguration speichern",
       "continueToConfiguration": "Weiter zur Konfiguration →",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
+      "oauthNotConfirmed": "Die Anmeldung konnte nicht bestätigt werden. Wenn Sie das Fenster geschlossen haben, wählen Sie Anmelden, um es erneut zu versuchen. Wenn Sie die Anmeldung abgeschlossen haben, schließen Sie dieses Panel und öffnen Sie es erneut, um zu prüfen, ob Verbunden angezeigt wird.",
+      "oauthTimedOut": "Die Anmeldung ist nach 5 Minuten abgelaufen. Wählen Sie Anmelden, um es erneut zu versuchen.",
       "authRequiredBeforeConfig": "Schließen Sie die OAuth-Autorisierung ab, bevor Sie Synchronisierung und Filter konfigurieren",
       "backToCredentials": "Zurück zu den Anmeldedaten",
       "backFromConfigure": "Zurück",
@@ -5268,6 +5271,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Die gespeicherten Prompts konnten nicht geladen werden"
+      },
       "label": "Systemprompt",
       "labelDescription": "Definieren Sie das Verhalten und die Persönlichkeit des KI-Assistenten",
       "title": "Benutzerdefinierter Systemprompt",
@@ -6971,6 +6977,7 @@
     "chatLabelNoName": "Agent-Version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Ihr Browser hat den Vollbildmodus nicht zugelassen.",
     "sections": {
       "documentSummary": "Überblick",
       "documentFields": "Dokument",

@@ -1392,6 +1392,7 @@
     "sidebarRunning": "Procesando en segundo plano",
     "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
+    "answerInProgressSidebar": "Espera a que termine la respuesta o pulsa Detener primero.",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
       "menuItem": "Exportar",
@@ -3901,6 +3902,8 @@
       "saveConfig": "Guardar configuración",
       "continueToConfiguration": "Continuar a la configuración →",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
+      "oauthNotConfirmed": "No pudimos confirmar el inicio de sesión. Si cerró la ventana, seleccione Iniciar sesión para volver a intentarlo. Si terminó de iniciar sesión, cierre este panel y vuelva a abrirlo para comprobar si indica Conectado.",
+      "oauthTimedOut": "El inicio de sesión caducó después de 5 minutos. Seleccione Iniciar sesión para volver a intentarlo.",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",
       "backFromConfigure": "Atrás",
@@ -5329,6 +5332,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "No se pudieron cargar los prompts guardados"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -7055,6 +7061,7 @@
     "chatLabelNoName": "Versión del agente {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Su navegador no permitió la pantalla completa.",
     "sections": {
       "documentSummary": "Resumen",
       "documentFields": "Documento",

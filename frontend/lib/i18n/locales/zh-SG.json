@@ -1245,6 +1245,7 @@
     "sidebarRunning": "后台处理中",
     "sidebarRunningOpen": "处理中",
     "pinFailed": "无法置顶聊天",
+    "answerInProgressSidebar": "请等待回答完成，或先点击停止。",
     "unpinFailed": "无法取消置顶聊天",
     "export": {
       "menuItem": "导出",
@@ -4003,6 +4004,8 @@
       "saveConfig": "保存配置",
       "continueToConfiguration": "继续进行配置 →",
       "oauthSigningIn": "请完成您的提供商登录…",
+      "oauthNotConfirmed": "无法确认登录。如果您关闭了窗口，请选择“登录”重试。如果您已完成登录，请关闭此面板并重新打开，查看是否显示“已连接”。",
+      "oauthTimedOut": "登录在 5 分钟后超时。请选择“登录”重试。",
       "authRequiredBeforeConfig": "请先完成 OAuth 授权，再配置同步和筛选条件",
       "backToCredentials": "返回凭证",
       "backFromConfigure": "返回",
@@ -5621,6 +5624,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "无法加载已保存的提示词"
+      },
       "label": "系统提示词",
       "labelDescription": "定义 AI 助手的行为和个性",
       "title": "自定义系统提示词",
@@ -7012,6 +7018,7 @@
     "chatLabelNoName": "智能体版本 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "您的浏览器不允许全屏。",
     "sections": {
       "documentSummary": "摘要",
       "documentFields": "文档",
