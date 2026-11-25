@@ -93,6 +93,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
     },
 }
 
@@ -130,9 +133,12 @@ _COMMON_NOT_READ = {
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
-                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS"},
+                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
+                 "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
+                 "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
+           "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",

@@ -134,3 +134,18 @@ def test_sandbox_org_share_is_the_editions_default() -> None:
     from tests.support import edition_defaults
 
     assert edition.sandbox_org_share() == edition_defaults.SANDBOX_ORG_SHARE
+
+
+def _is_set(hook: str, default: object) -> bool:
+    from app import edition_config
+
+    return getattr(edition_config, hook, default) != default
+
+
+@pytest.mark.skipif(_is_set("domain_packs", None), reason="domain_packs is set")
+def test_domain_packs_default_to_none_and_none_loads() -> None:
+    from app import edition_config
+    from app.modules.record_index.packs import load_packs
+
+    assert edition_config.domain_packs is None
+    assert load_packs().packs() == []

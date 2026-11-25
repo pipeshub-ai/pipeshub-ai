@@ -102,6 +102,10 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
 }
 # Other names a question may use for a role.
 ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
+# Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
+# aliases (``app.modules.record_index.packs``); these always win over them.
+FIELD_ALIASES: dict[str, str] = {}
+RECORD_TYPE_ALIASES: dict[str, str] = {}
 # Edges stored person -> record (Slack threads, extracted mentions); every
 # other person edge is stored record -> person.
 EDGES_FROM_PERSON: frozenset[str] = frozenset({
@@ -142,10 +146,12 @@ __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
+    "FIELD_ALIASES",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
     "PERSON_EDGES_TO_PERSON",
+    "RECORD_TYPE_ALIASES",
     "ROLE_ALIASES",
     "ROLE_EDGES",
     "ROLE_OF_EDGE",

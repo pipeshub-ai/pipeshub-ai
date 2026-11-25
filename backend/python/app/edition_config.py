@@ -78,6 +78,9 @@ from app.connectors.api.connector_resolvers import (
     strip_redacted_fields,
 )
 vector_store_rebuild_available = True
+# Extension hook for domain packs (app.modules.record_index.packs): None, a callable returning packs, or a
+# "module:attr" path to one, imported on first use so this module never imports a pack.
+domain_packs = None
 # Low-level service classes (token refresh, OAuth registry, EventService):
 
 from app.edition_services import TokenRefreshService, ToolsetTokenRefreshService
