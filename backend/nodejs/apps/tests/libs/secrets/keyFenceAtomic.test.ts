@@ -86,7 +86,8 @@ describe('key fence inside the write (Node)', () => {
   afterEach(() => {
     sinon.restore();
     resetKeyFenceMemory();
-    process.env.SECRET_KEY = savedSecret;
+    if (savedSecret === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = savedSecret;
     if (savedStrict === undefined) delete process.env.CONFIG_STRICT_SECRET_WRITES;
     else process.env.CONFIG_STRICT_SECRET_WRITES = savedStrict;
     (KeyValueStoreService as unknown as { instance: unknown }).instance = undefined;

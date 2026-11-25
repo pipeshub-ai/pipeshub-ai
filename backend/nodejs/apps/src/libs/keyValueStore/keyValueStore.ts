@@ -1,3 +1,4 @@
+import type { EtcdAuthAdmin } from './etcd-auth';
 /**
  * A write guard: the write lands only if `key` still holds exactly `value`, compared by the backend in the same
  * operation as the write (the key fence: a SECRET_KEY change can't slip in between a check and the write).
@@ -32,4 +33,6 @@ export interface DistributedKeyValueStore<T> {
   setWithExpiry(key: string, value: T, ttlSeconds: number): Promise<void>;
   healthCheck(): Promise<boolean>;
   publishCacheInvalidation(key: string): Promise<void>;
+  /** etcd only (R38IDENT-FU-9): its role-based auth, as this process's certificate's user. */
+  authAdmin?(): EtcdAuthAdmin | null;
 }

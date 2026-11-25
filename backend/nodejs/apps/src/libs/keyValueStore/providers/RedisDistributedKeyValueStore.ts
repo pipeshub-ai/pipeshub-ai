@@ -26,6 +26,10 @@ const CACHE_INVALIDATION_CHANNEL = 'pipeshub:cache:invalidate';
  * missing key, which cannot be produced any other way from a Lua string
  * comparison against `ARGV[1]`.
  *
+ * A replace keeps the key's expiry (`KEEPTTL`, Redis 6+), as PostgreSQL's and
+ * etcd's do: a compare-and-set changes the value, never how long it lives, so
+ * re-encrypting a lease under a new key cannot make it permanent (ADR-KEY-01).
+ *
  * With a write guard (`KEYS[2]`, its bytes in `ARGV[4]`) the write also needs
  * the guard key to hold exactly those bytes, checked in the same script; it
  * answers 2 when it does not.
@@ -43,7 +47,7 @@ if ARGV[3] == '1' then
   end
 else
   if current ~= false and current == ARGV[1] then
-    redis.call('SET', KEYS[1], ARGV[2])
+    redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
     return 1
   end
 end

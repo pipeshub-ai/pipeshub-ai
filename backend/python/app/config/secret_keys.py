@@ -147,6 +147,10 @@ def _is_str(value: object) -> bool:
     return isinstance(value, str)
 
 
+def _is_list(value: object) -> bool:
+    return isinstance(value, list)
+
+
 def _is_bool(value: object) -> bool:
     return isinstance(value, bool)
 
@@ -158,6 +162,8 @@ _LEGACY_RECORD_FIELDS: dict[str, dict[str, Callable[[object], bool]]] = {
     "requeueRecord": {"version": _is_int, "requeued": _is_int},
     "requeueOutboxEntry": {"orgId": _is_str, "connectorId": _is_str, "ids": _is_str_list, "sent": _is_bool},
     "serviceAccountKindState": {"version": _is_int, "userIds": _is_str_list},
+    "importLedger": {"migration": _is_str, "imported": _is_list},
+    "appliedLedger": {"migration": _is_str, "applied": _is_list},
 }
 
 

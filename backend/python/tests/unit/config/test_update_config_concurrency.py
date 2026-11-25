@@ -35,7 +35,7 @@ def _service(inner: InMemoryKeyValueStore) -> ConfigurationService:
     kv.logger = log
     kv.encryption_service = EncryptionService("aes-256-gcm", hashlib.sha256(b"key-A").hexdigest(), log)
     kv.store = inner
-    with patch.dict("os.environ", {"SECRET_KEY": "key-A"}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
+    with patch.dict("os.environ", {"SECRET_KEY": "key-A", "PIPESHUB_HARDENED": "false"}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
         return ConfigurationService(log, kv)
 
 

@@ -26,7 +26,7 @@ class _Paused:
 
 def _service() -> ConfigurationService:
     with (
-        patch.dict("os.environ", {"SECRET_KEY": "k"}),
+        patch.dict("os.environ", {"SECRET_KEY": "k", "PIPESHUB_HARDENED": "false"}),
         patch.object(ConfigurationService, "_start_watch"),
     ):
         return ConfigurationService(log, _Paused())

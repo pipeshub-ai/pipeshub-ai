@@ -1,11 +1,16 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { expect } from 'chai';
 import {
   FENCE_KEY,
   KeyFenced,
+  acceptedFingerprints,
   assertKeyFence,
   fingerprintOfSecret,
   keepKeyFenceLease,
   parseFence,
+  processFingerprint,
   resetKeyFenceMemory,
 } from '../../../src/libs/secrets/keyFence';
 import { InMemoryKeyValueStore } from '../../../src/libs/keyValueStore/providers/InMemoryKeyValueStore';
@@ -23,20 +28,20 @@ describe('key fence', () => {
   });
 
   it('allows a write when the fence names this key, or when no fence was ever seen', async () => {
-    expect(await outcome(assertKeyFence(store(null), A))).to.equal(undefined);
+    expect(await outcome(assertKeyFence(store(null), [A]))).to.equal(undefined);
     // the fence as stored comes back as the write guard the store compares in the same operation
-    expect(await assertKeyFence(store(JSON.stringify({ v: 1, fp: A })), A)).to.deep.equal({
+    expect(await assertKeyFence(store(JSON.stringify({ v: 1, fp: A })), [A])).to.deep.equal({
       key: FENCE_KEY,
       value: JSON.stringify({ v: 1, fp: A }),
     });
   });
 
   it('refuses when the fence names another key, cannot be read, or vanished after it was seen', async () => {
-    expect(await outcome(assertKeyFence(store(JSON.stringify({ v: 1, fp: B })), A))).to.be.instanceOf(KeyFenced);
-    expect(await outcome(assertKeyFence(store('{"v": 9}'), A))).to.be.instanceOf(KeyFenced);
-    expect(await outcome(assertKeyFence(store('not json'), A))).to.be.instanceOf(KeyFenced);
-    await assertKeyFence(store(JSON.stringify(JSON.stringify({ v: 1, fp: A }))), A); // Python's JSON-quoted record
-    expect(await outcome(assertKeyFence(store(null), A))).to.be.instanceOf(KeyFenced);
+    expect(await outcome(assertKeyFence(store(JSON.stringify({ v: 1, fp: B })), [A]))).to.be.instanceOf(KeyFenced);
+    expect(await outcome(assertKeyFence(store('{"v": 9}'), [A]))).to.be.instanceOf(KeyFenced);
+    expect(await outcome(assertKeyFence(store('not json'), [A]))).to.be.instanceOf(KeyFenced);
+    await assertKeyFence(store(JSON.stringify(JSON.stringify({ v: 1, fp: A }))), [A]); // Python's JSON-quoted record
+    expect(await outcome(assertKeyFence(store(null), [A]))).to.be.instanceOf(KeyFenced);
   });
 
   it('answers 503 SECRET_KEY_MISMATCH', () => {
@@ -64,7 +69,45 @@ describe('key fence', () => {
       await kv.setWithExpiry('/services/keyFence/live/x/y', 'v', -1);
       expect(await kv.getKey('/services/keyFence/live/x/y')).to.equal(null);
     } finally {
-      process.env.SECRET_KEY = saved;
+      if (saved === undefined) delete process.env.SECRET_KEY;
+      else process.env.SECRET_KEY = saved;
     }
+  });
+
+  describe('while SECRET_KEY is rotated (ADR-KEY-01)', () => {
+    const names = ['SECRET_KEY', 'SECRET_KEY_FILE', 'SECRET_KEY_PREVIOUS', 'SECRET_KEY_NEXT'];
+    let saved: Array<string | undefined>;
+    beforeEach(() => {
+      saved = names.map((name) => process.env[name]);
+      names.forEach((name) => delete process.env[name]);
+      resetKeyFenceMemory();
+    });
+    afterEach(() => {
+      names.forEach((name, i) => {
+        const value = saved[i];
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      });
+      resetKeyFenceMemory();
+    });
+
+    for (const other of ['SECRET_KEY_PREVIOUS', 'SECRET_KEY_NEXT']) {
+      it(`a fence naming ${other} is accepted, a third key's is not`, async () => {
+        process.env.SECRET_KEY = 'key-A-random-enough';
+        process.env[other] = 'key-B-random-enough';
+        expect(acceptedFingerprints()).to.deep.equal([A, B]);
+        expect(await assertKeyFence(store(JSON.stringify({ v: 1, fp: B })))).to.have.property('key', FENCE_KEY);
+        const third = fingerprintOfSecret('key-C-random-enough');
+        expect(await outcome(assertKeyFence(store(JSON.stringify({ v: 1, fp: third }))))).to.be.instanceOf(KeyFenced);
+      });
+    }
+
+    it('SECRET_KEY_FILE fences too: a key from a file is this process\'s key', async () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fence-')), 'key');
+      fs.writeFileSync(file, 'key-A-random-enough\n', { mode: 0o400 });
+      process.env.SECRET_KEY_FILE = file;
+      expect(processFingerprint()).to.equal(A);
+      expect(await outcome(assertKeyFence(store(JSON.stringify({ v: 1, fp: B }))))).to.be.instanceOf(KeyFenced);
+    });
   });
 });

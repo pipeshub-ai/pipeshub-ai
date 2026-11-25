@@ -2,7 +2,7 @@
 
 Run with the service environment (key-value store connection and the ``SECRET_KEY`` you want the install to use); with a
 PostgreSQL key-value store, use the Node API's login (``PG_CORE_URL``): only it may write the key fence and the
-``/recovery/`` records under enforced per-service access (platform_0012). Named
+``/recovery/`` records under enforced per-service access (platform_0013). Named
 ``*_main.py`` so that compiled builds keep it as bytecode and ``python -m`` can run it.
 
 Commands (see docs/deployment/lost-secret-key-recovery.md):
@@ -45,8 +45,8 @@ from app.config.key_fence import (
     FENCE_KEY,
     KeyFence,
     KeyFenced,
+    accepted_fingerprints,
     fence_value,
-    fingerprint_of_derived_key,
     is_template_default,
     live_fingerprints,
     parse_fence,
@@ -143,7 +143,7 @@ class Recovery:
     def __init__(self, encrypted_store: Any, out: Any = sys.stdout) -> None:  # noqa: ANN401
         self.kv = encrypted_store
         self.raw = encrypted_store.store
-        self.fp = fingerprint_of_derived_key(encrypted_store.encryption_service.secret_key)
+        self.fp = accepted_fingerprints(encrypted_store.encryption_service.secret_key)[0]
         # Every value recover writes back compares the fence in the same store operation, plain keys included.
         self.guard = KeyFence(self.raw, encrypted_store.encryption_service.secret_key)
         self.out = out

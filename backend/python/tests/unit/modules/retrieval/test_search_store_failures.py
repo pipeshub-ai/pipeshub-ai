@@ -525,6 +525,7 @@ async def test_the_model_readers_raise_when_the_real_settings_service_cannot_rea
 
     monkeypatch.setenv("KV_OPERATION_TIMEOUT_MS", "50")
     monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
     with patch.object(ConfigurationService, "_start_watch"):
         service.config_service = ConfigurationService(logger, Paused())
     del service.get_embedding_model_instance  # the real method, not the fixture's stub

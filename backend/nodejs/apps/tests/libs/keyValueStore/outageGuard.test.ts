@@ -30,6 +30,12 @@ describe('OutageGuardedKeyValueStore', () => {
   const guarded = (inner: object, timeoutMs = 50) =>
     new OutageGuardedKeyValueStore<string>(inner as any, () => timeoutMs);
 
+  it("answers the wrapped store's authAdmin, and null for a store without one", () => {
+    const admin = {};
+    expect(guarded({ authAdmin: () => admin }).authAdmin()).to.equal(admin);
+    expect(guarded({}).authAdmin()).to.equal(null);
+  });
+
   const calls: Array<
     [string, (s: OutageGuardedKeyValueStore<string>) => Promise<unknown>]
   > = [

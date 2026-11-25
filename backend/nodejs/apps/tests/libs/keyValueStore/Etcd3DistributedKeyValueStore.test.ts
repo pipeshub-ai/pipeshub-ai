@@ -298,54 +298,86 @@ describe('Etcd3DistributedKeyValueStore', () => {
     });
   });
 
-  // ---- compareAndSet --------------------------------------------
+  // ---- compareAndSet (UX2 LC-6: one etcd transaction) -----------
   describe('compareAndSet', () => {
-    /** The client's `if(...).then(...).commit()` transaction, recording what it was asked to compare. */
-    const stubTransaction = (commit: sinon.SinonStub) => {
-      const compare = sinon.stub();
-      const then = sinon.stub();
-      const put = { value: sinon.stub().returns('put-op') };
-      const txn = { then, commit };
-      then.returns(txn);
-      compare.returns(txn);
-      (store as any).client.if = compare;
-      (store as any).client.put = sinon.stub().returns(put);
-      return { compare, then, put };
+    /** etcd as a transaction sees it: the comparison and the put are applied together, or not at all. */
+    const etcd = (initial: string | null) => {
+      const state = { value: initial === null ? null : Buffer.from(initial), puts: 0, keptLease: false };
+      const client = (store as any).client;
+      client.get = sinon.stub().throws(new Error('a compare-and-set must not read first'));
+      client.put = (key: string) => ({
+        value: (buffer: Buffer) => {
+          const op = { op: 'put', key, buffer, keepsLease: false, ignoreLease: () => ({ ...op, keepsLease: true }) };
+          return op;
+        },
+      });
+      client.if = (_key: string, column: string, cmp: string, expected: Buffer | number) => {
+        const ops: Array<{ buffer: Buffer; keepsLease?: boolean }> = [];
+        const txn = {
+          then: (...clauses: Array<{ buffer: Buffer; keepsLease?: boolean }>) => {
+            ops.push(...clauses);
+            return txn;
+          },
+          commit: async () => {
+            const holds =
+              cmp === '==' &&
+              (column === 'Create'
+                ? state.value === null && expected === 0
+                : state.value !== null && Buffer.isBuffer(expected) && state.value.equals(expected));
+            if (holds) {
+              for (const op of ops) {
+                state.value = op.buffer;
+                state.puts += 1;
+                state.keptLease = op.keepsLease === true;
+              }
+            }
+            return { succeeded: holds };
+          },
+        };
+        return txn;
+      };
+      return state;
     };
 
-    it('should compare the stored value and put in one transaction', async () => {
-      const { compare, then, put } = stubTransaction(sinon.stub().resolves({ succeeded: true }));
-
+    it('writes when the stored value is the expected one, keeping the key\'s lease', async () => {
+      const state = etcd('current');
       expect(await store.compareAndSet('key', 'current', 'new-val')).to.be.true;
-      expect(compare.firstCall.args.slice(0, 3)).to.deep.equal(['key', 'Value', '==']);
-      expect((compare.firstCall.args[3] as Buffer).toString()).to.equal('current');
-      expect((put.value.firstCall.args[0] as Buffer).toString()).to.equal('new-val');
-      expect(then.calledOnce).to.be.true;
+      expect(state.value?.toString()).to.equal('new-val');
+      expect(state.keptLease).to.equal(true);
     });
 
-    it('should compare the key version with 0 when nothing is expected', async () => {
-      const { compare } = stubTransaction(sinon.stub().resolves({ succeeded: true }));
+    it('LC-6: a write made since the caller read makes it fail, and nothing is overwritten', async () => {
+      const state = etcd('read-by-caller');
+      state.value = Buffer.from('written-by-someone-else');
+      expect(await store.compareAndSet('key', 'read-by-caller', 'mine')).to.be.false;
+      expect(state.value?.toString()).to.equal('written-by-someone-else');
+      expect(state.puts).to.equal(0);
+    });
 
+    it('creates only when the key is absent', async () => {
+      const absent = etcd(null);
       expect(await store.compareAndSet('key', null, 'new-val')).to.be.true;
-      expect(compare.firstCall.args).to.deep.equal(['key', 'Version', '==', 0]);
+      expect(absent.value?.toString()).to.equal('new-val');
+      const present = etcd('exists');
+      expect(await store.compareAndSet('key', null, 'new-val')).to.be.false;
+      expect(present.value?.toString()).to.equal('exists');
     });
 
-    it('should return false only when the transaction reports the compare failed', async () => {
-      stubTransaction(sinon.stub().resolves({ succeeded: false }));
-
+    it('fails when a value is expected and the key is absent', async () => {
+      etcd(null);
       expect(await store.compareAndSet('key', 'expected', 'new-val')).to.be.false;
     });
 
-    it('should throw on error, not report a conflict', async () => {
-      stubTransaction(sinon.stub().rejects(new Error('etcd down')));
-
+    it('throws when etcd fails: an outage is not a conflict', async () => {
+      (store as any).client.if = () => {
+        throw new Error('etcd down');
+      };
       let thrown: unknown;
       try {
         await store.compareAndSet('key', 'old', 'new');
       } catch (error) {
         thrown = error;
       }
-      expect(thrown).to.be.instanceOf(Error);
       expect((thrown as Error).message).to.equal('etcd down');
     });
   });

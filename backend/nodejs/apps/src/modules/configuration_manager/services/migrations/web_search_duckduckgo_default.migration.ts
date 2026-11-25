@@ -76,49 +76,60 @@ export class WebSearchDuckDuckGoDefaultMigration {
     return result;
   }
 
-  /** True when DuckDuckGo was stored as the default, false when a provider was already chosen. */
   private async seedDefault(): Promise<boolean> {
-    const config = loadConfigurationManagerConfig();
-    const encryption = EncryptionService.getInstance(
-      config.algorithm,
-      config.secretKey,
-    );
-    let seeded = false;
-    // A value that cannot be read throws (503) and is left as it is: seeding
-    // over it would replace every stored provider. A lost race is read again.
-    await updateConfig<WebSearchConfig>(
-      this.kvStore,
-      encryption,
-      configPaths.webSearch,
-      (stored) => {
-        seeded = false;
-        const current = stored ?? { providers: [] };
-        const providers = Array.isArray(current.providers)
-          ? current.providers
-          : [];
-        if (providers.some((p) => p.isDefault && canSearch(p.provider))) {
-          return NO_CHANGE;
-        }
-        for (const provider of providers) {
-          provider.isDefault = false;
-        }
-        const existing = providers.find(
-          (p) => p.provider === DUCKDUCKGO_PROVIDER,
-        );
-        if (existing) {
-          existing.isDefault = true;
-        } else {
-          providers.push({
-            provider: DUCKDUCKGO_PROVIDER,
-            configuration: {},
-            providerKey: randomUUID(),
-            isDefault: true,
-          });
-        }
-        seeded = true;
-        return { ...current, providers };
-      },
-    );
-    return seeded;
+    return seedDuckDuckGoDefault(this.kvStore);
   }
+}
+
+/**
+ * Stores DuckDuckGo as the default web search provider in `store`, unless a
+ * provider that can search is already the default. True when it stored it. An
+ * edition whose web search settings live per organisation seeds each
+ * organisation's store.
+ */
+export async function seedDuckDuckGoDefault(
+  store: Pick<KeyValueStoreService, 'get' | 'compareAndSet'>,
+): Promise<boolean> {
+  const config = loadConfigurationManagerConfig();
+  const encryption = EncryptionService.getInstance(
+    config.algorithm,
+    config.secretKey,
+  );
+  let seeded = false;
+  // A value that cannot be read throws (503) and is left as it is: seeding
+  // over it would replace every stored provider. A lost race is read again.
+  await updateConfig<WebSearchConfig>(
+    store,
+    encryption,
+    configPaths.webSearch,
+    (stored) => {
+      seeded = false;
+      const current = stored ?? { providers: [] };
+      const providers = Array.isArray(current.providers)
+        ? current.providers
+        : [];
+      if (providers.some((p) => p.isDefault && canSearch(p.provider))) {
+        return NO_CHANGE;
+      }
+      for (const provider of providers) {
+        provider.isDefault = false;
+      }
+      const existing = providers.find(
+        (p) => p.provider === DUCKDUCKGO_PROVIDER,
+      );
+      if (existing) {
+        existing.isDefault = true;
+      } else {
+        providers.push({
+          provider: DUCKDUCKGO_PROVIDER,
+          configuration: {},
+          providerKey: randomUUID(),
+          isDefault: true,
+        });
+      }
+      seeded = true;
+      return { ...current, providers };
+    },
+  );
+  return seeded;
 }

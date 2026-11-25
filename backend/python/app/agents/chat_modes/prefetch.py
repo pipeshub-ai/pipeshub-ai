@@ -75,7 +75,7 @@ _SEARCH_RAISED_NOTICE = "The search could not run."
 @dataclass
 class PrefetchResult:
     """Pure data produced by one upfront retrieval call. Never mutates
-    caller state -- `chat_modes/bridge.py` is solely responsible for
+    caller state -- `chat_modes/setup.py` is solely responsible for
     applying this onto `AgentContext.tool_state`."""
 
     formatted_context: str
@@ -86,7 +86,7 @@ class PrefetchResult:
     is_empty: bool
     error_message: str | None = field(default=None)
     # IMAGE blocks captured during formatting (`collected_images` side-
-    # channel — see `chat_helpers.build_message_content_array`). `bridge.py`
+    # channel — see `chat_helpers.build_message_content_array`). `chat_modes/setup.py`
     # merges these into `context.attachment_image_blocks` so the existing
     # `shape_image_injection` PRE_MODEL hook delivers them to the model,
     # since prefetch produces plain text (folded into `goal.constraints`),
@@ -128,6 +128,7 @@ async def prefetch_retrieval(
     ref_mapper: CitationRefMapper | None = None,
     image_budget: ImageBudget | None = None,
     image_admission: ImageAdmission | None = None,
+    caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
 ) -> PrefetchResult | None:
@@ -146,7 +147,7 @@ async def prefetch_retrieval(
     `web_search` via `tool_loader.py`) -- reusing it here (rather than the
     default fresh one) keeps every citation on this request numbered
     through one mapper, so a mapper swap after prefetch resolves doesn't
-    orphan refs those tools already registered. See `bridge.py`'s
+    orphan refs those tools already registered. See `chat_modes/setup.py`'s
     `_produce()` for the call site this matters for.
 
     `image_admission`, when given, is the request's arbiter: images prefetch
@@ -169,6 +170,7 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            caller_user_id=caller_user_id,
         )
     except (ConfigStoreUnavailable, SecretUnavailable):
         # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering

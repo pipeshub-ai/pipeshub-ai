@@ -1,3 +1,4 @@
+import type { EtcdAuthAdmin } from './etcd-auth';
 import { DistributedKeyValueStore, WriteGuard } from './keyValueStore';
 import { ConfigStoreUnavailable } from '../errors/encryption.errors';
 
@@ -201,6 +202,9 @@ export class OutageGuardedKeyValueStore<
   }
   healthCheck(): Promise<boolean> {
     return this.inner.healthCheck();
+  }
+  authAdmin(): EtcdAuthAdmin | null {
+    return this.inner.authAdmin?.() ?? null;
   }
   publishCacheInvalidation(key: string): Promise<void> {
     // A store with no cache to tell (the service checked for the method before it was wrapped) has nothing to publish.

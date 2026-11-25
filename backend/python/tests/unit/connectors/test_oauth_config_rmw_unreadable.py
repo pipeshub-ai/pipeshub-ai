@@ -44,7 +44,7 @@ def _service(secret: str, inner: InMemoryKeyValueStore) -> ConfigurationService:
     kv.logger = log
     kv.encryption_service = _cipher(secret)
     kv.store = inner
-    with patch.dict("os.environ", {"SECRET_KEY": secret}):
+    with patch.dict("os.environ", {"SECRET_KEY": secret, "PIPESHUB_HARDENED": "false"}):
         return ConfigurationService(log, kv)
 
 

@@ -8,14 +8,13 @@ adopted by the current target only when the target has not changed since that cr
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
 
 from app.config.configuration_service import NO_CHANGE, ConfigurationService
+from harness_core.contracts.canonical_json import canonical_digest
 
 FINGERPRINT_FIELD = "targetFingerprint"
 
@@ -63,9 +62,7 @@ def normalise_url(url: Optional[str], *, origin_only: bool = False) -> str:
 
 
 def fingerprint(*parts: object) -> str:
-    return hashlib.sha256(
-        json.dumps(parts, sort_keys=True, default=str, separators=(",", ":")).encode()
-    ).hexdigest()
+    return canonical_digest(list(parts))
 
 
 def judge(

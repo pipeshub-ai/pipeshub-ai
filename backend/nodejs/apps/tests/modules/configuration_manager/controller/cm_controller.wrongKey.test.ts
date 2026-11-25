@@ -28,6 +28,8 @@ import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/gen
 import type { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config';
+import { inRequestOrg } from '../../../helpers/request-org-context';
+import { testControlPlane } from '../../control-plane/support/in-memory';
 
 /**
  * A secret that is stored and cannot be decrypted (the server's SECRET_KEY is not the one it was written with) is an
@@ -102,7 +104,7 @@ describe('Node write routes: a stored secret that cannot be decrypted', () => {
     ['createKafkaConfig', configPaths.broker.kafka, () => createKafkaConfig(store()), { body: { brokers: ['b:1'] } }],
     ['createQdrantConfig', configPaths.db.qdrant, () => createQdrantConfig(store()), { body: { port: 1, apiKey: 'k', host: 'h', grpcPort: 2 } }],
     ['createArangoDbConfig', configPaths.db.arangodb, () => createArangoDbConfig(store()), { body: { url: 'http://a', username: 'u', password: 'p' } }],
-    ['setPlatformSettings', configPaths.platform.settings, () => setPlatformSettings(store()), { body: { fileUploadMaxSizeBytes: 1, featureFlags: {} } }],
+    ['setPlatformSettings', configPaths.platform.settings, () => inRequestOrg(setPlatformSettings(store(), testControlPlane())), { body: { fileUploadMaxSizeBytes: 1, featureFlags: {} } }],
     [
       'setCustomSystemPrompt',
       configPaths.systemPrompts,
@@ -169,7 +171,7 @@ describe('Node read routes: a stored secret that cannot be decrypted', () => {
   ] as const) {
     it(`${name}: 503 CONFIG_UNREADABLE, never the default settings`, async () => {
       const kv = new MemoryKv();
-      kv.values.set(configPaths.platform.settings, sealedWithAnotherKey({ featureFlags: { ENABLE_MCP: false } }));
+      kv.values.set(configPaths.platform.settings, sealedWithAnotherKey({ featureFlags: { ENABLE_MCP: true } }));
 
       const { res, error } = await run(make(kv as unknown as KeyValueStoreService) as Handler);
 
@@ -236,15 +238,15 @@ describe('setPlatformSettings: the explicit replacement of unreadable platform s
   let kv: MemoryKv;
   let saved: string | undefined;
   const store = () => kv as unknown as KeyValueStoreService;
-  const FORM = { fileUploadMaxSizeBytes: 31457280, featureFlags: { ENABLE_MCP: true } };
+  const FORM = { fileUploadMaxSizeBytes: 31457280, featureFlags: { ENABLE_MCP: false } };
   const GRANT: ReplaceUnreadableGrant = { orgId: 'o1', userId: 'u1', reason: 'explicit replace of an unreadable stored value' };
-  const save = () => run(setPlatformSettings(store()), { body: { ...FORM } });
+  const save = () => run(inRequestOrg(setPlatformSettings(store(), testControlPlane())), { body: { ...FORM } });
 
   beforeEach(() => {
     saved = process.env.SECRET_KEY;
     process.env.SECRET_KEY = 'a-key-the-stored-data-was-not-written-with';
     kv = new MemoryKv();
-    kv.values.set(configPaths.platform.settings, sealedWithAnotherKey({ featureFlags: { ENABLE_MCP: false } }));
+    kv.values.set(configPaths.platform.settings, sealedWithAnotherKey({ featureFlags: { ENABLE_MCP: true } }));
   });
   afterEach(() => {
     if (saved === undefined) delete process.env.SECRET_KEY;

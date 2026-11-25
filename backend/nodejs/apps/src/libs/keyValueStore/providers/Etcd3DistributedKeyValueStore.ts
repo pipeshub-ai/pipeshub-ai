@@ -3,11 +3,19 @@ import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore';
 import { ConfigurationManagerStoreConfig } from '../../../modules/configuration_manager/config/config';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../errors/etcd.errors';
 import { Logger } from '../../services/logger.service';
+import { etcdCredentials } from '../etcd-tls';
+import { Etcd3AuthAdmin, EtcdAuthAdmin, etcdClientUser } from '../etcd-auth';
+
+/** proto3 leaves a false `succeeded` out of the answer, whatever etcd3's types say. */
+const isSucceeded = (answer: { succeeded?: boolean }): boolean =>
+  answer.succeeded === true;
+
 export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStore<T>
 {
   private client: Etcd3;
   private serializer;
   private deserializer;
+  private readonly clientUser: string | null;
 
   constructor(
     config: ConfigurationManagerStoreConfig,
@@ -16,12 +24,22 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
   ) {
     const hostWithPort = config.port ? `${config.host}:${config.port}` : config.host;
 
+    const credentials = etcdCredentials(config.tls);
     this.client = new Etcd3({
       hosts: [hostWithPort],
       dialTimeout: config.dialTimeout,
+      ...(credentials ? { credentials } : {}),
     });
     this.serializer = serializer;
     this.deserializer = deserializer;
+    this.clientUser = etcdClientUser(config.tls);
+  }
+
+  /** Role-based auth administration, as the user this client's certificate names; null without a certificate. */
+  authAdmin(): EtcdAuthAdmin | null {
+    return this.clientUser === null
+      ? null
+      : new Etcd3AuthAdmin(this.client.auth, this.clientUser);
   }
 
   async createKey(key: string, value: T): Promise<void> {
@@ -91,12 +109,14 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
     // only when the compare failed; a transport or auth failure rejects and is not a conflict.
     const compare =
       expectedBuffer === null
-        ? this.client.if(key, 'Version', '==', 0)
+        ? this.client.if(key, 'Create', '==', 0)
         : this.client.if(key, 'Value', '==', expectedBuffer);
+    // A replace keeps the key's lease (its expiry), as the other stores do (ADR-KEY-01).
+    const put = this.client.put(key).value(newBuffer);
     const result = await this.withGuard(compare, guard)
-      .then(this.client.put(key).value(newBuffer))
+      .then(expectedBuffer === null ? put : put.ignoreLease())
       .commit();
-    return result.succeeded;
+    return isSucceeded(result);
   }
 
   async compareAndDelete(
@@ -113,7 +133,7 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
     const result = await this.withGuard(compare, guard)
       .then(this.client.delete().key(key))
       .commit();
-    return result.succeeded;
+    return isSucceeded(result);
   }
 
   /** The guard as one more compare of the same transaction; etcd fails a value compare on a missing key. */

@@ -33,7 +33,7 @@ def _store(inner: InMemoryKeyValueStore) -> EncryptedKeyValueStore:
 
 
 def _service(inner: InMemoryKeyValueStore) -> ConfigurationService:
-    with patch.dict("os.environ", {"SECRET_KEY": SECRET}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
+    with patch.dict("os.environ", {"SECRET_KEY": SECRET, "PIPESHUB_HARDENED": "false"}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
         return ConfigurationService(log, _store(inner))
 
 

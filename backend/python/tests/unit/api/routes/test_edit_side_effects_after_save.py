@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from app.agents.mcp.models import MCPAuthMode, MCPServerInstanceConfig, MCPTransport
 from app.api.routes import mcp_servers
 from app.api.routes.mcp_servers import update_instance
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
 if TYPE_CHECKING:
@@ -35,6 +36,11 @@ INSTANCE = {
     "createdAt": 1,
     "updatedAt": 1,
 }
+
+
+@pytest.fixture(autouse=True)
+def _org() -> Any:  # noqa: ANN401
+    yield from bind_test_org()
 
 
 @pytest.fixture(autouse=True)

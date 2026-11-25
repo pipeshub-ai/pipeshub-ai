@@ -34,7 +34,7 @@ def _service() -> ConfigurationService:
     )
     kv.store = InMemoryKeyValueStore(log)
     with (
-        patch.dict("os.environ", {"SECRET_KEY": "k"}),
+        patch.dict("os.environ", {"SECRET_KEY": "k", "PIPESHUB_HARDENED": "false"}),
         patch.object(ConfigurationService, "_start_watch"),
     ):
         return ConfigurationService(log, kv)

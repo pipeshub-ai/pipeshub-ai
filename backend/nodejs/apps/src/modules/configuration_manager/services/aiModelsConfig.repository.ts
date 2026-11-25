@@ -1,6 +1,7 @@
 import { ConfigConflict } from '../../../libs/errors/encryption.errors';
 import {
   decodeStored,
+  type RawKv,
   readConfigForSave,
   replaceConfig,
   updateConfig,
@@ -13,6 +14,16 @@ import { AI_MODEL_TYPES, AIModelType } from '../constants/constants';
 import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
 
 const MAX_CAS_RETRIES = 5;
+
+/**
+ * Writes `encrypted` only if the stored ciphertext is still `expected`;
+ * false when another writer got there first.
+ */
+export type AiModelsCommit = (
+  expected: string | null,
+  encrypted: string,
+  config: AIModelsConfig,
+) => Promise<boolean>;
 
 /** Thrown when every compare-and-set attempt lost to a concurrent writer. */
 export class AiModelsConfigConflictError extends Error {
@@ -90,7 +101,21 @@ export function findModelEntry(
  * the latest document, so two adds cannot drop each other.
  */
 export class AiModelsConfigRepository {
-  constructor(private readonly keyValueStore: KeyValueStoreService) {}
+  private readonly commit: AiModelsCommit;
+
+  constructor(
+    private readonly keyValueStore: KeyValueStoreService,
+    commit?: AiModelsCommit,
+  ) {
+    this.commit =
+      commit ??
+      ((expected, encrypted) =>
+        keyValueStore.compareAndSet<string>(
+          configPaths.aiModels,
+          expected,
+          encrypted,
+        ));
+  }
 
   private cipher(): EncryptionService {
     const configManagerConfig = loadConfigurationManagerConfig();
@@ -98,6 +123,15 @@ export class AiModelsConfigRepository {
       configManagerConfig.algorithm,
       configManagerConfig.secretKey,
     );
+  }
+
+  /** The store whose compare-and-set is `commit`, which names the document being written. */
+  private store(saving: () => AIModelsConfig): RawKv {
+    return {
+      get: <T>(key: string) => this.keyValueStore.get<T>(key),
+      compareAndSet: <T>(_key: string, expected: T | null, next: T) =>
+        this.commit(expected as string | null, next as string, saving()),
+    };
   }
 
   /** Parsed document, or null when nothing has been saved. A stored document that cannot be read raises SecretUnavailable. */
@@ -134,7 +168,7 @@ export class AiModelsConfigRepository {
   async replace(next: AIModelsConfig): Promise<void> {
     try {
       await replaceConfig(
-        this.keyValueStore,
+        this.store(() => next),
         this.cipher(),
         configPaths.aiModels,
         next,
@@ -159,7 +193,7 @@ export class AiModelsConfigRepository {
     let result: AIModelsConfig = emptyAiModelsConfig();
     try {
       await updateConfig<AIModelsConfig>(
-        this.keyValueStore,
+        this.store(() => result),
         this.cipher(),
         configPaths.aiModels,
         (current) => {

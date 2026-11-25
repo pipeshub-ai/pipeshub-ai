@@ -125,6 +125,18 @@ import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
+import {
+  decideSlackLinkRequest,
+  inspectSlackLinkRequest,
+  listSlackIdentityLinks,
+  resolveSlackCaller,
+  revokeSlackIdentityLink,
+  slackCallerSchema,
+  slackLinkDecisionSchema,
+  slackLinkRevokeSchema,
+  slackLinkTokenSchema,
+} from '../slack-identity/slack-identity.controller';
+import { slackIdentityLinks } from '../slack-identity/slack-linked-account';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
@@ -141,6 +153,23 @@ import {
 } from '../services/kafka_events.service';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 import { auditedConfigStore } from '../utils/config-audit';
+import {
+  ControlPlaneTransaction,
+  createDeploymentRevision,
+  DeploymentRevision,
+} from '../../control-plane';
+import { auditedAiModelsSave } from '../utils/ai-models-save';
+import { Logger } from '../../../libs/services/logger.service';
+import { harnessEdition } from '../../../config';
+import {
+  createHarnessRollout,
+  harnessOrgStops,
+} from '../../agent-harness/composition';
+import {
+  CONTROL_PLANE_DEPLOYMENT_REVISION,
+  CONTROL_PLANE_TRANSACTION,
+  createControlPlaneTransaction,
+} from '../../agent-harness/composition';
 import {
   getMcpAccessPolicy,
   listMcpAccessTools,
@@ -171,6 +200,21 @@ export function createConfigurationManagerRouter(container: Container): Router {
   );
   const configService = container.get<ConfigService>('ConfigService');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const controlPlane = container.isBound(CONTROL_PLANE_TRANSACTION)
+    ? container.get<ControlPlaneTransaction>(CONTROL_PLANE_TRANSACTION)
+    : createControlPlaneTransaction(
+        container.isBound('Logger')
+          ? container.get<Logger>('Logger')
+          : undefined,
+      );
+  // Every AI-model save is one audited control-plane write that moves the head pins are cached under.
+  const saveAiModels = auditedAiModelsSave(
+    adminStore,
+    controlPlane,
+    container.isBound(CONTROL_PLANE_DEPLOYMENT_REVISION)
+      ? container.get<DeploymentRevision>(CONTROL_PLANE_DEPLOYMENT_REVISION)
+      : createDeploymentRevision(),
+  );
   // storage config routes
 
   /**
@@ -493,7 +537,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     userAdminCheck,
     allowReplaceUnreadable(),
     ValidationMiddleware.validate(platformSettingsSchema),
-    setPlatformSettings(adminStore),
+    setPlatformSettings(adminStore, controlPlane),
   );
 
   router.get(
@@ -517,7 +561,14 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/platform/feature-flags/effective',
     authMiddleware.authenticate,
-    getEffectivePlatformFeatureFlags(serviceStore),
+    getEffectivePlatformFeatureFlags(
+      serviceStore,
+      createHarnessRollout(
+        serviceStore,
+        undefined,
+        harnessOrgStops(harnessEdition, serviceStore),
+      ),
+    ),
   );
 
   router.get(
@@ -563,6 +614,42 @@ export function createConfigurationManagerRouter(container: Container): Router {
     userAdminCheck,
     ValidationMiddleware.validate(deleteSlackBotConfigSchema),
     deleteSlackBotConfig(adminStore),
+  );
+
+  // Slack identity links (ADR-SLACKID-01): a Slack person acts as the PipesHub account they linked once.
+  const links = slackIdentityLinks(serviceStore);
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor, and the route tests match the injected function itself
+  const { authenticate } = authMiddleware;
+  router.post(
+    '/internal/slack-bot/identity',
+    authMiddleware.scopedTokenValidator(TokenScopes.SLACK_BOT_VERIFY),
+    ValidationMiddleware.validate(slackCallerSchema),
+    resolveSlackCaller(serviceStore, links, () => appConfig.frontendUrl),
+  );
+  router.post(
+    '/slack-bot/identity-links/requests/inspect',
+    authenticate,
+    ValidationMiddleware.validate(slackLinkTokenSchema),
+    inspectSlackLinkRequest(links),
+  );
+  router.post(
+    '/slack-bot/identity-links/requests/decide',
+    authenticate,
+    ValidationMiddleware.validate(slackLinkDecisionSchema),
+    decideSlackLinkRequest(links),
+  );
+  router.get(
+    '/slack-bot/identity-links',
+    authenticate,
+    userAdminCheck,
+    listSlackIdentityLinks(links),
+  );
+  router.delete(
+    '/slack-bot/identity-links/:teamId/:slackUserId',
+    authenticate,
+    userAdminCheck,
+    ValidationMiddleware.validate(slackLinkRevokeSchema),
+    revokeSlackIdentityLink(links),
   );
 
   // Custom System Prompt routes
@@ -769,7 +856,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(aiModelsConfigSchema),
-    createAIModelsConfig(adminStore, aiConfigEventService, appConfig),
+    createAIModelsConfig(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -862,7 +954,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
-    updateModelRoles(adminStore),
+    updateModelRoles(adminStore, saveAiModels),
   );
 
   /**
@@ -900,7 +992,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     userAdminCheck,
     allowReplaceUnreadable(),
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
-    batchAddAIModels(adminStore, aiConfigEventService, appConfig),
+    batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
   );
 
   router.put(
@@ -909,7 +1001,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(rotateConnectionCredentialsSchema),
-    rotateConnectionCredentials(adminStore, appConfig),
+    rotateConnectionCredentials(adminStore, appConfig, saveAiModels),
   );
 
   // AuthMiddleware binds `authenticate` in its constructor, so passing the
@@ -1021,7 +1113,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     userAdminCheck,
     allowReplaceUnreadable(),
     ValidationMiddleware.validate(addProviderRequestSchema),
-    addAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    addAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1052,7 +1149,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateProviderRequestSchema),
-    updateAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    updateAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1068,7 +1170,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(deleteProviderSchema),
-    deleteAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    deleteAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1084,7 +1191,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateDefaultModelSchema),
-    updateDefaultAIModel(adminStore, aiConfigEventService, appConfig),
+    updateDefaultAIModel(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   // Web Search provider routes

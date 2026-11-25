@@ -28,7 +28,7 @@ def make(store_cls=EncryptedKeyValueStore) -> tuple[ConfigurationService, InMemo
     kv.logger = log
     kv.encryption_service = EncryptionService("aes-256-gcm", hashlib.sha256(b"k").hexdigest(), log)
     kv.store = inner
-    with patch.dict("os.environ", {"SECRET_KEY": "k"}), patch.object(ConfigurationService, "_start_watch"):
+    with patch.dict("os.environ", {"SECRET_KEY": "k", "PIPESHUB_HARDENED": "false"}), patch.object(ConfigurationService, "_start_watch"):
         return ConfigurationService(log, kv), inner
 
 

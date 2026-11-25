@@ -16,7 +16,9 @@ import pytest
 from app.config.configuration_service import ConfigurationService
 from app.config.key_fence import (
     FENCE_KEY,
+    KeyFence,
     KeyFenced,
+    accepted_fingerprints,
     ensure_key_fence,
     fence_value,
     fingerprint_of_secret,
@@ -34,6 +36,10 @@ from app.config.recover_main import (
     strategy_mismatch,
 )
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
+from app.utils.encryption.secret_key_ring import (
+    deployment_cipher_key,
+    platform_cipher_key,
+)
 
 log = logging.getLogger("test-key-fence")
 A, B = "key-A-random-enough", "key-B-random-enough"
@@ -50,7 +56,7 @@ def _store(inner: InMemoryKeyValueStore, secret: str) -> EncryptedKeyValueStore:
 
 
 def _service(inner: InMemoryKeyValueStore, secret: str) -> ConfigurationService:
-    with patch.dict("os.environ", {"SECRET_KEY": secret}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
+    with patch.dict("os.environ", {"SECRET_KEY": secret, "PIPESHUB_HARDENED": "false"}), patch.object(ConfigurationService, "_start_watch", lambda s: None):
         return ConfigurationService(log, _store(inner, secret))
 
 
@@ -129,6 +135,31 @@ async def test_a_process_holding_another_key_refuses_every_secret_write_and_dele
             await attempt
     assert await _snapshot(inner) == before
     assert await b.set_config("/services/deployment", {"mode": "x"})  # plain keys are not fenced
+
+
+@pytest.mark.parametrize("other", ["SECRET_KEY_PREVIOUS", "SECRET_KEY_NEXT"])
+async def test_while_the_key_is_rotated_a_fence_naming_the_rings_other_key_is_accepted(
+    other: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inner = await _install_written_with_a()
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")
+    monkeypatch.setenv("SECRET_KEY", B)
+    service = _store(inner, B)
+    with pytest.raises(KeyFenced):
+        await KeyFence(inner, service.encryption_service.secret_key).check()
+    monkeypatch.setenv(other, A)
+    fence = KeyFence(inner, service.encryption_service.secret_key)
+    assert fence.accepted == (fingerprint_of_secret(B), fingerprint_of_secret(A))
+    assert await fence.check() is not None
+
+
+def test_the_fingerprint_is_of_the_secret_whatever_key_the_ciphers_write_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Node fingerprints the secret's SHA-256 key; a Python service that writes under the HKDF key names the same one."""
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")
+    monkeypatch.setenv("SECRET_KEY", A)
+    monkeypatch.setenv("SECRET_KEY_KDF", "hkdf")
+    assert deployment_cipher_key() == platform_cipher_key(A)
+    assert accepted_fingerprints(deployment_cipher_key()) == (fingerprint_of_secret(A),)
 
 
 async def test_an_unreadable_or_vanished_fence_refuses() -> None:

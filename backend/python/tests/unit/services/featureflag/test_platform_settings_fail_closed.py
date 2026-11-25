@@ -4,7 +4,7 @@
 read" would look like "never saved". Whenever that default is not the flag's registry safe value (or the caller passes
 `fail_closed=True`), the read raises and the outage answers the safe value; a flag whose safe value is "refuse"
 re-raises. A flag whose default is its safe value reads as before (no `raise_on_error`, so every store double works).
-`ENABLE_X` is not in the registry: its safe value is "refuse".
+The default is the flag's release default (`PLATFORM_FLAG_DEFAULTS`, UX2).
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from app.services.featureflag.platform_settings import (
+    PLATFORM_FLAG_DEFAULTS,
     PLATFORM_SETTINGS_KEY,
     feature_flag_safe_values,
     flag_safe_value,
@@ -46,37 +47,37 @@ class _Store:
 class TestFailClosed:
     async def test_asks_the_store_to_raise_instead_of_answering_the_default(self) -> None:
         store = _Store({"featureFlags": {"ENABLE_ACTIONS": True}})
-        await read_platform_feature_flag("ENABLE_ACTIONS", store, default=True)
+        await read_platform_feature_flag("ENABLE_ACTIONS", store)
         assert store.calls == [{"key": PLATFORM_SETTINGS_KEY, "use_cache": False, "raise_on_error": True}]
 
     async def test_an_unreadable_store_answers_the_safe_value_even_when_the_default_is_on(self) -> None:
         store = _Store({"featureFlags": {"ENABLE_ACTIONS": True}}, fail=True)
-        assert await read_platform_feature_flag("ENABLE_ACTIONS", store, default=True) is False
+        assert await read_platform_feature_flag("ENABLE_ACTIONS", store) is False
 
     async def test_an_unreadable_store_refuses_a_flag_whose_safe_value_is_refuse(self) -> None:
         with pytest.raises(RuntimeError):
-            await read_platform_feature_flag("ENABLE_X", _Store(fail=True), default=True, fail_closed=True)
+            await read_platform_feature_flag("ENABLE_SOFT_DELETE", _Store(fail=True), fail_closed=True)
 
     async def test_never_saved_settings_still_answer_the_default(self) -> None:
-        assert await read_platform_feature_flag("ENABLE_ACTIONS", _Store(), default=True) is True
+        assert await read_platform_feature_flag("ENABLE_ACTIONS", _Store()) is True
 
     async def test_an_absent_flag_key_still_answers_the_default(self) -> None:
         store = _Store({"featureFlags": {"ENABLE_OTHER": False}})
-        assert await read_platform_feature_flag("ENABLE_ACTIONS", store, default=True) is True
+        assert await read_platform_feature_flag("ENABLE_ACTIONS", store) is True
 
     async def test_a_saved_value_is_respected(self) -> None:
         store = _Store({"featureFlags": {"enable_actions": False}})
-        assert await read_platform_feature_flag("ENABLE_ACTIONS", store, default=True) is False
+        assert await read_platform_feature_flag("ENABLE_ACTIONS", store) is False
 
 
 class TestAFlagWhoseDefaultIsItsSafeValue:
     async def test_does_not_pass_raise_on_error_so_every_store_double_still_works(self) -> None:
         store = _Store({"featureFlags": {"ENABLE_API_TOOLSETS": True}})
-        await read_platform_feature_flag("ENABLE_API_TOOLSETS", store, default=False)
+        await read_platform_feature_flag("ENABLE_API_TOOLSETS", store)
         assert store.calls[0]["raise_on_error"] is False
 
     async def test_an_unreadable_store_answers_the_default_which_is_the_safe_value(self) -> None:
-        assert await read_platform_feature_flag("ENABLE_API_TOOLSETS", _Store(fail=True), default=False) is False
+        assert await read_platform_feature_flag("ENABLE_API_TOOLSETS", _Store(fail=True)) is False
 
 
 class _Outage:
@@ -118,16 +119,19 @@ async def test_soft_delete_is_refused_while_the_store_cannot_be_reached() -> Non
     assert await is_soft_delete_enabled(_Store()) is False  # never saved: off, as before
 
 
-@pytest.mark.parametrize("flag", sorted(feature_flag_safe_values()))
+@pytest.mark.parametrize("flag", sorted(set(feature_flag_safe_values()) & set(PLATFORM_FLAG_DEFAULTS)))
 @pytest.mark.parametrize("default", [True, False])
-async def test_every_flag_answers_its_safe_value_in_an_outage_whatever_the_callers_default(flag: str, default: bool) -> None:
-    """Every flag this build defines, with either default: an outage answers the safe value, or refuses."""
+async def test_every_flag_answers_its_safe_value_in_an_outage_whatever_its_release_default(
+    flag: str, default: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every flag read here, with either release default: an outage answers the safe value, or refuses."""
+    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, flag, default)
     safe = flag_safe_value(flag)
     if safe == "refuse":
         with pytest.raises(ConnectionError):
-            await read_platform_feature_flag(flag, _Outage(), default=default)
+            await read_platform_feature_flag(flag, _Outage())
     else:
-        assert await read_platform_feature_flag(flag, _Outage(), default=default) is safe
+        assert await read_platform_feature_flag(flag, _Outage()) is safe
 
 
 class _Provider:

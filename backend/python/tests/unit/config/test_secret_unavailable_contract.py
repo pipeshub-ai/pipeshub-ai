@@ -58,6 +58,7 @@ def encrypted_store() -> EncryptedKeyValueStore:
 @pytest.fixture
 def config_service(monkeypatch) -> ConfigurationService:
     monkeypatch.setenv("SECRET_KEY", "unit-test")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
     monkeypatch.setenv("KAFKA_BROKERS", "broker:9092")  # an environment fallback exists for the Kafka key
     return ConfigurationService(log, encrypted_store())
 

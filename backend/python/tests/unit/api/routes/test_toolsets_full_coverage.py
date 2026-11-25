@@ -2,11 +2,13 @@ import base64
 import json
 import logging
 import uuid
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
+from tests.support.bound_org import bind_test_org
 from tests.support.config_double import bridge_cas
 
 
@@ -929,6 +931,8 @@ class TestDeleteToolsetInstanceCredentialCleanup:
                        "instanceName": "J"}]
         cs.list_keys_in_directory = AsyncMock(return_value=[])
         cs.set_config = AsyncMock()
+        # The write replays its change onto a fresh read of the whole list (TSC-21).
+        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
         bridge_cas(cs)
 
         req = _make_request()
@@ -956,6 +960,8 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         ])
         cs.delete_config = AsyncMock(return_value=True)
         cs.set_config = AsyncMock()
+        # The write replays its change onto a fresh read of the whole list (TSC-21).
+        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
         bridge_cas(cs)
 
         req = _make_request()
@@ -982,6 +988,8 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         ])
         cs.delete_config = AsyncMock(side_effect=[RuntimeError("fail"), True])
         cs.set_config = AsyncMock()
+        # The write replays its change onto a fresh read of the whole list (TSC-21).
+        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
         bridge_cas(cs)
 
         req = _make_request()
@@ -1004,6 +1012,8 @@ class TestDeleteToolsetInstanceCredentialCleanup:
                        "instanceName": "J"}]
         cs.list_keys_in_directory = AsyncMock(side_effect=RuntimeError("etcd fail"))
         cs.set_config = AsyncMock()
+        # The write replays its change onto a fresh read of the whole list (TSC-21).
+        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
         bridge_cas(cs)
 
         req = _make_request()
@@ -1310,12 +1320,24 @@ class TestGetInstanceOAuthAuthorizationUrl:
 # ===================================================================
 class TestHandleToolsetOAuthCallbackFlows:
 
+    @pytest.fixture(autouse=True)
+    def jira_setup_check(self) -> Iterator[MagicMock]:
+        """The toolset's own post-OAuth setup check, accepting the token (the real Jira one calls Atlassian; it is
+        covered with the Jira factory)."""
+        factory = MagicMock()
+        factory.test_connection = AsyncMock(return_value=None)
+        with patch(
+            "app.agents.tools.factories.registry.ClientFactoryRegistry.get_factory",
+            side_effect=lambda name: factory if name == "jira" else None,
+        ):
+            yield factory
+
     def _encode_state(self, state, instance_id, user_id, is_agent=False):
         from app.api.routes.toolsets import _encode_state_with_instance
         return _encode_state_with_instance(state, instance_id, user_id, is_agent=is_agent)
 
     @pytest.mark.asyncio
-    async def test_user_flow_happy_path(self):
+    async def test_user_flow_happy_path(self, jira_setup_check):
         """Lines 2301-2407 — successful user OAuth callback."""
         from app.api.routes.toolsets import handle_toolset_oauth_callback
         cs = AsyncMock()
@@ -1346,6 +1368,7 @@ class TestHandleToolsetOAuthCallbackFlows:
 
         assert result["success"] is True
         assert "oauth_success=true" in result["redirect_url"]
+        assert jira_setup_check.test_connection.await_args.kwargs["access_token"] == "token123"
 
     @pytest.mark.asyncio
     async def test_user_flow_user_mismatch(self):
@@ -2329,3 +2352,9 @@ class TestGetAgentToolsetOAuthUrlFlows:
             result = await get_agent_toolset_oauth_url("a1", "i1", req, config_service=cs)
 
         assert "token_access_type" not in result["authorizationUrl"]
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("o1")

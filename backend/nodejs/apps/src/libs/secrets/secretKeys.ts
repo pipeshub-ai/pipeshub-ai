@@ -7,7 +7,9 @@ export type LegacyShape =
   | 'strategyName'
   | 'requeueRecord'
   | 'requeueOutboxEntry'
-  | 'serviceAccountKindState';
+  | 'serviceAccountKindState'
+  | 'importLedger'
+  | 'appliedLedger';
 
 /**
  * Which configuration keys hold secrets: every key the encrypted stores encrypt, i.e. every key except the plaintext
@@ -107,6 +109,10 @@ const RECORD_SHAPES: Partial<
     isStrList(v.ids) &&
     typeof v.sent === 'boolean',
   serviceAccountKindState: (v) => isInt(v.version) && isStrList(v.userIds),
+  importLedger: (v) =>
+    typeof v.migration === 'string' && Array.isArray(v.imported),
+  appliedLedger: (v) =>
+    typeof v.migration === 'string' && Array.isArray(v.applied),
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>

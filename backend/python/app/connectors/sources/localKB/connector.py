@@ -44,6 +44,7 @@ from app.utils.api_call import make_api_call
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import generate_jwt
+from app.utils.storage_download import is_signed_url_reply
 
 if TYPE_CHECKING:
     from app.services.storage_documents import StorageDocumentInfo
@@ -176,10 +177,8 @@ class KnowledgeBaseConnector(BaseConnector):
                     headers={"Authorization": f"Bearer {storage_token}"}
                 ) as response:
                     if response.status == HttpStatusCode.OK.value:
-                        content_type = response.headers.get("Content-Type", "")
-
-                        # Check if response is JSON (cloud storage) or file (local storage)
-                        if "application/json" in content_type:
+                        # Cloud storage answers with {signedUrl}; local storage with the file itself
+                        if is_signed_url_reply(response.headers):
                             # Cloud storage: response contains signed URL
                             data = await response.json()
                             signed_url = data.get("signedUrl")

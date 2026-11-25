@@ -114,6 +114,7 @@ def encrypted_over(inner, secret: str) -> EncryptedKeyValueStore:
 
 async def test_unreadable_secret_blocks_the_read_modify_write_on_a_real_backend(store, key, monkeypatch) -> None:
     monkeypatch.setenv("SECRET_KEY", "x")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
     # The change-watch thread runs its own event loop on the same store; this test is about reads and writes.
     monkeypatch.setattr(ConfigurationService, "_start_watch", lambda self: None)
     writer = ConfigurationService(log, encrypted_over(store, "the-right-key"))
@@ -134,6 +135,7 @@ async def test_unreadable_secret_blocks_the_read_modify_write_on_a_real_backend(
 
 async def test_read_modify_write_conflicts_when_the_key_changes_under_it(store, key, monkeypatch) -> None:
     monkeypatch.setenv("SECRET_KEY", "x")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
     monkeypatch.setattr(ConfigurationService, "_start_watch", lambda self: None)
     svc = ConfigurationService(log, encrypted_over(store, "k"))
     try:

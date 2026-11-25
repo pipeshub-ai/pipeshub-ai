@@ -34,6 +34,7 @@ ROUTERS = (
 
 def _store(monkeypatch: pytest.MonkeyPatch, secret_key: str, prefix: str) -> tuple[ConfigurationService, EncryptedKeyValueStore]:
     monkeypatch.setenv("SECRET_KEY", secret_key)
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
     monkeypatch.setenv("KV_STORE_TYPE", "redis")
     monkeypatch.setenv("REDIS_HOST", REDIS_HOST)
     monkeypatch.setenv("REDIS_PORT", str(REDIS_PORT))

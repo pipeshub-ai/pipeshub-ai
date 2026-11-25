@@ -4,10 +4,11 @@
 fingerprint differs refuses every write and delete of a stored secret and every recovery action
 (``KeyFenced``, 503 ``SECRET_KEY_MISMATCH``), so two keys never mix in one install. Each process also keeps a short
 lease under ``/services/keyFence/live/<fp8>/<instance>`` so that ``recover`` can see whether a process holding another
-key is still running. Only ``recover adopt-key`` changes the fence.
+key is still running. While ``SECRET_KEY`` is rotated (ADR-KEY-01) a process also accepts a fence naming the ring's other
+key, and ``rotate-secret-key rotate`` moves the fence to the new key last; otherwise only ``recover adopt-key`` changes it.
 
 The fingerprint is ``HMAC-SHA256(derived key, "pipeshub key fence v1")``, the first 32 hex characters; the derived key is
-the one both ciphers use (the hex SHA-256 of ``SECRET_KEY``). Node computes the same (``libs/secrets/keyFence.ts``).
+the hex SHA-256 of ``SECRET_KEY``, whichever key ``SECRET_KEY_KDF`` makes the ciphers write with. Node computes the same (``libs/secrets/keyFence.ts``).
 Every stored AES-GCM value already lets someone with read access to the store test a guessed key offline, so the
 fingerprint discloses nothing new; only its first 8 characters are ever printed.
 """
@@ -26,6 +27,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
+
+from app.utils.encryption.secret_key_ring import SecretKeyRingError, secret_key_ring
 
 if TYPE_CHECKING:
     from app.config.key_value_store import WriteGuard
@@ -53,12 +56,24 @@ logger = logging.getLogger(__name__)
 
 
 def fingerprint_of_derived_key(hex_key: str) -> str:
-    """The fingerprint of a derived key (the hex SHA-256 of ``SECRET_KEY`` the ciphers hold)."""
+    """The fingerprint of a derived key (the hex SHA-256 of ``SECRET_KEY``)."""
     return hmac.new(bytes.fromhex(hex_key), _MESSAGE, hashlib.sha256).hexdigest()[:32]
 
 
 def fingerprint_of_secret(secret: str) -> str:
     return fingerprint_of_derived_key(hashlib.sha256(secret.encode()).hexdigest())
+
+
+def accepted_fingerprints(hex_key: str) -> tuple[str, ...]:
+    """The fingerprints a fence may name for a process whose cipher key is ``hex_key``: its own first, then the key ring's
+    other key's. A cipher key that is not the deployment's (a test's, a component's) is its own fingerprint."""
+    try:
+        ring = secret_key_ring()
+    except SecretKeyRingError:
+        return (fingerprint_of_derived_key(hex_key),)
+    if hex_key not in ring.cipher_keys()[:2]:
+        return (fingerprint_of_derived_key(hex_key),)
+    return tuple(fingerprint_of_derived_key(hashed) for hashed in ring.hashed())
 
 
 def is_template_default(fp: str) -> bool:
@@ -122,11 +137,12 @@ class KeyFence:
 
     def __init__(self, raw_store: Any, hex_key: str) -> None:  # noqa: ANN401
         self._raw_store = raw_store
-        self.fp = fingerprint_of_derived_key(hex_key)
+        self.accepted = accepted_fingerprints(hex_key)
+        self.fp = self.accepted[0]
         self._seen = False
 
     async def check(self) -> WriteGuard | None:
-        """Refuse unless the fence names this process's key. Answers the fence's exact bytes as a write guard, so the
+        """Refuse unless the fence names a key of this process's ring. Answers the fence's exact bytes as a write guard, so the
         write that follows compares them in the same store operation; ``None`` on an install with no fence yet."""
         record = parse_fence(await self._raw_store.get_raw(FENCE_KEY))
         if record.state == "absent":
@@ -137,7 +153,7 @@ class KeyFence:
         if record.state == "invalid":
             raise KeyFenced("the key fence cannot be read")
         self._seen = True
-        if record.fp != self.fp:
+        if record.fp not in self.accepted:
             raise KeyFenced("the key fence names another key")
         return (FENCE_KEY, bytes(record.raw))
 
@@ -261,7 +277,7 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
                     "See docs/deployment/lost-secret-key-recovery.md.", tag_failures,
                 )
         record = parse_fence(await raw_store.get_raw(FENCE_KEY))
-    if record.state == "ok" and record.fp != fence.fp:
+    if record.state == "ok" and record.fp not in fence.accepted:
         log.error(
             "This process's SECRET_KEY (%s...) is not the install's (%s...): writes of stored secrets are refused.",
             fence.fp[:8], record.fp[:8],
@@ -272,7 +288,7 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
 async def keep_lease(encrypted_store: Any, service: str, log: logging.Logger) -> None:  # noqa: ANN401
     """Renew this process's lease until cancelled. A failed renewal is logged; the next one tries again."""
     raw_store = encrypted_store.store
-    fp = fingerprint_of_derived_key(encrypted_store.encryption_service.secret_key)
+    fp = accepted_fingerprints(encrypted_store.encryption_service.secret_key)[0]
     instance = instance_id(service)
     while True:
         try:
