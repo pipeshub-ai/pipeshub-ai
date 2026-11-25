@@ -4919,14 +4919,15 @@ export const updateWebSearchProvider =
       }
 
       // Applied to the value as stored now; written only if nobody changed it meanwhile.
-      let vanished = false;
+      let vanished = false as boolean;
       await updateConfig<WebSearchConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.webSearch,
         (current) => {
           const latest = current;
-          const target = latest?.providers?.find(
+          const stored = latest as Partial<WebSearchConfig> | null;
+          const target = stored?.providers?.find(
             (p: WebSearchProviderConfiguration) =>
               p.providerKey === providerKey,
           );
@@ -5034,8 +5035,9 @@ export const deleteWebSearchProvider =
         configPaths.webSearch,
         (current) => {
           const latest = current;
+          const stored = latest as Partial<WebSearchConfig> | null;
           const index =
-            latest?.providers?.findIndex(
+            stored?.providers?.findIndex(
               (p) => p.providerKey === providerKey,
             ) ?? -1;
           if (!latest || index === -1) return NO_CHANGE; // already gone
@@ -5249,7 +5251,8 @@ export const updateDefaultWebSearchProvider =
         configCipher(),
         configPaths.webSearch,
         (current) => {
-          const target = current?.providers?.find(
+          const stored = current as Partial<WebSearchConfig> | null;
+          const target = stored?.providers?.find(
             (p) => p.providerKey === providerKey,
           );
           if (!current || !target) return NO_CHANGE;
