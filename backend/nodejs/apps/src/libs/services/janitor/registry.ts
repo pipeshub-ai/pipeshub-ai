@@ -6,6 +6,8 @@ import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifec
 import { mailLogTask } from './mail-log.task';
 import { oauthAppsTask } from './oauth-apps.task';
 import { createUserActivitiesTask } from './user-activities.task';
+import { createUserPurgeTask } from '../../../modules/user_management/janitor/user-purge.task';
+import { createGroupPurgeTask } from '../../../modules/user_management/janitor/group-purge.task';
 import type { JanitorDeps, JanitorTask } from './types';
 
 /** The shared Node tasks, in the order each tick runs them; add new shared tasks here. */
@@ -20,6 +22,8 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     createUserActivitiesTask(),
     mailLogTask,
     oauthAppsTask,
+    createUserPurgeTask(deps.kv),
+    createGroupPurgeTask(),
   ];
 }
 

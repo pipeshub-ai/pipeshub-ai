@@ -244,6 +244,15 @@ def repo_dir(org_id: str, user_id: str, repo_key: str, base: Path | None = None)
     return (base or store_base()) / _segment(org_id) / _segment(user_id) / hashlib.sha256(repo_key.encode()).hexdigest()[:32]
 
 
+def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
+    """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there."""
+    user_dir = (base or store_base()) / _segment(org_id) / _segment(user_id)
+    if not user_dir.is_dir():
+        return False
+    shutil.rmtree(user_dir)
+    return True
+
+
 def find_by_connector(org_id: str, connector_id: str, base: Path | None = None) -> list[Repo]:
     """The mirrors in ``org_id`` that belong to ``connector_id``, found by the connector id each repo.json records.
 

@@ -1430,12 +1430,23 @@ export class PgConversationRepository
     return this.softDeleteWhere(orgId, 'project', project, deletedBy, tx);
   }
 
+  async softDeleteByOwner(
+    orgId: string,
+    userId: string,
+    deletedAt: number,
+  ): Promise<number> {
+    const owner = oidOf(userId);
+    if (!owner) return 0;
+    return this.softDeleteWhere(orgId, 'owner', owner, null, undefined, deletedAt);
+  }
+
   private async softDeleteWhere(
     orgId: string,
-    by: 'agent' | 'project',
+    by: 'agent' | 'project' | 'owner',
     value: string,
     deletedBy: string | null,
     tx?: Tx,
+    deletedAt?: number,
   ): Promise<number> {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
@@ -1445,10 +1456,14 @@ export class PgConversationRepository
           ? `/* pipeshub:conversation.soft_delete_by_agent */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
               WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted`
-          : `/* pipeshub:conversation.soft_delete_by_project */ UPDATE conversation.chat_sessions SET is_deleted = true,
+          : by === 'project'
+            ? `/* pipeshub:conversation.soft_delete_by_project */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted`,
-        [k.orgId, value, (deletedBy && oidOf(deletedBy)) || null, now, now.getTime()],
+              WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted`
+            : `/* pipeshub:conversation.soft_delete_by_owner */ UPDATE conversation.chat_sessions SET is_deleted = true,
+              deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
+              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted`,
+        [k.orgId, value, (deletedBy && oidOf(deletedBy)) || null, now, deletedAt ?? now.getTime()],
       );
       return rowCount ?? 0;
     });

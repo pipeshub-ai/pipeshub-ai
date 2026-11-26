@@ -22,6 +22,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Iterable
 
 _logger = logging.getLogger(__name__)
 _pruning: set[asyncio.Task[None]] = set()
@@ -502,6 +503,32 @@ async def resolve_link(config_service: ConfigurationService, token: str, now_ms:
 async def delete_user_links(config_service: ConfigurationService, connector_id: str, user_id: str) -> bool:
     """Delete every connect link of ``user_id`` (once they connected, or were removed)."""
     return await delete_config_confirmed(config_service, _link_key(connector_id, user_id))
+
+
+async def delete_user_everywhere(config_service: ConfigurationService, connector_ids: Iterable[str], user_id: str) -> int:
+    """A deleted user's connection, invite, connect links and pending sign-in on each of these connectors.
+
+    A held connection is marked removed first, so a writer that read it earlier cannot bring it back
+    (``save_connection``). Returns how many connections were removed; raises when a key could not be deleted,
+    so the caller retries. Running it again finds nothing.
+    """
+    removed = 0
+    for connector_id in connector_ids:
+        held = await config_service.get_config(
+            connection_path(connector_id, user_id), use_cache=False, keep_in_cache=False, raise_on_error=True
+        )
+        if held is not None:
+            await mark_removed(config_service, connector_id, user_id, get_epoch_timestamp_in_ms())
+            removed += 1
+        gone = (
+            await delete_connection(config_service, connector_id, user_id)
+            and await delete_invite(config_service, connector_id, user_id)
+            and await delete_user_links(config_service, connector_id, user_id)
+            and await delete_config_confirmed(config_service, sign_in_path(connector_id, user_id))
+        )
+        if not gone:
+            raise RuntimeError(f"Could not delete the per-user keys of a deleted user on connector {connector_id}")
+    return removed
 
 
 # ==================== Member list ====================

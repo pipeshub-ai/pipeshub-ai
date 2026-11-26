@@ -160,11 +160,14 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
-import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
-import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
-import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
 import { ProjectService } from '../../projects/services/project.service';
 import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
+import {
+  deactivateUser,
+  handOverUserApps,
+  revokeUserAccess,
+  userDeletedEvent,
+} from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
 
 // What the auth service reads from an email lookup: the session and refresh
@@ -242,6 +245,8 @@ export const USER_REACTIVATE_NOT_FINISHED =
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
+export const USER_BEING_PURGED =
+  'This account is being permanently deleted; try again later.';
 export const USER_PROMOTED_DURING_DELETE =
   'This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.';
 
@@ -1957,46 +1962,16 @@ export class UserController {
     deletedUserId: unknown,
     actorUser: Record<string, unknown>,
   ): Promise<void> {
-    const orgOid = String(orgId);
-    const userOid = String(deletedUserId);
     const actorIdRaw = actorUser.userId ?? actorUser._id;
     if (actorIdRaw == null) {
       throw new UnauthorizedError('Unauthorized to delete the user');
     }
-    const actorId = idOf(actorIdRaw);
-
-    // Through the repository, not OAuthTokenService: that service is
-    // registered only once the OAuth provider is up, and a deletion must not
-    // go through without this.
-    const tokens = getOAuthTokenRepository();
-    await tokens.revokeAllForUser(userOid);
-    await tokens.revokeAgentRegistrationsForUser(userOid);
-    await tokens.deleteUnusedCodesForUser(userOid);
-
-    const apps = getOAuthAppRepository();
-    const actingAsUser = await apps.listClientIdsActingAsCreator(
-      orgOid,
-      userOid,
+    await revokeUserAccess(String(orgId), String(deletedUserId));
+    await handOverUserApps(
+      String(orgId),
+      String(deletedUserId),
+      idOf(actorIdRaw),
     );
-    const oauthTokenService = resolveOAuthTokenService();
-    if (oauthTokenService) {
-      for (const clientId of actingAsUser) {
-        if (!clientId) {
-          continue;
-        }
-        try {
-          await oauthTokenService.revokeAllTokensForApp(clientId);
-        } catch (err) {
-          this.logger.error(
-            'Failed to revoke OAuth tokens when deleting user',
-            { clientId, error: err },
-          );
-        }
-      }
-    }
-    await apps.softDeleteActingAsCreator(orgOid, userOid, actorId);
-
-    await apps.transferCreatedBy(orgOid, userOid, actorId);
   }
 
   protected async removeDeletedUserFromProjects(
@@ -2095,7 +2070,15 @@ export class UserController {
 
       await getGroupRepository().removeFromAll(orgId, userId);
 
-      await this.handOverOAuthOfDeletedUser(orgId, userId, req.user);
+      const actorIdRaw = req.user.userId ?? req.user._id;
+      if (actorIdRaw == null) {
+        throw new UnauthorizedError('Unauthorized to delete the user');
+      }
+      // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir (C10, C11).
+      const { heirUserId } = await deactivateUser(orgId, userId, {
+        actorUserId: idOf(actorIdRaw),
+        reason: 'delete',
+      });
 
       await this.removeDeletedUserFromProjects(req, orgId, userId);
 
@@ -2138,6 +2121,7 @@ export class UserController {
         signedOut: true,
         deletedBy: req.user?.userId ?? req.user?._id,
         onlyMember: true,
+        heirUserId,
       });
       if (!removed) {
         throw userRefusal(
@@ -2148,16 +2132,14 @@ export class UserController {
       auditUserChange('user.delete', userId);
 
       await this.eventService.start();
-      const event: Event = {
-        eventType: EventType.DeleteUserEvent,
-        timestamp: Date.now(),
-        payload: {
-          orgId: user.orgId,
-          userId: user._id,
-          email: user.email,
-        },
-      };
-      await this.eventService.publishEvent(event);
+      await this.eventService.publishEvent(
+        userDeletedEvent(user, 'delete', {
+          heirUserId,
+          deletedAt: removed.deletedAt
+            ? new Date(removed.deletedAt).getTime()
+            : Date.now(),
+        }),
+      );
       await this.eventService.stop();
 
       res.json({ message: 'User deleted successfully', ...deletedUserFields });
@@ -2781,6 +2763,11 @@ export class UserController {
     // Fast refusal before anything is written; the count that holds is the
     // one writeEnsuringAdminCap makes after the grant.
     await assertCanPromoteAdmin(orgId, additionalAdmins);
+
+    // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
+    if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
+      throw new ConflictError(USER_BEING_PURGED);
+    }
 
     if (deletedUsers.length > 0) {
       // Recorded before the accounts come back, and nothing is restored without it:

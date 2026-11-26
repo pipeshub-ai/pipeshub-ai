@@ -725,6 +725,7 @@ column identity.user_pictures.user_id type=identity.oid24 notnull=true identity=
 column identity.user_pictures.version type=integer notnull=true identity= generated= default=0
 column identity.users.address type=jsonb notnull=false identity= generated= default=-
 column identity.users.created_at type=timestamp with time zone notnull=true identity= generated= default=-
+column identity.users.deleted_at type=timestamp with time zone notnull=false identity= generated= default=-
 column identity.users.deleted_by type=text notnull=false identity= generated= default=-
 column identity.users.description type=text notnull=false identity= generated= default=-
 column identity.users.designation type=text notnull=false identity= generated= default=-
@@ -740,6 +741,7 @@ column identity.users.last_name type=text notnull=false identity= generated= def
 column identity.users.middle_name type=text notnull=false identity= generated= default=-
 column identity.users.mobile type=text notnull=false identity= generated= default=-
 column identity.users.org_id type=text notnull=true identity= generated= default=-
+column identity.users.purge type=jsonb notnull=false identity= generated= default=-
 column identity.users.restore_op_id type=text notnull=false identity= generated= default=-
 column identity.users.role type=text notnull=true identity= generated= default='member'::text
 column identity.users.slug type=text notnull=true identity= generated= default=-

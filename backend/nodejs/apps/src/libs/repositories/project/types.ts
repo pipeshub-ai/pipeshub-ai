@@ -130,6 +130,12 @@ export interface ProjectRepository {
   ): Promise<ProjectDto[]>;
   /** Removes the person from every project's members in the organisation. */
   removeUserFromAll(orgId: string, userId: string): Promise<void>;
+  /** Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row); returns the ids. */
+  transferOwner(
+    orgId: string,
+    fromUserId: string,
+    toUserId: string,
+  ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of
    * `teamIds`), or can see because they are organisation-wide.

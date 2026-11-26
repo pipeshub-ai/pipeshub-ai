@@ -309,6 +309,31 @@ export class MongoProjectRepository implements ProjectRepository {
     );
   }
 
+  async transferOwner(
+    orgId: string,
+    fromUserId: string,
+    toUserId: string,
+  ): Promise<string[]> {
+    const filter = {
+      orgId: new Types.ObjectId(orgId),
+      userId: new Types.ObjectId(fromUserId),
+      isDeleted: false,
+    };
+    const owned = await Project.find(filter).select('_id').lean();
+    if (owned.length === 0) return [];
+    const ids = owned.map((p) => p._id);
+    const to = new Types.ObjectId(toUserId);
+    // The owner is implicit, never a member row.
+    await Project.updateMany(
+      { _id: { $in: ids }, ...filter },
+      {
+        $set: { userId: to },
+        $pull: { members: { principalType: 'user', principalId: to } },
+      },
+    );
+    return ids.map(String);
+  }
+
   async listAccessibleIds(
     orgId: string,
     userId: string,

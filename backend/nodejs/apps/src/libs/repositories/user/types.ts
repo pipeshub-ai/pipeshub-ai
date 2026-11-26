@@ -13,6 +13,15 @@ import type { Tx } from '../uow';
 
 export type UserRole = 'admin' | 'member';
 
+/** Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. */
+export interface UserPurgeState {
+  requestedAt?: number;
+  attempts?: number;
+  lastError?: string;
+  /** Who took over what the person owned (an admin); absent when nobody could. */
+  heirUserId?: string;
+}
+
 export interface UserDto {
   _id: string;
   orgId: string;
@@ -33,6 +42,8 @@ export interface UserDto {
   address?: Record<string, unknown>;
   isDeleted?: boolean;
   deletedBy?: string;
+  deletedAt?: Date;
+  purge?: UserPurgeState;
   createdAt?: Date;
   updatedAt?: Date;
   __v?: number;
@@ -281,10 +292,36 @@ export interface UserRepository {
   markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string; onlyMember?: boolean },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      /** Stored as `purge.heirUserId` (null: nobody took over). */
+      heirUserId?: string | null;
+    },
   ): Promise<UserDto | null>;
-  /** Brings removed accounts at these addresses back as members; returns every live account at them, restored now or already live. */
+  /**
+   * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
+   * account at them, restored now or already live. An account whose erasure has started stays removed.
+   */
   restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
+  /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
+  stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
+  /** Removed people (no service accounts) whose `deletedAt` is at or before `cutoff`, oldest first. */
+  listPurgeDue(orgId: string, cutoff: Date, limit: number): Promise<UserDto[]>;
+  /** Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. */
+  setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+  ): Promise<boolean>;
+  /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
+  hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean>;
   /** Makes these live people admins; removed accounts are skipped, and a batch naming a live service account is refused. */
   promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void>;
   setRole(orgId: string, id: string, role: UserRole): Promise<void>;

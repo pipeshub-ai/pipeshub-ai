@@ -163,6 +163,19 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     await this.recordMany([entry]);
   }
 
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const user = oidOf(userId);
+    if (user === undefined) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.activity_delete_for_user */ DELETE FROM identity.user_activities WHERE org_id = $1 AND user_id = $2',
+        [k.orgId, user],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
   async recordMany(entries: NewActivity[]): Promise<void> {
     const checked = entries.map(checkActivity);
     const named = checked.filter((e) => e.orgId !== undefined);

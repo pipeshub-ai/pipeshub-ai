@@ -45,6 +45,14 @@ export class MongoActivityRepository implements ActivityRepository {
     await UserActivities.insertMany(entries);
   }
 
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const result = await UserActivities.deleteMany({
+      orgId: { $eq: orgId },
+      userId: { $eq: userId },
+    }).exec();
+    return result.deletedCount;
+  }
+
   async latestSessionEnding(
     userId: string,
     orgId: string,

@@ -134,6 +134,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listDeletedSessions',
   'listCarriedAttachments',
   'listPurgeable',
+  'listPurgeDue',
   'listRevocationOwed',
   'listSessionAttachmentRefs',
   'listErasureRequests',

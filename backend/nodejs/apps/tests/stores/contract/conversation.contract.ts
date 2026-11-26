@@ -490,6 +490,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.countByProject(org, u2, [p1])).get(p1)).to.equal(undefined);
       expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(0);
     });
+
+    it("softDeleteByOwner deletes the person's live chats dated as given, and nobody else's", async () => {
+      const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId();
+      const mine = await open(org, u1);
+      const theirs = await open(org, u2);
+      expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(1);
+      expect(await repo.findById(mine._id)).to.include({ isDeleted: true });
+      const due = (await repo.listPurgeable(2_000, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.deep.equal([mine._id]);
+      expect((await repo.findById(theirs._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(0);
+    });
   });
 
   describe('run lease', () => {

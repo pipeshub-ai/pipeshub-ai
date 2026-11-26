@@ -1,0 +1,128 @@
+"""What a deleted user owned passes to an heir (an admin): knowledge bases, agents and agent templates.
+
+Shares the user gave others stay: only the user's own OWNER edge moves. Each item is selected by "still created
+by the user" and its creator is rewritten last, so a second run finds nothing and a crashed one resumes. Every call
+is on the graph interface, so the same steps run on every graph store.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from app.config.constants.arangodb import CollectionNames, Connectors
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+_APPS = CollectionNames.APPS.value
+_USERS = CollectionNames.USERS.value
+_PERMISSION = CollectionNames.PERMISSION.value
+
+
+class HeirNotFoundError(RuntimeError):
+    """The heir has no graph user yet; the event is redelivered until it has one."""
+
+
+@dataclass
+class TransferResult:
+    heir_key: str = ""
+    kbs: int = 0
+    agents: int = 0
+    deactivated_agents: int = 0
+    templates: int = 0
+
+
+def _key(doc: dict[str, Any]) -> str | None:
+    key = doc.get("id") or doc.get("_key")
+    return str(key) if key else None
+
+
+def runs_as_creator(agent: dict[str, Any]) -> bool:
+    """A service agent with no bound service account searches as its creator (see ``api/routes/agent.py``)."""
+    return bool(agent.get("isServiceAccount")) and not agent.get("serviceAccountUserId")
+
+
+async def _move_owner_edge(graph: Any, user_key: str, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
+    """The heir's edge becomes OWNER (created, or its role replaced); the user's edge goes."""
+    now = get_epoch_timestamp_in_ms()
+    await graph.batch_create_edges([{
+        "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": collection,
+        "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now, **edge,
+    }], _PERMISSION)
+    await graph.batch_delete_edges(
+        [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": collection}], _PERMISSION,
+    )
+
+
+async def transfer_user_ownership(
+    graph: Any,  # noqa: ANN401 - IGraphDBProvider
+    org_id: str,
+    *,
+    user_key: str,
+    user_id: str,
+    heir_user_id: str,
+    dry_run: bool = False,
+) -> TransferResult:
+    """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
+
+    Agents that would run as their creator are switched off on the way, so none starts running with the heir's
+    rights until the heir turns it back on. With ``dry_run`` it only counts.
+    """
+    heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True)
+    heir_key = _key(heir or {})
+    if not heir_key:
+        raise HeirNotFoundError(f"heir {heir_user_id} has no graph user")
+    result = TransferResult(heir_key=heir_key)
+
+    kbs = await graph.get_nodes_by_filters(
+        _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": user_id}, raise_on_error=True,
+    )
+    agents = await graph.get_nodes_by_filters(
+        CollectionNames.AGENT_INSTANCES.value, {"createdBy": user_key}, raise_on_error=True,
+    )
+    templates = await graph.get_nodes_by_filters(
+        CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key}, raise_on_error=True,
+    )
+    if dry_run:
+        result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)
+        result.deactivated_agents = sum(1 for a in agents if runs_as_creator(a))
+        return result
+
+    user = await graph.get_document(user_key, _USERS, raise_on_error=True) or {}
+    default_kb = user.get("defaultKnowledgeBaseId")
+    for kb in kbs:
+        key = _key(kb)
+        if not key:
+            continue
+        now = get_epoch_timestamp_in_ms()
+        await _move_owner_edge(
+            graph, user_key, heir_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
+        )
+        await graph.ensure_app_membership(heir_key, _USERS, key, is_external=False)
+        update: dict[str, Any] = {"createdBy": heir_user_id, "updatedAtTimestamp": now}
+        # The user's default stays a visible knowledge base of the heir, named after its old owner, instead of a
+        # second hidden default.
+        if key == default_kb or kb.get("hideConnector"):
+            update["hideConnector"] = False
+            update["name"] = f"{kb.get('name') or 'Private'} ({user.get('email') or user_id})"
+        await graph.update_node(key, _APPS, update)
+        result.kbs += 1
+
+    for collection, docs in (
+        (CollectionNames.AGENT_INSTANCES.value, agents),
+        (CollectionNames.AGENT_TEMPLATES.value, templates),
+    ):
+        for doc in docs:
+            key = _key(doc)
+            if not key:
+                continue
+            await _move_owner_edge(graph, user_key, heir_key, key, collection)
+            update = {"createdBy": heir_key, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}
+            if collection == CollectionNames.AGENT_INSTANCES.value:
+                if runs_as_creator(doc) and doc.get("isActive") is not False:
+                    update["isActive"] = False
+                    result.deactivated_agents += 1
+                result.agents += 1
+            else:
+                result.templates += 1
+            await graph.update_node(key, collection, update)
+    return result

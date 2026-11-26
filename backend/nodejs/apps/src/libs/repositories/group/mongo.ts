@@ -19,6 +19,15 @@ import type {
 
 const dto = (row: unknown): GroupDto => toPlain<GroupDto>(row);
 
+const purgeDueFilter = (orgId: string, cutoff: Date, id?: string) =>
+  asQueryFilter<UserGroup>({
+    ...(id === undefined ? {} : { _id: id }),
+    orgId,
+    isDeleted: true,
+    type: { $nin: ['admin', 'everyone'] },
+    updatedAt: { $lte: cutoff },
+  });
+
 export class MongoGroupRepository implements GroupRepository {
   async list(
     orgId: string,
@@ -151,6 +160,23 @@ export class MongoGroupRepository implements GroupRepository {
     group.deletedBy = deletedBy as unknown as mongoose.Types.ObjectId;
     await group.save();
     return dto(group);
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+  ): Promise<GroupDto[]> {
+    const rows = await UserGroups.find(purgeDueFilter(orgId, cutoff))
+      .sort({ updatedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async purgeDeleted(orgId: string, id: string, cutoff: Date): Promise<boolean> {
+    const res = await UserGroups.deleteOne(purgeDueFilter(orgId, cutoff, id));
+    return res.deletedCount > 0;
   }
 
   async addMembers(

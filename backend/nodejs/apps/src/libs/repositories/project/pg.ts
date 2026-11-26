@@ -502,6 +502,31 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
+  async transferOwner(
+    orgId: string,
+    fromUserId: string,
+    toUserId: string,
+  ): Promise<string[]> {
+    const from = oidOf(fromUserId);
+    const to = oidOf(toUserId);
+    if (!from || !to) return [];
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted RETURNING id',
+        [k.orgId, from, to, new Date()],
+      );
+      const ids = rows.map((r) => r.id);
+      if (ids.length > 0)
+        // The owner is implicit, never a member row.
+        await k.query(
+          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3",
+          [k.orgId, ids, to],
+        );
+      return ids;
+    });
+  }
+
   async listAccessibleIds(
     orgId: string,
     userId: string,

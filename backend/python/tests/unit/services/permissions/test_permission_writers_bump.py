@@ -178,6 +178,10 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -282,6 +286,10 @@ NEW_RECORD = "owner edge of a record or artifact created in the same request: no
 HELPER = "helper: every route or method that calls it bumps (checked by the guard on its callers)"
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,

@@ -827,6 +827,15 @@ export interface ConversationRepository {
     deletedBy: string | null,
     tx?: Tx,
   ): Promise<number>;
+  /**
+   * Soft-deletes every live session the person owns, dated `deletedAt` (epoch ms), so the chat purge takes them once that
+   * is past the grace window. Returns how many changed.
+   */
+  softDeleteByOwner(
+    orgId: string,
+    userId: string,
+    deletedAt: number,
+  ): Promise<number>;
   setProjectLink(
     scope: SessionScope,
     id: string,

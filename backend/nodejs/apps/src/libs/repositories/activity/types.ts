@@ -79,6 +79,8 @@ export interface ActivityRepository {
     userIds: string[],
     since: Date,
   ): Promise<ActivityDto[]>;
+  /** Removes every entry of this person in the organisation (their account is being erased); number removed. */
+  deleteForUser(orgId: string, userId: string): Promise<number>;
   /** The newest password change of this person. */
   latestPasswordChange(
     userId: string,

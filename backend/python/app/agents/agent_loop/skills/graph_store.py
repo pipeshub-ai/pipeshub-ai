@@ -1860,3 +1860,40 @@ async def erase_skill_author(
         if cleared:
             await graph.update_node(key, _VERSIONS, cleared)
     return erased, reassigned
+
+
+async def transfer_skill_author(
+    graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None], heir_key: str,
+) -> tuple[int, int]:
+    """A deleted user's skills when their work passes to an heir: personal ones move to the heir with their OWNER
+    edge; team and org ones pass to the org as ``erase_skill_author`` does. Idempotent. Returns ``(moved, reassigned)``."""
+    ids = {i for i in author_ids if i}
+    if not ids:
+        return 0, 0
+    moved = 0
+    for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id}):
+        key = _doc_id(doc)
+        if (
+            key is None
+            or doc.get("source") == SkillSource.BUILTIN.value
+            or doc.get("createdBy") not in ids
+            or SkillSharing.of(doc).scope != SkillScope.PERSONAL
+        ):
+            continue
+        now = get_epoch_timestamp_in_ms()
+        await graph.batch_create_edges([{
+            "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS,
+            "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], _PERMISSION)
+        await graph.batch_delete_edges(
+            [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids if a != heir_key],
+            _PERMISSION,
+        )
+        # The author last: it is what a retry selects on.
+        await graph.update_node(key, _SKILLS, {
+            "createdBy": heir_key,
+            **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
+        })
+        moved += 1
+    _, reassigned = await erase_skill_author(graph, org_id, ids)
+    return moved, reassigned

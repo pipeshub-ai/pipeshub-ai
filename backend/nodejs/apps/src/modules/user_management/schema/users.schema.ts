@@ -5,6 +5,7 @@ import { jurisdictions } from '../../../libs/utils/juridiction.utils';
 
 import { Address } from '../../../libs/utils/address.utils';
 import { generateUniqueSlug } from '../../../libs/repositories/slug/mongo';
+import type { UserPurgeState } from '../../../libs/repositories/user/types';
 import {
   applyServiceAccountRules,
   serviceAccountFields,
@@ -57,6 +58,10 @@ export interface User extends Document, Address {
   address?: Address;
   isDeleted?: boolean;
   deletedBy?: string;
+  /** When the account was removed; the purge erases it once the grace window has passed. */
+  deletedAt?: Date;
+  /** Progress of the account's permanent erasure (`userPurge`). */
+  purge?: UserPurgeState;
   /** The default chat's coding engine (ENGPICK): an engine kind or `none`; absent: the org's default. */
   codingEngine?: string;
   /** The person turned their own agent memory off; absent: on. */
@@ -97,6 +102,17 @@ export const userSchema = new Schema<User>(
     },
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: String },
+    deletedAt: { type: Date },
+    purge: {
+      type: {
+        _id: false,
+        requestedAt: { type: Number },
+        attempts: { type: Number },
+        lastError: { type: String },
+        heirUserId: { type: String },
+      },
+      default: undefined,
+    },
     codingEngine: { type: String, maxlength: 64 },
     harnessMemoryOff: { type: Boolean },
   },
@@ -106,6 +122,10 @@ export const userSchema = new Schema<User>(
 // The bare `@` list (`listOrgMembers`) reads one org's members by name, a few at a time: walked in this order, it
 // stops after the few it shows instead of sorting the whole org in memory for every new chat.
 userSchema.index({ orgId: 1, fullName: 1, _id: 1 });
+userSchema.index(
+  { orgId: 1, deletedAt: 1 },
+  { name: 'purge_due', partialFilterExpression: { isDeleted: true } },
+);
 
 userSchema.pre<User>('save', async function () {
   // Mongoose 9: async hooks signal failure by throwing, with no next callback.

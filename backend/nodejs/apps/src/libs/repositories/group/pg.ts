@@ -238,6 +238,38 @@ export class PgGroupRepository implements GroupRepository, Importable {
     });
   }
 
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+  ): Promise<GroupDto[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<GroupRow>(
+        `/* pipeshub:identity.group_list_purge_due */ SELECT ${COLS} FROM identity.user_groups g
+          WHERE g.org_id = $1 AND g.is_deleted AND g.type NOT IN ('admin', 'everyone') AND g.updated_at <= $2
+          ORDER BY g.updated_at, g.id LIMIT $3`,
+        [k.orgId, cutoff, limit],
+      );
+      return rows.map(dto);
+    });
+  }
+
+  /** Its member rows go with it (the foreign key cascades). */
+  async purgeDeleted(orgId: string, id: string, cutoff: Date): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.group_purge_deleted */ DELETE FROM identity.user_groups g
+          WHERE g.org_id = $1 AND g.id = $2::text AND g.is_deleted AND g.type NOT IN ('admin', 'everyone') AND g.updated_at <= $3`,
+        [k.orgId, oid, cutoff],
+      );
+      return (rowCount ?? 0) > 0;
+    });
+  }
+
   async addMembers(
     orgId: string,
     groupIds: string[],

@@ -77,6 +77,13 @@ export interface GroupRepository {
     id: string,
     deletedBy?: string,
   ): Promise<GroupDto | null>;
+  /**
+   * Deleted groups (never `admin` or `everyone`) whose last change, the delete, is at or before `cutoff`, oldest first.
+   * A deleted group takes no more writes, so `updatedAt` is its delete time.
+   */
+  listPurgeDue(orgId: string, cutoff: Date, limit: number): Promise<GroupDto[]>;
+  /** Hard delete of a group listed by `listPurgeDue`, under the same conditions; false when it no longer meets them. */
+  purgeDeleted(orgId: string, id: string, cutoff: Date): Promise<boolean>;
 
   /** Adds these people to the live groups among `groupIds`; returns how many groups changed. */
   addMembers(

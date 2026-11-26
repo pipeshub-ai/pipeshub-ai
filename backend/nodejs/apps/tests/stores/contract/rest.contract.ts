@@ -453,6 +453,18 @@ export function describeRemainingContract(
       expect(await projects.listAccessibleIds(org, u, [])).to.deep.equal([]);
     });
 
+    it('transferOwner moves live projects to the new owner, drops their member row, and is idempotent', async () => {
+      const org = fx.newId();
+      const [from, to] = [fx.newId(), fx.newId()];
+      const p = await projects.create(org, from, { ...base, name: 'Owned' });
+      await projects.upsertMembers(p._id, [{ principalId: to, principalType: 'user', role: 'viewer' }], from);
+      expect(await projects.transferOwner(org, from, to)).to.deep.equal([p._id]);
+      const moved = await projects.getLive(p._id);
+      expect(moved).to.include({ userId: to });
+      expect(moved!.members.some((m) => m.principalId === to)).to.equal(false);
+      expect(await projects.transferOwner(org, from, to)).to.deep.equal([]);
+    });
+
     it('links a collection for only one of several racing callers', async () => {
       const p = await projects.create(fx.newId(), fx.newId(), { ...base, name: 'R' });
       const results = await Promise.all(['k1', 'k2', 'k3', 'k4'].map((k) => projects.claimLinkedKb(p._id, null, k)));
@@ -536,6 +548,17 @@ export function describeRemainingContract(
       expect(await delegation.revoke(org, sa, s1)).to.equal(false);
       expect(await delegation.revokeAllFor(org, sa)).to.equal(1);
       expect(await delegation.countFor(org, sa)).to.equal(0);
+    });
+
+    it("revokeAllForSubject removes only that subject's grants in the organisation", async () => {
+      const org = await fx.newOrg();
+      const [sa1, sa2, s1, s2, by] = [fx.newId(), fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      await delegation.grant({ orgId: org, serviceAccountId: sa1, subjectUserId: s1, grantedBy: by });
+      await delegation.grant({ orgId: org, serviceAccountId: sa2, subjectUserId: s1, grantedBy: by });
+      await delegation.grant({ orgId: org, serviceAccountId: sa1, subjectUserId: s2, grantedBy: by });
+      expect(await delegation.revokeAllForSubject(org, s1)).to.equal(2);
+      expect(await delegation.isAllowed(org, sa1, s1)).to.equal(false);
+      expect(await delegation.isAllowed(org, sa1, s2)).to.equal(true);
     });
 
     it('records events and lists them newest first for an organisation or one account', async () => {

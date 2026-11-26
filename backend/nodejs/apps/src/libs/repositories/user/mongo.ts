@@ -21,6 +21,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  UserPurgeState,
   UserFields,
   UserRepository,
   UserRoleSnapshot,
@@ -767,15 +768,22 @@ export class MongoUserRepository implements UserRepository {
   async markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string; onlyMember?: boolean },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      heirUserId?: string | null;
+    },
   ): Promise<UserDto | null> {
-    const $set: Partial<User> = { isDeleted: true };
+    const $set: Partial<User> = { isDeleted: true, deletedAt: new Date() };
     if (extra?.signedOut) $set.hasLoggedIn = false;
     const update: UpdateQuery<User> = { $set };
     if (extra && 'deletedBy' in extra) {
       if (extra.deletedBy === undefined) update.$unset = { deletedBy: '' };
       else $set.deletedBy = extra.deletedBy;
     }
+    if (extra && 'heirUserId' in extra)
+      $set.purge = extra.heirUserId ? { heirUserId: extra.heirUserId } : {};
     // One conditional write: the role is judged by the store at the moment it removes the account.
     // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
     const row = await Users.findOneAndUpdate(
@@ -796,9 +804,17 @@ export class MongoUserRepository implements UserRepository {
     tx?: Tx,
   ): Promise<UserDto[]> {
     const session = sessionOf(tx);
-    const filter = { email: { $in: emails }, isDeleted: true, orgId };
+    const filter = {
+      email: { $in: emails },
+      isDeleted: true,
+      orgId,
+      'purge.requestedAt': { $exists: false },
+    };
     // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
-    const restore = { $set: { isDeleted: false, role: 'member' as const } };
+    const restore = {
+      $set: { isDeleted: false, role: 'member' as const },
+      $unset: { deletedAt: '', purge: '' },
+    };
     if (session) await Users.updateMany(filter, restore, { session });
     else await Users.updateMany(filter, restore);
     const query = Users.find({
@@ -808,6 +824,71 @@ export class MongoUserRepository implements UserRepository {
     });
     const rows = session ? await query.session(session) : await query;
     return rows.map(dto);
+  }
+
+  async stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $exists: false },
+    })
+      .select('_id')
+      .limit(limit)
+      .lean();
+    if (rows.length === 0) return 0;
+    const res = await Users.updateMany(
+      {
+        _id: { $in: rows.map((r) => r._id) },
+        isDeleted: true,
+        deletedAt: { $exists: false },
+      },
+      { $set: { deletedAt: at } },
+    );
+    return res.modifiedCount;
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+  ): Promise<UserDto[]> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $lte: cutoff },
+      ...NOT_A_SERVICE_ACCOUNT,
+    })
+      .sort({ deletedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+  ): Promise<boolean> {
+    const res = await Users.updateOne(
+      { _id: id, orgId, isDeleted: true, deletedAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+    );
+    return res.matchedCount > 0;
+  }
+
+  async hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean> {
+    const res = await Users.deleteOne({
+      _id: id,
+      orgId,
+      isDeleted: true,
+      deletedAt,
+    });
+    return res.deletedCount > 0;
   }
 
   async promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void> {

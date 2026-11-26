@@ -1264,10 +1264,25 @@ export class MongoConversationRepository implements ConversationRepository {
     );
   }
 
+  async softDeleteByOwner(
+    orgId: string,
+    userId: string,
+    deletedAt: number,
+  ): Promise<number> {
+    if (!validIds(orgId, userId)) return 0;
+    return this.softDeleteWhere(
+      { orgId: oid(orgId), userId: oid(userId) },
+      null,
+      undefined,
+      deletedAt,
+    );
+  }
+
   private async softDeleteWhere(
     filter: Record<string, unknown>,
     deletedBy: string | null,
     tx?: Tx,
+    deletedAt?: number,
   ): Promise<number> {
     const now = Date.now();
     const result = await ChatSession.updateMany(
@@ -1277,7 +1292,7 @@ export class MongoConversationRepository implements ConversationRepository {
           isDeleted: true,
           ...(deletedBy ? { deletedBy: oid(deletedBy) } : {}),
           lastActivityAt: now,
-          deletedAt: now,
+          deletedAt: deletedAt ?? now,
         },
       },
       opts(tx),

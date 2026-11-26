@@ -173,6 +173,7 @@ from app.connectors.core.sync.sync_runner import (
 )
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
+from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.vector_cleanup_events import (
     build_soft_delete_events,
@@ -9685,73 +9686,10 @@ async def delete_connector_instance(
 
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
 
-        producer = container.messaging_producer
-
-        # 5. Mark the connector DELETING before any event goes out. This
-        # service's own consumer runs the deletion and can finish before this
-        # request does, so a later write would hit a node that no longer exists;
-        # and a failed write here leaves the connector and its sync untouched.
-        deleting_at = get_epoch_timestamp_in_ms()
-        await graph_provider.update_node(
-            connector_id,
-            CollectionNames.APPS.value,
-            {"status": "DELETING", "updatedAtTimestamp": deleting_at},
+        # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer)
+        await request_connector_delete(
+            graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
         )
-
-        # 6. Stop any running sync for this connector
-        try:
-            disable_message = {
-                "eventType": "appDisabled",
-                "payload": {
-                    "orgId": org_id,
-                    "appGroup": instance.get("appGroup"),
-                    "appGroupId": instance.get("appGroupId"),
-                    "connectorId": connector_id,
-                    "apps": [connector_type.replace(" ", "").lower()],
-                    "scope": instance.get("scope"),
-                },
-                "timestamp": get_epoch_timestamp_in_ms(),
-            }
-            await producer.send_message(topic="entity-events", message=disable_message)
-            logger.info(f"✅ Sent appDisabled event for connector {connector_id}")
-        except Exception as e:
-            logger.error(
-                f"❌ Failed to send appDisabled event for connector {connector_id}: {e}. "
-                f"Sync services may continue running. Proceeding with deletion event."
-            )
-
-        # 7. Publish the async deletion event — consumed by the sync consumer
-        event_type = f"{connector_type.replace(' ', '').lower()}.delete"
-        delete_message = {
-            "eventType": event_type,
-            "payload": {
-                "orgId": org_id,
-                "connectorId": connector_id,
-                "connectorType": connector_type,
-                "appGroup": instance.get("appGroup"),
-                "appGroupId": instance.get("appGroupId"),
-                "scope": instance.get("scope"),
-                "previousIsActive": instance.get("isActive", False),
-                "initiatedBy": user_id,
-            },
-            "timestamp": get_epoch_timestamp_in_ms(),
-        }
-        try:
-            await producer.send_message(topic="sync-events", message=delete_message, key=connector_id)
-        except Exception:
-            # Nothing will delete it, so it must not stay in DELETING; but only
-            # clear the mark this request set, not a newer delete's.
-            try:
-                await graph_provider.update_node_fields_if_match(
-                    connector_id,
-                    CollectionNames.APPS.value,
-                    {"status": None, "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-                    {"status": "DELETING", "updatedAtTimestamp": deleting_at},
-                )
-            except Exception:
-                logger.exception(f"Could not clear DELETING for connector {connector_id}")
-            raise
-        logger.info(f"✅ Published {event_type} deletion event for connector {connector_id}")
 
         return JSONResponse(
             status_code=202,

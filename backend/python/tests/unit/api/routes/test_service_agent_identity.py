@@ -388,3 +388,17 @@ async def test_an_unconfirmed_role_is_not_a_refusal(monkeypatch: pytest.MonkeyPa
     with pytest.raises(HTTPException) as refused:
         await _only_an_administrator_may_bind(FakeRequest(), None)
     assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_an_unbound_agent_switched_off_does_not_run_as_its_creator() -> None:
+    """Switched off when it passed to an heir: it must not start running with the heir's reach."""
+    graph = FakeGraph(by_key={CREATOR["_key"]: CREATOR})
+    with pytest.raises(HTTPException) as caught:
+        await _enrich_user_info_for_service_account_agent_chat(agent(isActive=False), graph, LOG, ORG)
+    assert caught.value.status_code == 409
+    bound = await _enrich_user_info_for_service_account_agent_chat(
+        agent(isActive=False, serviceAccountUserId=ACCOUNT["userId"]),
+        FakeGraph(by_key={CREATOR["_key"]: CREATOR}, by_user_id={ACCOUNT["userId"]: ACCOUNT}), LOG, ORG,
+    )
+    assert bound["userId"] == ACCOUNT["userId"]

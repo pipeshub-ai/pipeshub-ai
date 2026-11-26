@@ -311,6 +311,16 @@ export function describeIdentityContract(fx: IdentityFixture): void {
   });
 
   describe('activity logging', () => {
+    it('deleteForUser removes every entry of that person in the organisation only', async () => {
+      const [org, other] = [await fx.newOrg(), await fx.newOrg()];
+      const u = fx.newId();
+      await activities.record({ orgId: org, userId: u, email: email(), activityType: 'LOGOUT', ipAddress: 'ip' });
+      await activities.record({ orgId: other, userId: u, email: email(), activityType: 'LOGOUT', ipAddress: 'ip' });
+      expect(await activities.deleteForUser(org, u)).to.equal(1);
+      expect(await activities.latestSessionEnding(u, org)).to.equal(null);
+      expect(await activities.latestSessionEnding(u, other)).to.not.equal(null);
+    });
+
     it('record and recordMany write rows the reads can see', async () => {
       const org = await fx.newOrg();
       const [a, b] = [fx.newId(), fx.newId()];
@@ -643,6 +653,21 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await groups.create(org, { name, type: 'custom' });
     });
 
+    it('lists deleted custom groups due for purge and purges them, never admin or everyone groups', async () => {
+      const org = await fx.newOrg();
+      const g = await groups.create(org, { name: uniq('gone'), type: 'custom' });
+      const live = await groups.create(org, { name: uniq('live'), type: 'custom' });
+      await groups.softDelete(org, g._id);
+      const later = new Date(Date.now() + 60_000);
+      const due = await groups.listPurgeDue(org, later, 10);
+      expect(due.map((x) => x._id)).to.include(g._id).and.not.include(live._id);
+      expect(due.every((x) => x.type !== 'admin' && x.type !== 'everyone')).to.equal(true);
+      expect(await groups.listPurgeDue(org, new Date(0), 10)).to.deep.equal([]);
+      expect(await groups.purgeDeleted(org, live._id, later)).to.equal(false);
+      expect(await groups.purgeDeleted(org, g._id, later)).to.equal(true);
+      expect(await groups.get(org, g._id)).to.equal(null);
+    });
+
     it('rename changes the name, refuses a taken name, and returns null for a deleted group', async () => {
       const org = await fx.newOrg();
       const a = await groups.create(org, { name: uniq('a'), type: 'custom' });
@@ -960,6 +985,39 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const d2 = await users.markDeleted(org, v._id);
       expect(d2).to.include({ isDeleted: true, hasLoggedIn: true });
       expect(await users.markDeleted(await fx.newOrg(), v._id)).to.equal(null);
+    });
+
+    it('markDeleted stamps deletedAt and the heir; a restore clears both, except once the purge is requested', async () => {
+      const org = await fx.newOrg();
+      const heir = fx.newId();
+      const u = await person(org);
+      const d = await users.markDeleted(org, u._id, { heirUserId: heir });
+      expect(d!.deletedAt).to.be.instanceOf(Date);
+      expect(d!.purge).to.deep.include({ heirUserId: heir });
+      const [back] = await users.restoreByEmails(org, [u.email]);
+      expect(back!.deletedAt ?? undefined).to.equal(undefined);
+      expect(back!.purge ?? undefined).to.equal(undefined);
+      const again = await users.markDeleted(org, u._id);
+      expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
+      expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
+      expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+    });
+
+    it('purge reads and writes: stampDeletedAt, listPurgeDue, setPurgeState, hardDeleteIfStillDeleted', async () => {
+      const org = await fx.newOrg();
+      const legacy = await person(org, { isDeleted: true });
+      const at = new Date(Date.now() - 1000);
+      expect(await users.stampDeletedAt(org, at, 10)).to.equal(1);
+      expect(await users.stampDeletedAt(org, at, 10)).to.equal(0);
+      const due = await users.listPurgeDue(org, new Date(), 10);
+      expect(due.map((r) => r._id)).to.deep.equal([legacy._id]);
+      expect(await users.listPurgeDue(org, new Date(at.getTime() - 1), 10)).to.deep.equal([]);
+      const stamped = due[0]!.deletedAt!;
+      expect(await users.setPurgeState(org, legacy._id, new Date(stamped.getTime() + 1), { attempts: 1 })).to.equal(false);
+      expect(await users.setPurgeState(org, legacy._id, stamped, null)).to.equal(true);
+      expect(await users.hardDeleteIfStillDeleted(org, legacy._id, new Date(stamped.getTime() + 1))).to.equal(false);
+      expect(await users.hardDeleteIfStillDeleted(org, legacy._id, stamped)).to.equal(true);
+      expect(await users.getAny(org, legacy._id)).to.equal(null);
     });
 
     it('markDeleted with onlyMember removes a member, and leaves an admin exactly as it was', async () => {

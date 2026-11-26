@@ -33,6 +33,9 @@ import * as auditService from '../../../../src/libs/services/audit';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
+import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
@@ -143,6 +146,8 @@ describe('UserController', () => {
       deleteUnusedCodesForUser: sinon.stub().resolves(),
     };
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
+    setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
+    setProjectRepository({ transferOwner: sinon.stub().resolves([]) } as never);
     mockConfig = {
       frontendUrl: 'http://localhost:3000',
       scopedJwtSecret: 'test-secret',
@@ -227,7 +232,17 @@ describe('UserController', () => {
     sinon.restore();
     setUserRepository();
     setOAuthTokenRepository();
+    setDelegationRepository();
+    setProjectRepository();
   });
+
+  /** deleteUser picks the heir of what the person owned: here the acting admin. */
+  const stubHeir = (): void => {
+    sinon.stub(MongoUserRepository.prototype, 'listAdminIds').callsFake(async () => [String(req.user.userId)]);
+    sinon
+      .stub(MongoUserRepository.prototype, 'listLiveByIds')
+      .callsFake(async (orgId: string, ids: string[]) => ids.map((_id) => ({ _id, email: 'a@x', orgId }) as any));
+  };
 
   describe('getAllUsers', () => {
   /** A `Users.find` chain that resolves the given documents. */
@@ -2477,6 +2492,8 @@ describe('UserController', () => {
   });
 
   describe('deleteUser', () => {
+    beforeEach(stubHeir);
+
     it('should call next with UnauthorizedError when user is missing', async () => {
       req.user = undefined;
 
@@ -2542,7 +2559,9 @@ describe('UserController', () => {
       // Removed only while still a member, so a promotion since the check cannot be undone by it.
       expect(filter.role).to.deep.equal({ $ne: 'admin' });
       expect(String(filter._id)).to.equal(String(mockUser._id));
-      expect(update.$set).to.deep.equal({ isDeleted: true, hasLoggedIn: false, deletedBy: req.user.userId });
+      expect(update.$set).to.deep.include({ isDeleted: true, hasLoggedIn: false, deletedBy: req.user.userId });
+      expect(update.$set).to.have.property('purge');
+      expect(update.$set.deletedAt).to.be.instanceOf(Date);
       expect(mockEventService.publishEvent.calledOnce).to.be.true;
       expect(res.json.calledWith({ message: 'User deleted successfully' })).to.be.true;
       expect(
@@ -3174,6 +3193,8 @@ describe('UserController', () => {
   });
 
   describe('deleteUser (additional)', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {
@@ -3371,6 +3392,8 @@ describe('UserController', () => {
   });
 
   describe('deleteUser (additional cases)', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {
@@ -3923,6 +3946,23 @@ describe('UserController', () => {
       expect(docs[0]).to.include({ userId: 'du1', activityType: 'ACCOUNT RESTORED' });
     });
 
+    it('refuses with 409 and restores nothing while the account is being permanently deleted', async () => {
+      req.body = { emails: ['deleted@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const purging = { _id: 'du1', email: 'deleted@test.com', isDeleted: true, purge: { requestedAt: 1 } };
+      sinon.stub(Users, 'find').resolves([purging] as any);
+      const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+      const record = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.calledOnce).to.be.true;
+      expect(next.firstCall.args[0].statusCode).to.equal(409);
+      expect(restore.called).to.be.false;
+      expect(record.called).to.be.false;
+    });
+
     it('restores nothing when the restore cannot be recorded', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };
       stubActorAsOrgAdmin();
@@ -4375,6 +4415,8 @@ describe('UserController', () => {
   });
 
   describe('deleteUser - admin check', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {
@@ -5158,6 +5200,8 @@ describe('UserController', () => {
   // deleteUser - full success flow
   // -----------------------------------------------------------------------
   describe('deleteUser - full success flow', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {
@@ -5197,6 +5241,8 @@ describe('UserController', () => {
   // deleteUser - what the person leaves behind in OAuth
   // -----------------------------------------------------------------------
   describe('deleteUser - OAuth hand-over', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {
@@ -5339,10 +5385,11 @@ describe('UserController', () => {
       sinon
         .stub(oauthTokenServiceProvider, 'resolveOAuthTokenService')
         .returns({ revokeAllTokensForApp: sinon.stub().rejects(new Error('revoke failed')) } as any);
+      const logged = sinon.stub(Logger.getInstance(), 'error');
 
       await controller.deleteUser(req, res, next);
 
-      expect(mockLogger.error.called).to.be.true;
+      expect(logged.called).to.be.true;
       expect(res.json.firstCall.args[0].message).to.equal('User deleted successfully');
     });
 
@@ -6408,6 +6455,8 @@ describe('UserController', () => {
   // Branch coverage: deleteUser - userId/orgId null check
   // -----------------------------------------------------------------------
   describe('deleteUser - userId/orgId branches', () => {
+    beforeEach(stubHeir);
+
     // The deletion is recorded before anything else changes; these tests are
     // about what follows, so the record succeeds.
     beforeEach(() => {

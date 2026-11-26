@@ -655,6 +655,15 @@ async def _service_agent_knowledge_user_id(
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
+
+    # Switched off when it passed to an heir with its deleted creator's work: it would otherwise run with the
+    # heir's reach without the heir having chosen that.
+    if not bound and agent.get("isActive") is False:
+        raise HTTPException(
+            status_code=409,
+            detail="This agent is switched off. Its owner can turn it back on.",
+        )
+
     if not identity_key:
         raise HTTPException(
             status_code=500,

@@ -1477,7 +1477,7 @@ class TestDeleteConnectorInstanceDeep:
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
-             patch(_TIMESTAMP_PATCH, return_value=1000):
+             patch("app.connectors.services.connector_delete_request.get_epoch_timestamp_in_ms", return_value=1000):
             with pytest.raises(HTTPException) as exc_info:
                 await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
