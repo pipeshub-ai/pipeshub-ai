@@ -520,7 +520,7 @@ class IdentityMixin(PgBase):
                 nodes = []
                 for u in new.values():
                     d = u.to_arango_base_user()
-                    d.update({"id": u.id, "orgId": org_node, "isActive": False})
+                    d.update({"id": u.id, "orgId": org_node, "isActive": False, "connectorStub": True})      # a node only a connector wrote, for the orphan sweep
                     d.pop("_key", None)
                     nodes.append(d)
                 await self.batch_upsert_nodes(nodes, CollectionNames.USERS.value, tx)

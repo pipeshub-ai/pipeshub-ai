@@ -1551,6 +1551,27 @@ class RecordEventHandler(BaseEventService):
         record_delete_guard("skipped_live")
         self.logger.info("deleteRecord %s is for an earlier life of a record that is live again; its id-keyed data is kept", record_id)
         return True
+    async def _deindex_record(self, record_id: str, payload: dict) -> None:
+        """Remove the index of a record an indexing filter now leaves out; the record itself, and its title point, stay.
+
+        Only while the record is still AUTO_INDEX_OFF: a later save that turned indexing back on wins. Unlike a delete
+        there is no code edge build or hand-over of shared content, since the record is still there.
+        """
+        from app.modules.indexing.unindex import unindex_record
+
+        record_doc = await self.event_processor.graph_provider.get_document(
+            record_id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        if not record_doc or record_doc.get("isDeleted") or (
+            record_doc.get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
+        ):
+            self.logger.info("deindexRecord %s: the record is gone or indexed again; nothing to remove", record_id)
+            return
+        await unindex_record(
+            record_doc, record_doc.get("orgId") or payload.get("orgId"),
+            processor=self.event_processor.processor, logger=self.logger,
+            fallback_vrid=payload.get("virtualRecordId"),
+        )
 
     async def _request_code_edge_build_for_deleted(self, payload: dict) -> None:
         """A deleted code file changes the repo's graph too.
@@ -2746,6 +2767,12 @@ class RecordEventHandler(BaseEventService):
                     await self._request_code_edge_build_for_deleted(payload)
                 await self._hand_over_shared_copy(payload, org_id)
                 # Yield both events since delete is complete
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
+            if event_type == EventTypes.DEINDEX_RECORD.value:
+                await self._deindex_record(record_id, payload)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return

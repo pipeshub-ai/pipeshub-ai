@@ -58,6 +58,11 @@ def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
     return _stored_code_flags(old_values) != _stored_code_flags(new_values)
 
 
+def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
+    """Whether a save changed any indexing filter row, as stored config dicts (wrapped in ``values`` or flat)."""
+    return _stored_values(old) != _stored_values(new)
+
+
 def sync_filters_changed_beyond_branch(old: dict | None, new: dict | None) -> bool:
     """Whether a save changed the sync filters, as stored config dicts, other than the branch.
 

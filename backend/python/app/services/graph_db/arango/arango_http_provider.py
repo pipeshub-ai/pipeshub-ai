@@ -207,11 +207,26 @@ from app.services.graph_db.common.cascade_retry import (
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.full_sync_unlink import (
     FULL_SYNC_EDGE_COLLECTIONS,
-    split_unseen_by_window,
-    unseen_node_keys,
+    PARENT_RELATIONSHIP_TYPES,
+    FullSyncRemovalPlan,
+    plan_unseen,
+    records_to_keep,
+    removal_plan,
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.orphan_nodes import (
+    ORGS as _ORPHAN_ORGS,
+)
+from app.services.graph_db.common.orphan_nodes import (
+    ORPHAN_FIELDS,
+    check_orphan_collection,
+    empty_page,
+    pick_orphans,
+)
+from app.services.graph_db.common.orphan_nodes import (
+    USERS as _ORPHAN_USERS,
+)
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -12180,7 +12195,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if not user_record:
                     # Create new user
                     await self.batch_upsert_nodes(
-                        [{**user.to_arango_base_user(), "orgId": org_id, "isActive": False}],
+                        # connectorStub marks a node only a connector wrote, for the orphan sweep.
+                        [{**user.to_arango_base_user(), "orgId": org_id, "isActive": False, "connectorStub": True}],
                         collection=CollectionNames.USERS.value,
                         transaction=transaction
                     )
@@ -13319,6 +13335,99 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return list(result or [])
 
+    @staticmethod
+    def _orphan_aql(collection: str) -> tuple[str, str]:
+        """``(org filter on n, count of the edges that keep n)`` for one swept collection; edge collections are
+        constants, written into the statement because AQL cannot loop over collection names."""
+        org_filter = (
+            "n.isExternal == true AND n.parentOrgId == @org_id" if collection == _ORPHAN_ORGS else "n.orgId == @org_id"
+        )
+        if collection in TAXONOMY_COLLECTIONS:
+            edge = TAXONOMY_EDGE_COLLECTIONS[collection]
+            return org_filter, (
+                f"LENGTH(FOR e IN {edge} FILTER e._to == n._id AND STARTS_WITH(e._from, 'records/') LIMIT 1 RETURN 1)"
+            )
+        belongs = CollectionNames.BELONGS_TO.value
+        counts = []
+        for name, _ in EDGE_COLLECTIONS:
+            keep = ""
+            if collection == _ORPHAN_USERS and name == belongs:
+                keep = " AND NOT (e._from == n._id AND STARTS_WITH(e._to, 'orgs/'))"
+            counts.append(f"LENGTH(FOR e IN {name} FILTER (e._from == n._id OR e._to == n._id){keep} LIMIT 1 RETURN 1)")
+        return org_filter, " + ".join(counts)
+
+    async def delete_orphan_nodes(
+        self,
+        org_id: str,
+        collection: str,
+        *,
+        older_than_ms: int,
+        after_key: str | None,
+        limit: int,
+        dry_run: bool,
+        include_legacy_stub_users: bool = False,
+    ) -> dict[str, Any]:
+        check_orphan_collection(collection)
+        org_filter, blocking = self._orphan_aql(collection)
+        winners = (
+            "FOR o IN @@coll FILTER o.orgId == @org_id AND o.mergedInto != null RETURN DISTINCT o.mergedInto"
+            if collection in TAXONOMY_COLLECTIONS else "RETURN null"
+        )
+        rows = await self.http_client.execute_aql(
+            query=f"""
+            LET winners = ({winners})
+            FOR n IN @@coll
+                FILTER {org_filter} AND (@after == null OR n._key > @after)
+                SORT n._key
+                LIMIT @limit
+                RETURN MERGE(KEEP(n, @fields), {{id: n._key, blocking: {blocking}, isMergeWinner: n._key IN winners}})
+            """,
+            bind_vars={"@coll": collection, "org_id": org_id, "after": after_key, "limit": limit,
+                       "fields": list(ORPHAN_FIELDS)},
+        )
+        rows = list(rows or [])
+        page = empty_page()
+        if not rows:
+            return page
+        page["examined"] = len(rows)
+        page["next_key"] = rows[-1]["id"] if len(rows) >= limit else None
+        ids, page["legacy_candidates"] = pick_orphans(
+            collection, rows, older_than_ms, include_legacy_stub_users=include_legacy_stub_users,
+        )
+        if dry_run or not ids:
+            page["deleted"] = ids
+            return page
+        if collection in TAXONOMY_COLLECTIONS:
+            # The reaper checks the record links again in the statement that removes the node.
+            await self._delete_unlinked_taxonomy_nodes(org_id, {collection: ids})
+            left = await self.get_existing_keys(collection, ids)
+            page["deleted"] = [i for i in ids if i not in left]
+            return page
+        still_stub = (
+            " AND n.isActive == false AND (n.connectorStub == null OR n.connectorStub == true)"
+            if collection == _ORPHAN_USERS else ""
+        )
+        # The edge check is made in the statement that removes the node, so a link written meanwhile keeps it.
+        gone = await self.http_client.execute_aql(
+            query=f"""
+            FOR key IN @ids
+                LET n = DOCUMENT(@@coll, key)
+                FILTER n != null AND {org_filter}{still_stub}
+                FILTER ({blocking}) == 0
+                REMOVE n IN @@coll
+                RETURN key
+            """,
+            bind_vars={"@coll": collection, "org_id": org_id, "ids": ids},
+        )
+        page["deleted"] = list(gone or [])
+        if collection == _ORPHAN_USERS and page["deleted"]:
+            await self.http_client.execute_aql(
+                query="FOR e IN @@edge FILTER e._from IN @from REMOVE e IN @@edge",
+                bind_vars={"@edge": CollectionNames.BELONGS_TO.value,
+                           "from": [f"{collection}/{k}" for k in page["deleted"]]},
+            )
+        return page
+
     async def _collect_connector_entities(
         self,
         connector_id: str,
@@ -14305,25 +14414,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
     ) -> tuple[int, bool]:
         try:
-            collected = await self._collect_connector_entities(connector_id, transaction)
-            unseen = unseen_node_keys(collected, seen)
-            record_fields: dict[str, dict] = {}
-            group_fields: dict[str, dict] = {}
-            if window_start_ms is not None:
-                record_fields = await self._node_fields_by_key(
-                    CollectionNames.RECORDS.value,
-                    unseen[CollectionNames.RECORDS.value],
-                    ("sourceCreatedAtTimestamp", "recordGroupId"),
-                    transaction,
-                )
-                group_fields = await self._node_fields_by_key(
-                    CollectionNames.RECORD_GROUPS.value,
-                    unseen[CollectionNames.RECORD_GROUPS.value],
-                    ("sourceCreatedAtTimestamp", "groupType"),
-                    transaction,
-                )
-            unlink, outside_window = split_unseen_by_window(
-                unseen, record_fields, group_fields, window_start_ms, windowed_group_types
+            unlink, outside_window, _ = await self._plan_unseen(
+                connector_id, seen, window_start_ms, windowed_group_types, transaction
             )
             unlinked, failed = await self._delete_all_edges_for_nodes(
                 transaction, unlink, list(FULL_SYNC_EDGE_COLLECTIONS)
@@ -14349,6 +14441,89 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="unlink_nodes_missed_by_full_sync", connector_id=connector_id)
             return (0, False)
+
+    async def _plan_unseen(
+        self,
+        connector_id: str,
+        seen: Mapping[str, Collection[str]],
+        window_start_ms: int | None,
+        windowed_group_types: Collection[str],
+        transaction: str | None,
+        *,
+        count_live: bool = False,
+    ) -> tuple[list[str], list[str], int]:
+        return await plan_unseen(
+            lambda: self._collect_connector_entities(connector_id, transaction),
+            lambda collection, keys, fields: self._node_fields_by_key(collection, keys, fields, transaction),
+            seen, window_start_ms, windowed_group_types, count_live=count_live,
+        )
+
+    async def plan_nodes_missed_by_full_sync(
+        self,
+        connector_id: str,
+        seen: Mapping[str, Collection[str]],
+        *,
+        window_start_ms: int | None = None,
+        windowed_group_types: Collection[str] = (),
+        transaction: str | None = None,
+    ) -> FullSyncRemovalPlan:
+        unlink, outside_window, live = await self._plan_unseen(
+            connector_id, seen, window_start_ms, windowed_group_types, transaction, count_live=True
+        )
+        return removal_plan(unlink, outside_window, live)
+
+    async def get_unseen_records_to_keep(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        unseen: Collection[str],
+        transaction: str | None = None,
+    ) -> set[str]:
+        keep: set[str] = set()
+        for i in range(0, len(record_ids), 1000):
+            rows = await self.http_client.execute_aql(
+                query="""
+                FOR r IN @@records
+                    FILTER r._key IN @ids AND r.connectorId == @connector_id
+                    LET children = (
+                        FOR e IN @@relations
+                            FILTER e._from == r._id AND e.relationshipType IN @parent_types
+                            FILTER PARSE_IDENTIFIER(e._to).collection == @@records
+                            RETURN PARSE_IDENTIFIER(e._to).key
+                    )
+                    RETURN {id: r._key, isDeleted: r.isDeleted, origin: r.origin, children: children}
+                """,
+                bind_vars={"@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.NODE_RELATIONS.value,
+                           "ids": record_ids[i:i + 1000], "connector_id": connector_id,
+                           "parent_types": list(PARENT_RELATIONSHIP_TYPES)},
+                txn_id=transaction,
+            )
+            keep |= records_to_keep(rows or [], unseen)
+        return keep
+
+    async def get_records_without_grants(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[str]:
+        out: list[str] = []
+        for i in range(0, len(record_ids), 1000):
+            rows = await self.http_client.execute_aql(
+                query="""
+                FOR r IN @@records
+                    FILTER r._key IN @ids AND r.connectorId == @connector_id
+                    FILTER LENGTH(FOR p IN @@permission FILTER p._to == r._id LIMIT 1 RETURN 1) == 0
+                    FILTER LENGTH(FOR h IN @@inherit FILTER h._from == r._id LIMIT 1 RETURN 1) == 0
+                    RETURN r._key
+                """,
+                bind_vars={"@records": CollectionNames.RECORDS.value, "@permission": CollectionNames.PERMISSION.value,
+                           "@inherit": CollectionNames.INHERIT_PERMISSIONS.value,
+                           "ids": record_ids[i:i + 1000], "connector_id": connector_id},
+                txn_id=transaction,
+            )
+            out.extend(rows or [])
+        return out
 
     async def _node_fields_by_key(
         self,

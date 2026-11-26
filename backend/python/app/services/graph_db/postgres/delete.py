@@ -18,8 +18,18 @@ from app.config.constants.arangodb import (
 from app.core.org_context import current_org_id
 from app.services.graph_db.common.full_sync_unlink import (
     FULL_SYNC_EDGE_COLLECTIONS,
-    split_unseen_by_window,
-    unseen_node_keys,
+    PARENT_RELATIONSHIP_TYPES,
+    FullSyncRemovalPlan,
+    plan_unseen,
+    records_to_keep,
+    removal_plan,
+)
+from app.services.graph_db.common.orphan_nodes import (
+    ORPHAN_FIELDS,
+    USERS,
+    check_orphan_collection,
+    empty_page,
+    pick_orphans,
 )
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -33,7 +43,10 @@ from app.services.graph_db.postgres.base import PgBase, _doc, _j
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
 from app.services.graph_db.postgres.records import _TYPE_COLLS
 from app.services.graph_db.postgres.trash import _sweep_edges
-from app.services.graph_db.taxonomy import TAXONOMY_EDGE_COLLECTIONS
+from app.services.graph_db.taxonomy import (
+    TAXONOMY_COLLECTIONS,
+    TAXONOMY_EDGE_COLLECTIONS,
+)
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.utils import error_class
 
@@ -615,16 +628,7 @@ class DeleteMixin(PgBase):
         Answers ``(edges removed, ok)``; on ``False`` inside a caller's transaction the statement may have aborted it, so the caller must roll back."""
         current_org_id()      # resolved before the try: a missing org raises, it is not a failed delete
         try:
-            collected = await self._collect_connector_entities(connector_id, transaction)
-            unseen = unseen_node_keys(collected, seen)
-            record_fields: dict[str, dict] = {}
-            group_fields: dict[str, dict] = {}
-            if window_start_ms is not None:
-                record_fields = await self._node_fields_by_id(CollectionNames.RECORDS.value, unseen[CollectionNames.RECORDS.value],
-                                                              ("sourceCreatedAtTimestamp", "recordGroupId"), transaction)
-                group_fields = await self._node_fields_by_id(CollectionNames.RECORD_GROUPS.value, unseen[CollectionNames.RECORD_GROUPS.value],
-                                                             ("sourceCreatedAtTimestamp", "groupType"), transaction)
-            unlink, outside = split_unseen_by_window(unseen, record_fields, group_fields, window_start_ms, windowed_group_types)
+            unlink, outside, _ = await self._plan_unseen(connector_id, seen, window_start_ms, windowed_group_types, transaction)
             unlinked, failed = await self._delete_all_edges_for_nodes(transaction or "", unlink, list(FULL_SYNC_EDGE_COLLECTIONS))
             # Outside the window the source was not read: keep the structure, drop the grants.
             ungranted, failed_grants = await self._delete_all_edges_for_nodes(transaction or "", outside, [CollectionNames.PERMISSION.value])
@@ -636,6 +640,44 @@ class DeleteMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="unlink_nodes_missed_by_full_sync", connector_id=connector_id)
             return (0, False)
+
+    async def _plan_unseen(self, connector_id: str, seen: Mapping[str, Collection[str]], window_start_ms: int | None,
+                           windowed_group_types: Collection[str], transaction: str | None, *, count_live: bool = False) -> tuple[list[str], list[str], int]:
+        return await plan_unseen(lambda: self._collect_connector_entities(connector_id, transaction),
+                                 lambda coll, keys, fields: self._node_fields_by_id(coll, keys, fields, transaction),
+                                 seen, window_start_ms, windowed_group_types, count_live=count_live)
+
+    async def plan_nodes_missed_by_full_sync(self, connector_id: str, seen: Mapping[str, Collection[str]], *, window_start_ms: int | None = None,
+                                             windowed_group_types: Collection[str] = (), transaction: str | None = None) -> FullSyncRemovalPlan:
+        """What a complete full sync did not see, read only; a failed read raises."""
+        current_org_id()
+        unlink, outside, live = await self._plan_unseen(connector_id, seen, window_start_ms, windowed_group_types, transaction, count_live=True)
+        return removal_plan(unlink, outside, live)
+
+    async def get_unseen_records_to_keep(self, connector_id: str, record_ids: list[str], unseen: Collection[str], transaction: str | None = None) -> set[str]:
+        """Among ``record_ids``: the trashed, the uploaded, and the parents of a record not in ``unseen``."""
+        org, keep = current_org_id(), set()
+        for i in range(0, len(record_ids), 1000):
+            rows = await self._drows("""/* pipeshub:graph.full_sync_records_to_keep */ SELECT n.id, (n.doc->>'isDeleted') = 'true' AS deleted, n.doc->>'origin' AS origin,
+                  COALESCE((SELECT array_agg(e.to_id) FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = 'nodeRelations' AND e.from_coll = 'records'
+                            AND e.from_id = n.id AND e.to_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])), '{}') AS children
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'connectorId' = $3""",
+                                     org, record_ids[i:i + 1000], connector_id, list(PARENT_RELATIONSHIP_TYPES), transaction=transaction)
+            keep |= records_to_keep(({"id": r["id"], "isDeleted": r["deleted"] is True, "origin": r["origin"], "children": list(r["children"] or [])}
+                                     for r in rows), unseen)
+        return keep
+
+    async def get_records_without_grants(self, connector_id: str, record_ids: list[str], transaction: str | None = None) -> list[str]:
+        """Among ``record_ids``: the connector's records nobody holds a grant on, directly or by inheritance."""
+        org, out = current_org_id(), []
+        for i in range(0, len(record_ids), 1000):
+            rows = await self._drows("""/* pipeshub:graph.records_without_grants */ SELECT n.id FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'connectorId' = $3
+                  AND NOT EXISTS (SELECT 1 FROM graph.edges p WHERE p.org_id = n.org_id AND p.coll = 'permission' AND p.to_coll = 'records' AND p.to_id = n.id)
+                  AND NOT EXISTS (SELECT 1 FROM graph.edges h WHERE h.org_id = n.org_id AND h.coll = 'inheritPermissions' AND h.from_coll = 'records' AND h.from_id = n.id)""",
+                                     org, record_ids[i:i + 1000], connector_id, transaction=transaction)
+            out.extend(r["id"] for r in rows)
+        return out
 
     async def _collect_connector_entities(self, connector_id: str, transaction: str | None = None, *, include_virtual_record_ids: bool = False) -> dict:
         """The ids of a connector's records, record groups, roles and groups."""
@@ -731,3 +773,68 @@ class DeleteMixin(PgBase):
                 WHERE org_id = $1 AND coll = ANY($2::text[]) AND doc->>'recordGroupId' = ANY($3::text[])""", org, list(_LATE_LINK_COLLS), groups) if groups else 0
             return int(nodes or 0) + int(links or 0)
         return removed, await self._q(count, None)
+
+    # ---- the orphan sweep ------------------------------------------------------------------------------------------------------------------------------
+    async def delete_orphan_nodes(self, org_id: str, collection: str, *, older_than_ms: int, after_key: str | None, limit: int, dry_run: bool,
+                                  include_legacy_stub_users: bool = False) -> dict[str, Any]:
+        """See the interface. The edge check is made again in the statement that deletes, so a link written meanwhile keeps the node."""
+        check_orphan_collection(collection)
+        org = current_org_id()
+        if org_id != org:
+            raise ValueError("the org argument differs from the ambient org")
+        if collection in TAXONOMY_COLLECTIONS:
+            rows = await self._drows("""/* pipeshub:graph.orphan_taxonomy_page */ SELECT n.id, n.doc,
+                  EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = $5 AND e.to_coll = n.coll AND e.to_id = n.id AND e.from_coll = 'records')::int AS blocking,
+                  EXISTS (SELECT 1 FROM graph.nodes o WHERE o.org_id = n.org_id AND o.coll = n.coll AND o.doc->>'mergedInto' = n.id) AS winner
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id COLLATE "C" > $3) ORDER BY n.id COLLATE "C" LIMIT $4""",
+                                     org, collection, after_key, limit, TAXONOMY_EDGE_COLLECTIONS[collection])
+        elif collection == USERS:
+            rows = await self._drows("""/* pipeshub:graph.orphan_user_page */ SELECT n.id, n.doc, EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id
+                  AND ((e.from_coll = n.coll AND e.from_id = n.id) OR (e.to_coll = n.coll AND e.to_id = n.id))
+                  AND NOT (e.coll = 'belongsTo' AND e.from_coll = n.coll AND e.from_id = n.id AND e.to_coll = 'organizations'))::int AS blocking, false AS winner
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id COLLATE "C" > $3) ORDER BY n.id COLLATE "C" LIMIT $4""",
+                                     org, collection, after_key, limit)
+        else:      # person, and the org's external organisations: no edge at all
+            rows = await self._drows("""/* pipeshub:graph.orphan_node_page */ SELECT n.id, n.doc, EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id
+                  AND ((e.from_coll = n.coll AND e.from_id = n.id) OR (e.to_coll = n.coll AND e.to_id = n.id)))::int AS blocking, false AS winner
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
+                  AND (n.coll <> 'organizations' OR (n.doc->'isExternal' = 'true'::jsonb AND n.doc->>'parentOrgId' = $1))
+                  AND ($3::text IS NULL OR n.id COLLATE "C" > $3) ORDER BY n.id COLLATE "C" LIMIT $4""",
+                                     org, collection, after_key, limit)
+        page = empty_page()
+        if not rows:
+            return page
+        page["examined"] = len(rows)
+        page["next_key"] = rows[-1]["id"] if len(rows) >= limit else None
+        picked = [{**{f: _doc(r["doc"]).get(f) for f in ORPHAN_FIELDS}, "id": r["id"], "blocking": r["blocking"], "isMergeWinner": r["winner"]} for r in rows]
+        ids, page["legacy_candidates"] = pick_orphans(collection, picked, older_than_ms, include_legacy_stub_users=include_legacy_stub_users)
+        if dry_run or not ids:
+            page["deleted"] = ids
+            return page
+        if collection in TAXONOMY_COLLECTIONS:
+            await self._q(lambda tx: _remove_unlinked_labels(tx, org, collection, ids), None, write=True)
+            left = await self.get_existing_keys(collection, ids)
+            page["deleted"] = [i for i in ids if i not in left]
+            return page
+
+        async def remove(tx: Tx) -> list[str]:
+            if collection == USERS:
+                gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.orphan_user_delete */ DELETE FROM graph.nodes n
+                    WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[]) AND n.doc->'isActive' = 'false'::jsonb
+                      AND coalesce(n.doc->'connectorStub', 'true'::jsonb) = 'true'::jsonb
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id
+                        AND ((e.from_coll = n.coll AND e.from_id = n.id) OR (e.to_coll = n.coll AND e.to_id = n.id))
+                        AND NOT (e.coll = 'belongsTo' AND e.from_coll = n.coll AND e.from_id = n.id AND e.to_coll = 'organizations'))
+                    RETURNING n.id""", org, collection, ids)]
+            else:
+                gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.orphan_node_delete */ DELETE FROM graph.nodes n
+                    WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
+                      AND (n.coll <> 'organizations' OR (n.doc->'isExternal' = 'true'::jsonb AND n.doc->>'parentOrgId' = $1))
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id
+                        AND ((e.from_coll = n.coll AND e.from_id = n.id) OR (e.to_coll = n.coll AND e.to_id = n.id)))
+                    RETURNING n.id""", org, collection, ids)]
+            await _sweep_edges(tx, org, _EDGE_COLLS, [f"{collection}/{k}" for k in gone])      # graph.edges has no foreign key: a stub's org links go here
+            return gone
+
+        page["deleted"] = await self._q(remove, None, write=True)
+        return page

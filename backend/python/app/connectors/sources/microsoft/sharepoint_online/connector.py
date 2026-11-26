@@ -4121,6 +4121,8 @@ class SharePointConnector(BaseConnector):
             self.logger.error(f"💥 Critical error in SharePoint connector after {duration}: {e}")
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of the source removes nothing it did not see."""
         return FullSyncCoverage(complete=self._health.complete)

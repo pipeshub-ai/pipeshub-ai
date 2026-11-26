@@ -573,6 +573,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         FilterOperator.LAST_365_DAYS: 365 * 86400,
     }
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
         when its first message is inside the window. So a message or thread

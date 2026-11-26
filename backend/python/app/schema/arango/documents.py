@@ -96,6 +96,9 @@ user_schema = {
             # survive one. Absent means not disabled, so a node that predates
             # this field, or a person, reads as usable.
             "isDisabled": {"type": "boolean"},
+            # Written only by a connector's user upsert, cleared when a person's account takes the node: the orphan sweep removes
+            # an inactive node with this mark once nothing but its org links it.
+            "connectorStub": {"type": "boolean"},
             # The user's default knowledge base. Claimed here, in one conditional write, before the knowledge base is
             # written, so two writers of one user's default agree on its key and a key is never used twice.
             "defaultKnowledgeBaseId": {"type": "string"},
@@ -203,6 +206,11 @@ app_schema = {
             "isAuthenticated": {"type": "boolean", "default": False},
             "pendingFullSync": {"type": "boolean", "default": False},
             "pendingResync": {"type": ["boolean", "null"]},
+            # When a filter save narrowed the sync scope, changed the indexing filters, and when a full sync last deleted
+            # what it no longer saw (app.connectors.core.sync.full_sync_delete).
+            "scopeChangedAt": {"type": ["number", "null"]},
+            "indexingFiltersChangedAt": {"type": ["number", "null"]},
+            "lastFullSyncDeleteAt": {"type": ["number", "null"]},
             # app.connectors.core.sync.sync_runner: when the last run started and ended, and how.
             "lastSyncStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncFinishedAtTimestamp": {"type": ["number", "null"]},
@@ -325,7 +333,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 2
+APP_SCHEMA_GENERATION = 3
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

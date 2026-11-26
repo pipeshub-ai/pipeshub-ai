@@ -460,6 +460,8 @@ class EntityEventService(BaseEventService):
                     "orgId": payload["orgId"],
                     "email": payload["email"],
                     "isActive": True,
+                    # A person's account now holds the node, so the orphan sweep must never take it.
+                    "connectorStub": False,
                     "updatedAtTimestamp": current_timestamp,
                 }
                 # Set on the existing node too: a service account that is
@@ -1113,6 +1115,12 @@ class EntityEventService(BaseEventService):
         )
         if not connector or not connector.get("isActive", False):
             # A stale enable, or turned off again since: it would only be parked again.
+            return 0
+        if connector.get(ConnectorStateKeys.PENDING_FULL_SYNC) and connector.get(
+            ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT
+        ):
+            # The indexing filters changed while it was off: the full sync owed decides per record whether to index.
+            self.logger.info("Connector %s: parked records left to the full sync owed by an indexing filter change", connector_id)
             return 0
 
         producer = self.app_container.messaging_producer

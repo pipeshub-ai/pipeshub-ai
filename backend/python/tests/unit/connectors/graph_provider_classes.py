@@ -18,6 +18,8 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 READS = frozenset("""
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans
+    get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
+    kh_refresh_plans
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
@@ -107,6 +109,7 @@ HARMLESS = frozenset("""
 """.split())
 
 STRUCTURAL = frozenset("""
+    delete_orphan_nodes
     backfill_hierarchy batch_create_edges batch_delete_edges batch_upsert_node_relations batch_upsert_record_groups
     batch_upsert_record_permissions batch_upsert_records create_edges_if_absent create_inherit_permissions_relation_record_group
     create_record_group_relation create_record_groups_relation create_record_relation delete_all_edges_for_node

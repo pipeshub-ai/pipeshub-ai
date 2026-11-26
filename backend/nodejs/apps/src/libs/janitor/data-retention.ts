@@ -67,6 +67,8 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'kbAbandonedUploads',
   'streamGroups',
   'orgRedisKeys',
+  'orphanGraphNodes',
+  'ungrantedPerUserRecords',
 ];
 
 export interface JanitorTaskSwitches {
@@ -74,6 +76,8 @@ export interface JanitorTaskSwitches {
   dryRun?: boolean;
   /** For a purge task: also take items deleted before the task first ran. */
   includePreexisting?: boolean;
+  /** orphanGraphNodes only: also remove stub users written before stubs were marked. */
+  legacyStubUsers?: boolean;
 }
 
 /** As stored and as sent: every key optional, missing means default. */
@@ -185,6 +189,8 @@ function readTasks(raw: unknown): Record<string, JanitorTaskSwitches> {
     if (typeof switches.dryRun === 'boolean') out.dryRun = switches.dryRun;
     if (typeof switches.includePreexisting === 'boolean')
       out.includePreexisting = switches.includePreexisting;
+    if (typeof switches.legacyStubUsers === 'boolean')
+      out.legacyStubUsers = switches.legacyStubUsers;
     tasks[name] = out;
   }
   return tasks;

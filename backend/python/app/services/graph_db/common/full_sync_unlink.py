@@ -1,17 +1,18 @@
 """Which nodes lose their links after a full sync ran to the end.
 
-Shared by the Neo4j and ArangoDB providers: each one reads the node ids and the
-two fields the window needs, and this decides what to unlink.
+Shared by the graph providers: each one reads the node ids and the fields the
+window needs, and this decides what to unlink, and what a full sync may delete.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, OriginTypes
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
 #: The edge collections a full sync rewrites, and so the ones it may remove from
 #: a node it did not see. The same list the old pre-sync delete used.
@@ -115,3 +116,79 @@ def split_unseen_by_window(
                 kept = False
             (outside_window if kept else unlink).append(f"{collection}/{key}")
     return unlink, outside_window
+
+
+#: Edges that make a record the parent of another (a folder of its files, a page of its attachments).
+PARENT_RELATIONSHIP_TYPES: tuple[str, ...] = ("PARENT_CHILD", "ATTACHMENT")
+
+_READ_BATCH = 1000
+
+
+@dataclass(frozen=True)
+class FullSyncRemovalPlan:
+    """What a complete full sync did not see, per collection, before anything is removed."""
+
+    unlink: dict[str, list[str]]           # collection -> keys missed inside the window
+    outside_window: dict[str, list[str]]   # collection -> keys outside it (not read, so not gone)
+    live_records: int                      # the connector's records not in the trash
+
+
+def _by_collection(node_ids: list[str]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {collection: [] for collection in TRACKED_COLLECTIONS}
+    for node_id in node_ids:
+        collection, _, key = node_id.partition("/")
+        out.setdefault(collection, []).append(key)
+    return out
+
+
+async def plan_unseen(
+    collect: Callable[[], Awaitable[Mapping[str, Any]]],
+    fields_by_key: Callable[[str, list[str], tuple[str, ...]], Awaitable[Mapping[str, Mapping[str, Any]]]],
+    seen: Mapping[str, Collection[str]],
+    window_start_ms: int | None,
+    windowed_group_types: Collection[str],
+    *,
+    count_live: bool = False,
+) -> tuple[list[str], list[str], int]:
+    """``(unlink, outside_window, live_records)`` as ``collection/key`` ids, read through a provider's own
+    entity collector and field reader. ``live_records`` is only counted with ``count_live`` (0 otherwise)."""
+    records = CollectionNames.RECORDS.value
+    collected = await collect()
+    unseen = unseen_node_keys(collected, seen)
+    record_fields: Mapping[str, Mapping[str, Any]] = {}
+    group_fields: Mapping[str, Mapping[str, Any]] = {}
+    if window_start_ms is not None:
+        record_fields = await fields_by_key(records, unseen[records], ("sourceCreatedAtTimestamp", "recordGroupId"))
+        group_fields = await fields_by_key(
+            CollectionNames.RECORD_GROUPS.value, unseen[CollectionNames.RECORD_GROUPS.value],
+            ("sourceCreatedAtTimestamp", "groupType"),
+        )
+    unlink, outside = split_unseen_by_window(unseen, record_fields, group_fields, window_start_ms, windowed_group_types)
+    live = 0
+    if count_live:
+        keys = list(collected.get("record_keys") or [])
+        for i in range(0, len(keys), _READ_BATCH):
+            fields = await fields_by_key(records, keys[i:i + _READ_BATCH], ("isDeleted",))
+            live += sum(1 for key in keys[i:i + _READ_BATCH] if (fields.get(key) or {}).get("isDeleted") is not True)
+    return unlink, outside, live
+
+
+def removal_plan(unlink: list[str], outside_window: list[str], live_records: int) -> FullSyncRemovalPlan:
+    return FullSyncRemovalPlan(_by_collection(unlink), _by_collection(outside_window), live_records)
+
+
+def records_to_keep(rows: Iterable[Mapping[str, Any]], unseen: Collection[str]) -> set[str]:
+    """The unseen records a full sync must not delete, from rows ``{id, isDeleted, origin, children}``:
+    trashed ones (the trash purge owns them), uploads, and the parent of a record the sync did see."""
+    keep: set[str] = set()
+    for row in rows:
+        record_id = row.get("id")
+        if not record_id:
+            continue
+        if (
+            row.get("isDeleted") is True
+            or row.get("origin") == OriginTypes.UPLOAD.value
+            or any(child and child not in unseen for child in row.get("children") or ())
+        ):
+            keep.add(record_id)
+    return keep

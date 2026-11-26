@@ -263,8 +263,27 @@ const retentionValue = (key: DataRetentionKey) => {
   return z.number().int().min(low).max(high).optional();
 };
 
+const cleanupSwitch = z
+  .object({ enabled: z.boolean().optional(), dryRun: z.boolean().optional() })
+  .strict()
+  .optional();
+const deleteFraction = z.number().min(0).max(1).optional();
+
 /** The shared `dataRetention` keys; an edition builds its own strict object from this shape plus its keys. */
 export const dataRetentionShape = {
+  fullSyncDelete: z
+    .object({
+      enabled: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      maxDeleteFraction: deleteFraction,
+      minDeletesForValve: z.number().int().min(0).max(1_000_000).optional(),
+      maxDeleteFractionAfterScopeChange: deleteFraction,
+    })
+    .strict()
+    .optional(),
+  indexingOffDeindex: cleanupSwitch,
+  perUserDisconnectDelete: cleanupSwitch,
+  vendorRevoke: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   ...(Object.fromEntries(
     DATA_RETENTION_KEYS.map((key) => [key, retentionValue(key)]),
   ) as Record<DataRetentionKey, ReturnType<typeof retentionValue>>),
@@ -276,6 +295,7 @@ export const dataRetentionShape = {
           enabled: z.boolean().optional(),
           dryRun: z.boolean().optional(),
           includePreexisting: z.boolean().optional(),
+          legacyStubUsers: z.boolean().optional(),
         })
         .strict(),
     )

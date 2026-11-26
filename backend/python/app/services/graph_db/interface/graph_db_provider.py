@@ -442,6 +442,7 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -5910,6 +5911,31 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def plan_nodes_missed_by_full_sync(
+        self,
+        connector_id: str,
+        seen: Mapping[str, Collection[str]],
+        *,
+        window_start_ms: int | None = None,
+        windowed_group_types: Collection[str] = (),
+        transaction: str | None = None,
+    ) -> "FullSyncRemovalPlan":
+        """What ``unlink_nodes_missed_by_full_sync`` would unlink, split the same way, plus the number of the
+        connector's records not in the trash. Read only; a failed read raises, so a partial read never plans a delete."""
+        raise NotImplementedError
+
+    async def get_unseen_records_to_keep(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        unseen: Collection[str],
+        transaction: str | None = None,
+    ) -> set[str]:
+        """Among ``record_ids`` (records a full sync did not see), the ones it must not delete: those in the trash,
+        uploads, and the PARENT_CHILD / ATTACHMENT parent of a record not in ``unseen`` (a seen child still needs it).
+        A failed read raises."""
+        raise NotImplementedError
+
     # ==================== Batch/Bulk Operations ====================
 
     @abstractmethod
@@ -6328,6 +6354,44 @@ class IGraphDBProvider(ABC):
         """The connector's records the user holds a direct USER grant on, as ``{id, externalRecordId, recordType}``.
         Grants through groups, teams, the organization or inheritance are not included. A failed read raises: an
         empty list must mean the user holds no such grant, since callers add and remove grants from it."""
+        raise NotImplementedError
+
+    async def delete_orphan_nodes(
+        self,
+        org_id: str,
+        collection: str,
+        *,
+        older_than_ms: int,
+        after_key: str | None,
+        limit: int,
+        dry_run: bool,
+        include_legacy_stub_users: bool = False,
+    ) -> dict[str, Any]:
+        """One page of the org's nodes of ``collection`` in key order after ``after_key``: the orphans among them are deleted.
+
+        An orphan was last written before ``older_than_ms`` and, by collection:
+        - a taxonomy collection: no record links it, and it is no merge loser or winner (aliases go with it);
+        - ``person``: no edge at all;
+        - ``orgs``: an external organisation of the org (``isExternal`` true, ``parentOrgId`` the org) with no edge at all;
+        - ``users``: an inactive, undeleted node a connector wrote (``connectorStub`` true) whose only edges are BELONGS_TO
+          an org. With ``include_legacy_stub_users`` a node without ``connectorStub`` and ``kind`` qualifies too;
+          otherwise such nodes are only counted in ``legacy_candidates``.
+        A node with neither timestamp never qualifies. The edge check is repeated where the node is deleted, so a link
+        written meanwhile keeps it. ``dry_run`` selects the same nodes and deletes nothing.
+
+        Returns ``{"examined", "deleted" (ids; would-delete in dry-run), "legacy_candidates", "next_key"}``;
+        ``next_key`` is None after the last page. A failed read raises.
+        """
+        raise NotImplementedError
+
+    async def get_records_without_grants(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[str]:
+        """Among ``record_ids``, the connector's records nobody can read: no PERMISSION edge to them from any
+        principal (user, group, role, team, org) and no INHERIT_PERMISSIONS edge from them. A failed read raises."""
         raise NotImplementedError
 
     @abstractmethod

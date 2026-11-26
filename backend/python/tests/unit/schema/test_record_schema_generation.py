@@ -44,7 +44,12 @@ RECORD_GROUPS_PINNED = {
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
+<<<<<<< HEAD
     2: "cfdd018a2668045ed11c1fe51a478f0d30ad34001e918821299b1909e4a068bf",  # + accessLimit
+||||||| parent of 8daf4988bd (feat: hard-delete records a full sync no longer sees, sweep orphan graph nodes, clean up per-user disconnects and indexing setting changes)
+=======
+    2: "01d095f8f610ef7c583c3392bcdf7af072c47bc89fd430fcdd831cc26f640f3f",  # + scopeChangedAt, indexingFiltersChangedAt, lastFullSyncDeleteAt
+>>>>>>> 8daf4988bd (feat: hard-delete records a full sync no longer sees, sweep orphan graph nodes, clean up per-user disconnects and indexing setting changes)
 }
 
 

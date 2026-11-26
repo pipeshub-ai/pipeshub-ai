@@ -506,6 +506,7 @@ class ZoomConnector(BaseConnector):
             # The next run reads what the limit cut off: nobody has anything to fix.
             self.run_state.rate_limited = True
         return response
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zoom unread unlinks nothing it did not write."""

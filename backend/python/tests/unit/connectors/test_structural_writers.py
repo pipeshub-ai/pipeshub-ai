@@ -596,6 +596,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/sources/localKB/handlers/kb_service.py", "delete_connector_instance"): "deletes the knowledge base (an app) itself, as above",
     ("app/connectors/services/storage_release.py", "delete_connector_instance"): "finishes the delete of the connector itself, as above",
     ("app/connectors/core/registry/connector_registry.py", "delete_connector_instance"): "takes back a connector instance its own create just wrote, with nothing in it yet",
+    # removes unlinked taxonomy, person, external-org and stub-user nodes with their own leftover edges: none is a record,
+    # record group, group or role, so no point's scope is made of them
+    ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
     # hard-deletes records that are already in the trash: the soft delete moved the generation and removed their points
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;

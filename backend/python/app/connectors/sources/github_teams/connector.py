@@ -435,6 +435,8 @@ class GitHubTeamsConnector(BaseConnector):
             self.logger.error("Error in GitHub Teams sync: %s", e, exc_info=True)
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """An issue or pull request last updated before the "updated since" window is not
         listed, not gone: one created before the window keeps its links after a full

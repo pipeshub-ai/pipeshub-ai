@@ -391,6 +391,8 @@ class CifsConnector(BaseConnector):
                 "What was synced from them before was kept; the next sync tries them again."
             )
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
         report = getattr(self, "_last_walk", None)

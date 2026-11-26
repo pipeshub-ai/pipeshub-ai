@@ -2697,6 +2697,8 @@ class SalesforceConnector(BaseConnector):
             "connector's settings.",
         ))
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a record it could not read did not see all of Salesforce:
         nothing it did not write may be unlinked after it."""

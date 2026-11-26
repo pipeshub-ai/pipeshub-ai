@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -97,7 +98,8 @@ IDLE_INTERVAL_SECONDS = 60.0
 # switch. The check is a cache read; a switch ends the wait, so the leader's
 # next tick recreates a collection every other store refuses until it does.
 MODEL_CHECK_SECONDS = 5.0
-SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
+# ENTITY_INDEX_SWEEP_INTERVAL_SECONDS shortens it for tests; never set in production.
+SWEEP_INTERVAL_MS = int(float(os.environ.get("ENTITY_INDEX_SWEEP_INTERVAL_SECONDS") or 24 * 60 * 60) * 1000)
 # A deleted connector's entity cleanup intent older than this, whose event
 # never cleared it, is run here; younger ones are left to the event.
 ENTITY_CLEANUP_GRACE_MS = 15 * 60 * 1000

@@ -157,7 +157,7 @@ class RetentionSettings:
                 tasks[name] = {
                     k: v
                     for k, v in switches.items()
-                    if k in ("enabled", "dryRun", "includePreexisting") and isinstance(v, bool)
+                    if k in ("enabled", "dryRun", "includePreexisting", "legacyStubUsers") and isinstance(v, bool)
                 }
         extra = {k: v for k, v in raw.items() if k not in DATA_RETENTION_DEFAULTS and k != "tasks"}
         return cls(values_ms=values_ms, counts=counts, tasks=tasks, extra=extra, env=dict(env))

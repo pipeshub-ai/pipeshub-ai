@@ -36,6 +36,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
+from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     SyncRunStats,
@@ -883,6 +884,10 @@ async def _unlink_what_full_sync_missed(
         logger.warning("Full sync wrote nothing; leaving every link in place")
         return True
     if not await _finish_full_sync_memberships(connector, connector_id, graph_provider, logger, seen):
+        return False
+    # The unlink below recomputes, so it only touches what this left: kept, outside the window, valve, dry-run.
+    if not await delete_what_full_sync_missed(connector, connector_id, graph_provider, logger, seen, coverage):
+        await note_structure_change(graph_provider, connector_id, logger)
         return False
     try:
         deleted, ok = await graph_provider.unlink_nodes_missed_by_full_sync(

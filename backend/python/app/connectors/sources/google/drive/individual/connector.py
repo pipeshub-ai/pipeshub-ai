@@ -2410,6 +2410,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
         failed to read are kept as stored instead (keep_failed_items_linked)."""

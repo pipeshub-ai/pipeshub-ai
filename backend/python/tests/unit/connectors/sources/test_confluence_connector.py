@@ -1810,7 +1810,7 @@ class TestTransformToWebpageRecord:
         assert result.record_name == "Test Page"
         assert result.external_record_id == "page-1"
         assert result.parent_external_record_id == "parent-1"
-        assert result.external_revision_id == "5"
+        assert result.external_revision_id == "5:c1"
         assert result.version == 0
 
     def test_v2_format(self):
@@ -1862,7 +1862,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "5"  # same as data
+        existing.external_revision_id = "5:c1"  # same as data, comments indexed
         data = self._page_data()
         result = c._transform_to_webpage_record(
             data, RecordType.CONFLUENCE_PAGE, existing_record=existing
@@ -3695,7 +3695,7 @@ class TestTransformToWebpageRecordFullCoverage:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "4"
+        existing.external_revision_id = "4:c1"
         data = {"id": "p1", "title": "Page", "version": {"number": 4}, "spaceId": 1, "_links": {}}
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE, existing)
         assert rec.version == 2

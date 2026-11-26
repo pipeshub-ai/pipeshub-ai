@@ -3,7 +3,7 @@ import contextlib
 import contextvars
 import functools
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -41,6 +41,7 @@ from app.connectors.core.base.connector.listed_authenticators import (
 from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
+from app.connectors.core.base.data_processor.indexing_off_deindex import DeindexScope, load_deindex_scope
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_processor.system_files import is_office_lock_file, is_system_file_name
 from app.connectors.core.base.data_store.data_store import (
@@ -139,6 +140,7 @@ from app.services.messaging.record_titles import (
 from app.schema.node_validator import SchemaValidationError
 from app.telemetry.modules.schema_metrics import record_schema_rejection
 from app.telemetry.modules.soft_delete_metrics import record_restored, record_soft_deleted
+from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.services.messaging.utils import MessagingUtils
 from app.services.vector_db.membership import record_group_id_from_edge, remaining_record_keys
 from app.utils.retry import retry_async
@@ -3215,6 +3217,7 @@ class DataSourceEntitiesProcessor:
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
         title_changes: dict[str, Record] | None = None,
+        deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges (see ``_process_record_body``). A record that names an access
         group (``Record.access_group_external_id``) takes its access from that group alone (see
@@ -3224,6 +3227,7 @@ class DataSourceEntitiesProcessor:
             self._process_record_body, record, permissions, tx_store, moved_virtual_record_ids,
             publishes_event=publishes_event, pre_old_path=pre_old_path, narrowed_connectors=narrowed_connectors,
             permissions_fetched=permissions_fetched, replace_permissions=replace_permissions, title_changes=title_changes,
+            deindex=deindex,
         )
         if record.access_group_external_id is None and record.connector_name in ACCESS_GROUP_CONNECTORS \
                 and isinstance(record, TicketRecord):
@@ -3342,8 +3346,12 @@ class DataSourceEntitiesProcessor:
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
         title_changes: dict[str, Record] | None = None,
+        deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges.
+
+        ``deindex``: the records of a sync write that an indexing filter change now leaves out (see
+        ``indexing_off_deindex``); such a record is de-indexed instead of keeping its stored outcome.
 
         ``title_changes`` collects, by id, the records whose name or group this call
         created or changed; the caller publishes them once its transaction commits
@@ -3577,15 +3585,31 @@ class DataSourceEntitiesProcessor:
             #       the new URL on every sync, and
             #   (b) leave a placeholder's empty `weburl=""` in place when
             #       the real parent record arrives to fill it in.
-            saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
-            keeps_stored_indexing = saved.keeps
-            if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
-                # Indexing owns these fields and, with nothing to re-index, may
-                # never write them again: left at the model defaults the upsert
-                # would erase them. They come from this row, the one whose status
-                # decides the skip.
-                self._preserve_indexing_state(record, existing_record)
-            record.indexing_status = saved.status
+            deindexes = (
+                deindex is not None and record.origin != OriginTypes.UPLOAD and not reindex_restored
+                and deindex.applies(
+                    record, existing_record.indexing_status, existing_record.virtual_record_id,
+                    indexed_statuses=INDEXING_OUTCOME_STATUSES | INDEXING_PENDING_STATUSES,
+                )
+            )
+            if deindexes and deindex.dry_run:
+                deindex.would += 1
+                deindexes = False
+            if deindexes:
+                # The save writes AUTO_INDEX_OFF; the event's handler removes the index and detaches the virtual record id.
+                deindex.add(record, existing_record.virtual_record_id)
+                keeps_stored_indexing = False
+                record.indexing_status = self._new_record_status(record.indexing_status)
+            else:
+                saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+                keeps_stored_indexing = saved.keeps
+                if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
+                    # Indexing owns these fields and, with nothing to re-index, may
+                    # never write them again: left at the model defaults the upsert
+                    # would erase them. They come from this row, the one whose status
+                    # decides the skip.
+                    self._preserve_indexing_state(record, existing_record)
+                record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
                 # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
@@ -3838,11 +3862,12 @@ class DataSourceEntitiesProcessor:
         pending_moves: list[PendingMove],
         moved_virtual_record_ids: list[tuple[str, str | None]],
         title_changes: dict[str, Record] | None = None,
+        deindex_events: list[tuple[str, dict]] | None = None,
         *,
         published: bool = False,
     ) -> None:
-        """Move the blobs, publish the indexing events (unless the slice's transaction carried them: ``published``) and
-        send the membership refreshes of one committed slice of ``on_new_records``."""
+        """Move the blobs, publish the indexing and de-index events (unless the slice's transaction carried them:
+        ``published``) and send the membership refreshes of one committed slice of ``on_new_records``."""
         # Before the indexing events and for every record, AUTO_INDEX_OFF ones included:
         # the filters below are about whether there is anything to index.
         await self._publish_record_titles((title_changes or {}).values())
@@ -3868,6 +3893,14 @@ class DataSourceEntitiesProcessor:
                 [r.id for r, ok in zip(publishable, acked) if ok]
             )
 
+        if deindex_events and not published:
+            acked = await self.messaging_producer.send_messages("record-events", deindex_events)
+            lost = sum(1 for ok in acked if not ok)
+            if lost:
+                # Each such record stays AUTO_INDEX_OFF with its virtual record id set, which the next sync re-sends.
+                self.logger.warning("deindex: %d of %d event(s) not published; the next sync retries them", lost, len(deindex_events))
+                record_deindex("publish_failed", lost)
+
         await self._publish_membership_sync(moved_virtual_record_ids)
 
     async def _write_records_slice(
@@ -3876,7 +3909,7 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str],
         *,
         replace_permissions: bool,
-    ) -> tuple[list[Record], list[PendingMove], list[tuple[str, str | None]], dict[str, Record], bool]:
+    ) -> tuple[list[Record], list[PendingMove], list[tuple[str, str | None]], dict[str, Record], list[tuple[str, dict]], bool]:
         """Write one slice of records in one transaction; returns what to publish once it committed, and whether its
         indexing events went out with the commit."""
         records_to_publish: list[Record] = []
@@ -3894,6 +3927,9 @@ class DataSourceEntitiesProcessor:
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
             old_path_map = await self._snapshot_old_paths(batch_slice, tx_store)
+            deindex = await load_deindex_scope(
+                getattr(self.data_store_provider, "graph_provider", None), self.config_service, batch_slice, self.logger,
+            )
             for record, permissions in batch_slice:
                 pre_old_path = old_path_map.get(
                     record.external_record_id, _NO_OLD_PATH,
@@ -3906,6 +3942,7 @@ class DataSourceEntitiesProcessor:
                     permissions_fetched=True,
                     replace_permissions=replace,
                     title_changes=title_changes,
+                    deindex=deindex,
                 )
                 pending_moves.extend(moves)
 
@@ -3913,13 +3950,19 @@ class DataSourceEntitiesProcessor:
                     records_to_publish.append(processed_record)
             # shortcut: a slice that moves stored files publishes after the commit and the moves, as before, so indexing finds them
             # moved (lost to a crash in between, until the stranded-record sweep); upgrade if the moves become part of the transaction.
+            deindex_events = deindex.events if deindex is not None else []
             published = not pending_moves and await self._publish_with_commit(store, [
                 (r.id, self._record_event(r, "newRecord")) for r in records_to_publish if _requests_index_event(r)
-            ])
+            ] + deindex_events)
+        if deindex is not None and (deindex.events or deindex.would):
+            outcome = "deindexed" if deindex.events else "dry_run"
+            count = len(deindex.events) or deindex.would
+            self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
+            record_deindex(outcome, count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
         await notify_connector_slice_committed((record.connector_id for record, _ in batch_slice), self.org_id or None)
-        return records_to_publish, pending_moves, moved_virtual_record_ids, title_changes, published
+        return records_to_publish, pending_moves, moved_virtual_record_ids, title_changes, deindex_events, published
 
     def _quarantine_record(self, record: Record, error: SchemaValidationError) -> None:
         """Skip a record whose write the schema refused: it cannot succeed on a re-run."""
@@ -8131,6 +8174,27 @@ class DataSourceEntitiesProcessor:
             await self._access_changed([connector_id])
             await self._publish_membership_sync(refreshes)
         return len(refreshes)
+
+    async def delete_unseen_record_groups(
+        self, connector_id: str, external_ids: dict[str, str], seen: FullSyncSeen, keep: Collection[str] = (),
+    ) -> bool:
+        """Delete the record groups (id -> external id) a complete full sync did not see, each with its subtree,
+        unless a group or record of that subtree was seen or is in ``keep`` (trashed, uploaded):
+        ``on_record_group_deleted`` would take those too. False when a delete failed, so another full sync is owed."""
+        for group_id, external_id in external_ids.items():
+            async with self.data_store_provider.transaction() as tx_store:
+                # A group under one deleted earlier in this loop went with it.
+                if not await tx_store.get_record_group_by_external_id(connector_id=connector_id, external_id=external_id):
+                    continue
+                group_ids, record_ids, _ = await self._collect_group_subtree(tx_store, group_id)
+            if any(seen.has(CollectionNames.RECORD_GROUPS.value, g) for g in group_ids) or any(
+                seen.has(CollectionNames.RECORDS.value, r) or r in keep for r in record_ids
+            ):
+                self.logger.info("Full sync delete: record group %s kept, part of it was seen", group_id)
+                continue
+            if not await self.on_record_group_deleted(external_id, connector_id):
+                return False
+        return True
 
     @staticmethod
     async def _collect_group_subtree(

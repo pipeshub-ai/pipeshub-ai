@@ -20,7 +20,14 @@ from uuid import uuid4
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
-from app.connectors.core.base.user_access import delete_all_connections
+from app.connectors.core.base.token_service.oauth_revoke import (
+    revoke_connector_grant,
+    revoke_user_connection_grant,
+)
+from app.connectors.core.base.user_access import (
+    delete_all_connections,
+    list_connections,
+)
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
@@ -99,6 +106,16 @@ def retry_delay_ms(attempts: int) -> int:
     return min(RETRY_MS * (2 ** attempts), RETRY_CAP_MS)
 
 
+async def _revoke_vendor_grants(logger: Logger, config_service: ConfigurationService, connector_id: str) -> None:
+    """Before the credentials go, so the tokens are still there to revoke. Never raises."""
+    try:
+        for connection in await list_connections(config_service, connector_id):
+            await revoke_user_connection_grant(config_service, connector_id, connection, logger)
+    except Exception as exc:
+        logger.warning("vendor_revoke connector=%s users not listed: %s", connector_id, type(exc).__name__)
+    await revoke_connector_grant(config_service, connector_id, logger)
+
+
 async def delete_connector_credentials(
     logger: Logger, config_service: ConfigurationService, connector_id: str,
 ) -> bool:
@@ -106,6 +123,7 @@ async def delete_connector_credentials(
     directory, are gone. Never raises."""
     directory = f"/services/connectors/{connector_id}/"
     key = f"{directory}config"
+    await _revoke_vendor_grants(logger, config_service, connector_id)
     try:
         # Each user's own credential for a per-user connector goes with the connector's.
         users_gone = await delete_all_connections(config_service, connector_id)

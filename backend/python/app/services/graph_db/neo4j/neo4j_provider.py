@@ -163,11 +163,26 @@ from app.services.graph_db.common.cascade_retry import (
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.full_sync_unlink import (
     FULL_SYNC_EDGE_COLLECTIONS,
-    split_unseen_by_window,
-    unseen_node_keys,
+    PARENT_RELATIONSHIP_TYPES,
+    FullSyncRemovalPlan,
+    plan_unseen,
+    records_to_keep,
+    removal_plan,
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
+from app.services.graph_db.common.orphan_nodes import (
+    ORGS as _ORPHAN_ORGS,
+)
+from app.services.graph_db.common.orphan_nodes import (
+    ORPHAN_FIELDS,
+    check_orphan_collection,
+    empty_page,
+    pick_orphans,
+)
+from app.services.graph_db.common.orphan_nodes import (
+    USERS as _ORPHAN_USERS,
+)
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -11346,6 +11361,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     user_data["id"] = user.id
                     user_data["orgId"] = org_id
                     user_data["isActive"] = False
+                    # Marks a node only a connector wrote, so the orphan sweep can tell it from a person's account.
+                    user_data["connectorStub"] = True
 
                     await self.batch_upsert_nodes(
                         [user_data],
@@ -12440,6 +12457,97 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [dict(row) for row in results or []]
 
+    def _orphan_cypher(self, collection: str) -> tuple[str, str]:
+        """``(org filter on n, count of the edges that keep n)`` for one swept collection."""
+        org_filter = (
+            "n.isExternal = true AND n.parentOrgId = $org_id" if collection == _ORPHAN_ORGS else "n.orgId = $org_id"
+        )
+        if collection in TAXONOMY_COLLECTIONS:
+            rel = edge_collection_to_relationship(TAXONOMY_EDGE_COLLECTIONS[collection])
+            return org_filter, f"COUNT {{ (:Record)-[:{rel}]->(n) }}"
+        if collection == _ORPHAN_USERS:
+            belongs = edge_collection_to_relationship(CollectionNames.BELONGS_TO.value)
+            org_label = collection_to_label(CollectionNames.ORGS.value)
+            return org_filter, (
+                f"COUNT {{ MATCH (n)-[r]-(m) WHERE NOT (type(r) = '{belongs}' AND startNode(r) = n AND m:{org_label}) }}"
+            )
+        return org_filter, "COUNT { (n)--() }"
+
+    async def delete_orphan_nodes(
+        self,
+        org_id: str,
+        collection: str,
+        *,
+        older_than_ms: int,
+        after_key: str | None,
+        limit: int,
+        dry_run: bool,
+        include_legacy_stub_users: bool = False,
+    ) -> dict[str, Any]:
+        check_orphan_collection(collection)
+        if not self.client:
+            raise RuntimeError("Neo4j client not connected")
+        label = collection_to_label(collection)
+        org_filter, blocking = self._orphan_cypher(collection)
+        projection = ", ".join(f"{f}: n.{f}" for f in ORPHAN_FIELDS)
+        winners = (
+            f"OPTIONAL MATCH (o:`{label}` {{orgId: $org_id}}) WHERE o.mergedInto IS NOT NULL "
+            "WITH collect(DISTINCT o.mergedInto) AS winners"
+            if collection in TAXONOMY_COLLECTIONS else "WITH [] AS winners"
+        )
+        rows = await self.client.execute_query(
+            f"""
+            {winners}
+            MATCH (n:`{label}`)
+            WHERE {org_filter} AND ($after IS NULL OR n.id > $after)
+            WITH n, winners ORDER BY n.id LIMIT $limit
+            RETURN n.id AS id, {{{projection}}} AS fields, {blocking} AS blocking, n.id IN winners AS isMergeWinner
+            """,
+            parameters={"org_id": org_id, "after": after_key, "limit": limit},
+        )
+        rows = rows or []
+        page = empty_page()
+        if not rows:
+            return page
+        page["examined"] = len(rows)
+        page["next_key"] = rows[-1]["id"] if len(rows) >= limit else None
+        ids, page["legacy_candidates"] = pick_orphans(
+            collection,
+            [{**dict(r["fields"]), "id": r["id"], "blocking": r["blocking"], "isMergeWinner": r["isMergeWinner"]} for r in rows],
+            older_than_ms,
+            include_legacy_stub_users=include_legacy_stub_users,
+        )
+        if dry_run or not ids:
+            page["deleted"] = ids
+            return page
+        if collection in TAXONOMY_COLLECTIONS:
+            # The reaper checks the record links again under the node's lock, and takes the aliases with it.
+            await self._delete_unlinked_taxonomy_nodes(org_id, {collection: ids})
+            left = await self.get_existing_keys(collection, ids)
+            page["deleted"] = [i for i in ids if i not in left]
+            return page
+        still_stub = (
+            " AND n.isActive = false AND (n.connectorStub IS NULL OR n.connectorStub = true)"
+            if collection == _ORPHAN_USERS else ""
+        )
+        gone = await self.client.execute_query(
+            f"""
+            UNWIND $ids AS id
+            MATCH (n:`{label}` {{id: id}})
+            WHERE {org_filter}{still_stub}
+            // A link written while this waited for the node's lock commits first; look again.
+            SET n._LOCK_ = true
+            REMOVE n._LOCK_
+            WITH n WHERE {blocking} = 0
+            WITH n, n.id AS id
+            DETACH DELETE n
+            RETURN id
+            """,
+            parameters={"org_id": org_id, "ids": ids},
+        )
+        page["deleted"] = [r["id"] for r in gone or []]
+        return page
+
     # ==================== Connector Deletion Helper Methods ====================
 
     async def _collect_connector_entities(
@@ -13162,25 +13270,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
     ) -> tuple[int, bool]:
         try:
-            collected = await self._collect_connector_entities(connector_id, transaction)
-            unseen = unseen_node_keys(collected, seen)
-            record_fields: dict[str, dict] = {}
-            group_fields: dict[str, dict] = {}
-            if window_start_ms is not None:
-                record_fields = await self._node_fields_by_id(
-                    CollectionNames.RECORDS.value,
-                    unseen[CollectionNames.RECORDS.value],
-                    ("sourceCreatedAtTimestamp", "recordGroupId"),
-                    transaction,
-                )
-                group_fields = await self._node_fields_by_id(
-                    CollectionNames.RECORD_GROUPS.value,
-                    unseen[CollectionNames.RECORD_GROUPS.value],
-                    ("sourceCreatedAtTimestamp", "groupType"),
-                    transaction,
-                )
-            unlink, outside_window = split_unseen_by_window(
-                unseen, record_fields, group_fields, window_start_ms, windowed_group_types
+            unlink, outside_window, _ = await self._plan_unseen(
+                connector_id, seen, window_start_ms, windowed_group_types, transaction
             )
             unlinked, failed = await self._delete_all_edges_for_nodes(
                 transaction or "", unlink, list(FULL_SYNC_EDGE_COLLECTIONS)
@@ -13206,6 +13297,84 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="unlink_nodes_missed_by_full_sync", connector_id=connector_id)
             return (0, False)
+
+    async def _plan_unseen(
+        self,
+        connector_id: str,
+        seen: Mapping[str, Collection[str]],
+        window_start_ms: int | None,
+        windowed_group_types: Collection[str],
+        transaction: str | None,
+        *,
+        count_live: bool = False,
+    ) -> tuple[list[str], list[str], int]:
+        return await plan_unseen(
+            lambda: self._collect_connector_entities(connector_id, transaction),
+            lambda collection, keys, fields: self._node_fields_by_id(collection, keys, fields, transaction),
+            seen, window_start_ms, windowed_group_types, count_live=count_live,
+        )
+
+    async def plan_nodes_missed_by_full_sync(
+        self,
+        connector_id: str,
+        seen: Mapping[str, Collection[str]],
+        *,
+        window_start_ms: int | None = None,
+        windowed_group_types: Collection[str] = (),
+        transaction: str | None = None,
+    ) -> FullSyncRemovalPlan:
+        unlink, outside_window, live = await self._plan_unseen(
+            connector_id, seen, window_start_ms, windowed_group_types, transaction, count_live=True
+        )
+        return removal_plan(unlink, outside_window, live)
+
+    async def get_unseen_records_to_keep(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        unseen: Collection[str],
+        transaction: str | None = None,
+    ) -> set[str]:
+        keep: set[str] = set()
+        for i in range(0, len(record_ids), 1000):
+            rows = await self.client.execute_query(
+                """
+                UNWIND $ids AS rid
+                MATCH (r:Record {id: rid})
+                WHERE r.connectorId = $connector_id
+                OPTIONAL MATCH (r)-[c:NODE_RELATION]->(ch:Record)
+                WHERE c.relationshipType IN $parent_types
+                RETURN r.id AS id, r.isDeleted AS isDeleted, r.origin AS origin, collect(DISTINCT ch.id) AS children
+                """,
+                parameters={"ids": record_ids[i:i + 1000], "connector_id": connector_id,
+                            "parent_types": list(PARENT_RELATIONSHIP_TYPES)},
+                txn_id=transaction,
+            )
+            keep |= records_to_keep(rows or [], unseen)
+        return keep
+
+    async def get_records_without_grants(
+        self,
+        connector_id: str,
+        record_ids: list[str],
+        transaction: str | None = None,
+    ) -> list[str]:
+        out: list[str] = []
+        for i in range(0, len(record_ids), 1000):
+            rows = await self.client.execute_query(
+                """
+                UNWIND $ids AS rid
+                MATCH (r:Record {id: rid})
+                WHERE r.connectorId = $connector_id
+                  AND NOT EXISTS { MATCH ()-[:PERMISSION]->(r) }
+                  AND NOT EXISTS { MATCH (r)-[:INHERIT_PERMISSIONS]->() }
+                RETURN r.id AS id
+                """,
+                parameters={"ids": record_ids[i:i + 1000], "connector_id": connector_id},
+                txn_id=transaction,
+            )
+            out.extend(row["id"] for row in rows or [])
+        return out
 
     async def _node_fields_by_id(
         self,

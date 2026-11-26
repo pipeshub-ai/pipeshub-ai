@@ -22687,6 +22687,39 @@ components:
         orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
         tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
         skillCandidateMaxAgeDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days a skill suggestion nobody acted on is kept }
+        fullSyncDelete:
+          type: object
+          additionalProperties: false
+          description: |
+            Whether a complete full sync deletes the records, record groups, user groups and roles it no longer saw
+            (only for connectors that report reliably what they skipped), and the safety valve that stops it when too
+            large a share of the connector's records would go
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true, description: Log and count what would be deleted, and delete nothing }
+            maxDeleteFraction: { type: number, minimum: 0, maximum: 1, default: 0.5, description: Largest share of the connector's live records one full sync may delete }
+            minDeletesForValve: { type: integer, minimum: 0, maximum: 1000000, default: 10, description: Below this many deletes the share is not checked }
+            maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 1, description: The share allowed on the first full sync after a filter save changed the sync scope }
+        indexingOffDeindex:
+          type: object
+          additionalProperties: false
+          description: Whether records an indexing filter now leaves out lose their vectors and stored content on the next full sync
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true }
+        perUserDisconnectDelete:
+          type: object
+          additionalProperties: false
+          description: Whether a user leaving a per-user connector deletes the records nobody else can read
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true }
+        vendorRevoke:
+          type: object
+          additionalProperties: false
+          description: Whether deleting a connector or disconnecting a user revokes the OAuth grant at the vendor, where the vendor supports it
+          properties:
+            enabled: { type: boolean, default: true }
         tasks:
           type: object
           description: |
@@ -22699,6 +22732,7 @@ components:
               enabled: { type: boolean, description: Whether the task runs }
               dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
               includePreexisting: { type: boolean, description: For a purge task, also purge items deleted before the task first ran }
+              legacyStubUsers: { type: boolean, description: "orphanGraphNodes only: also remove stub users written before stubs were marked" }
       example:
         userActivitiesDays: 200
         tasks:

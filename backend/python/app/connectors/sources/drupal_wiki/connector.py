@@ -733,6 +733,8 @@ class DrupalWikiConnector(BaseConnector):
             )
             return None
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped anything (a space whose members could not be read,
         a page, a group, a whole phase) did not read the whole wiki, so nothing it did

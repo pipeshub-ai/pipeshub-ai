@@ -502,6 +502,8 @@ class ZendeskConnector(BaseConnector):
         if left_unread:
             self._read_everything = False
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zendesk unread unlinks nothing it did not write."""
         return FullSyncCoverage(complete=self._read_everything)

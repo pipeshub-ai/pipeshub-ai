@@ -982,6 +982,8 @@ class LinearConnector(BaseConnector):
         allowance is spent; every other failure is local to the step that hit it."""
         return isinstance(error, (LinearAuthError, LinearRateLimited))
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped something after an error (a team, a page, a step) did
         not read all of Linear, so nothing it did not write may be unlinked after it."""

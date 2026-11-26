@@ -140,6 +140,8 @@ from app.connectors.core.registry.auth_builder import AuthType
 from app.connectors.core.registry.code_indexing_flags import (
     code_filters_need_full_sync,
     exclude_path_problems,
+    indexing_filters_changed,
+    sync_filters_changed_beyond_branch,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.connector_registry import (
@@ -6568,7 +6570,14 @@ async def update_connector_instance_filters_sync_config(
 
         # Sync points and edges are deleted only when the filters change what is indexed (one rule for every
         # route that saves filters).
-        needs_full_resync = code_filters_need_full_sync(existing_config, new_config)
+        old_filters = (existing_config or {}).get("filters") or {}
+        new_filters = new_config.get("filters") or {}
+        old_sync_filters, new_sync_filters = old_filters.get("sync") or {}, new_filters.get("sync") or {}
+        first_time_sync_filters = not old_sync_filters and bool(new_sync_filters)
+        sync_filters_changed = sync_filters_changed_beyond_branch(old_sync_filters, new_sync_filters)
+        # An indexing change applies to records already synced only when they are synced again.
+        indexing_changed = indexing_filters_changed(old_filters.get("indexing"), new_filters.get("indexing"))
+        needs_full_resync = code_filters_need_full_sync(existing_config, new_config) or indexing_changed
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
         if needs_full_resync:
             await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
@@ -6596,6 +6605,12 @@ async def update_connector_instance_filters_sync_config(
         if needs_full_resync:
             updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
 
+        # The next full sync may delete what the new scope leaves out, past the usual share, and de-index what an
+        # indexing filter now leaves out.
+        if sync_filters_changed and not first_time_sync_filters:
+            updates[ConnectorStateKeys.SCOPE_CHANGED_AT] = updates["updatedAtTimestamp"]
+        if indexing_changed:
+            updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = updates["updatedAtTimestamp"]
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
