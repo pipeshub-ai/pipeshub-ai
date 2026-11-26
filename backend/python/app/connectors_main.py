@@ -1177,6 +1177,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Web connector identity backfill failed: {e}", exc_info=True)
 
+    # Before the local-repo routes and syncs: a push into the new store first would hide the mirrors still in the old one.
+    try:
+        from app.connectors.sources.local_repo.store import migrate_legacy_store
+
+        await asyncio.to_thread(migrate_legacy_store, logger)
+    except Exception as e:
+        logger.error(f"❌ Local repository store move failed: {e}", exc_info=True)
+
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"❌ Temp sweep at startup failed: {e}", exc_info=True)
+
     if not document_conversion_available():
         # Without this line a missing converter only showed up as bare 500s on PPTX/DOC previews.
         logger.warning(

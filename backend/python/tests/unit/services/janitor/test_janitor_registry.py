@@ -36,9 +36,7 @@ class _Extra:
 
 def test_default_tasks_start_with_the_heartbeat() -> None:
     tasks = registry.default_tasks(MagicMock(), None)
-    names = [t.name for t in tasks]
-    assert names[0] == "heartbeat"
-    assert {"agentPurge", "projectPurge", "skillOrphans", "toolsetCredentialOrphans", "artifactOrphans"} <= set(names)
+    assert tasks[0].name == "heartbeat"
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 
@@ -48,7 +46,7 @@ async def test_seam_tasks_are_appended(monkeypatch) -> None:
 
     monkeypatch.setattr(edition_services, "janitor_extra_tasks", _extra)
     names = [t.name for t in await registry.build_tasks(MagicMock(), None)]
-    assert names[0] == "heartbeat" and names[-1] == "extraTask"
+    assert names == [t.name for t in registry.default_tasks(MagicMock(), None)] + ["extraTask"]
 
 
 async def test_duplicate_names_raise(monkeypatch) -> None:

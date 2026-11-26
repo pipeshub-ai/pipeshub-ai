@@ -1030,6 +1030,11 @@ def _blob_with_blocks():
 
 
 class TestDeleteVectorCollectionEvent:
+    @pytest.fixture(autouse=True)
+    def _persisted_strategy(self, monkeypatch):
+        self.resolve_strategy = AsyncMock(return_value="single")
+        monkeypatch.setattr(record_module, "resolve_persisted_strategy_name", self.resolve_strategy)
+
     @staticmethod
     def _handler_with_vector_store(embedding_size=1024):
         """Handler whose sink exposes a VectorStore-shaped double.
@@ -1073,8 +1078,28 @@ class TestDeleteVectorCollectionEvent:
         assert events[0].data.record_id == "delete_vector_collection"
         # The dimension comes from the live model, not the manifest: this event
         # fires precisely because the model (and so the width) changed.
-        registry.recreate_records_collections.assert_awaited_once_with(1024)
+        # The persisted strategy, read fresh: a rebuild is how the strategy is changed, so the collections of the old one are dropped.
+        registry.recreate_records_collections.assert_awaited_once_with(1024, current_strategy="single")
+        self.resolve_strategy.assert_awaited_once_with(handler.config_service, handler.logger)
         assert mark.await_args.args[1] == PHASE_READY
+
+    @pytest.mark.asyncio
+    async def test_unresolvable_strategy_marks_failed_and_drops_nothing(self):
+        handler, _sink, registry = self._handler_with_vector_store()
+        self.resolve_strategy.side_effect = RuntimeError("strategy env contradicts the persisted one")
+
+        with patch(
+            "app.services.messaging.kafka.handlers.record.mark_cleanup_phase",
+            new_callable=AsyncMock,
+        ) as mark, pytest.raises(RuntimeError, match="contradicts"):
+            await _collect_events(
+                handler,
+                EventTypes.DELETE_VECTOR_COLLECTION.value,
+                {"requestedByOrgId": "org-1"},
+            )
+
+        registry.recreate_records_collections.assert_not_awaited()
+        assert mark.await_args.args[1] == PHASE_FAILED
 
     @pytest.mark.asyncio
     async def test_missing_vector_store_marks_failed(self):

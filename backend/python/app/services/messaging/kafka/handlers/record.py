@@ -185,6 +185,10 @@ from app.telemetry.modules.record_storage_metrics import (
     record_delete_guard,
     record_rejected_too_large,
 )
+from app.services.vector_db.strategy_resolver import (
+    reset_strategy_cache,
+    resolve_persisted_strategy_name,
+from app.telemetry.modules.record_storage_metrics import record_rejected_too_large
 from app.utils.api_call import ResponseTooLargeError, make_api_call
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import current_timeline, note, stage
@@ -1957,7 +1961,9 @@ class RecordEventHandler(BaseEventService):
             )
 
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
-        recreated = await registry.recreate_records_collections(embedding_size)
+        reset_strategy_cache()
+        current = await resolve_persisted_strategy_name(self.config_service, self.logger)
+        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing

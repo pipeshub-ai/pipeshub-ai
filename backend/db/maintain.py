@@ -11,6 +11,15 @@
                                                       per transaction and 20,000 per org per pass); needs PG_JOBS_URL. --watch repeats (default 30 s)
     python -m db.maintain recount [<org>]             recompute the point counts and term frequencies from the live rows (every org, or one); needs PG_JOBS_URL
     python -m db.maintain group-gc                    delete the membership of groups that have no point (every org); needs PG_JOBS_URL
+    python -m db.maintain collection-purge [--dry-run]
+                                                      delete the rows of the collections marked deleting (a rebuild, a retired strategy) more than
+                                                      PG_COLLECTION_PURGE_GRACE_S ago (default 3600, at least 600), org by org, then their catalog rows;
+                                                      in safe mode the points are tombstoned and the catalog row waits for the nightly. --dry-run
+                                                      counts the points per org and changes nothing. Needs PG_JOBS_URL
+    python -m db.maintain upkeep [--watch [SECONDS]]  collection-purge, then group-gc; with --watch every SECONDS (default 3600), and once a
+                                                      UTC day from PG_NIGHTLY_HOUR_UTC (default 3) the nightly (only its purge and tombstone drop
+                                                      without PG_MIGRATE_URL, which the index rebuilds need). Run it wherever `placement --watch`
+                                                      runs. Needs PG_JOBS_URL
     python -m db.maintain build-indexes               the vector indexes of every points leaf for every embedding space, sized to the leaf
     python -m db.maintain nightly [--all]             HNSW safe mode (pgvector before 0.8.4): delete the points of tombstoned rows, rebuild the vector
                                                       index of each leaf that had tombstones (--all: of every leaf) and vacuum it, drop the
@@ -33,6 +42,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from datetime import date, datetime, timezone
 from typing import TypeVar
 
 import psycopg
@@ -56,10 +66,12 @@ EXIT_REFUSED = 5
 EXIT_PARTIAL = 6                # a job finished but some orgs or leaves failed; the next run resumes
 MONTHLY_EVERY_S = 24 * 3600
 MONTHLY_RETRY_S = 3600
+UPKEEP_EVERY_S = 3600.0
+NIGHTLY_HOUR_UTC = 3
 USAGE = ("usage: python -m db.maintain placement [--watch [SECONDS]] | analyze | fold [--watch [SECONDS]] | recount [<org>] | build-indexes | group-gc | nightly [--all]"
-         " | monthly [--drop] [--split-default] [--notifications-days N] [--mail-log-days N]\n"
-         "placement, analyze, fold, recount, group-gc and nightly need PG_JOBS_URL (the jobs role, direct address); placement, analyze, build-indexes, nightly and monthly"
-         " also PG_MIGRATE_URL")
+         " | monthly [--drop] [--split-default] [--notifications-days N] [--mail-log-days N] | collection-purge [--dry-run] | upkeep [--watch [SECONDS]]\n"
+         "placement, analyze, fold, recount, group-gc, nightly, collection-purge and upkeep need PG_JOBS_URL (the jobs role, direct address); placement, analyze,"
+         " build-indexes, nightly and monthly also PG_MIGRATE_URL")
 
 
 def _interval(args: list[str], default: float) -> float:
@@ -271,7 +283,7 @@ def _nightly(url: str, *, every_leaf: bool) -> int:
                 return EXIT_PARTIAL
         except upkeep.PoolerError as exc:
             raise RunnerError(EXIT_CONFIG, str(exc)) from exc
-        safe = placement.parse_version(jobs.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()[0]) < placement.SAFE_BELOW
+        safe = _safe_mode(jobs)
 
         def options(conn: Connection) -> list[str]:
             nonlocal bad
@@ -314,6 +326,90 @@ def _nightly(url: str, *, every_leaf: bool) -> int:
     return EXIT_PARTIAL if bad else 0
 
 
+def _safe_mode(jobs: psycopg.Connection) -> bool:
+    return placement.parse_version(jobs.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()[0]) < placement.SAFE_BELOW
+
+
+def _collection_purge(*, dry_run: bool = False) -> int:
+    """One collection-purge pass, logged; the exit code (6 when an org failed or was busy)."""
+    with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
+        done, failed, removed = upkeep.collection_purge(jobs, safe_mode=_safe_mode(jobs), dry_run=dry_run)
+    for cid, rows in done.items():
+        if rows or dry_run:
+            log(f"collection {cid}: {'points to delete' if dry_run else 'rows deleted'}: " + (", ".join(f"{org} {n}" for org, n in rows.items()) or "none"))
+    if removed:
+        log(f"collections removed from the catalog: {', '.join(map(str, removed))}")
+    if failed:
+        log("collection purge" + _failed_line(failed))
+    return EXIT_PARTIAL if failed else 0
+
+
+def _group_gc() -> int:
+    with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
+        done, failed = upkeep.group_gc(jobs)
+    log(f"groups collected: {sum(done.values())} in {len(done)} org(s)" + _failed_line(failed))
+    return EXIT_PARTIAL if failed else 0
+
+
+def _tombstones_only() -> int:
+    """The part of the nightly that needs no owner step: delete the points of tombstoned rows, and drop the tombstones when safe mode is
+    off (with it on they stay until the leaf's index is rebuilt, which needs PG_MIGRATE_URL)."""
+    with psycopg.connect(_jobs_url(), autocommit=True, **KEEPALIVES) as jobs:
+        safe = _safe_mode(jobs)
+        purged, failed = upkeep.purge_tombstones(jobs)
+        log(f"safe mode {'on' if safe else 'off'}; points purged: {sum(purged.values())} in {len(purged)} org(s)" + _failed_line(failed))
+        if not safe:
+            dropped, more = upkeep.drop_tombstones(jobs)
+            failed |= more
+            log(f"tombstones dropped: {sum(dropped.values())} in {len(dropped)} org(s)" + _failed_line(more))
+    return EXIT_PARTIAL if failed else 0
+
+
+def nightly_hour() -> int:
+    raw = os.environ.get("PG_NIGHTLY_HOUR_UTC", "").strip()
+    if not raw:
+        return NIGHTLY_HOUR_UTC
+    if not raw.isdigit() or int(raw) > 23:
+        raise ValueError(f"PG_NIGHTLY_HOUR_UTC must be an hour from 0 to 23, got {raw!r}")
+    return int(raw)
+
+
+def _nightly_due(now: datetime, hour: int, last: date | None) -> bool:
+    """Once a UTC day, at the first pass from ``hour`` on."""
+    return now.hour >= hour and last != now.date()
+
+
+def _upkeep_pass(hour: int, last_nightly: date | None, now: datetime) -> date | None:
+    """collection-purge, group-gc and, when due, the nightly. A failed step is logged and retried by the next pass; returns the day of the
+    last nightly that ran."""
+    for name, job in (("collection purge", _collection_purge), ("group-gc", _group_gc)):
+        try:
+            job()
+        except (RunnerError, psycopg.Error, OperationalError, InterfaceError, OSError) as exc:
+            log(f"{name} pass failed: {_first_line(exc)}")
+    if not _nightly_due(now, hour, last_nightly):
+        return last_nightly
+    try:
+        if os.environ.get("PG_MIGRATE_URL", "").strip():
+            _nightly(migrate_url(), every_leaf=False)
+        else:
+            log("nightly without PG_MIGRATE_URL: tombstoned points purged only; rebuilding the indexes of safe mode needs the migrate credential")
+            _tombstones_only()
+        return now.date()
+    except (RunnerError, psycopg.Error, OperationalError, InterfaceError, OSError) as exc:
+        log(f"nightly failed (retried next pass): {_first_line(exc)}")
+        return last_nightly
+
+
+def _upkeep_watch(interval: float) -> None:
+    hour = nightly_hour()
+    log(f"upkeep worker running (every {interval:g}s; nightly from {hour:02d}:00 UTC)")
+    last: date | None = None
+    while True:
+        last = _upkeep_pass(hour, last, datetime.now(timezone.utc))
+        time.sleep(interval)
+
+
 def main(argv: list[str]) -> int:
     try:
         cmd = argv[0] if argv else ""
@@ -349,10 +445,21 @@ def main(argv: list[str]) -> int:
             _fold_watch(_interval(argv[2:], 30.0))
             return 0
         if cmd == "group-gc" and len(argv) == 1:
-            with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
-                done, failed = upkeep.group_gc(jobs)
-            log(f"groups collected: {sum(done.values())} in {len(done)} org(s)" + _failed_line(failed))
-            return EXIT_PARTIAL if failed else 0
+            return _group_gc()
+        if cmd in ("collection-purge", "upkeep"):        # a bad setting never fixes itself: exit 2 here, not a failure on every pass
+            try:
+                upkeep.collection_grace_s()
+                nightly_hour()
+            except ValueError as exc:
+                raise RunnerError(EXIT_CONFIG, str(exc)) from exc
+        if cmd == "collection-purge" and argv[1:] in ([], ["--dry-run"]):
+            return _collection_purge(dry_run=len(argv) == 2)
+        if cmd == "upkeep" and (len(argv) == 1 or (len(argv) in (2, 3) and argv[1] == "--watch")):
+            _jobs_url()
+            if len(argv) == 1:
+                return max(_collection_purge(), _group_gc())
+            _upkeep_watch(_interval(argv[2:], UPKEEP_EVERY_S))
+            return 0
         if cmd == "nightly" and (len(argv) == 1 or argv[1:] == ["--all"]):
             return _nightly(migrate_url(), every_leaf=len(argv) == 2)
         if cmd == "analyze" and len(argv) == 1:

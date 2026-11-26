@@ -781,6 +781,9 @@ services:
 
       - VECTOR_COLLECTION_STRATEGY=${VECTOR_COLLECTION_STRATEGY:-single}
 
+      # Pushed repository mirrors, on the data volume so a recreated container keeps them (the home folder is not a volume).
+      - PIPESHUB_LOCAL_REPO_STORE=${PIPESHUB_LOCAL_REPO_STORE:-/data/pipeshub/local-repos}
+
     depends_on:
       qdrant:
         condition: service_healthy

@@ -16,6 +16,7 @@ from app.services.janitor.tasks.skill_orphans import SkillOrphansTask
 from app.services.janitor.tasks.toolset_credential_orphans import (
     ToolsetCredentialOrphansTask,
 )
+from app.services.janitor.temp_dirs import TempDirsTask
 
 if TYPE_CHECKING:
     import asyncio
@@ -37,6 +38,7 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         SkillOrphansTask(),
         ToolsetCredentialOrphansTask(),
         ArtifactOrphansTask(),
+        TempDirsTask(),
     ]
 
 

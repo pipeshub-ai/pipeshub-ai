@@ -8,7 +8,6 @@ import logging
 import mimetypes
 import os
 import re
-import shutil
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Mapping
@@ -317,6 +316,7 @@ from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.untrusted_content import untrusted_content_headers
 from app.utils.user_lookup import (
@@ -2157,8 +2157,9 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                 )
             # mkdtemp, not TemporaryDirectory: the PDF is streamed after this handler
             # returns, so the directory must outlive the function. It is removed by
-            # file_iterator's finally on success, or by the except blocks on failure.
-            tmpdir = tempfile.mkdtemp()
+            # file_iterator's finally on success, or by the except blocks on failure
+            # or cancellation; the temp sweep removes one a killed process left.
+            tmpdir = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
             try:
                 # The client name never touches the filesystem; only its validated
                 # extension survives so LibreOffice picks the right import filter.
@@ -2190,7 +2191,7 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                             while chunk := await asyncio.to_thread(pdf_file.read, _CONVERT_CHUNK_BYTES):
                                 yield chunk
                     finally:
-                        shutil.rmtree(tmpdir, ignore_errors=True)
+                        remove_owned(tmpdir)
 
                 return create_stream_record_response(
                     file_iterator(),
@@ -2200,18 +2201,21 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                 )
 
             except HTTPException:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                remove_owned(tmpdir)
                 raise
             except FileNotFoundError as e:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                remove_owned(tmpdir)
                 logger.error(str(e))
                 raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("open this file")) from e
             except Exception as e:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                remove_owned(tmpdir)
                 logger.error(f"Conversion error: {str(e)}")
                 raise HTTPException(
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("open this file")
                 ) from e
+            except BaseException:
+                remove_owned(tmpdir)
+                raise
         finally:
             await file.close()
 

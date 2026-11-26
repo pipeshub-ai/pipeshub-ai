@@ -1,6 +1,4 @@
 import asyncio
-import shutil
-import tempfile
 import uuid
 from logging import Logger
 from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
@@ -169,6 +167,7 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -1913,7 +1912,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         record: Record,
     ) -> StreamingResponse:
         extension = resolve_extension(file_metadata) or "bin"
-        directory = tempfile.mkdtemp()
+        directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
         try:
             input_path = safe_conversion_input(directory, extension)
             try:
@@ -1940,8 +1939,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
                 raise
             pdf_path = await self._convert_to_pdf(input_path, directory)
-        except Exception:
-            shutil.rmtree(directory, ignore_errors=True)
+        except BaseException:  # cancellation too: a client that went away
+            remove_owned(directory)
             raise
 
         async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -1950,7 +1949,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                         yield chunk
             finally:
-                shutil.rmtree(directory, ignore_errors=True)
+                remove_owned(directory)
 
         return create_stream_record_response(
             file_iterator(),

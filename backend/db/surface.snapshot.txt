@@ -1307,8 +1307,10 @@ column retrieval.collection_stats.org_id type=text notnull=true identity= genera
 column retrieval.collection_stats.space_id type=smallint notnull=true identity= generated= default=-
 column retrieval.collections.collection_id type=smallint notnull=true identity=a generated= default=-
 column retrieval.collections.created_at type=timestamp with time zone notnull=true identity= generated= default=now()
+column retrieval.collections.deleting_since type=timestamp with time zone notnull=false identity= generated= default=-
 column retrieval.collections.lexical_version type=text notnull=true identity= generated= default=-
 column retrieval.collections.name type=text notnull=true identity= generated= default=-
+column retrieval.collections.purged_at type=timestamp with time zone notnull=false identity= generated= default=-
 column retrieval.collections.sparse_enabled type=boolean notnull=true identity= generated= default=-
 column retrieval.collections.sparse_idf type=boolean notnull=true identity= generated= default=-
 column retrieval.collections.stamp type=text notnull=false identity= generated= default=-
@@ -2118,7 +2120,9 @@ func platform.kv_outside(text,text,timestamp with time zone) owner=pipeshub_owne
 func retrieval.collection_create(text,boolean,boolean,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=6881aa406340bf1c4dcee0d6fc6c7b25 ext=-
 func retrieval.collection_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=14c63d7ec9cef2ed8b66e1241e62fd0d ext=-
 func retrieval.collection_list(integer,integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=b79897367c042993d52db548ede4b30a ext=-
-func retrieval.collection_mark_deleting(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=f59caf211ce785ac12f2f50629b462c1 ext=-
+func retrieval.collection_mark_deleting(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=427f27af8b0ab6ea1bef4b90e30ed9dd ext=-
+func retrieval.collection_purge_due(integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=f62ef3a21d1476be131a08697635d367 ext=-
+func retrieval.collection_purge_mark(smallint,integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=4483ac0893cf7627307d6172ead2e916 ext=-
 func retrieval.collection_stamp_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=bcb5ce019a56dbac7b864300c73e0a6a ext=-
 func retrieval.collection_stamp_set(text,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=a358ba71caf938fef247ab25db065cee ext=-
 func retrieval.group_members_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=11d1c8180c9ca3144465474295a09531 ext=-
@@ -2134,6 +2138,7 @@ func retrieval.org_space_replace_empty(text,integer,text) owner=pipeshub_vetted_
 func retrieval.points_member_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=4ad58bfe8dca9b96d84ab6c6aa1919b4 ext=-
 func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=3aafa56cc4be81c737ff962fda2dd794 ext=-
 func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c2f15cc27ee6f99fb6746bb0207db005 ext=-
+func retrieval.sweep_purged_collections() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=725126c563fc63490dc1e327c7fce78d ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
 funcacl graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
@@ -2347,6 +2352,8 @@ funcacl retrieval.collection_create(text,boolean,boolean,text) pipeshub_jobs EXE
 funcacl retrieval.collection_get(text) pipeshub_app EXECUTE
 funcacl retrieval.collection_list(integer,integer) pipeshub_app EXECUTE
 funcacl retrieval.collection_mark_deleting(text) pipeshub_jobs EXECUTE
+funcacl retrieval.collection_purge_due(integer) pipeshub_jobs EXECUTE
+funcacl retrieval.collection_purge_mark(smallint,integer) pipeshub_jobs EXECUTE
 funcacl retrieval.collection_stamp_get(text) pipeshub_app EXECUTE
 funcacl retrieval.collection_stamp_set(text,text) pipeshub_indexing EXECUTE
 funcacl retrieval.group_members_keys() PUBLIC EXECUTE
@@ -2362,6 +2369,7 @@ funcacl retrieval.org_space_replace_empty(text,integer,text) pipeshub_indexing E
 funcacl retrieval.points_member_keys() PUBLIC EXECUTE
 funcacl retrieval.postings_df_capture() PUBLIC EXECUTE
 funcacl retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) pipeshub_app EXECUTE
+funcacl retrieval.sweep_purged_collections() pipeshub_jobs EXECUTE
 funcacl retrieval.vrid_held_elsewhere(text) pipeshub_indexing EXECUTE
 funcacl retrieval.vrid_orgs(text[]) pipeshub_indexing EXECUTE
 index content.documents_artifact_set on content.documents unique=true exclusion=false valid=true def=66b66cb22ee4b83b8ce15ce05c5b6ef2
@@ -5228,6 +5236,7 @@ relacl retrieval.collection_stats pipeshub_query SELECT grantable=false
 relacl retrieval.collection_stats pipeshub_restore INSERT grantable=false
 relacl retrieval.collection_stats pipeshub_vetted_retrieval SELECT grantable=false
 relacl retrieval.collections pipeshub_backup SELECT grantable=false
+relacl retrieval.collections pipeshub_vetted_retrieval DELETE grantable=false
 relacl retrieval.collections pipeshub_vetted_retrieval INSERT grantable=false
 relacl retrieval.collections pipeshub_vetted_retrieval SELECT grantable=false
 relacl retrieval.collections pipeshub_vetted_retrieval UPDATE grantable=false

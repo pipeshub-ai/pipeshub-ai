@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import traceback
 import urllib.parse
 import uuid
@@ -174,6 +173,12 @@ from app.sources.client.microsoft.send_safe_middleware import credential_graph_a
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.streaming import create_stream_record_response, stream_content
+from app.utils.temp_sweep import (
+    SHAREPOINT_PEM_PREFIX,
+    drop_owner_marker,
+    owned_named_tempfile,
+    remove_owned,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -884,7 +889,7 @@ class SharePointConnector(BaseConnector):
                 combined_pem = f"{private_key_pem.strip()}\n{certificate_pem.strip()}\n"
 
                 # Create a single temporary file with both private key and certificate
-                self.temp_cert_file = tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False)
+                self.temp_cert_file = owned_named_tempfile(prefix=SHAREPOINT_PEM_PREFIX, suffix='.pem')
 
                 # Write combined PEM to temp file
                 self.temp_cert_file.write(combined_pem)
@@ -911,10 +916,7 @@ class SharePointConnector(BaseConnector):
                 self.logger.error(f"Traceback: {traceback.format_exc()}")
                 # Clean up temp file if created
                 if self.temp_cert_file:
-                    try:
-                        os.unlink(self.temp_cert_file.name)
-                    except OSError:  # <--- The fix
-                        pass
+                    remove_owned(self.temp_cert_file.name)
                 if isinstance(cert_error, ConnectorInitError):
                     raise
                 raise ConnectorInitError(
@@ -947,10 +949,7 @@ class SharePointConnector(BaseConnector):
             await self._notify_token_failure(*self._token_failure_notice(token_error, for_sharepoint=False))
             # Clean up temp certificate file if it was created
             if self.temp_cert_file:
-                try:
-                    os.unlink(self.temp_cert_file.name)
-                except OSError:
-                    pass
+                remove_owned(self.temp_cert_file.name)
             # An AADSTS code not in the table may be transient (e.g. AADSTS90033), so it stays a 5xx.
             problem = known_sign_in_problem(token_error)
             if problem:
@@ -4429,6 +4428,7 @@ class SharePointConnector(BaseConnector):
                     if os.path.exists(self.certificate_path):
                         os.remove(self.certificate_path)
                         self.logger.info(f"✅ Removed temporary certificate file: {self.certificate_path}")
+                    drop_owner_marker(self.certificate_path)
                 except Exception as cert_error:
                     self.logger.warning(f"⚠️ Error removing temporary certificate: {cert_error}")
 
