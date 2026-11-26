@@ -20,6 +20,7 @@ import {
   MoveTreeSchema,
   ConnectorIdParams,
   ConnectorVirtualRecordsSchema,
+  ConnectorDocumentsSchema,
   RelocateVirtualRecordsSchema,
   MissingDocumentsSchema,
   FlatRecordDocumentsQuery,
@@ -615,6 +616,23 @@ export function createStorageRouter(container: Container): Router {
           res,
           next,
         );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/internal/connector/:connectorId/documents',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(ConnectorDocumentsSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        return await storageController.listConnectorDocuments(req, res, next);
       } catch (error) {
         next(error);
       }

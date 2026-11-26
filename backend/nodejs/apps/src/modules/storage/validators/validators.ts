@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CONNECTOR_DOCUMENT_PAGE_MAX,
   CONNECTOR_VRID_PAGE_MAX,
   MAX_SIGNED_URL_TTL_SECONDS,
   RELOCATE_MAX_MOVES,
@@ -253,6 +254,24 @@ export const ConnectorVirtualRecordsSchema = z.object({
       .min(1)
       .max(CONNECTOR_VRID_PAGE_MAX)
       .optional(),
+  }),
+  headers: Headers,
+});
+
+export const ConnectorDocumentsSchema = z.object({
+  params: z.object({
+    connectorId: connectorIdSchema,
+  }),
+  query: z.object({
+    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    limit: z.coerce
+      .number()
+      .check(integerCheck())
+      .min(1)
+      .max(CONNECTOR_DOCUMENT_PAGE_MAX)
+      .optional(),
+    // The folder the documents were uploaded to, as the uploader named it (below the org's root).
+    path: treePath.optional(),
   }),
   headers: Headers,
 });

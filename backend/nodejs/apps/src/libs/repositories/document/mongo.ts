@@ -12,6 +12,7 @@ import {
   ENVELOPE_PREFIXES,
   ServerClockUnavailable,
   type ArtifactFence,
+  type ConnectorDocumentRow,
   type ConnectorScope,
   type DocumentPatch,
   type DocumentRepository,
@@ -900,6 +901,33 @@ export class MongoDocumentRepository implements DocumentRepository {
     return docs.map((d) =>
       toPlain<{ _id: string; documentName?: string; documentPath?: string }>(d),
     );
+  }
+
+  async pageConnectorDocuments(
+    orgId: string,
+    scope: ConnectorScope,
+    after: string | undefined,
+    limit: number,
+    documentPath?: string,
+  ): Promise<ConnectorDocumentRow[]> {
+    const { connectorTag, underPrefixes } = connectorFilters(scope);
+    const filter: Record<string, unknown> = {
+      orgId: orgId,
+      isDeleted: { $ne: true },
+      $or: [connectorTag, ...underPrefixes],
+    };
+    if (documentPath !== undefined) {
+      filter.documentPath = documentPath;
+    }
+    if (after !== undefined) {
+      filter._id = { $gt: after };
+    }
+    const docs = await DocumentModel.find(filter)
+      .sort({ _id: 1 })
+      .limit(limit)
+      .select('_id documentName documentPath createdAt customMetadata')
+      .lean<unknown[]>();
+    return docs.map((d) => toPlain<ConnectorDocumentRow>(d));
   }
 
   async *streamTaggedOutsidePrefixes(

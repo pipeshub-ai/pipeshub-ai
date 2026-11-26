@@ -26,6 +26,7 @@ import type {
 } from '../../../modules/storage/types/storage.service.types';
 import type {
   ArtifactFence,
+  ConnectorDocumentRow,
   ConnectorScope,
   DocumentPatch,
   DocumentRepository,
@@ -1308,6 +1309,46 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         _id: r.id,
         documentName: r.document_name,
         ...(r.document_path === null ? {} : { documentPath: r.document_path }),
+      }));
+    });
+  }
+
+  async pageConnectorDocuments(
+    orgId: string,
+    scope: ConnectorScope,
+    after: string | undefined,
+    limit: number,
+    documentPath?: string,
+  ): Promise<ConnectorDocumentRow[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const p = new Params();
+      const org = p.add(k.orgId);
+      const { tagged, under } = connectorCondition(p, scope);
+      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.document_page_connector_documents */ SELECT id, document_name, document_path, created_at, custom_metadata
+          FROM content.documents
+          WHERE org_id = @{A} AND NOT is_deleted AND (@{B} OR @{C})@{D}@{F}
+          ORDER BY id LIMIT @{E}`,
+          {
+            A: org,
+            B: tagged,
+            C: under,
+            D: documentPath === undefined ? '' : ` AND document_path = ${p.add(documentPath)}`,
+            F: afterId === undefined ? '' : ` AND id > ${p.add(afterId)}`,
+            E: p.add(limit),
+          },
+        ),
+        p.values,
+      );
+      return rows.map((r) => ({
+        _id: r.id,
+        documentName: r.document_name,
+        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
+        createdAt: r.created_at.getTime(),
+        customMetadata: r.custom_metadata as ConnectorDocumentRow['customMetadata'],
       }));
     });
   }

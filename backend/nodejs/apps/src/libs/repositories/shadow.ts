@@ -186,6 +186,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listWithLinkedKbForMember',
   'memberIdsOfTypes',
   'pageByConnector',
+  'pageConnectorDocuments',
   'pageFlatEnvelopes',
   'resolveAgentClaimOrg',
   'resolveClient',

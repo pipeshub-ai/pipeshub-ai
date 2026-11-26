@@ -1072,6 +1072,29 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(Object.keys((await repo.pageByConnector(org, sc, undefined, 1))[0]).sort()).to.deep.equal(['_id', 'documentName', 'documentPath']);
     });
 
+    it('pages a connector folder with tags and creation time, skipping deleted rows and other folders', async () => {
+      const org = fx.newId();
+      const c = 'conn3';
+      const sc = scopeOf(org, c);
+      const folder = `${org}/PipesHub/PipesHub/KnowledgeBase/push/${c}`;
+      const pushTags = [...tag(c), { key: 'pushRecordKey', value: 'k1' }];
+      const a = await repo.create(mk(org, { documentName: 'k1', documentPath: folder, customMetadata: pushTags }));
+      const b = await repo.create(mk(org, { documentName: 'k2', documentPath: folder, customMetadata: tag(c) }));
+      const gone = await repo.create(mk(org, { documentPath: folder, customMetadata: tag(c) }));
+      await repo.update(org, gone._id, { isDeleted: true, deletedByUserId: fx.newId() });
+      await repo.create(mk(org, { documentPath: `${folder}/deeper`, customMetadata: tag(c) }));
+      await repo.create(mk(org, { documentPath: folder, customMetadata: tag('other') }));
+
+      const first = await repo.pageConnectorDocuments(org, sc, undefined, 1, folder);
+      const second = await repo.pageConnectorDocuments(org, sc, first[0]!._id, 5, folder);
+      expect([...first, ...second].map((r) => r._id)).to.deep.equal([a._id, b._id].sort());
+      const row = [...first, ...second].find((r) => r._id === a._id)!;
+      expect(row.documentName).to.equal('k1');
+      expect(row.createdAt).to.be.a('number');
+      expect(row.customMetadata).to.deep.include({ key: 'pushRecordKey', value: 'k1' });
+      expect((await repo.pageConnectorDocuments(org, sc, undefined, 10)).length).to.equal(3);
+    });
+
     it('streams tagged rows filed outside the prefixes, and deleteByConnector removes all of them', async () => {
       const org = fx.newId();
       const c = 'conn2';

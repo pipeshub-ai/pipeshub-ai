@@ -64,6 +64,7 @@ function scopedDocuments(
     findExistingIds: 0,
     subtree: 0,
     pageByConnector: 0,
+    pageConnectorDocuments: 0,
     deleteByConnector: 0,
   });
   return new Proxy(base, {

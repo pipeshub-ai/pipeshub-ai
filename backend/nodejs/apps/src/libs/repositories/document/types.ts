@@ -70,6 +70,15 @@ export interface ConnectorScope {
   prefixes: string[];
 }
 
+/** A connector's row as `pageConnectorDocuments` answers it. */
+export interface ConnectorDocumentRow {
+  _id: string;
+  documentName?: string;
+  documentPath?: string;
+  createdAt?: number;
+  customMetadata?: { key: string; value?: unknown }[];
+}
+
 /** The clock and the staleness bound of a delete claim, passed in so both stores judge it the same way. */
 export interface ArtifactFence {
   now: number;
@@ -275,6 +284,17 @@ export interface DocumentRepository {
     after: string | undefined,
     limit: number,
   ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]>;
+  /**
+   * Keyset page (`_id` ascending) of a connector's live rows with their tags and creation time; with `documentPath`,
+   * only the rows filed in exactly that folder.
+   */
+  pageConnectorDocuments(
+    orgId: string,
+    scope: ConnectorScope,
+    after: string | undefined,
+    limit: number,
+    documentPath?: string,
+  ): Promise<ConnectorDocumentRow[]>;
   /** Rows tagged with the connector but filed outside its prefixes, streamed. */
   streamTaggedOutsidePrefixes(
     orgId: string,

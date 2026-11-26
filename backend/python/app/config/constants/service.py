@@ -192,6 +192,7 @@ class Routes(Enum):
     STORAGE_MOVE_TREE = "/api/v1/document/internal/move-tree"
     STORAGE_DELETE_CONNECTOR = "/api/v1/document/internal/connector/{connector_id}"
     STORAGE_CONNECTOR_VIRTUAL_RECORDS = "/api/v1/document/internal/connector/{connector_id}/virtual-records"
+    STORAGE_CONNECTOR_DOCUMENTS = "/api/v1/document/internal/connector/{connector_id}/documents"
     STORAGE_RELOCATE_RECORDS = "/api/v1/document/internal/records/relocate"
     STORAGE_MISSING_DOCUMENTS = "/api/v1/document/internal/missing"
     # Artifact sets: one storage document per content revision of a virtual record.

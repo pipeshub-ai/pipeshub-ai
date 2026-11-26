@@ -45318,6 +45318,106 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /document/internal/connector/{connectorId}/documents:
+    get:
+      tags:
+        - Internal Storage
+      summary: List a connector's documents with their tags (service-to-service)
+      description: |
+        Pages the live documents a connector owns (under its storage prefixes,
+        or tagged with its id), in document-id order, with their string tags
+        and creation time. With `path`, only the documents uploaded to exactly
+        that folder are listed.
+      operationId: internalListConnectorDocuments
+      security:
+        - scopedToken: []
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+        - name: after
+          in: query
+          required: false
+          description: The `next` value of the previous page.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+        - name: limit
+          in: query
+          required: false
+          description: Documents per page (default 200).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: path
+          in: query
+          required: false
+          description: The folder the documents were uploaded to, as given at upload (relative, no `..` segments).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: One page of documents, and the cursor of the next page (null on the last).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        documentId:
+                          type: string
+                        documentName:
+                          type: string
+                          nullable: true
+                        documentPath:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: integer
+                          format: int64
+                          nullable: true
+                          description: Creation time, epoch milliseconds.
+                        tags:
+                          type: object
+                          description: The document's custom metadata entries whose value is a string.
+                          additionalProperties:
+                            type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: |
+            The paging parameters or the folder are not valid.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /document/internal/missing:
     post:
       tags:

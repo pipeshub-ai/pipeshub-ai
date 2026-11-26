@@ -14,6 +14,7 @@ import {
   STORAGE_WRITE_FAILED_MESSAGE,
   MAX_SIGNED_URL_TTL_SECONDS,
   CONNECTOR_VRID_PAGE_DEFAULT,
+  CONNECTOR_DOCUMENT_PAGE_DEFAULT,
   ARTIFACT_URL_TTL_SECONDS,
   ARTIFACT_RETIRING_STALE_MS,
   ARTIFACT_RETIRING_HEARTBEAT_MS,
@@ -2143,6 +2144,54 @@ export class StorageController {
       const last = docs[docs.length - 1];
       res.status(HTTP_STATUS.OK).json({
         virtualRecordIds: [...ids],
+        next: docs.length === limit && last !== undefined ? last._id : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Pages a connector's live documents with their string tags and creation
+   * time, optionally only those uploaded to one folder, so a caller can find
+   * the ones no record refers to any more.
+   */
+  async listConnectorDocuments(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = extractOrgId(req);
+      const connectorId = String(req.params.connectorId);
+      const after =
+        typeof req.query.after === 'string' ? req.query.after : undefined;
+      const limit = Number(req.query.limit ?? CONNECTOR_DOCUMENT_PAGE_DEFAULT);
+      const folder =
+        typeof req.query.path === 'string'
+          ? getFullDocumentPath(orgId, req.query.path)
+          : undefined;
+      const { scope } = connectorStorageScope(orgId, connectorId);
+      const docs = await getDocumentRepository().pageConnectorDocuments(
+        orgId,
+        scope,
+        after,
+        limit,
+        folder,
+      );
+      const last = docs[docs.length - 1];
+      res.status(HTTP_STATUS.OK).json({
+        documents: docs.map((doc) => ({
+          documentId: doc._id,
+          documentName: doc.documentName ?? null,
+          documentPath: doc.documentPath ?? null,
+          createdAt: typeof doc.createdAt === 'number' ? doc.createdAt : null,
+          tags: Object.fromEntries(
+            (doc.customMetadata ?? [])
+              .filter((m) => typeof m.value === 'string')
+              .map((m) => [m.key, m.value]),
+          ),
+        })),
         next: docs.length === limit && last !== undefined ? last._id : null,
       });
     } catch (error) {

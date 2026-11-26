@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from yarl import URL
 
-from app.config.constants.service import DefaultEndpoints, config_node_constants
+from app.config.constants.service import DefaultEndpoints, Routes, config_node_constants
 from app.core.org_context import spawn_in_request
 from app.modules.transformers.blob_storage import (
     CustomMetadataEntry,
@@ -252,6 +252,36 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
     )
 
 
+@dataclass(frozen=True)
+class ConnectorDocument:
+    """One row of a connector's document listing. ``tags`` are the string ``customMetadata`` entries."""
+
+    document_id: str
+    document_name: str | None
+    document_path: str | None
+    created_at: int | None
+    tags: dict[str, str] = field(default_factory=dict)
+
+
+def parse_connector_documents(body: object) -> tuple[list[ConnectorDocument], str | None]:
+    """The documents and the next cursor of one ``GET /internal/connector/:id/documents`` page."""
+    rows = body.get("documents") if isinstance(body, dict) else None
+    docs: list[ConnectorDocument] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("documentId"), str) or not row["documentId"]:
+            continue
+        tags = row.get("tags")
+        docs.append(ConnectorDocument(
+            document_id=row["documentId"],
+            document_name=row.get("documentName") if isinstance(row.get("documentName"), str) else None,
+            document_path=row.get("documentPath") if isinstance(row.get("documentPath"), str) else None,
+            created_at=_as_int(row.get("createdAt")),
+            tags={k: v for k, v in tags.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(tags, dict) else {},
+        ))
+    nxt = body.get("next") if isinstance(body, dict) else None
+    return docs, nxt if isinstance(nxt, str) and nxt else None
+
+
 def document_id_from_upload(headers: Mapping[str, str], data: object) -> str | None:
     """The id of a created document, from the response headers or JSON body."""
     header = headers.get("x-document-id") or headers.get("X-Document-Id")
@@ -483,6 +513,32 @@ class StorageDocuments:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
         return dict(zip(ids, results, strict=True))
+
+    async def page_connector_documents(
+        self, org_id: str, connector_id: str, *, path: str | None, after: str | None, limit: int,
+    ) -> tuple[list[ConnectorDocument], str | None]:
+        """One page of the connector's live documents (only those uploaded to ``path`` when given) and the next cursor.
+
+        Raises ``StorageUploadError`` for any answer but 200 or a transport failure.
+        """
+        token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
+        base = await self._storage_url()
+        params: dict[str, str | int] = {"limit": limit}
+        if path:
+            params["path"] = path
+        if after:
+            params["after"] = after
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+                f"{base}{Routes.STORAGE_CONNECTOR_DOCUMENTS.value.format(connector_id=connector_id)}",
+                params=params, headers={"Authorization": f"Bearer {token}"},
+            ) as resp:
+                if resp.status != 200:
+                    raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
+                body = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
+            raise StorageUploadError(f"the storage service could not be reached: {type(e).__name__}") from e
+        return parse_connector_documents(body)
 
     async def _put_presigned(
         self, session: aiohttp.ClientSession, resp: aiohttp.ClientResponse, file_path: str, size: int

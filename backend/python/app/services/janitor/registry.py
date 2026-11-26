@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
 from app.services.janitor.heartbeat import HeartbeatTask
 from app.services.janitor.runner import JanitorRunner, janitor_disabled
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
 def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -> list[JanitorTask]:  # noqa: ANN401
     """The shared tasks, in the order each tick runs them."""
-    return [HeartbeatTask()]
+    return [HeartbeatTask(), PushOrphanSweep()]
 
 
 def _assert_unique_names(tasks: list[JanitorTask]) -> None:
