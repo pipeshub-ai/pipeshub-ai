@@ -634,6 +634,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes"): "skill candidates and skill versions, not records",
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes_and_edges"): "a skill and its edges, not a record",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_delete_edges"): "user-to-skill permission edges",
+    # the janitor's purge of deleted agents and templates, and its sweep of skill versions and candidates: agent resources
+    ("app/agents/agent_purge.py", "delete_nodes_and_edges"): "an agent's own tools and children, not records or groups",
+    ("app/agents/agent_purge.py", "delete_node_if_match"): "a deleted agent or template, not a record or group",
+    ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"

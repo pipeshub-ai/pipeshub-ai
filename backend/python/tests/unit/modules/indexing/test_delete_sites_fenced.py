@@ -124,6 +124,7 @@ COLLECTION_SITES = {
     ("modules/indexing/run.py", "purge_connector_by_virtual_record_ids"),
     ("modules/transformers/entity_vectorstore.py", "_drop_collection"),
     ("services/vector_db/collection_registry.py", "_drop"),
+    ("services/vector_db/collection_registry.py", "recreate_records_collections"),   # a retired strategy's collections on rebuild
 }
 
 
