@@ -1,5 +1,5 @@
-"""An edit refused because the stored record changed since it was read (409) leaves nothing else changed: the guarded save
-comes first, the credential purge and the OAuth app save only after it landed."""
+"""An edit refused because the stored record changed since it was read (409) leaves nothing else changed: it is refused
+before the credential purge, and the purge runs before the guarded save, so a failed purge saves nothing."""
 
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ async def test_an_edit_in_the_same_millisecond_as_the_stored_save_is_refused() -
     assert store.data[PATH]["description"] == "someone else"
 
 
-async def test_an_edit_that_lands_purges_the_credentials_after_the_save() -> None:
+async def test_an_edit_that_lands_purges_the_credentials_before_the_save() -> None:
     store = FakeConfigService(
         {PATH: dict(INSTANCE), CREDENTIAL: {"credentials": {"apiToken": "t"}}}
     )
@@ -128,4 +128,4 @@ async def test_an_edit_that_lands_purges_the_credentials_after_the_save() -> Non
             "inst-1",
             _payload(url="https://moved.example.com/mcp"),
         )
-    assert order == ["save", "purge"] and result["credentialsReset"] is True
+    assert order == ["purge", "save"] and result["credentialsReset"] is True

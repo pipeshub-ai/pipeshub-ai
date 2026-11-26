@@ -152,7 +152,7 @@ class TestMcp:
             and record["credentials"]["apiToken"] == "t"
         )
 
-    async def test_a_crash_between_the_save_and_the_purge_never_sends_the_old_credential(
+    async def test_a_failed_purge_saves_nothing_and_the_credential_still_works(
         self,
     ) -> None:
         store = await self._connected()
@@ -167,6 +167,19 @@ class TestMcp:
                     "inst-1",
                     _payload(url="https://new.example.com/mcp"),
                 )
+        assert store.data[PATH]["url"] == INSTANCE["url"] and CRED in store.data
+        assert (await _resolve(store))["isAuthenticated"] is True
+
+    async def test_a_target_saved_without_the_purge_never_sends_the_old_credential(
+        self,
+    ) -> None:
+        store = await self._connected()
+        with patch.object(mcp_servers, "_purge_instance_credentials", new=AsyncMock()):  # the purge is lost
+            await update_instance(
+                route_request(store),
+                "inst-1",
+                _payload(url="https://new.example.com/mcp"),
+            )
         assert (
             store.data[PATH]["url"] == "https://new.example.com/mcp"
             and CRED in store.data

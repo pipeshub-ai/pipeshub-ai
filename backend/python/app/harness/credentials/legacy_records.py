@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import HTTPException
 
-from app.config.configuration_service import NO_CHANGE
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.core.org_context import org_of
 from app.harness.credentials.binding_writer import ImportRequest, Material
 from app.harness.credentials.migration import owner_ref, record_expiry_ms, record_mode
@@ -141,12 +141,13 @@ class LegacyCredentialRecords:
             return False
 
     async def remove(self, kind: Kind, org_id: str, instance_id: str, owner_id: str, *, user_id: str | None = None) -> None:
-        """Disconnects ``owner_id`` (a user or an agent) from the instance."""
+        """Disconnects ``owner_id`` (a user or an agent) from the instance; raises when the record may still be stored
+        (``ConfigKeyNotDeletedError`` when the store kept it, the store's own error when it could not answer)."""
         if credentials_switch_on():
             writer = await self._writer()
             for owner in (f"user:{owner_id}", f"agent:{owner_id}"):
                 _ = await writer.revoke_owner(org_id, instance_id, owner, user_id=user_id)
-        _ = await self._config.delete_config(old_path(kind, instance_id, owner_id))
+        await delete_config_or_raise(self._config, old_path(kind, instance_id, owner_id))
 
 
 _PROCESS: dict[int, tuple[object, LegacyCredentialRecords]] = {}

@@ -280,7 +280,7 @@ class TestCredentialResetOnEdit:
         assert result["credentialsReset"] is True
         assert "/services/mcp/credentials/inst-1/admin-a" not in store.data
 
-    async def test_credentials_are_purged_right_after_the_new_target_is_saved(self) -> None:
+    async def test_credentials_are_purged_before_the_new_target_is_saved(self) -> None:
         store = self._store()
         order: list[str] = []
         original_set, original_delete = store.set_config, store.delete_config
@@ -296,8 +296,8 @@ class TestCredentialResetOnEdit:
         store.set_config, store.delete_config = _set, _delete
         await update_instance(route_request(store), "inst-1", _update_payload(url="https://moved.example.com/mcp"))
 
-        # the guarded save comes first so a refused edit (409) leaves the credentials alone
-        assert order.index(f"set {INSTANCE_PATH}") < order.index("delete /services/mcp/credentials/inst-1/admin-a")
+        # the purge comes first so a failed purge saves nothing; a refused edit (409) is refused before either
+        assert order.index("delete /services/mcp/credentials/inst-1/admin-a") < order.index(f"set {INSTANCE_PATH}")
 
 
 async def test_my_mcp_servers_refreshes_an_expired_oauth_token_and_lists_tools(admin: AsyncMock) -> None:

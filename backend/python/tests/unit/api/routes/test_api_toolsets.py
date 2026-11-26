@@ -12,6 +12,7 @@ import importlib.util
 import logging
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -401,12 +402,7 @@ class TestCredentialTarget:
         api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={"name": "Renamed", "baseUrl": "https://helpdesk.acme.test", "operations": ["get_ticket"]})
         assert self._connected(api) is True
 
-    def test_a_crash_between_the_save_and_the_purge_never_uses_the_old_credential(
-        self, api: Harness, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        created = api.create()
-        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
-
+    def _crash_on_purge(self, api: Harness, created: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
         async def crash(self: Any, instance_id: str) -> None:  # noqa: ANN401
             raise RuntimeError("crash")
 
@@ -414,23 +410,39 @@ class TestCredentialTarget:
             crashing.setattr(ApiToolsetStore, "delete_instance_credentials", crash)
             with pytest.raises(RuntimeError):
                 self._move_host(api, created)
+
+    def _land_move_without_purge(self, api: Harness, created: dict[str, Any]) -> None:
+        """The new target stored while the old credential stayed (a store that lost the purge, an older build)."""
+        store = ApiToolsetStore(api.config)
+        instance = asyncio.run(store.get_instance(ORG, created["id"]))
+        moved = instance.model_copy(update={"base_url": "https://other.acme.test", "target_changed_at": int(time.time() * 1000) + 1})
+        asyncio.run(store.save_instance(moved))
+
+    def test_a_failed_purge_saves_nothing_and_the_credential_still_works(
+        self, api: Harness, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The stale credentials are deleted before the new target is saved: a failed delete leaves the old target."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        self._crash_on_purge(api, created, monkeypatch)
+        stored = asyncio.run(ApiToolsetStore(api.config).get_instance(ORG, created["id"]))
+        assert stored is not None and stored.base_url == "https://helpdesk.acme.test"
+        assert self._connected(api) is True
+
+    def test_a_target_saved_without_the_purge_never_uses_the_old_credential(self, api: Harness) -> None:
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        self._land_move_without_purge(api, created)
         key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
         assert key in api.config.values                       # the purge never ran
         assert self._connected(api) is False                  # and the credential is not used
         assert key not in api.config.values                   # cleaned up lazily
 
-    def test_an_executor_is_never_built_with_the_old_credential(self, api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_an_executor_is_never_built_with_the_old_credential(self, api: Harness) -> None:
         created = api.create()
         api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
         store = ApiToolsetStore(api.config)
-
-        async def crash(self: Any, instance_id: str) -> None:  # noqa: ANN401
-            raise RuntimeError("crash")
-
-        with monkeypatch.context() as crashing:
-            crashing.setattr(ApiToolsetStore, "delete_instance_credentials", crash)
-            with pytest.raises(RuntimeError):
-                self._move_host(api, created)
+        self._land_move_without_purge(api, created)
         instance = asyncio.run(store.get_instance(ORG, created["id"]))
         with pytest.raises(service_module.ApiToolsetAuthError):
             asyncio.run(service_module.build_executor(store, instance, MEMBER))
