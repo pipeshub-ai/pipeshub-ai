@@ -1,13 +1,8 @@
--- The key fence (app/config/key_fence.py, libs/secrets/keyFence.ts) records which SECRET_KEY this install's secrets are encrypted
--- with, and every running process keeps a short-lived lease under it naming its own key. Each encrypted write compares the fence in
--- the same statement, so every role that writes a secret reads the fence. Neither holds a secret: the fence is a fingerprint of the
--- key, a lease a fingerprint and a time. Least privilege:
---   connectors          writes the fence (a fresh install's first start creates it: key_fence.ensure_key_fence) and its own leases
---   query, indexing     read the fence; write only their own leases (/services/keyFence/live/<fp8>/<service>-<host>-<pid>)
---   kv                  reads the fence (its one encrypted write, the fleet breaker's key, is fenced)
--- The recovery records (/recovery/: the recover command's audit and quarantine records) and every change of the fence after it is
--- created are node's only (pipeshub_node may write every key), so the recover command runs with the Node API's login.
--- Built on platform_0012's definition (the agent harness's keys), which stays.
+-- The audit of PDFs over the page limit (modules/indexing/pdf_page_limit_audit.py) runs once in the indexing service
+-- (indexing_main.py::run_pdf_page_limit_audit_once): it reads and writes its done flag /migrations/pdf_page_limit_audit and its progress
+-- keys /migrations/pdf_page_limit_audit_cursor and /migrations/pdf_page_limit_audit_reruns. They were not in indexing's allow-lists, so
+-- in enforce the flag read as absent (the audit ran again at every start) and the writes failed with 42501 (it never finished).
+-- Built on platform_0012's definition (the agent harness's keys). The matrix grants exactly this: the three keys (one prefix), to read and write, for indexing.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -28,7 +23,6 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/agentHarness/credentials/') OR p_key = '/services/agentHarness/credentialKeys'
       OR pg_catalog.starts_with(p_key, '/services/controlPlane/credentials/')
       OR p_key IN ('/services/agentHarness/repositoryCache', '/services/harness/revokedReleaseKeys')
-      OR p_key = '/services/keyFence' OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/connectors-'
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_query' THEN CASE WHEN p_write THEN
@@ -41,22 +35,21 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/sandbox/alerts/')
       OR pg_catalog.starts_with(p_key, '/services/agentHarness/credentials/') OR p_key = '/services/agentHarness/credentialKeys'
       OR pg_catalog.starts_with(p_key, '/services/controlPlane/credentials/')
-      OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/query-'
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_indexing' THEN NOT platform.kv_admin_or_credential(p_key) AND (
       pg_catalog.starts_with(p_key, 'state:') OR pg_catalog.starts_with(p_key, '/services/scopeFields/') OR pg_catalog.starts_with(p_key, '/services/vectordb/')
       OR pg_catalog.starts_with(p_key, '/services/platform/artifactRollout/membership/') OR pg_catalog.starts_with(p_key, '/services/entityCleanup/')
       OR pg_catalog.starts_with(p_key, '/migrations/class_units_backfill/') OR p_key = '/services/indexing/spendGuard/hmacKey'
-      OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/indexing-'
+      OR pg_catalog.starts_with(p_key, '/migrations/pdf_page_limit_audit')
       OR (NOT p_write AND (
         p_key IN ('/services/secretKeys', '/services/endpoints', '/services/storage', '/services/arangodb', '/services/kafka', '/services/redis',
                   '/services/qdrant', '/services/pgvector', '/services/opensearch', '/services/redis-vector', '/services/aiModels',
                   '/services/aiGateway/identityPolicy', '/services/namedEntities', '/services/metricsCollection', '/services/platform/settings',
                   '/services/file_types/config', '/migrations/kh_listing_state_v1', '/migrations/etcd_to_redis', '/services/indexing/spendGuard',
-                  '/services/indexing/parseAdmission', '/services/keyFence')
+                  '/services/indexing/parseAdmission')
         OR p_key OPERATOR(pg_catalog.~) '^/services/connectors/[^/]+/metadataSchemas/')))
   WHEN 'pipeshub_kv' THEN NOT platform.kv_admin_or_credential(p_key) AND (p_key = '/services/indexing/spendGuard/hmacKey' OR (NOT p_write AND p_key IN (
       '/services/aiModels', '/services/secretKeys', '/services/aiGateway/identityPolicy', '/services/metricsCollection', '/migrations/etcd_to_redis',
-      '/services/redis', '/services/keyFence')))
+      '/services/redis')))
   ELSE false END $$;

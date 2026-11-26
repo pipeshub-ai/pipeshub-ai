@@ -1,4 +1,4 @@
-"""platform: the key fence, its leases and the recovery records in the service roles' key-value access"""
+"""platform: the PDF page limit audit's keys in the indexing role's key-value allow-lists"""
 import re
 from pathlib import Path
 
@@ -9,7 +9,7 @@ revision = "platform_0013"
 down_revision = "platform_0012"
 branch_labels = None
 depends_on = None
-older_code_compatible = "the matrix grants the fence, lease and recovery keys and refuses none it granted, so earlier code reads and writes as before"
+older_code_compatible = "the matrix grants one more prefix to read and write and refuses none it granted, so earlier code reads and writes as before"
 
 
 def upgrade():
