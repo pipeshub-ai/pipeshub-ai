@@ -12,6 +12,8 @@ import {
 import { FollowUpBody } from './follow-up-turn';
 import { openConversation } from './non-streaming-chat';
 import { conversationTitleFromQuery } from './quoted-selection';
+import { BadRequestError } from '../../../libs/errors/http.errors';
+import { TEMPORARY_CHAT_TITLE, temporaryExpiry } from './temporary-chat';
 import { buildUserQueryMessage, extractModelInfo } from './utils';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
@@ -39,11 +41,17 @@ const sessionFields = (
 ): NewSession => {
   const { target, link } = input;
   const body = input.body as FollowUpBody;
+  const isTemporary = target.kind === 'assistant' && body.temporary === true;
+  if (isTemporary && link.projectId) {
+    throw new BadRequestError('Temporary chats cannot be added to a project');
+  }
   return {
     orgId,
     userId: authorUserId,
     initiator: authorUserId,
-    title: conversationTitleFromQuery(body.query),
+    title: isTemporary
+      ? TEMPORARY_CHAT_TITLE
+      : conversationTitleFromQuery(body.query),
     lastActivityAt: Date.now(),
     status: CONVERSATION_STATUS.INPROGRESS,
     modelInfo: extractModelInfo(body),
@@ -56,6 +64,7 @@ const sessionFields = (
         }
       : { sessionType: 'chat' }),
     ...scheduledSessionFields(input),
+    ...(isTemporary ? { isTemporary: true, expiresAt: temporaryExpiry() } : {}),
     ...(link.projectId
       ? {
           projectId: link.projectId,
