@@ -492,6 +492,16 @@ export class PgUserRepository implements UserRepository, Importable {
     ).map(dto);
   }
 
+  async listIdsInOrg(orgId: string): Promise<string[]> {
+    return (
+      await this.rowsOf(
+        '/* pipeshub:identity.user_list_ids_in_org */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 ORDER BY u.id',
+        orgId,
+        [],
+      )
+    ).map((r) => dto(r)._id);
+  }
+
   async listSummariesByIds(
     orgId: string,
     ids: string[],

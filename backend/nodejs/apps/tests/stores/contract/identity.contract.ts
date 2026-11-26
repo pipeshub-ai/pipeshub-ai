@@ -1305,6 +1305,8 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const o = await person(other);
       expect((await users.listLiveByIds(org, [a._id, gone._id, o._id])).map((r) => r._id)).to.deep.equal([a._id]);
       expect((await users.listAllLive(org)).map((r) => r._id).sort()).to.deep.equal([a._id, b._id].sort());
+      // Removed accounts too: a deleted org's deactivation revokes their tokens as well.
+      expect((await users.listIdsInOrg(org)).sort()).to.deep.equal([a._id, b._id, gone._id].sort());
       const sums = await users.listSummariesByIds(org, [a._id, gone._id, o._id]);
       expect(sums.map((r) => r._id).sort()).to.deep.equal([a._id, gone._id].sort());
       isStr(sums[0]!._id);

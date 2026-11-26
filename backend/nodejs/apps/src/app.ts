@@ -75,6 +75,8 @@ import {
 } from './libs/services/telemetry/telemetry-impl';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { enforceDataEdition } from './libs/config/data-edition';
+import { installOrgErase } from './modules/user_management/services/org-erase.boot';
+import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
 import {
   createStorageRouter,
@@ -529,6 +531,19 @@ export class Application {
         configurationManagerConfig,
         appConfig,
       );
+      installOrgErase({
+        logger: this.logger,
+        appConfig,
+        scheduler: () =>
+          this.crawlingManagerContainer.get<CrawlingSchedulerService>(
+            CrawlingSchedulerService,
+          ),
+        events: () =>
+          this.entityManagerContainer.get<EntitiesEventProducer>(
+            'EntitiesEventProducer',
+          ),
+        kv: KeyValueStoreService.getInstance(configurationManagerConfig),
+      });
       this.desktopProxyContainer =
         await DesktopProxyContainer.initialize(appConfig);
 

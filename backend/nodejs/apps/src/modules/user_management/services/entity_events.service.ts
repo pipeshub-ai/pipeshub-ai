@@ -20,6 +20,8 @@ export enum EventType {
   OrgCreatedEvent = 'orgCreated',
   OrgUpdatedEvent = 'orgUpdated',
   OrgDeletedEvent = 'orgDeleted',
+  /** Asks the connectors service to erase a deleted organisation past its grace window. */
+  OrgPurgedEvent = 'orgPurged',
   NewUserEvent = 'userAdded',
   UpdateUserEvent = 'userUpdated',
   DeleteUserEvent = 'userDeleted',
@@ -32,6 +34,7 @@ export interface Event {
   payload:
     | OrgAddedEvent
     | OrgDeletedEvent
+    | OrgPurgedEvent
     | OrgUpdatedEvent
     | UserAddedEvent
     | UserDeletedEvent
@@ -52,6 +55,13 @@ export interface OrgUpdatedEvent {
 
 export interface OrgDeletedEvent {
   orgId: string;
+}
+
+export interface OrgPurgedEvent {
+  orgId: string;
+  /** True: count only. */
+  dryRun: boolean;
+  requestedAt: number;
 }
 
 export interface UserAddedEvent {

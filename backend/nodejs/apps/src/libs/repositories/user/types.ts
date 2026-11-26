@@ -226,6 +226,8 @@ export interface UserRepository {
   /** Display names of live accounts among these ids (callers pass well-formed ids). */
   listNamesByIds(orgId: string, ids: string[]): Promise<MemberSummaryDto[]>;
   listAllLive(orgId: string): Promise<UserDto[]>;
+  /** The ids of every account of the organisation, removed ones included. */
+  listIdsInOrg(orgId: string): Promise<string[]>;
   /** Name, role and sign-in state for graph-listed users (removed ones included). */
   listSummariesByIds(
     orgId: string,

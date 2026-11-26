@@ -10,9 +10,6 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     import logging
 
-if TYPE_CHECKING:
-    import logging
-
 
 async def request_connector_delete(
     graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider

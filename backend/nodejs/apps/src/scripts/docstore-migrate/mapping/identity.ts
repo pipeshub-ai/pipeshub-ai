@@ -44,6 +44,15 @@ export const org: CollectionMapping = {
       reason:
         'standalone-Mongo lease for admin-role changes; PostgreSQL serialises them with the org row lock',
     },
+    {
+      path: 'deletedAt',
+      reason:
+        "a deleted org's grace window for the org purge, which runs on MongoDB only; PostgreSQL keeps is_deleted",
+    },
+    {
+      path: 'erase',
+      reason: "the org purge's progress on a deleted org, which runs on MongoDB only",
+    },
   ],
   held: [
     {

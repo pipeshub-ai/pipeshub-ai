@@ -140,6 +140,15 @@ class ConnectorAppContainer(BaseAppContainer):
         config_service=config_service,
     )
 
+    # The org purge erases an org's record vectors from here; built on first use only. Its entity points go with
+    # each connector's and knowledge base's delete, in the indexing service.
+    collection_registry = providers.Resource(
+        container_utils.create_collection_registry,
+        logger=logger,
+        config_service=config_service,
+        vector_db_service=vector_db_service,
+    )
+
     # Connector-specific wiring configuration
     wiring_config = containers.WiringConfiguration(
         modules=[

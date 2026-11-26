@@ -23,6 +23,8 @@ export interface OrgDto {
   onBoardingStatus?: string;
   isDeleted: boolean;
   deletedByUser?: string;
+  /** When it was deleted (stores that keep it); the erase after the grace window counts from here. */
+  deletedAt?: Date;
   adminRoleGuardAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -86,8 +88,8 @@ export interface OrgRepository {
   update(orgId: string, patch: OrgPatch): Promise<OrgDto | null>;
   /** Null when the organisation is not live. */
   setOnboardingStatus(orgId: string, status: string): Promise<OrgDto | null>;
-  /** Marks the live organisation removed; null when it is not live. */
-  softDelete(orgId: string): Promise<OrgDto | null>;
+  /** Marks the live organisation removed, and when and by whom where the store keeps it; null when it is not live. */
+  softDelete(orgId: string, opts?: { deletedByUser?: string }): Promise<OrgDto | null>;
   /**
    * Creates the organisation, its administrator (with a password), the
    * "everyone" and "standard" groups and the default sign-in configuration.

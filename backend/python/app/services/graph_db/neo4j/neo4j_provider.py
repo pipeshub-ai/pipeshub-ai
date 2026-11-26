@@ -7651,6 +7651,61 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_all_orgs")
             return []
 
+    async def delete_org_data_page(self, org_id: str, budget: int) -> int:
+        """See the interface. One label per statement: a label-less MATCH reads every node, and the orgId indexes are
+        per label. Exact ``orgId`` match only, so other orgs and nodes with no org are never matched; nodes that carry
+        only their connector's id go with the connector, which is why the apps go last."""
+        if not org_id:
+            raise ValueError("delete_org_data_page needs an org_id")
+        limit = max(1, int(budget))
+        # Records first, with their type nodes: Mail, Comment and Meeting type nodes carry neither orgId nor
+        # connectorId, so the label sweep below would orphan them.
+        rows = await self.client.execute_query(
+            "MATCH (r:Record) WHERE r.orgId = $org AND r.id IS NOT NULL RETURN r.id AS id LIMIT $n",
+            parameters={"org": org_id, "n": limit},
+        )
+        if ids := [r["id"] for r in rows]:
+            await self._delete_records_with_their_types(ids, None)
+            return len(ids)
+        apps = await self.client.execute_query(
+            "MATCH (a:App) WHERE a.orgId = $org RETURN a.id AS id", parameters={"org": org_id},
+        )
+        connector_ids = [r["id"] for r in apps if r.get("id")]
+        org_label = collection_to_label(CollectionNames.ORGS.value)
+        app_label = collection_to_label(CollectionNames.APPS.value)
+        labels = {r["label"] for r in await self.client.execute_query("CALL db.labels() YIELD label RETURN label", parameters={})}
+        # Labels come from the database, never from input.
+        for label in [*sorted(labels - {org_label, app_label}), app_label]:
+            quoted = "`" + label.replace("`", "``") + "`"
+            rows = await self.client.execute_query(
+                f"MATCH (n:{quoted}) WHERE n.orgId = $org OR n.connectorId IN $connector_ids "
+                "WITH n LIMIT $n DETACH DELETE n RETURN count(*) AS removed",
+                parameters={"org": org_id, "connector_ids": connector_ids, "n": limit},
+            )
+            if removed := int(rows[0]["removed"]) if rows else 0:
+                return removed
+        rows = await self.client.execute_query(
+            f"MATCH (o:{org_label} {{id: $org}}) DETACH DELETE o RETURN count(*) AS removed", parameters={"org": org_id},
+        )
+        return int(rows[0]["removed"]) if rows else 0
+
+    async def count_org_nodes(self, org_id: str) -> int:
+        """See the interface: nodes with the org's id under any label, and the org node."""
+        if not org_id:
+            raise ValueError("count_org_nodes needs an org_id")
+        org_label = collection_to_label(CollectionNames.ORGS.value)
+        left = 0
+        for r in await self.client.execute_query("CALL db.labels() YIELD label RETURN label", parameters={}):
+            quoted = "`" + str(r["label"]).replace("`", "``") + "`"
+            rows = await self.client.execute_query(
+                f"MATCH (n:{quoted}) WHERE n.orgId = $org RETURN count(n) AS left", parameters={"org": org_id},
+            )
+            left += int(rows[0]["left"]) if rows else 0
+        rows = await self.client.execute_query(
+            f"MATCH (o:{org_label} {{id: $org}}) RETURN count(o) AS left", parameters={"org": org_id},
+        )
+        return left + (int(rows[0]["left"]) if rows else 0)
+
     async def get_org_apps(
         self,
         org_id: str,

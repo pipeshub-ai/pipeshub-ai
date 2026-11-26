@@ -32,7 +32,8 @@ BUMPS = {"notify_principals_changed", "notify_connector_permissions_changed", "n
 # and the team routes' wrapper of `notify_principals_changed`.
 PROCESSOR_BUMPS = {"_access_changed", "_drop_access_after", "_principals_changed"}
 # Entity events that change no one's access (an organisation appearing or being renamed).
-NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated"}
+# orgPurged: the org has been inactive since its delete, so erasing it changes no one's access.
+NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated", "orgPurged"}
 
 
 def _tree(rel: str) -> ast.Module:

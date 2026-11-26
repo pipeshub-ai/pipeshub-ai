@@ -401,6 +401,11 @@ export class MongoUserRepository implements UserRepository {
     return rows.map(dto);
   }
 
+  async listIdsInOrg(orgId: string): Promise<string[]> {
+    const rows = await Users.find({ orgId }, { _id: 1 }).lean().exec();
+    return rows.map((r) => String(r._id));
+  }
+
   async listSummariesByIds(
     orgId: string,
     ids: string[],

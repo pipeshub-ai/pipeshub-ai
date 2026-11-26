@@ -196,6 +196,7 @@ if TYPE_CHECKING:
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
     from app.services.model_identity.groups import GroupMembershipResolver
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -380,3 +381,11 @@ def org_redis_key_purgers() -> list["OrgRedisKeyPurger"]:
     """The edition's own per-organisation Redis keys, which the janitor's ``orgRedisKeys`` task removes once their
     organisation is gone. OSS: none."""
     return []
+
+
+def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN401 - an untyped dependency-injection object
+    """What an org purge erases beyond the shared steps (``app.services.principal_lifecycle.org_purge``). OSS: nothing:
+    the settings outside the per-connector and per-toolset keys are the install's, and a new org reuses them."""
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
+
+    return OrgPurgeExtension()

@@ -92,7 +92,7 @@ describe('janitor registry', () => {
     expect(names).to.not.include('ttlSweep');
     expect(names).to.not.include('offTask');
     expect(names[names.length - 1]).to.equal('editionTask');
-    expect(names).to.include.members(['userActivities', 'mailLog', 'oauthApps', 'userPurge', 'groupPurge']);
+    expect(names).to.include.members(['userActivities', 'mailLog', 'oauthApps', 'userPurge', 'groupPurge', 'orgPurge']);
   });
 
   it('on PostgreSQL without the jobs role, only the tasks that need no cross-organisation reads run', () => {

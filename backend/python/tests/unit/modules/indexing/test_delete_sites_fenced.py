@@ -79,6 +79,8 @@ PRECISION_GUARD = {
     ("services/vector_db/precision_guard.py", "sweep_dead"),
 }
 ENTITY_FILES = {"modules/transformers/entity_vectorstore.py"}   # the entity index, keyed by entity: not the points of a record
+# The org purge erases an organisation's vectors whole (its per-org collection, or its filtered points in a shared one): never the points of a record.
+ORG_ERASE = {("services/vector_db/org_delete.py", "delete_filtered")}
 
 
 DELETE_NAMES = {"delete_points", "delete_collection"}
@@ -125,12 +127,13 @@ COLLECTION_SITES = {
     ("modules/transformers/entity_vectorstore.py", "_drop_collection"),
     ("services/vector_db/collection_registry.py", "_drop"),
     ("services/vector_db/collection_registry.py", "recreate_records_collections"),   # a retired strategy's collections on rebuild
+    ("services/vector_db/org_delete.py", "delete_per_org_collection"),   # an erased organisation's own collection
 }
 
 
 def test_every_delete_of_points_in_the_application_is_listed_and_the_record_writing_ones_are_fenced() -> None:
     sites = _all_delete_sites({"delete_points"})
-    unlisted = {s for s in sites if s not in FENCED | SWEEP | GRAPH_CHECKED | PRECISION_GUARD and s[0] not in ENTITY_FILES}
+    unlisted = {s for s in sites if s not in FENCED | SWEEP | GRAPH_CHECKED | PRECISION_GUARD | ORG_ERASE and s[0] not in ENTITY_FILES}
     assert not unlisted, f"a delete of vector points that is not listed (fence it, or list it with its reason): {sorted(unlisted)}"
     assert FENCED <= sites and SWEEP <= sites, "a listed fenced site no longer exists"
     fenced_calls = set(_calls_by_function("_fenced")) | set(_calls_by_function("fenced_delete"))

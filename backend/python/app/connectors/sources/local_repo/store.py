@@ -270,6 +270,21 @@ def find_by_connector(org_id: str, connector_id: str, base: Path | None = None) 
     return found
 
 
+def org_dir_bytes(org_id: str, base: Path | None = None) -> int:
+    """Bytes stored under the org's directory (mirrors of every user and repository), 0 when there is none."""
+    org_dir = (base or store_base()) / _segment(org_id)
+    return sum(f.stat().st_size for f in org_dir.rglob("*") if f.is_file() and not f.is_symlink()) if org_dir.is_dir() else 0
+
+
+def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
+    """Remove the org's whole directory, mirrors whose connector is already gone included; False when there was none."""
+    org_dir = (base or store_base()) / _segment(org_id)
+    if not org_dir.is_dir():
+        return False
+    shutil.rmtree(org_dir)
+    return True
+
+
 GENERATION_RE = re.compile(r"g\d{6,12}")
 # A sync marks the generation it reads; a mark older than this is a sync that died, and no longer keeps its generation.
 # shortcut: a sync that really runs longer than this loses its generation to the next commit; upgrade by refreshing the mark while it runs.

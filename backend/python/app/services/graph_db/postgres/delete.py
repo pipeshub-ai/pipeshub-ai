@@ -838,3 +838,42 @@ class DeleteMixin(PgBase):
 
         page["deleted"] = await self._q(remove, None, write=True)
         return page
+
+    async def delete_org_data_page(self, org_id: str, budget: int) -> int:
+        """See the interface. The graph is partitioned by org, so every node of the bound org's partition goes, with every edge around it, the org
+        node last; then the edges no node holds any more."""
+        org = current_org_id()
+        if not org_id or org_id != org:
+            raise ValueError("delete_org_data_page erases the bound org only")
+        orgs = CollectionNames.ORGS.value
+        limit = max(1, int(budget))
+
+        async def go(tx: Tx) -> int:
+            rows = await tx.fetch("""/* pipeshub:graph.org_erase_page */ SELECT coll, id FROM graph.nodes WHERE org_id = $1
+                AND NOT (coll = $2 AND id = $1) ORDER BY coll, id LIMIT $3""", org, orgs, limit)
+            if not rows:
+                rows = await tx.fetch("/* pipeshub:graph.org_erase_org_node */ SELECT coll, id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $1", org, orgs)
+            by_coll: dict[str, list[str]] = {}
+            for r in rows:
+                by_coll.setdefault(r["coll"], []).append(r["id"])
+            removed = 0
+            for coll, keys in by_coll.items():
+                removed += int(await _remove_nodes(tx, org, coll, keys) or 0)
+            if not removed:
+                removed = int(await tx.fetchval("""/* pipeshub:graph.org_erase_edges */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1
+                    AND (coll, from_id, from_coll, to_id, to_coll, ekey) IN (SELECT coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges
+                    WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""", org, limit) or 0)
+            return removed
+        return await self._q(go, None, write=True)
+
+    async def count_org_nodes(self, org_id: str) -> int:
+        """See the interface: the nodes and edges left in the bound org's partition."""
+        org = current_org_id()
+        if not org_id or org_id != org:
+            raise ValueError("count_org_nodes counts the bound org only")
+
+        async def count(tx: Tx) -> int:
+            nodes = await tx.fetchval("/* pipeshub:graph.org_nodes_left */ SELECT count(*) FROM graph.nodes WHERE org_id = $1", org)
+            edges = await tx.fetchval("/* pipeshub:graph.org_edges_left */ SELECT count(*) FROM graph.edges WHERE org_id = $1", org)
+            return int(nodes or 0) + int(edges or 0)
+        return await self._q(count, None)

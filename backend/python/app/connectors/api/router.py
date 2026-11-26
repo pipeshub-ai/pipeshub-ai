@@ -4195,7 +4195,8 @@ async def _active_connectors_of_every_org(
 
     # The caller's token names no org: it may widen into an explicit cross-org scope, inside which each org is bound in turn.
     with system(_SCHEDULE_SWEEP_JOB):
-        failed = await for_each_org(graph_provider, _SCHEDULE_SWEEP_JOB, one_org, logger, raise_on_error=True)
+        # Live orgs only: a deleted org keeps no schedule, whatever its apps still say.
+        failed = await for_each_org(graph_provider, _SCHEDULE_SWEEP_JOB, one_org, logger, active=True, raise_on_error=True)
         # An app with no orgId gets the org a lookup by id gives it: the one the store records (PostgreSQL: the partition it is in),
         # else the first org (Neo4j and ArangoDB answer it for every org). If that org was not read, it waits for the next listing.
         for connector_id, (doc, read_by) in no_org.items():
@@ -4271,8 +4272,8 @@ async def get_all_scheduled_connector_instances_internal(
             ids = list(dict.fromkeys(i.strip() for i in connector_ids.split(",") if i.strip()))[:_MAX_LISTED_CONNECTOR_IDS]
             # The caller's token names no org: a lookup by id is a cross-org read (PostgreSQL serves it through its vetted system path).
             with system(_SCHEDULE_SWEEP_JOB):
-                # Every org, as the listing goes through them: an app with no orgId gets the same org in both.
-                organisation = await graph_provider.get_all_orgs(active=False, raise_on_error=True)
+                # The live orgs, as the listing goes through them: an app with no orgId gets the same org in both.
+                organisation = await graph_provider.get_all_orgs(active=True, raise_on_error=True)
                 # Only for app docs written before orgId was stored on them.
                 fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [

@@ -1,7 +1,8 @@
 import asyncio
+import inspect
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
 
@@ -28,6 +29,7 @@ from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     USER_LINK_MARK_TTL_MS,
 )
+from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -38,13 +40,16 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.sync_coordinator import get_coordinator, stop_wait_sec
 from app.connectors.core.sync.task_manager import reindex_task_manager
+from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.services.event_service import evict_cached_connector
+from app.connectors.services.storage_release import release_connector_storage
+from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.containers.connector import (
     ConnectorAppContainer,
 )
 from app.control_plane.directory.events import DIRECTORY_EVENT_TYPES
 from app.core import org_context
-from app.edition_services import get_data_entities_processor_cls
+from app.edition_services import get_data_entities_processor_cls, org_purge_extension
 from app.exceptions.non_retryable import NonRetryableError
 from app.harness.knowledge.service import KnowledgePublications
 from app.modules.indexing.record_diagnostics import WriteKind
@@ -60,6 +65,8 @@ from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.repurge import schedule_org_repurge
+from app.services.principal_lifecycle.org_purge import OrgPurgeDeps, purge_org
+from app.services.principal_lifecycle.purge_results import write_org as write_org_result
 from app.services.principal_lifecycle.user_connectors import (
     disable_personal_connectors,
     org_connector_ids,
@@ -95,6 +102,12 @@ PRINCIPAL_EVENTS = frozenset(
 )
 # The events of those that name one person: that person's own epoch moves too.
 _USER_EVENTS = frozenset({"userAdded", "userUpdated", "userDeleted", "userPurged"})
+ORG_PURGE_ACTOR = "system:orgPurge"
+
+
+async def _resolved(value: Any) -> Any:  # noqa: ANN401
+    """A container Resource hands back an awaitable until it is first initialised."""
+    return await value if inspect.isawaitable(value) else value
 
 
 # Each one that misses means another toggle committed meanwhile; this many in a row is someone
@@ -192,6 +205,8 @@ class EntityEventService(BaseEventService):
                 return await self._handle_org_updated(payload)
             elif event_type == "orgDeleted":
                 return await self._handle_org_deleted(payload)
+            elif event_type == "orgPurged":
+                return await self._handle_org_purged(payload)
             elif event_type == "userAdded":
                 return await self._handle_user_added(payload)
             elif event_type == "userUpdated":
@@ -396,6 +411,9 @@ class EntityEventService(BaseEventService):
                 self.logger.warning("Org deleted, but no messaging producer is configured: the delayed paid-result re-purge was not scheduled")
             else:
                 await schedule_org_repurge(producer, org_id)
+            # Last: a connector that keeps syncing a deleted org is stopped here. A failure raises (redelivery), and
+            # every step above is safe to run again.
+            await self._disable_org_connectors(org_id)
             return True
 
         except SchemaValidationError:
@@ -403,6 +421,98 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.failed", e)
             raise
+
+    async def _disable_org_connectors(self, org_id: str) -> int:
+        """One appDisabled per active connector of the org (knowledge bases have no sync), which writes isActive false,
+        stops its sync and parks its queue. Returns how many were sent."""
+        producer = self.app_container.messaging_producer
+        if producer is None:
+            self.logger.warning("Org deleted, but no messaging producer is configured: its connectors were not disabled")
+            return 0
+        apps = await self.graph_provider.get_org_apps(org_id, active_only=True, raise_on_error=True)
+        sent = 0
+        for app in apps:
+            connector_id = app.get("_key") or app.get("id")
+            if not connector_id or app.get("type") == Connectors.KNOWLEDGE_BASE.value:
+                continue
+            await producer.send_message(topic="entity-events", key=connector_id, message={
+                "eventType": "appDisabled",
+                "payload": {
+                    "orgId": org_id,
+                    "connectorId": connector_id,
+                    "apps": [str(app.get("type", "")).replace(" ", "").lower()],
+                    "appGroup": app.get("appGroup"),
+                    "appGroupId": app.get("appGroupId"),
+                    "scope": app.get("scope"),
+                },
+                "timestamp": get_epoch_timestamp_in_ms(),
+            })
+            sent += 1
+        self.logger.info(f"Sent appDisabled for {sent} connector(s) of deleted org {org_id}")
+        return sent
+
+    async def _org_purge_deps(self, org_id: str) -> tuple[OrgPurgeDeps, Any]:
+        """The org purge's stores, from this service's container; the second item is closed after the pass."""
+        c = self.app_container
+        config_service = c.config_service()
+        helper = StorageCleanupHelper(self.logger, self.graph_provider, config_service)
+        producer = c.messaging_producer
+
+        async def release_storage(kb_id: str) -> bool:
+            return await release_connector_storage(self.logger, helper, config_service, org_id=org_id, connector_id=kb_id)
+
+        async def purge_paid_results(org: str) -> None:
+            await paid_cache_access.paid_cache_for(config_service, self.logger).purge_org(org)
+            if producer is not None:
+                await schedule_org_repurge(producer, org)
+
+        async def delete_connector(org: str, app: dict[str, Any]) -> None:
+            if producer is None:
+                raise RuntimeError("no messaging producer: a connector delete cannot be requested")
+            connector_id = str(app.get("_key") or app.get("id") or "")
+            if not connector_id:
+                raise ValueError("request_connector_delete needs the connector's id")
+            await request_connector_delete(self.graph_provider, producer, org, connector_id, app,
+                                           actor=ORG_PURGE_ACTOR, logger=self.logger)
+
+        async def remove_org_kv(org: str) -> None:
+            await self._remove_mcp_data("org", org)
+            await self._remove_personal_toolsets("org", org)
+            await self._remove_api_toolset_data(org)
+
+        deps = OrgPurgeDeps(
+            logger=self.logger,
+            graph=self.graph_provider,
+            config_service=config_service,
+            kb_service=KnowledgeBaseService(self.logger, self.graph_provider, c.kafka_service(), config_service=config_service),
+            release_storage=release_storage,
+            registry=await _resolved(c.collection_registry()),
+            vector_db=await _resolved(c.vector_db_service()),
+            # Where this service has no entity index, the connector and knowledge base deletes clear the entities.
+            entity_store=await _resolved(c.entity_vector_store()) if hasattr(c, "entity_vector_store") else None,
+            purge_paid_results=purge_paid_results,
+            request_connector_delete=delete_connector,
+            remove_org_kv=remove_org_kv,
+            extension=org_purge_extension(c),
+        )
+        return deps, helper
+
+    async def _handle_org_purged(self, payload: dict) -> bool:
+        """Node asks to erase a deleted org past its grace window: one bounded pass, its outcome written for Node to read.
+
+        Handled once the result is stored, whatever it says: Node owns the retries. Raises only when the result cannot
+        be stored, so the event is redelivered instead of Node waiting for an answer that never comes."""
+        org_id = payload.get("orgId")
+        if not org_id:
+            raise NonRetryableError("orgPurged has no orgId")
+        deps, helper = await self._org_purge_deps(org_id)
+        try:
+            result = await purge_org(deps, org_id, dry_run=payload.get("dryRun") is not False)
+        finally:
+            await helper.close()
+        self.logger.info(f"Org purge of {org_id}: {result.get('state')}")
+        await write_org_result(deps.config_service, org_id, result)
+        return True
 
     # USER EVENTS
     async def ensure_user(self, org_id: str, user_id: str) -> bool:

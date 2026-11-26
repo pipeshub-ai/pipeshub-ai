@@ -654,7 +654,8 @@ class TestAllScheduledPerOrg:
             listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
             by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
 
-        assert [i["orgId"] for i in listed["items"]] == [i["orgId"] for i in by_id["items"]] == [ORG_A]
+        # A deleted org is not listed, so neither path falls back to it.
+        assert [i["orgId"] for i in listed["items"]] == [i["orgId"] for i in by_id["items"]] == [ORG_B]
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_is_listed_under_the_org_holding_it_while_another_org_fails(self) -> None:

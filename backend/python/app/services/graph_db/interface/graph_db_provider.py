@@ -4733,6 +4733,23 @@ class IGraphDBProvider(ABC):
         pass
     # ==================== Organization Operations ====================
 
+    async def delete_org_data_page(self, org_id: str, budget: int) -> int:
+        """Delete up to about ``budget`` nodes of one deleted org, with every edge around them, the org node last.
+
+        Returns how many nodes it removed; 0 means nothing of the org is left. Run it again until it answers 0. Only for
+        an org that is being erased: nothing here checks that the org is deleted. Not abstract: the default walks the
+        vertex collections with the generic primitives; a provider may override it with a faster statement."""
+        from app.services.graph_db.common.org_delete import sweep_org_page
+
+        return await sweep_org_page(self, org_id, budget)
+
+    async def count_org_nodes(self, org_id: str) -> int:
+        """Nodes that still carry the org's id, plus its org node; 0 once ``delete_org_data_page`` is done."""
+        from app.services.graph_db.common.org_delete import count_org_nodes_generic
+
+        return await count_org_nodes_generic(self, org_id)
+
+
     @abstractmethod
     async def get_all_orgs(
         self,
