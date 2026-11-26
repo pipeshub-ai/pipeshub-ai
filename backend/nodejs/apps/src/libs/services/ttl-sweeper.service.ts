@@ -7,6 +7,7 @@ import { retentionCutoff } from '../../modules/notification/utils/notification-a
 import { trimActivitiesPage } from '../repositories/activity/pg';
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
+import { slackThreadLinkTtlSeconds } from '../repositories/slack-thread/types';
 import type { ResolvedRetention } from '../janitor/data-retention';
 import type { JanitorTask } from './janitor/types';
 
@@ -134,12 +135,19 @@ const TARGETS: Target[] = [
             WHERE ctid IN (SELECT ctid FROM platform.consumer_inbox WHERE received_at < $1 LIMIT $2)`,
     cutoff: (now) => new Date(now.getTime() - replayWindowSeconds() * 1000),
   },
+  {
+    // a link read refreshes updated_at, so only threads idle for the whole window go
+    name: 'slack_threads',
+    sql: `/* pipeshub:integrations.ttl_sweep_slack_threads */ DELETE FROM integrations.slack_threads
+            WHERE ctid IN (SELECT ctid FROM integrations.slack_threads WHERE updated_at < $1 LIMIT $2)`,
+    cutoff: (now) => new Date(now.getTime() - slackThreadLinkTtlSeconds() * 1000),
+  },
 ];
 
 /**
  * Removes what the document store no longer shows: notifications past retention, delivered outbox rows, expired OAuth tokens,
  * codes and device authorizations, delegation events past their retention, used password-reset links (the work Mongo's TTL indexes
- * did), consumer inbox rows past the replay window, and change log rows past 14 days. Runs as the jobs role across every org, in
+ * did), consumer inbox rows past the replay window, idle Slack thread links, and change log rows past 14 days. Runs as the jobs role across every org, in
  * batches so no pass holds a long lock.
  * Once a day it also trims each live organisation's sign-in history (`identity.user_activities`) as that organisation: the jobs role
  * holds no privilege on that table, and only lists the organisations.

@@ -521,6 +521,29 @@ export interface SessionDeletionDto {
   citations: number;
 }
 
+/** Keyset position of the chat lifecycle sweeps, which read every org: `(deletedAt, id)`. */
+export interface DeletedSessionCursor {
+  deletedAt: number;
+  id: string;
+}
+
+/** A deleted session of any org, as the chat lifecycle sweeps list it. */
+export interface DeletedSessionDto {
+  orgId: string;
+  id: string;
+  ownerId: string;
+  /** The people it was shared with (the owner excluded). */
+  sharedWithUserIds: string[];
+  deletedAt: number;
+  accessRevokedAt?: number;
+}
+
+/** A chat attachment a message of the session carries. */
+export interface SessionAttachmentRef {
+  recordId: string;
+  virtualRecordId?: string;
+}
+
 /** A person's own conversation, as `listUserSessionsAfter` lists it. */
 export interface UserSessionDto {
   _id: string;
@@ -1142,4 +1165,55 @@ export interface ConversationRepository {
   ): Promise<string[]>;
   /** Removes up to `limit` of the org's citations (its erasure); how many it removed. */
   deleteOrgCitations(orgId: string, limit: number): Promise<number>;
+
+  // ---- chat lifecycle: revoke at delete, purge after the grace window (D13, D17)
+  /** Records that the chat's sharees lost access to its files; a no-op on a session that is not deleted. */
+  markAccessRevoked(orgId: string, id: string, at: number): Promise<void>;
+  /**
+   * Deletes a chat the caller asked not to keep (`store: false`), dated at the epoch so the next purge takes it
+   * without a grace window. It was never shared, so no access is owed. False when the session is not the user's.
+   */
+  markEphemeral(orgId: string, id: string, userId: string): Promise<boolean>;
+  /** Deleted sessions of every org whose sharees still hold access, by (deletedAt, id) after `after`. */
+  listRevocationOwed(
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]>;
+  /** Deleted sessions of every org deleted at or before `cutoffMs`, by (deletedAt, id) after `after`. */
+  listPurgeable(
+    cutoffMs: number,
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]>;
+  /** The chat attachments the session's messages carry, each once. */
+  listSessionAttachmentRefs(
+    orgId: string,
+    id: string,
+  ): Promise<SessionAttachmentRef[]>;
+  /** Which of `recordIds` a message of the org carries, deleted sessions included, outside `exceptSessionId` when given. */
+  listCarriedAttachments(
+    orgId: string,
+    recordIds: readonly string[],
+    exceptSessionId?: string,
+  ): Promise<string[]>;
+  /**
+   * Dates deleted sessions of every org that carry no `deletedAt` with their last activity, which the delete set to
+   * its own time, by id after `after`. With `dryRun` it only counts. `next` is null once nothing is left.
+   */
+  backfillDeletedAt(
+    after: string | null,
+    limit: number,
+    dryRun: boolean,
+  ): Promise<{ found: number; updated: number; next: string | null }>;
+  /**
+   * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,
+   * by id after `after`: the ones whose session exists are deleted unless `dryRun`. Copies without a session are left.
+   * PostgreSQL never held them.
+   */
+  dropMigratedLegacyCopies(
+    kind: 'chat' | 'agent',
+    after: string | null,
+    limit: number,
+    dryRun: boolean,
+  ): Promise<{ scanned: number; matched: number; deleted: number; next: string | null }>;
 }

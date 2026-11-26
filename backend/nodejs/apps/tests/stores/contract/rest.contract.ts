@@ -16,6 +16,7 @@ import type { GroupRepository } from '../../../src/libs/repositories/group/types
 import type { CredentialRepository } from '../../../src/libs/repositories/credential/types';
 import type { OrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config/types';
 import type { Tx, UnitOfWork } from '../../../src/libs/repositories/uow';
+import { getIdentityPort } from '../../../src/libs/repositories/identity';
 
 /** What the organisation, metrics and lookup suites need. */
 export interface OrgFixture {
@@ -477,6 +478,19 @@ export function describeRemainingContract(
       expect(await slack.getConversationId(t, 'b1', 'a@x.io')).to.equal('c2');
       expect(await slack.getConversationId(t, 'b2', 'a@x.io')).to.equal('c3');
       expect(await slack.getConversationId(t, 'b1', 'other@x.io')).to.equal(null);
+    });
+
+    it('removes the links to purged conversations only', async () => {
+      const t = uniq('t');
+      const gone = uniq('c');
+      const kept = uniq('c');
+      await slack.saveConversationId({ threadId: t, botId: 'b1', email: 'a@x.io', conversationId: gone });
+      await slack.saveConversationId({ threadId: t, botId: 'b2', email: 'a@x.io', conversationId: kept });
+      const org = (await getIdentityPort().oldestOrgId()) ?? '';
+      expect(await slack.deleteByConversationIds(org, [gone])).to.equal(1);
+      expect(await slack.deleteByConversationIds(org, [gone])).to.equal(0);
+      expect(await slack.getConversationId(t, 'b1', 'a@x.io')).to.equal(null);
+      expect(await slack.getConversationId(t, 'b2', 'a@x.io')).to.equal(kept);
     });
   });
 

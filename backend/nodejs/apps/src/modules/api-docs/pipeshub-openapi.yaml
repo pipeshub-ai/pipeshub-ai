@@ -1506,6 +1506,12 @@ components:
         stream:
           type: boolean
           default: false
+        store:
+          type: boolean
+          default: true
+          description: >-
+            With `false` the conversation is deleted as soon as the answer is sent and
+            is never listed in the chat history.
     OpenAIChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -1616,6 +1622,13 @@ components:
         stream:
           type: boolean
           default: false
+        store:
+          type: boolean
+          default: true
+          description: >-
+            With `false` the conversation is deleted as soon as the answer is sent and
+            the returned `id` cannot be passed as `previous_response_id`. Cannot be
+            combined with `previous_response_id` (400).
     OpenAIResponse:
       type: object
       required: [id, object, created_at, status, model, output]

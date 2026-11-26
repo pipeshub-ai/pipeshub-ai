@@ -10,6 +10,8 @@ import { ChatSession } from '../../../modules/enterprise_search/schema/chat.sess
 import { ChatSessionMessage } from '../../../modules/enterprise_search/schema/chat.session.message.schema';
 import { ChatAnswerClosure } from '../../../modules/enterprise_search/schema/chat.answer.closure.schema';
 import Citation from '../../../modules/enterprise_search/schema/citation.schema';
+import { Conversation } from '../../../modules/enterprise_search/schema/conversation.schema';
+import { AgentConversation } from '../../../modules/enterprise_search/schema/agent.conversation.schema';
 import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constants/constants';
 import { ConflictError, NotFoundError } from '../errors';
 import { InternalServerError } from '../../errors/http.errors';
@@ -72,6 +74,9 @@ import type {
   SessionDeletionDto,
   UserSessionDto,
   ShareMarkRow,
+  DeletedSessionCursor,
+  DeletedSessionDto,
+  SessionAttachmentRef,
 } from './types';
 import { MAX_ANSWER_LOOKUP, SessionExistsError } from './types';
 
@@ -1169,13 +1174,15 @@ export class MongoConversationRepository implements ConversationRepository {
     const conversation = await this.findDeletable(id, actor, tx);
     if (!conversation) throw new NotFoundError('Conversation not found');
 
+    const now = Date.now();
     const updatedConversation = await ChatSession.findOneAndUpdate(
       { _id: id, orgId: actor.orgId, sessionType: 'chat' },
       {
         $set: {
           isDeleted: true,
           deletedBy: actor.userId,
-          lastActivityAt: Date.now(),
+          lastActivityAt: now,
+          deletedAt: now,
         },
       },
       { returnDocument: 'after', session, runValidators: true },
@@ -1220,11 +1227,17 @@ export class MongoConversationRepository implements ConversationRepository {
       session,
     });
     if (!conversation) return null;
+    const now = Date.now();
     conversation.isDeleted = true;
     conversation.deletedBy = userId as never;
-    conversation.lastActivityAt = Date.now();
+    conversation.lastActivityAt = now;
+    conversation.deletedAt = now;
     const updated = await conversation.save({ session });
-    return toPlain<ChatSessionDto>(updated, { json: true });
+    // Deletion bookkeeping is not part of the session's response shape (the PostgreSQL store never returns it).
+    const { deletedAt: _deletedAt, ...saved } = toPlain<
+      ChatSessionDto & { deletedAt?: number }
+    >(updated, { json: true });
+    return saved;
   }
 
   async setProjectLink(
@@ -2432,7 +2445,295 @@ export class MongoConversationRepository implements ConversationRepository {
     });
     return deleted.deletedCount;
   }
+
+  // ---- chat lifecycle
+  async markAccessRevoked(orgId: string, id: string, at: number): Promise<void> {
+    if (!validIds(orgId, id)) return;
+    await ChatSession.updateOne(
+      { _id: oid(id), orgId: oid(orgId), isDeleted: true },
+      { $set: { accessRevokedAt: at } },
+      { timestamps: false },
+    );
+  }
+
+  async markEphemeral(orgId: string, id: string, userId: string): Promise<boolean> {
+    if (!validIds(orgId, id, userId)) return false;
+    const result = await ChatSession.updateOne(
+      { _id: oid(id), orgId: oid(orgId), userId: oid(userId) },
+      {
+        $set: {
+          isDeleted: true,
+          deletedBy: oid(userId),
+          deletedAt: 0,
+          accessRevokedAt: Date.now(),
+        },
+      },
+    );
+    return result.matchedCount > 0;
+  }
+
+  listRevocationOwed(
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    return this.listDeleted(
+      { deletedAt: { $type: 'number' }, accessRevokedAt: { $exists: false } },
+      after,
+      limit,
+    );
+  }
+
+  listPurgeable(
+    cutoffMs: number,
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    return this.listDeleted({ deletedAt: { $lte: cutoffMs } }, after, limit);
+  }
+
+  // A session whose harness erasure was asked for belongs to that erasure job, which deletes it on its own schedule.
+  private async listDeleted(
+    filter: Record<string, unknown>,
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    if (limit <= 0 || (after !== null && !validIds(after.id))) return [];
+    const rows = await ChatSession.find(
+      {
+        isDeleted: true,
+        erasureRequestedAt: { $exists: false },
+        ...filter,
+        ...(after !== null
+          ? {
+              $or: [
+                { deletedAt: { $gt: after.deletedAt } },
+                { deletedAt: after.deletedAt, _id: { $gt: oid(after.id) } },
+              ],
+            }
+          : {}),
+      },
+      {
+        _id: 1,
+        orgId: 1,
+        userId: 1,
+        sharedWith: 1,
+        deletedAt: 1,
+        accessRevokedAt: 1,
+      },
+    )
+      .sort({ deletedAt: 1, _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          orgId: mongoose.Types.ObjectId;
+          userId: mongoose.Types.ObjectId;
+          sharedWith?: Array<{ userId?: mongoose.Types.ObjectId }>;
+          deletedAt: number;
+          accessRevokedAt?: number;
+        }>
+      >();
+    return rows.map((row) => {
+      const owner = String(row.userId);
+      return {
+        orgId: String(row.orgId),
+        id: String(row._id),
+        ownerId: owner,
+        sharedWithUserIds: [
+          ...new Set(
+            (row.sharedWith ?? [])
+              .map((share) => (share.userId ? String(share.userId) : ''))
+              .filter((user) => user !== '' && user !== owner),
+          ),
+        ],
+        deletedAt: row.deletedAt,
+        ...(typeof row.accessRevokedAt === 'number'
+          ? { accessRevokedAt: row.accessRevokedAt }
+          : {}),
+      };
+    });
+  }
+
+  async listSessionAttachmentRefs(
+    orgId: string,
+    id: string,
+  ): Promise<SessionAttachmentRef[]> {
+    if (!validIds(orgId, id)) return [];
+    const messages = await ChatSessionMessage.find(
+      {
+        sessionId: oid(id),
+        orgId: oid(orgId),
+        'attachments.recordId': { $exists: true },
+      },
+      { 'attachments.recordId': 1, 'attachments.virtualRecordId': 1 },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          attachments?: Array<{ recordId?: string; virtualRecordId?: string }>;
+        }>
+      >();
+    return uniqueAttachmentRefs(
+      messages.flatMap((message) => message.attachments ?? []),
+    );
+  }
+
+  async listCarriedAttachments(
+    orgId: string,
+    recordIds: readonly string[],
+    exceptSessionId?: string,
+  ): Promise<string[]> {
+    if (!validIds(orgId) || recordIds.length === 0) return [];
+    if (exceptSessionId !== undefined && !validIds(exceptSessionId)) return [];
+    const wanted = new Set(recordIds);
+    const messages = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'attachments.recordId': { $in: [...wanted] },
+        ...(exceptSessionId !== undefined
+          ? { sessionId: { $ne: oid(exceptSessionId) } }
+          : {}),
+      },
+      { 'attachments.recordId': 1 },
+    )
+      .read('primary')
+      .lean<Array<{ attachments?: Array<{ recordId?: string }> }>>();
+    const carried = new Set<string>();
+    for (const message of messages) {
+      for (const attachment of message.attachments ?? []) {
+        if (attachment.recordId && wanted.has(attachment.recordId))
+          carried.add(attachment.recordId);
+      }
+    }
+    return [...carried];
+  }
+
+  async backfillDeletedAt(
+    after: string | null,
+    limit: number,
+    dryRun: boolean,
+  ): Promise<{ found: number; updated: number; next: string | null }> {
+    if (limit <= 0 || (after !== null && !validIds(after)))
+      return { found: 0, updated: 0, next: null };
+    const rows = await ChatSession.find(
+      {
+        isDeleted: true,
+        deletedAt: { $exists: false },
+        ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+      },
+      { _id: 1, lastActivityAt: 1, updatedAt: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          lastActivityAt?: number;
+          updatedAt?: Date;
+        }>
+      >();
+    let updated = 0;
+    if (!dryRun && rows.length > 0) {
+      const result = await ChatSession.bulkWrite(
+        rows.map((row) => ({
+          updateOne: {
+            filter: {
+              _id: row._id,
+              isDeleted: true,
+              deletedAt: { $exists: false },
+            },
+            update: { $set: { deletedAt: deletedAtOf(row) } },
+            timestamps: false,
+          },
+        })),
+        { ordered: false },
+      );
+      updated = result.modifiedCount;
+    }
+    const last = rows[rows.length - 1];
+    return {
+      found: rows.length,
+      updated,
+      next: rows.length === limit && last ? String(last._id) : null,
+    };
+  }
+
+  async dropMigratedLegacyCopies(
+    kind: 'chat' | 'agent',
+    after: string | null,
+    limit: number,
+    dryRun: boolean,
+  ): Promise<{ scanned: number; matched: number; deleted: number; next: string | null }> {
+    if (limit <= 0 || (after !== null && !validIds(after)))
+      return { scanned: 0, matched: 0, deleted: 0, next: null };
+    const legacy = (kind === 'chat'
+      ? Conversation
+      : AgentConversation) as unknown as mongoose.Model<{
+      _id: mongoose.Types.ObjectId;
+      isMigrated?: boolean;
+    }>;
+    const page = await legacy
+      .find(
+        {
+          isMigrated: true,
+          ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+        },
+        { _id: 1 },
+      )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<Array<{ _id: mongoose.Types.ObjectId }>>();
+    const ids = page.map((doc) => doc._id);
+    const twins =
+      ids.length > 0
+        ? await ChatSession.find({ _id: { $in: ids } }, { _id: 1 })
+            .read('primary')
+            .lean<Array<{ _id: mongoose.Types.ObjectId }>>()
+        : [];
+    let deleted = 0;
+    if (!dryRun && twins.length > 0) {
+      const result = await legacy.deleteMany({
+        _id: { $in: twins.map((twin) => twin._id) },
+        isMigrated: true,
+      });
+      deleted = result.deletedCount;
+    }
+    const last = page[page.length - 1];
+    return {
+      scanned: page.length,
+      matched: twins.length,
+      deleted,
+      next: page.length === limit && last ? String(last._id) : null,
+    };
+  }
 }
+
+/** When a session without `deletedAt` was deleted: its delete set `lastActivityAt` to its own time. */
+const deletedAtOf = (row: { lastActivityAt?: number; updatedAt?: Date }): number =>
+  typeof row.lastActivityAt === 'number'
+    ? row.lastActivityAt
+    : row.updatedAt instanceof Date
+      ? row.updatedAt.getTime()
+      : Date.now();
+
+const uniqueAttachmentRefs = (
+  attachments: ReadonlyArray<{ recordId?: string; virtualRecordId?: string }>,
+): SessionAttachmentRef[] => {
+  const refs = new Map<string, SessionAttachmentRef>();
+  for (const attachment of attachments) {
+    if (!attachment.recordId || refs.has(attachment.recordId)) continue;
+    refs.set(attachment.recordId, {
+      recordId: attachment.recordId,
+      ...(attachment.virtualRecordId
+        ? { virtualRecordId: attachment.virtualRecordId }
+        : {}),
+    });
+  }
+  return [...refs.values()];
+};
 
 const validIds = (...ids: string[]): boolean =>
   ids.every((id) => mongoose.Types.ObjectId.isValid(id));

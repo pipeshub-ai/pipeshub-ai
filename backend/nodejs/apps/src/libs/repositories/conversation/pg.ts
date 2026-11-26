@@ -86,6 +86,9 @@ import type {
   AnswerClosureDoc,
   ShareMarkRow,
   OpeningMessageDto,
+  DeletedSessionCursor,
+  DeletedSessionDto,
+  SessionAttachmentRef,
 } from './types';
 import { MAX_ANSWER_LOOKUP, SessionExistsError } from './types';
 import type { StoredMessage } from './pg-rows';
@@ -435,8 +438,9 @@ const harnessParams = (
 function jobsReadAcrossOrgs<T>(
   reason: string,
   fn: (k: PgKernelTx) => Promise<T>,
+  write = false,
 ): Promise<T> {
-  const run = (): Promise<T> => withJobsUow({ write: false }, fn);
+  const run = (): Promise<T> => withJobsUow({ write }, fn);
   return orgContextStorage.getStore() ? run() : system(reason, run);
 }
 
@@ -1366,8 +1370,8 @@ export class PgConversationRepository
       const updated = await this.one(
         k,
         SQL(`/* pipeshub:conversation.soft_delete */ UPDATE conversation.chat_sessions s SET is_deleted = true, deleted_by = $3,
-            last_activity_at = $4, updated_at = $4 WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = 'chat' RETURNING @{S}`),
-        [k.orgId, conversation._id, actor.userId, now],
+            last_activity_at = $4, updated_at = $4, deleted_at = $5 WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = 'chat' RETURNING @{S}`),
+        [k.orgId, conversation._id, actor.userId, now, now.getTime()],
         DOC_SHAPE,
       );
       if (!updated)
@@ -1393,12 +1397,13 @@ export class PgConversationRepository
   ): Promise<ChatSessionDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
+    const now = new Date();
     return inUnit(tx, { write: true }, (k) =>
       this.one(
         k,
         SQL(`/* pipeshub:conversation.soft_delete_agent */ UPDATE conversation.chat_sessions s SET is_deleted = true, deleted_by = $3,
-            last_activity_at = $4, updated_at = $4 WHERE s.org_id = $1 AND s.id = $2::text RETURNING @{S}`),
-        [k.orgId, oid, userId, new Date()],
+            last_activity_at = $4, updated_at = $4, deleted_at = $5 WHERE s.org_id = $1 AND s.id = $2::text RETURNING @{S}`),
+        [k.orgId, oid, userId, now, now.getTime()],
         DOC_SHAPE,
       ),
     );
@@ -2595,5 +2600,211 @@ export class PgConversationRepository
       );
       return r.rowCount ?? 0;
     });
+  }
+
+  // ---- chat lifecycle
+  async markAccessRevoked(orgId: string, id: string, at: number): Promise<void> {
+    const oid = oidOf(id);
+    if (!oidOf(orgId) || !oid) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.mark_access_revoked */ UPDATE conversation.chat_sessions s SET access_revoked_at = $3
+          WHERE s.org_id = $1 AND s.id = $2::text AND s.is_deleted`,
+        [k.orgId, oid, at],
+      );
+    });
+  }
+
+  async markEphemeral(orgId: string, id: string, userId: string): Promise<boolean> {
+    const [oid, user] = [oidOf(id), oidOf(userId)];
+    if (!oidOf(orgId) || !oid || !user) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const now = new Date();
+      const r = await k.query(
+        `/* pipeshub:conversation.mark_ephemeral */ UPDATE conversation.chat_sessions s SET is_deleted = true, deleted_by = $3,
+            deleted_at = 0, access_revoked_at = $4, updated_at = $5
+          WHERE s.org_id = $1 AND s.id = $2::text AND s.user_id = $3::text`,
+        [k.orgId, oid, user, now.getTime(), now],
+      );
+      return (r.rowCount ?? 0) > 0;
+    });
+  }
+
+  listRevocationOwed(
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    return this.listDeleted(
+      'conversation-revocations',
+      's.deleted_at IS NOT NULL AND s.access_revoked_at IS NULL',
+      null,
+      after,
+      limit,
+    );
+  }
+
+  listPurgeable(
+    cutoffMs: number,
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    return this.listDeleted(
+      'conversation-purge',
+      's.deleted_at <= $4::bigint',
+      cutoffMs,
+      after,
+      limit,
+    );
+  }
+
+  // A session whose harness erasure was asked for belongs to that erasure job, which deletes it on its own schedule.
+  private async listDeleted(
+    reason: string,
+    predicate: string,
+    cutoffMs: number | null,
+    after: DeletedSessionCursor | null,
+    limit: number,
+  ): Promise<DeletedSessionDto[]> {
+    const afterId = after !== null ? oidOf(after.id) : null;
+    if (limit <= 0 || afterId === undefined) return [];
+    return jobsRead(reason, async (k) => {
+      const { rows } = await k.query<{
+        org_id: string;
+        id: string;
+        user_id: string;
+        deleted_at: string;
+        access_revoked_at: string | null;
+        sharees: string[];
+      }>(
+        fill(
+          `/* pipeshub:conversation.deleted_sessions_by_time */ SELECT s.org_id, s.id, s.user_id, s.deleted_at, s.access_revoked_at,
+              COALESCE((SELECT array_agg(DISTINCT m.user_id::text) FROM conversation.chat_session_members m
+                WHERE m.org_id = s.org_id AND m.session_id = s.id AND m.user_id <> s.user_id), '{}'::text[]) AS sharees
+            FROM conversation.chat_sessions s
+            WHERE s.is_deleted AND s.erasure_requested_at IS NULL AND @{PRED}
+              AND ($1::bigint IS NULL OR (s.deleted_at, s.id) > ($1::bigint, $2::text))
+            ORDER BY s.deleted_at, s.id LIMIT $3`,
+          { PRED: predicate },
+        ),
+        [
+          afterId !== null ? (after?.deletedAt ?? null) : null,
+          afterId,
+          limit,
+          ...(cutoffMs !== null ? [cutoffMs] : []),
+        ],
+      );
+      return rows.map((r) => ({
+        orgId: r.org_id,
+        id: r.id,
+        ownerId: r.user_id,
+        sharedWithUserIds: r.sharees,
+        deletedAt: Number(r.deleted_at),
+        ...(r.access_revoked_at !== null
+          ? { accessRevokedAt: Number(r.access_revoked_at) }
+          : {}),
+      }));
+    });
+  }
+
+  async listSessionAttachmentRefs(
+    orgId: string,
+    id: string,
+  ): Promise<SessionAttachmentRef[]> {
+    const oid = oidOf(id);
+    if (!oidOf(orgId) || !oid) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        record_id: string;
+        virtual_record_id: string | null;
+      }>(
+        `/* pipeshub:conversation.session_attachment_refs */ SELECT DISTINCT ON (a->>'recordId') a->>'recordId' AS record_id,
+            a->>'virtualRecordId' AS virtual_record_id
+          FROM conversation.chat_messages m CROSS JOIN LATERAL jsonb_array_elements(m.attachments) a
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.attachments <> '[]'::jsonb AND a->>'recordId' IS NOT NULL
+          ORDER BY a->>'recordId', (a->>'virtualRecordId') IS NULL`,
+        [k.orgId, oid],
+      );
+      return rows.map((r) => ({
+        recordId: r.record_id,
+        ...(r.virtual_record_id ? { virtualRecordId: r.virtual_record_id } : {}),
+      }));
+    });
+  }
+
+  async listCarriedAttachments(
+    orgId: string,
+    recordIds: readonly string[],
+    exceptSessionId?: string,
+  ): Promise<string[]> {
+    const except = exceptSessionId !== undefined ? oidOf(exceptSessionId) : null;
+    if (!oidOf(orgId) || recordIds.length === 0 || except === undefined)
+      return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const carried: string[] = [];
+      // One statement per record keeps each on the attachments index (a containment test per value).
+      for (const recordId of new Set(recordIds)) {
+        const { rows } = await k.query(
+          `/* pipeshub:conversation.attachment_carried */ SELECT 1 FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
+              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
+              AND ($3::text IS NULL OR m.session_id <> $3::text)
+            LIMIT 1`,
+          [k.orgId, recordId, except],
+        );
+        if (rows.length > 0) carried.push(recordId);
+      }
+      return carried;
+    });
+  }
+
+  async backfillDeletedAt(
+    after: string | null,
+    limit: number,
+    dryRun: boolean,
+  ): Promise<{ found: number; updated: number; next: string | null }> {
+    const afterId = after !== null ? oidOf(after) : null;
+    if (limit <= 0 || afterId === undefined)
+      return { found: 0, updated: 0, next: null };
+    const page = (k: PgKernelTx) =>
+      k.query<{ id: string }>(
+        `/* pipeshub:conversation.deleted_at_backfill_page */ SELECT s.id FROM conversation.chat_sessions s
+          WHERE s.is_deleted AND s.deleted_at IS NULL AND ($1::text IS NULL OR s.id > $1::text)
+          ORDER BY s.id LIMIT $2`,
+        [afterId, limit],
+      );
+    const run = async (k: PgKernelTx) => {
+      const { rows } = await page(k);
+      let updated = 0;
+      if (!dryRun && rows.length > 0) {
+        // The delete set `last_activity_at` to its own time.
+        const r = await k.query(
+          `/* pipeshub:conversation.deleted_at_backfill */ UPDATE conversation.chat_sessions s
+              SET deleted_at = (extract(epoch FROM COALESCE(s.last_activity_at, s.updated_at)) * 1000)::bigint
+            WHERE s.id = ANY($1::text[]) AND s.is_deleted AND s.deleted_at IS NULL`,
+          [rows.map((r) => r.id)],
+        );
+        updated = r.rowCount ?? 0;
+      }
+      const last = rows[rows.length - 1];
+      return {
+        found: rows.length,
+        updated,
+        next: rows.length === limit && last ? last.id : null,
+      };
+    };
+    return jobsRead('conversation-deleted-at-backfill', run, !dryRun);
+  }
+
+  async dropMigratedLegacyCopies(): Promise<{
+    scanned: number;
+    matched: number;
+    deleted: number;
+    next: string | null;
+  }> {
+    return { scanned: 0, matched: 0, deleted: 0, next: null };
   }
 }

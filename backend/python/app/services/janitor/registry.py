@@ -19,7 +19,9 @@ if TYPE_CHECKING:
 
 def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -> list[JanitorTask]:  # noqa: ANN401
     """The shared tasks, in the order each tick runs them."""
-    return [HeartbeatTask(), PushOrphanSweep()]
+    from app.services.chat_attachments.abandoned import ChatAbandonedUploadsTask
+
+    return [HeartbeatTask(), PushOrphanSweep(), ChatAbandonedUploadsTask()]
 
 
 def _assert_unique_names(tasks: list[JanitorTask]) -> None:

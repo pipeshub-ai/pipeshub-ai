@@ -79,6 +79,27 @@ describe('TtlSweeper targets', () => {
     expect(call.sql).to.match(/ORDER BY id LIMIT \$2\) h WHERE h\.at < \$1/);
   });
 
+  it('drops Slack thread links idle for 90 days, or SLACK_THREAD_MAP_TTL_SECONDS', async () => {
+    const saved = process.env.SLACK_THREAD_MAP_TTL_SECONDS;
+    try {
+      delete process.env.SLACK_THREAD_MAP_TTL_SECONDS;
+      answer = (sql) => (tableOf(sql) === 'integrations.slack_threads' ? 4 : 0);
+      expect((await sweeper().sweepOnce()).slack_threads).to.equal(4);
+      const call = calls.find((c) => tableOf(c.sql) === 'integrations.slack_threads')!;
+      expect((call.params[0] as Date).getTime()).to.equal(now.getTime() - 90 * 24 * HOUR);
+      expect(call.sql).to.match(/updated_at < \$1 LIMIT \$2/);
+
+      process.env.SLACK_THREAD_MAP_TTL_SECONDS = '60';
+      calls = [];
+      await sweeper().sweepOnce();
+      const short = calls.find((c) => tableOf(c.sql) === 'integrations.slack_threads')!;
+      expect((short.params[0] as Date).getTime()).to.equal(now.getTime() - 60_000);
+    } finally {
+      if (saved === undefined) delete process.env.SLACK_THREAD_MAP_TTL_SECONDS;
+      else process.env.SLACK_THREAD_MAP_TTL_SECONDS = saved;
+    }
+  });
+
   it('runs another batch while a batch comes back full', async () => {
     answer = (sql, n) =>
       tableOf(sql) === 'platform.docstore_changes' ? (n < 3 ? 5000 : 7) : 0;

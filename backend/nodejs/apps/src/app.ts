@@ -392,13 +392,14 @@ export class Application {
 
   private startJanitor(
     configurationManagerConfig: ReturnType<typeof loadConfigurationManagerConfig>,
+    appConfig: AppConfig,
   ): void {
     if (janitorDisabled()) {
       this.logger.info('Janitor not started: JANITOR_DISABLED=true');
       return;
     }
     const kv = KeyValueStoreService.getInstance(configurationManagerConfig);
-    const deps = { logger: this.logger, kv };
+    const deps = { logger: this.logger, kv, appConfig };
     this.janitor = new JanitorRunner({
       tasks: buildJanitorTasks(deps, editionBoot),
       settingsStore: async () =>
@@ -616,7 +617,7 @@ export class Application {
 
       // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
-      this.startJanitor(configurationManagerConfig);
+      this.startJanitor(configurationManagerConfig, appConfig);
       if (docStore() === 'postgres' && process.env.PG_JOBS_URL) {
         configureInbox(new PgInbox());
       } else {

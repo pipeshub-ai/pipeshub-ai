@@ -99,6 +99,10 @@ class TokenScopes(Enum):
     PRINCIPAL_ERASE = "principal:erase"
     # query -> connectors: write a brand-new caller's graph user before its userAdded event arrives.
     USER_NODE_ENSURE = "entity:user:ensure"
+    # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.
+    CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
+    # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
+    CONVERSATION_PURGE = "conversation:purge"
 
 
 class OAuthScopes(str, Enum):

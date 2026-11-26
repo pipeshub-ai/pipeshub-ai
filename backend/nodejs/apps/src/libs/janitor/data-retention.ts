@@ -52,7 +52,11 @@ export const DATA_RETENTION_COUNT_KEYS: readonly DataRetentionKey[] = [
 export const JANITOR_TASK_NAME = /^[a-z][A-Za-z0-9]{1,63}$/;
 
 /** Tasks the Python connectors service runs; the status endpoint lists them when the store cannot list keys. */
-export const PYTHON_JANITOR_TASKS: readonly string[] = ['heartbeat', 'pushOrphans'];
+export const PYTHON_JANITOR_TASKS: readonly string[] = [
+  'heartbeat',
+  'pushOrphans',
+  'chatAbandonedUploads',
+];
 
 export interface JanitorTaskSwitches {
   enabled?: boolean;

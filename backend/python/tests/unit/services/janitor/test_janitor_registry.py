@@ -36,7 +36,7 @@ class _Extra:
 
 def test_default_tasks_are_the_shared_ones() -> None:
     tasks = registry.default_tasks(MagicMock(), None)
-    assert [t.name for t in tasks] == ["heartbeat", "pushOrphans"]
+    assert [t.name for t in tasks] == ["heartbeat", "pushOrphans", "chatAbandonedUploads"]
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 
@@ -45,7 +45,9 @@ async def test_seam_tasks_are_appended(monkeypatch) -> None:
         return [_Extra()]
 
     monkeypatch.setattr(edition_services, "janitor_extra_tasks", _extra)
-    assert [t.name for t in await registry.build_tasks(MagicMock(), None)] == ["heartbeat", "pushOrphans", "extraTask"]
+    assert [t.name for t in await registry.build_tasks(MagicMock(), None)] == [
+        "heartbeat", "pushOrphans", "chatAbandonedUploads", "extraTask",
+    ]
 
 
 async def test_duplicate_names_raise(monkeypatch) -> None:

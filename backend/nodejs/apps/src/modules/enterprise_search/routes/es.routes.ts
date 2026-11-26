@@ -210,6 +210,7 @@ import {
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { carriedAttachments } from '../lifecycle/carried-attachments';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -429,6 +430,15 @@ export function createConversationalRouter(container: Container): Router {
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
+  );
+
+  // The connectors service's abandoned-upload sweep: which of the org's chat uploads a message carries.
+  router.post(
+    '/internal/attachments/carried',
+    authMiddleware.scopedTokenValidator(
+      TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+    ),
+    carriedAttachments,
   );
 
   /**

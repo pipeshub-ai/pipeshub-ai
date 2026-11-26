@@ -164,6 +164,9 @@ export const chatSessions: CollectionMapping = {
     { col: 'harness_ledger', path: 'harnessLedger', type: 'json' },
     { col: 'erasure_requested_at', path: 'erasureRequestedAt', type: 'bigint' },
     { col: 'harness_seen', path: 'harnessSeen', type: 'json' },
+    // the chat lifecycle's dates of a delete (conversation_0005)
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
+    { col: 'access_revoked_at', path: 'accessRevokedAt', type: 'bigint' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],

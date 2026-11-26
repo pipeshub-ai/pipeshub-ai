@@ -172,6 +172,7 @@ import type { RunFeedbackService } from '../../agent-harness/application/run-fee
 import type { AgentDataEraser } from '../../agent-harness/ports/agent-erasures';
 import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures';
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
+import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
@@ -1995,6 +1996,7 @@ const deleteConversation = async (
       requestId,
     );
     await discardCompareBranches(orgId, conversationId);
+    await revokeDeletedConversationAccess(appConfig, result.session);
 
     const response = {
       id: conversationId,
@@ -7055,6 +7057,7 @@ const deleteAgentConversationOf = async (
         req,
         conversationGrantOf(req),
       );
+      await revokeDeletedConversationAccess(appConfig, conversation);
     }
 
     res.status(200).json({

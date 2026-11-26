@@ -2,6 +2,7 @@ import type { Logger } from '../logger.service';
 import type { KeyValueStoreService } from '../keyValueStore.service';
 import type { ResolvedRetention } from '../../janitor/data-retention';
 import type { AttemptLedger } from './state';
+import type { AppConfig } from '../../../modules/tokens_manager/config/config';
 
 /** The key-value operations the janitor uses; an org-scoped store fits as long as `/services/janitor/` stays global. */
 export type JanitorKv = Pick<
@@ -69,4 +70,6 @@ export interface JanitorDeps {
   logger: Logger;
   /** The unscoped key-value store. */
   kv: KeyValueStoreService;
+  /** Service endpoints and signing secrets; tasks that call other services are left out without it. */
+  appConfig?: AppConfig;
 }

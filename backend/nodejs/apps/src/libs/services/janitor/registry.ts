@@ -1,11 +1,18 @@
 import { JANITOR_TASK_NAME } from '../../janitor/data-retention';
 import { createTtlSweepTask } from '../ttl-sweeper.service';
 import { nodeHeartbeatTask } from './heartbeat';
+import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifecycle';
 import type { JanitorDeps, JanitorTask } from './types';
 
 /** The shared Node tasks, in the order each tick runs them; add new shared tasks here. */
 export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
-  return [createTtlSweepTask(deps.logger), nodeHeartbeatTask];
+  return [
+    createTtlSweepTask(deps.logger),
+    nodeHeartbeatTask,
+    ...(deps.appConfig
+      ? createChatJanitorTasks({ appConfig: deps.appConfig, kv: deps.kv })
+      : []),
+  ];
 }
 
 let registeredNames: readonly string[] = [];
