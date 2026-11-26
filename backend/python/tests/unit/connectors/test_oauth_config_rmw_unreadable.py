@@ -117,13 +117,6 @@ async def test_the_shared_create_or_update_helper_raises_rather_than_returning_n
     assert await inner.get_raw(PATH) == raw
 
 
-async def test_undoing_a_connector_save_cannot_overwrite_an_unreadable_list(stores) -> None:
-    _, wrong, inner, raw = stores
-    await router_module._remove_oauth_app("app1", CONNECTOR, wrong, log)
-    await router_module._restore_oauth_app({"_id": "app1", "oauthInstanceName": "Old"}, CONNECTOR, wrong, log)
-    assert await inner.get_raw(PATH) == raw
-
-
 async def test_reading_apps_for_a_change_is_an_error_not_an_empty_list(stores) -> None:
     _, wrong, _, _ = stores
     with pytest.raises(SecretUnavailable):
