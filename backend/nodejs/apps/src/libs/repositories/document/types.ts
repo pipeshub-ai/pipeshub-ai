@@ -64,6 +64,15 @@ export interface DocumentTreeRow {
   customMetadata?: { key: string; value?: unknown }[];
 }
 
+/** What the abandoned-upload sweep reads of a row. */
+export interface UnderPrefixRow {
+  _id: string;
+  documentPath: string;
+  createdAt?: number;
+  awaitingDirectUpload?: boolean;
+  customMetadata?: { key: string; value?: unknown }[];
+}
+
 /** The documents a connector owns: under its path prefixes, or tagged with its id. */
 export interface ConnectorScope {
   connectorId: string;
@@ -301,6 +310,41 @@ export interface DocumentRepository {
     scope: ConnectorScope,
   ): AsyncIterable<{ _id: string; documentPath?: string }>;
   deleteByConnector(orgId: string, scope: ConnectorScope): Promise<number>;
+  /**
+   * Keyset page (`documentPath`, then `_id`) over rows filed under `prefix` (ending in `/`), deleted ones included.
+   * Scans at most `scan` rows and returns those created inside `[createdAfter, createdBefore)`; `next` is null once
+   * the prefix is exhausted.
+   */
+  pageUnderPrefix(
+    orgId: string,
+    prefix: string,
+    after: { documentPath: string; _id: string } | undefined,
+    scan: number,
+    createdAfter: number,
+    createdBefore: number,
+  ): Promise<{
+    items: UnderPrefixRow[];
+    next: { documentPath: string; _id: string } | null;
+  }>;
+  /** Removes the row only while its write sequence is still `writeSeq` (no write since it was read). */
+  removeIfWriteSeq(orgId: string, id: string, writeSeq: number): Promise<boolean>;
+  /**
+   * Drops the stored-copy fields of these versions and stamps them `prunedAt`. The entries stay in `versionHistory`.
+   * False when the row is gone.
+   */
+  markVersionsPruned(
+    orgId: string,
+    id: string,
+    versions: number[],
+    prunedAt: number,
+  ): Promise<boolean>;
+  /** Keyset page (`_id` ascending) of versioned rows with more than `keep` entries in `versionHistory`. */
+  pageOverVersioned(
+    orgId: string,
+    keep: number,
+    after: string | undefined,
+    limit: number,
+  ): Promise<DocumentRow[]>;
 
   /**
    * Write state (STOR-FP). `beginWrite`, `renewWrite`, `endWrite` and `bumpSeq` never take part in a caller's unit of work:

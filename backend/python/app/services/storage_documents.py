@@ -43,6 +43,9 @@ _TIMEOUT = aiohttp.ClientTimeout(total=90)
 #: (``KB_UPLOAD_LIMITS.defaultMaxFileSizeBytes``, ``knowledge_base/constants/kb.constants.ts``).
 DEFAULT_UPLOAD_LIMIT_BYTES = 30 << 20
 
+#: Where the knowledge base upload files its documents (``knowledge_base/utils/utils.ts``, ``createPlaceholderDocument``).
+KB_UPLOADS_PREFIX = "PipesHub/KnowledgeBase/private/"
+
 
 class StorageUploadError(Exception):
     """The storage service did not store the document.
@@ -539,6 +542,50 @@ class StorageDocuments:
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
             raise StorageUploadError(f"the storage service could not be reached: {type(e).__name__}") from e
         return parse_connector_documents(body)
+
+    async def page_kb_uploads(
+        self,
+        org_id: str,
+        *,
+        created_after: int,
+        created_before: int,
+        after: dict[str, str] | None,
+        scan: int = 2000,
+        prefix: str = KB_UPLOADS_PREFIX,
+    ) -> tuple[list[dict[str, Any]], dict[str, str] | None]:
+        """One page of the org's documents filed under ``prefix`` and created in ``[created_after, created_before)``.
+
+        Returns ``(items, next)``: each item is ``{_id, createdAt, awaitingDirectUpload, tags}``, and ``next`` is the
+        cursor of the following page (``{afterPath, afterId}``), None once the prefix is exhausted. Raises
+        ``StorageUploadError`` for any answer but 200 or a transport failure.
+        """
+        token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
+        base = await self._storage_url()
+        params: dict[str, str] = {
+            "prefix": prefix,
+            "createdAfter": str(created_after),
+            "createdBefore": str(created_before),
+            "scan": str(scan),
+        }
+        if after:
+            params["afterPath"] = after["afterPath"]
+            params["afterId"] = after["afterId"]
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
+                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers={"Authorization": f"Bearer {token}"},
+            ) as resp:
+                if resp.status != 200:
+                    raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
+                body = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
+            raise StorageUploadError(f"the storage service could not be reached: {type(e).__name__}") from e
+        if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+            raise StorageUploadError("the storage service answered without a page")
+        items = [i for i in body["items"] if isinstance(i, dict) and isinstance(i.get("_id"), str)]
+        nxt = body.get("next")
+        if isinstance(nxt, dict) and isinstance(nxt.get("afterPath"), str) and isinstance(nxt.get("afterId"), str):
+            return items, {"afterPath": nxt["afterPath"], "afterId": nxt["afterId"]}
+        return items, None
 
     async def _put_presigned(
         self, session: aiohttp.ClientSession, resp: aiohttp.ClientResponse, file_path: str, size: int

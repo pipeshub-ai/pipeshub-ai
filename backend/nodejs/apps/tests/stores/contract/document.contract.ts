@@ -1112,4 +1112,54 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(await repo.get(org, keep._id)).to.not.equal(null);
     });
   });
+
+  describe('upload and version cleanup', () => {
+    it('pageUnderPrefix pages by path then id inside the prefix and the created window', async () => {
+      const org = fx.newId();
+      const prefix = `${org}/PipesHub/PipesHub/KnowledgeBase/private/`;
+      const rows = [];
+      for (const p of ['u1', 'u1', 'u2', 'u3']) rows.push(await repo.create(mk(org, { documentPath: `${prefix}${p}` })));
+      await repo.create(mk(org, { documentPath: `${org}/PipesHub/PipesHub/KnowledgeBase/private0` }));
+      await repo.create(mk(org, { documentPath: `${org}/PipesHub/PipesHub/KnowledgeBase/push/x` }));
+      await repo.create(mk(fx.newId(), { documentPath: `${prefix}u1` }));
+      const seen: string[] = [];
+      let after: { documentPath: string; _id: string } | undefined;
+      for (let pages = 0; pages < 10; pages++) {
+        const page = await repo.pageUnderPrefix(org, prefix, after, 3, 0, Date.now() + 60_000);
+        seen.push(...page.items.map((i) => i._id));
+        if (!page.next) break;
+        after = page.next;
+      }
+      expect(seen.sort()).to.deep.equal(rows.map((r) => r._id).sort());
+      const none = await repo.pageUnderPrefix(org, prefix, undefined, 10, Date.now() + 60_000, Date.now() + 120_000);
+      expect(none.items).to.deep.equal([]);
+      expect(none.next).to.equal(null);
+    });
+
+    it('removeIfWriteSeq removes only while no write happened since the read', async () => {
+      const org = fx.newId();
+      const a = await repo.create(mk(org));
+      const seq = (await repo.peekWriteState(org, a._id))!.writeSeq;
+      await repo.bumpSeq(org, a._id);
+      expect(await repo.removeIfWriteSeq(org, a._id, seq)).to.equal(false);
+      const now = (await repo.peekWriteState(org, a._id))!.writeSeq;
+      expect(await repo.removeIfWriteSeq(org, a._id, now)).to.equal(true);
+      expect(await repo.get(org, a._id)).to.equal(null);
+    });
+
+    it('markVersionsPruned strips the stored copies of those versions and keeps the entries', async () => {
+      const org = fx.newId();
+      const v = (n: number) => ({ version: n, local: { localPath: `/v${n}`, url: `file:///v${n}` }, createdAt: n });
+      const d = await repo.create(mk(org, { isVersionedFile: true, versionHistory: [v(0), v(1), v(2)] as never }));
+      expect(await repo.markVersionsPruned(org, d._id, [0, 1], 123)).to.equal(true);
+      const after = (await repo.get(org, d._id))!.versionHistory!;
+      expect(after.map((e) => [e.version, e.prunedAt ?? null, Boolean(e.local)])).to.deep.equal([
+        [0, 123, false],
+        [1, 123, false],
+        [2, null, true],
+      ]);
+      expect(await repo.pageOverVersioned(org, 2, undefined, 10)).to.have.length(1);
+      expect(await repo.pageOverVersioned(org, 3, undefined, 10)).to.have.length(0);
+    });
+  });
 }

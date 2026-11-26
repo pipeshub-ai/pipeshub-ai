@@ -186,6 +186,8 @@ class Routes(Enum):
     # Storage paths
     STORAGE_PLACEHOLDER = "/api/v1/document/internal/placeholder"
     STORAGE_DIRECT_UPLOAD = "/api/v1/document/internal/{documentId}/directUpload"
+    STORAGE_ABANDON_UNSTORED = "/api/v1/document/internal/{documentId}/abandonUnstored"
+    STORAGE_UPLOADS_PAGE = "/api/v1/document/internal/uploads/page"
     STORAGE_UPLOAD = "/api/v1/document/internal/upload"
     STORAGE_UPLOAD_NEXT_VERSION = "/api/v1/document/internal/{documentId}/uploadNextVersion"
     STORAGE_DOWNLOAD = "/api/v1/document/internal/{documentId}/download"

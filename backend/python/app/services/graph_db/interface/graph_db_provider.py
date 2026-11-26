@@ -8312,6 +8312,18 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_linked_document_ids(self, doc_ids: list[str]) -> set[str]:
+        """The storage document ids among ``doc_ids`` that any record or file names, live or trashed.
+
+        Raises when the graph cannot answer: a caller deleting what is not linked must not read a failure as "unlinked".
+        Call it bound to the documents' org (PostgreSQL reads that org's links only).
+        """
+        ids = sorted({d for d in doc_ids if d})
+        if not ids:
+            return set()
+        rows = await self._ref_link_rows(ids)
+        return {r["docId"] for r in rows if r.get("docId")}
+
     async def _ref_access_hint(self, user_key: str, org_id: str, connector_ids: set[str]) -> dict[str, Any] | None:
         """``access`` for ``check_access`` when the linking records sit in one connector (a probe instead of resolving
         every grant of the user); None means "let ``check_access`` resolve it"."""

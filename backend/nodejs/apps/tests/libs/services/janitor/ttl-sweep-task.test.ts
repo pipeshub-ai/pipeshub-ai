@@ -85,7 +85,10 @@ describe('janitor registry', () => {
   it('appends the edition tasks after the shared ones and drops unavailable tasks', () => {
     delete process.env.PG_JOBS_URL;
     const names = buildJanitorTasks(deps, { janitorTasks: () => [extra('editionTask'), extra('offTask', false)] }).map((t) => t.name);
-    expect(names).to.deep.equal(['nodeHeartbeat', 'editionTask']);
+    expect(names).to.include('nodeHeartbeat');
+    expect(names).to.not.include('ttlSweep');
+    expect(names).to.not.include('offTask');
+    expect(names[names.length - 1]).to.equal('editionTask');
   });
 
   it('refuses duplicate and badly formed names', () => {

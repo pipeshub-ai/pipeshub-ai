@@ -42,6 +42,7 @@ from app.connectors.services.storage_release import (
 )
 from app.connectors.services.trash_purge import load_purge_settings
 from app.connectors.services.vector_cleanup_events import (
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
     build_stored_document_cleanup_events,
@@ -112,6 +113,7 @@ ConnectionCheck = Callable[[str, list[str], list[dict]], Awaitable[set[str]]]
 RESTORE_FILE_ROLES = ("OWNER", "WRITER")
 RESTORE_BATCH_ROLES = ("OWNER", "WRITER")
 MAX_RESTORE_RECORD_IDS = 100
+MAX_ABANDONED_UPLOAD_IDS = 500
 # "name (restored)", "name (restored 2)", ... before giving up on a free name.
 MAX_RESTORED_NAME_ATTEMPTS = 50
 RESTORE_TURNED_OFF_REASON = (
@@ -233,6 +235,7 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "create_knowledge_base": "exempt",
     "delete_knowledge_base": "exempt",
     "finish_delete": "exempt",
+    "abandon_uploads": "exempt",
 }
 
 _KEEP_STATUS = object()
@@ -1497,6 +1500,43 @@ class KnowledgeBaseService:
                     ),
                 }
         return None
+
+    async def abandon_uploads(
+        self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
+    ) -> dict:
+        """Schedule the removal of uploaded files whose record creation had an unknown outcome.
+
+        The consumer keeps any file a record of this knowledge base lists, so a
+        record that was committed before the failure keeps its file.
+        """
+        ids = sorted({d for d in document_ids if isinstance(d, str) and d})
+        if len(ids) > MAX_ABANDONED_UPLOAD_IDS:
+            return {
+                "success": False,
+                "code": 400,
+                "reason": f"At most {MAX_ABANDONED_UPLOAD_IDS} files can be abandoned at once.",
+            }
+        _user_key, _role, error = await self._resolve_user_and_kb_access(
+            kb_id, user_id, required_roles=["OWNER", "WRITER"]
+        )
+        if error:
+            return error
+        for event in build_stored_document_cleanup_events(
+            org_id=org_id,
+            document_ids=ids,
+            connector_id=kb_id,
+            reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+        ):
+            try:
+                await self._publish_with_retry(event, kb_id)
+            except Exception as e:
+                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
+                return {
+                    "success": False,
+                    "code": 503,
+                    "reason": "We couldn't schedule the removal of these files. Please try again.",
+                }
+        return {"success": True, "code": 202, "count": len(ids)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:
         # Reads raise: a failed read must stop the delete, not look like "no organisation".

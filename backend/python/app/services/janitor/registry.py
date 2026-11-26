@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
 from app.services.janitor.heartbeat import HeartbeatTask
+from app.services.janitor.kb_abandoned_uploads import KbAbandonedUploads
 from app.services.janitor.runner import JanitorRunner, janitor_disabled
 from app.services.janitor.settings import TASK_NAME
 from app.services.janitor.tasks.agent_purge import AgentPurgeTask
@@ -39,6 +40,7 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         ToolsetCredentialOrphansTask(),
         ArtifactOrphansTask(),
         TempDirsTask(),
+        KbAbandonedUploads(),
     ]
 
 

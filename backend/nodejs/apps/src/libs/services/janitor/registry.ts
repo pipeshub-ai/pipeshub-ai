@@ -1,5 +1,6 @@
 import { JANITOR_TASK_NAME } from '../../janitor/data-retention';
 import { createTtlSweepTask } from '../ttl-sweeper.service';
+import { createFileVersionsTask } from './file-versions.task';
 import { nodeHeartbeatTask } from './heartbeat';
 import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifecycle';
 import type { JanitorDeps, JanitorTask } from './types';
@@ -12,6 +13,7 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     ...(deps.appConfig
       ? createChatJanitorTasks({ appConfig: deps.appConfig, kv: deps.kv })
       : []),
+    createFileVersionsTask(deps),
   ];
 }
 

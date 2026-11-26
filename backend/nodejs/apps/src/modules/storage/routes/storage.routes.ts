@@ -38,6 +38,7 @@ import {
   PurgePaidResultsSchema,
   PurgeBatchPaidResultsSchema,
   PurgeOrgPaidResultsSchema,
+  UploadsPageSchema,
 } from '../validators/validators';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
@@ -674,6 +675,23 @@ export function createStorageRouter(container: Container): Router {
   );
 
   router.get(
+    '/internal/uploads/page',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(UploadsPageSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        return await storageController.pageUploads(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
     '/internal/:documentId/download',
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
     ValidationMiddleware.validate(DocumentIdParamsWithVersion),
@@ -810,6 +828,23 @@ export function createStorageRouter(container: Container): Router {
     ): Promise<void> => {
       try {
         return await storageController.abortDirectUpload(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/internal/:documentId/abandonUnstored',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(DirectUploadSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        return await storageController.abandonUnstored(req, res, next);
       } catch (error) {
         next(error);
       }

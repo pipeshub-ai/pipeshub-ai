@@ -33,6 +33,11 @@ from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
     read_pending_entity_cleanup,
 )
+from app.connectors.services.vector_cleanup_events import (
+    STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+    STORED_DOCUMENTS_RECHECK_ANY_LINK,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_or_system,
@@ -180,15 +185,14 @@ from app.services.vector_db.rebuild_state import (
     redis_from_config_service,
 )
 from app.services.vector_db.strategy import DeleteContext, RecordContext
-from app.services.vector_db.strategy_resolver import reset_strategy_cache
+from app.services.vector_db.strategy_resolver import (
+    reset_strategy_cache,
+    resolve_persisted_strategy_name,
+)
 from app.telemetry.modules.record_storage_metrics import (
     record_delete_guard,
     record_rejected_too_large,
 )
-from app.services.vector_db.strategy_resolver import (
-    reset_strategy_cache,
-    resolve_persisted_strategy_name,
-from app.telemetry.modules.record_storage_metrics import record_rejected_too_large
 from app.utils.api_call import ResponseTooLargeError, make_api_call
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import current_timeline, note, stage
@@ -240,6 +244,11 @@ def _seconds_from_env(name: str, default: float) -> float:
         return default
 
 
+# Stored-file removals that are not part of a delete: a file a record lists is kept, never retried.
+_KEEP_LISTED_REASONS = frozenset({
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+    STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
+})
 # Records whose statuses a parse-now must leave as they are: it stores the content and does not index.
 _STORE_ONLY_STATUSES = frozenset({ProgressStatus.AUTO_INDEX_OFF.value})
 # A connector record's events that are held while its connector is being deleted: every one that
@@ -1824,6 +1833,23 @@ class RecordEventHandler(BaseEventService):
             )
             return set(), set(document_ids)
 
+    async def _still_linked(
+        self, org_id: str, document_ids: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """(files any record or link still references, files the graph could not be asked about)."""
+        try:
+            with for_org(org_id, job="stored_documents_recheck"):
+                linked = await self.event_processor.graph_provider.get_linked_document_ids(
+                    list(document_ids)
+                )
+            return set(linked), set()
+        except Exception as exc:
+            self.logger.warning(
+                "Could not check which of %d files are still referenced; trying later: %s",
+                len(document_ids), exc,
+            )
+            return set(), set(document_ids)
+
     async def _reschedule_stored_documents(
         self, payload: dict, still_listed: set[str], not_removed: set[str]
     ) -> None:
@@ -2616,9 +2642,18 @@ class RecordEventHandler(BaseEventService):
                 still_listed: set[str] = set()
                 unread: set[str] = set()
                 connector_id = payload.get("connectorId")
-                if connector_id:
+                if payload.get("recheck") == STORED_DOCUMENTS_RECHECK_ANY_LINK:
+                    still_listed, unread = await self._still_linked(org_id, document_ids)
+                elif connector_id:
                     still_listed, unread = await self._still_listed(connector_id, document_ids)
                 to_purge = [d for d in document_ids if d not in still_listed and d not in unread]
+                if still_listed and payload.get("reason") in _KEEP_LISTED_REASONS:
+                    # These files never belonged to a delete: a record listing them is final, not a delete in flight.
+                    self.logger.info(
+                        "Keeping %d uploaded file(s) of %s: a record lists them after all",
+                        len(still_listed), connector_id or org_id,
+                    )
+                    still_listed = set()
                 pipeline = self.event_processor.processor.indexing_pipeline
                 not_removed = set(await pipeline.purge_stored_documents(org_id, to_purge)) if to_purge else set()
                 # Neither a failed read nor a failed purge says the delete never happened,

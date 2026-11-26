@@ -29,7 +29,11 @@ export {
 export type { TaskState } from './state';
 export { LEASE_TTL_MS, kvLeaseFactory, leaseKey, nullLease } from './lease';
 export type { JanitorLease, LeaseFactory } from './lease';
-export { readRetention } from './settings';
+export {
+  readJanitorRetention,
+  readRetention,
+  setJanitorRetentionReader,
+} from './settings';
 export { JanitorRunner, Outcome, janitorDisabled, taskIntervalMs } from './runner';
 export { buildJanitorTasks, ossJanitorTasks, registeredJanitorTaskNames } from './registry';
 export { readJanitorStatus } from './status';

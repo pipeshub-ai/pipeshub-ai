@@ -36,7 +36,9 @@ class _Extra:
 
 def test_default_tasks_start_with_the_heartbeat() -> None:
     tasks = registry.default_tasks(MagicMock(), None)
-    assert tasks[0].name == "heartbeat"
+    names = [t.name for t in tasks]
+    assert names[0] == "heartbeat"
+    assert "kbAbandonedUploads" in names
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 

@@ -183,6 +183,7 @@ if TYPE_CHECKING:
 
     from app.modules.indexing.run import IndexingPipeline
     from app.modules.pipeline.runtime import PipelineRuntime
+    from app.services.janitor.settings import TaskSettings
     from app.services.messaging.interface.producer import IMessagingProducer
 
 _T = TypeVar("_T")
@@ -1222,9 +1223,12 @@ async def _sweep_stored_records(
         if next_key is None:
             break
     if not total.paused and not total.interrupted and lease_held():
+        metadata = await _metadata_strays_switch(app_container, logger)
         try:
             with system("stored_retention_strays"):
-                _stored_stray_cursor, strays = await sweep.run_strays(_stored_stray_cursor, still_leader=lease_held)
+                _stored_stray_cursor, strays = await sweep.run_strays(
+                    _stored_stray_cursor, still_leader=lease_held, metadata=metadata,
+                )
             total.add(strays)
         except Exception as exc:
             logger.warning("Stored-record stray pass skipped this tick: %s: %s", type(exc).__name__, exc)
@@ -1233,14 +1237,34 @@ async def _sweep_stored_records(
             "Stored-record retention paused: an indexing member does not follow the stored-write protocol, "
             "or the membership check is not available",
         )
-    if total.purged or total.strays_purged or total.failed:
+    if total.purged or total.strays_purged or total.metadata_strays_purged or total.failed:
         logger.info(
-            "Stored-record retention: %d replaced document(s) and %d stray(s) purged, %d marked, %d held for "
-            "want of a retire route, %d mapping(s) left for a recent older-writer write, %d failure(s), of %d scanned",
-            total.purged, total.strays_purged, total.marked, total.held_no_fence, total.fingerprints,
-            total.failed, total.scanned,
+            "Stored-record retention: %d replaced document(s), %d stray(s) and %d replaced metadata document(s) "
+            "purged, %d marked, %d held for want of a retire route, %d mapping(s) left for a recent older-writer "
+            "write, %d failure(s), of %d scanned",
+            total.purged, total.strays_purged, total.metadata_strays_purged, total.marked, total.held_no_fence,
+            total.fingerprints, total.failed, total.scanned,
         )
-    return total.purged + total.strays_purged
+    if total.metadata_strays_would_purge:
+        logger.info(
+            "Stored-record stray pass (dry run): would purge %d replaced metadata document(s)",
+            total.metadata_strays_would_purge,
+        )
+    return total.purged + total.strays_purged + total.metadata_strays_purged
+
+
+async def _metadata_strays_switch(app_container: IndexingAppContainer, logger: logging.Logger) -> "TaskSettings | None":
+    """The ``metadataStrays`` switch from ``dataRetention``; None (metadata documents left alone) when unreadable."""
+    from app.edition_services import janitor_settings_config
+    from app.modules.artifacts.stored_retention import METADATA_STRAYS_TASK
+    from app.services.janitor.settings import load_retention_settings
+
+    try:
+        settings = await load_retention_settings(await janitor_settings_config(app_container))
+    except Exception as exc:
+        logger.warning("Stored-record stray pass leaves metadata documents alone: settings unreadable: %s", exc)
+        return None
+    return settings.task(METADATA_STRAYS_TASK, default_enabled=True, default_dry_run=True)
 
 
 async def _sweep_orphaned_virtual_record_mappings(

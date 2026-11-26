@@ -30,3 +30,17 @@ export async function readRetention(
     env,
   );
 }
+
+let janitorRetention: (() => Promise<ResolvedRetention>) | undefined;
+
+/** Set by the runner's owner: where request-path clean-ups read `dataRetention` (the same store the janitor reads). */
+export function setJanitorRetentionReader(
+  reader: (() => Promise<ResolvedRetention>) | undefined,
+): void {
+  janitorRetention = reader;
+}
+
+/** `dataRetention` as the janitor reads it; undefined while the janitor is not running. Throws like `readRetention`. */
+export async function readJanitorRetention(): Promise<ResolvedRetention | undefined> {
+  return janitorRetention?.();
+}

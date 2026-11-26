@@ -46968,6 +46968,12 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`). The version stays listed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
   /document/internal/{documentId}/buffer:
@@ -47010,6 +47016,12 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`). The version stays listed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
     put:
@@ -47162,6 +47174,12 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`); pick a later version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -47204,6 +47222,153 @@ paths:
           $ref: '#/components/responses/BodyParserFailure'
         '503':
           description: The upload link could not be issued. Safe to retry.
+  /document/internal/{documentId}/abandonUnstored:
+    post:
+      tags:
+        - Internal Storage
+      summary: Remove a placeholder whose file never reached storage (service-to-service)
+      description: |
+        For a writer whose upload failed before its file was stored. The document is removed only when it has no
+        versions, is not retired, holds no artifact set, has no write in flight, has no object at its path, and was
+        not written to while the check ran. Anything else keeps the document and answers 409.
+      operationId: internalAbandonUnstored
+      security:
+        - scopedToken: []
+      parameters:
+        - $ref: '#/components/parameters/InternalDocumentId'
+      responses:
+        '200':
+          description: The placeholder was removed (`deleted` true), or there was none (`deleted` false).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - deleted
+                properties:
+                  deleted:
+                    type: boolean
+        '400':
+          description: |
+            The document id is not a 24-character hex id, or the storage token's organization id is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+        '409':
+          description: The document holds content, is being written, or its file is in storage; it was kept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Storage could not confirm the file is absent; the document was kept. Safe to retry.
+  /document/internal/uploads/page:
+    get:
+      tags:
+        - Internal Storage
+      summary: Page the documents filed under a knowledge base folder (service-to-service)
+      description: |
+        Scans the caller's organization's documents filed under `prefix`, in path then id order, at most `scan` rows
+        per call, and returns those created inside `[createdAfter, createdBefore)`. Deleted documents are included.
+        Used to find uploads that never got a record.
+      operationId: internalPageUploads
+      security:
+        - scopedToken: []
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          description: A knowledge base folder, ending in `/`, such as `PipesHub/KnowledgeBase/private/`.
+          schema:
+            type: string
+            maxLength: 512
+            pattern: '^PipesHub/KnowledgeBase/([^/]+/)*$'
+        - name: createdAfter
+          in: query
+          required: true
+          description: Epoch milliseconds, inclusive.
+          schema:
+            type: integer
+            minimum: 0
+        - name: createdBefore
+          in: query
+          required: true
+          description: Epoch milliseconds, exclusive.
+          schema:
+            type: integer
+            minimum: 0
+        - name: afterPath
+          in: query
+          required: false
+          description: The `next.afterPath` of the previous page; sent together with `afterId`.
+          schema:
+            type: string
+            maxLength: 2048
+        - name: afterId
+          in: query
+          required: false
+          description: The `next.afterId` of the previous page.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+        - name: scan
+          in: query
+          required: false
+          description: Rows scanned per call (default and maximum 2000).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+      responses:
+        '200':
+          description: The matching documents of this page, and the cursor of the next page (null on the last).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        _id:
+                          type: string
+                        createdAt:
+                          type: integer
+                        awaitingDirectUpload:
+                          type: boolean
+                        tags:
+                          type: object
+                          properties:
+                            connectorId:
+                              type: string
+                  next:
+                    type: object
+                    nullable: true
+                    properties:
+                      afterPath:
+                        type: string
+                      afterId:
+                        type: string
+        '400':
+          description: The prefix is not a knowledge base folder, or the paging parameters are not valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   /document/internal/{documentId}/isModified:
     get:
       tags:

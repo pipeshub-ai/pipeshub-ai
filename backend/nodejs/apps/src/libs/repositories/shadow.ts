@@ -193,6 +193,8 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'pageConnectorDocuments',
   'pageFlatEnvelopes',
   'resolveAgentClaimOrg',
+  'pageOverVersioned',
+  'pageUnderPrefix',
   'resolveClient',
   'resolveCodeOrg',
   'resolveDeviceOrg',

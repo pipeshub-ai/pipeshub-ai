@@ -64,6 +64,7 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'toolsetCredentialOrphans',
   'artifactOrphans',
   'tempDirs',
+  'kbAbandonedUploads',
 ];
 
 export interface JanitorTaskSwitches {

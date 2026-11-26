@@ -54,6 +54,7 @@ const DocumentVersionSchema = new Schema<DocumentVersion>(
     createdAt: { type: Number },
     initiatedByUserId: { type: String },
     size: { type: Number },
+    prunedAt: { type: Number },
   },
   { _id: false },
 );

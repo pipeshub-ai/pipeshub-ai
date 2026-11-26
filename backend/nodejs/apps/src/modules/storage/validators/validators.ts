@@ -287,6 +287,35 @@ export const MissingDocumentsSchema = z.object({
   }),
 });
 
+export const UPLOADS_PAGE_SCAN_MAX = 2000;
+const epochMs = z.coerce.number().check(integerCheck()).min(0);
+
+// Only knowledge-base areas can be listed: the route answers with ids of rows the caller did not name.
+export const UploadsPageSchema = z.object({
+  query: z
+    .object({
+      prefix: z
+        .string()
+        .max(512)
+        .regex(/^PipesHub\/KnowledgeBase\/([^/]+\/)*$/, 'Not a knowledge base folder')
+        .refine((p) => !p.split('/').includes('..'), 'Not a knowledge base folder'),
+      createdAfter: epochMs,
+      createdBefore: epochMs,
+      afterPath: z.string().max(2048).optional(),
+      afterId: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+      scan: z.coerce
+        .number()
+        .check(integerCheck())
+        .min(1)
+        .max(UPLOADS_PAGE_SCAN_MAX)
+        .optional(),
+    })
+    .refine((q) => (q.afterPath === undefined) === (q.afterId === undefined), {
+      message: 'afterPath and afterId go together',
+    }),
+  headers: Headers,
+});
+
 export const DocumentIdParamsWithVersion = z.object({
   params: z.object({
     documentId: documentIdSchema,

@@ -20,6 +20,7 @@ import {
   type DocumentTreeRow,
   type IdempotencyClaim,
   type NewDocument,
+  type UnderPrefixRow,
   type UpdateOptions,
 } from './types';
 
@@ -958,5 +959,107 @@ export class MongoDocumentRepository implements DocumentRepository {
       $or: [connectorTag, ...underPrefixes],
     });
     return result.deletedCount;
+  }
+
+  async pageUnderPrefix(
+    orgId: string,
+    prefix: string,
+    after: { documentPath: string; _id: string } | undefined,
+    scan: number,
+    createdAfter: number,
+    createdBefore: number,
+  ): Promise<{
+    items: UnderPrefixRow[];
+    next: { documentPath: string; _id: string } | null;
+  }> {
+    // '/' is followed by '0' in ASCII: every path under "prefix/", and no sibling.
+    const range = { $gte: prefix, $lt: `${prefix.slice(0, -1)}0` };
+    const filter: Record<string, unknown> = { orgId: orgId, documentPath: range };
+    if (after) {
+      filter.$or = [
+        { documentPath: { $gt: after.documentPath } },
+        { documentPath: after.documentPath, _id: { $gt: after._id } },
+      ];
+    }
+    const docs = await DocumentModel.find(filter)
+      .sort({ documentPath: 1, _id: 1 })
+      .limit(scan)
+      .select('_id documentPath createdAt awaitingDirectUpload customMetadata')
+      .lean();
+    const rows = docs.map((d) => toPlain<UnderPrefixRow>(d, { json: true }));
+    const last = rows[rows.length - 1];
+    return {
+      items: rows.filter(
+        (r) =>
+          typeof r.createdAt === 'number' &&
+          r.createdAt >= createdAfter &&
+          r.createdAt < createdBefore,
+      ),
+      next:
+        rows.length < scan || !last
+          ? null
+          : { documentPath: last.documentPath, _id: last._id },
+    };
+  }
+
+  async removeIfWriteSeq(
+    orgId: string,
+    id: string,
+    writeSeq: number,
+  ): Promise<boolean> {
+    const unchanged =
+      writeSeq === 0
+        ? { $or: [{ writeSeq: 0 }, { writeSeq: { $exists: false } }] }
+        : { writeSeq: writeSeq };
+    const result = await DocumentModel.deleteOne({
+      _id: id,
+      orgId: orgId,
+      ...unchanged,
+    });
+    return result.deletedCount === 1;
+  }
+
+  async markVersionsPruned(
+    orgId: string,
+    id: string,
+    versions: number[],
+    prunedAt: number,
+  ): Promise<boolean> {
+    if (versions.length === 0) return true;
+    const result = await DocumentModel.updateOne(
+      { _id: id, orgId: orgId },
+      {
+        $unset: {
+          'versionHistory.$[v].s3': '',
+          'versionHistory.$[v].azureBlob': '',
+          'versionHistory.$[v].local': '',
+        },
+        $set: { 'versionHistory.$[v].prunedAt': prunedAt },
+      },
+      { arrayFilters: [{ 'v.version': { $in: versions } }] },
+    );
+    return result.matchedCount === 1;
+  }
+
+  async pageOverVersioned(
+    orgId: string,
+    keep: number,
+    after: string | undefined,
+    limit: number,
+  ): Promise<DocumentRow[]> {
+    const filter: Record<string, unknown> = {
+      orgId: orgId,
+      isVersionedFile: true,
+      isDeleted: { $ne: true },
+      [`versionHistory.${keep}`]: { $exists: true },
+    };
+    if (after !== undefined) {
+      filter._id = { $gt: after };
+    }
+    const docs = await DocumentModel.find(filter)
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return docs.map(row);
   }
 }
