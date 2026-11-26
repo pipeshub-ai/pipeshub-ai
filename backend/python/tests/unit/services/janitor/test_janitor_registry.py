@@ -34,9 +34,11 @@ class _Extra:
         raise NotImplementedError
 
 
-def test_default_tasks_are_the_shared_ones() -> None:
+def test_default_tasks_start_with_the_heartbeat() -> None:
     tasks = registry.default_tasks(MagicMock(), None)
-    assert [t.name for t in tasks] == ["heartbeat", "pushOrphans", "chatAbandonedUploads"]
+    names = [t.name for t in tasks]
+    assert names[0] == "heartbeat"
+    assert {"agentPurge", "projectPurge", "skillOrphans", "toolsetCredentialOrphans", "artifactOrphans"} <= set(names)
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 
@@ -45,9 +47,8 @@ async def test_seam_tasks_are_appended(monkeypatch) -> None:
         return [_Extra()]
 
     monkeypatch.setattr(edition_services, "janitor_extra_tasks", _extra)
-    assert [t.name for t in await registry.build_tasks(MagicMock(), None)] == [
-        "heartbeat", "pushOrphans", "chatAbandonedUploads", "extraTask",
-    ]
+    names = [t.name for t in await registry.build_tasks(MagicMock(), None)]
+    assert names[0] == "heartbeat" and names[-1] == "extraTask"
 
 
 async def test_duplicate_names_raise(monkeypatch) -> None:

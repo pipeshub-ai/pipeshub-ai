@@ -452,6 +452,44 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(after).to.not.have.property('projectId');
       expect(after).to.not.have.property('projectVisibility');
     });
+
+    it('softDeleteByAgent deletes every user\'s live chats of that agent in the org only', async () => {
+      const org = fx.newId(), other = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), admin = fx.newId();
+      const withAgent = (key: string) => ({ sessionType: 'agent' as const, agentKey: key, conversationSource: 'agent_chat' });
+      const a1 = await open(org, u1, withAgent('ag'));
+      const a2 = await open(org, u2, withAgent('ag'));
+      const keep = await open(org, u1, withAgent('other'));
+      const plain = await open(org, u1);
+      const elsewhere = await open(other, u1, withAgent('ag'));
+      const gone = await open(org, u1, withAgent('ag'));
+      await repo.softDeleteAgent(gone._id, u1);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin)).to.equal(2);
+      for (const s of [a1, a2]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: admin });
+      const due = (await repo.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.include.members([a1._id, a2._id]);
+      expect(await repo.findById(gone._id)).to.include({ deletedBy: u1 });
+      for (const s of [keep, plain, elsewhere]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin)).to.equal(0);
+      expect(await repo.softDeleteByAgent(org, '', admin)).to.equal(0);
+      const byJob = await open(org, u2, withAgent('ag2'));
+      expect(await repo.softDeleteByAgent(org, 'ag2', null)).to.equal(1);
+      expect((await repo.findById(byJob._id))!.isDeleted).to.equal(true);
+    });
+
+    it('softDeleteByProject deletes every member\'s live chats of that project, private ones included', async () => {
+      const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
+      const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      const own = await open(org, u2, { projectId: p1, projectVisibility: 'private' });
+      const keep = await open(org, u1, { projectId: p2 });
+      const plain = await open(org, u1);
+      expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(2);
+      for (const s of [shared, own]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: u1 });
+      const due = (await repo.listPurgeable(Number.MAX_SAFE_INTEGER, null, 10_000)).filter((r) => r.orgId === org);
+      expect(due.map((r) => r.id)).to.include.members([shared._id, own._id]);
+      for (const s of [keep, plain]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect((await repo.countByProject(org, u2, [p1])).get(p1)).to.equal(undefined);
+      expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(0);
+    });
   });
 
   describe('run lease', () => {

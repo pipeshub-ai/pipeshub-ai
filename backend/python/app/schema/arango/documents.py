@@ -1462,6 +1462,7 @@ agent_schema = {
             # their creator. See _enrich_user_info_for_service_account_agent_chat.
             "serviceAccountUserId": {"type": ["string", "null"]},
             "sendUserContext": {"type": "boolean", "default": True},
+            "orgId": {"type": "string"},
             "createdBy": {"type": "string"},
             "updatedBy": {"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1836,6 +1837,7 @@ knowledge_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "connectorId": {"type": "string"},
             "filters": {"type": "string"},  # Stringified JSON: '{"recordGroups":[],"records":[],...}'
             "createdBy": {"type": "string"},
@@ -1857,6 +1859,7 @@ toolset_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Normalized name (e.g., "slack")
             "displayName": {"type": "string"},
             "type": {"type": "string"},  # "app", "utility", etc
@@ -1881,6 +1884,7 @@ tool_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # e.g., "send_message"
             "fullName": {"type": "string"},  # e.g., "slack.send_message" (for registry lookup)
             "toolsetName": {"type": "string"},  # e.g., "slack"
@@ -1905,6 +1909,7 @@ mcp_server_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Instance display name, snapshotted at attach time
             "displayName": {"type": "string"},
             "typeId": {"type": ["string", "null"]},  # Catalog type id, null for custom servers

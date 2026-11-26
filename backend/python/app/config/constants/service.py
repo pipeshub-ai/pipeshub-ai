@@ -103,6 +103,9 @@ class TokenScopes(Enum):
     CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
     # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
     CONVERSATION_PURGE = "conversation:purge"
+    # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.
+    # Never accepted by the Python services.
+    PROJECT_PURGE = "project:purge"
 
 
 class OAuthScopes(str, Enum):

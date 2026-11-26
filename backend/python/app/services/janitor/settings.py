@@ -33,6 +33,7 @@ DATA_RETENTION_DEFAULTS: dict[str, int] = {
     "fileVersionsKeep": 10,
     "orphanGraphNodeMinAgeDays": 7,
     "tempDirMaxAgeHours": 24,
+    "skillCandidateMaxAgeDays": 90,
 }
 
 # Floors keep a typo from emptying a store: userActivitiesDays stays above the 30-day refresh token lifetime,
@@ -48,6 +49,7 @@ BOUNDS: dict[str, tuple[int, int]] = {
     "fileVersionsKeep": (1, 1000),
     "orphanGraphNodeMinAgeDays": (1, 365),
     "tempDirMaxAgeHours": (1, 720),
+    "skillCandidateMaxAgeDays": (1, 3650),
 }
 
 COUNT_KEYS = frozenset({"fileVersionsKeep"})
@@ -153,7 +155,9 @@ class RetentionSettings:
                 if not isinstance(name, str) or not isinstance(switches, dict):
                     continue
                 tasks[name] = {
-                    k: v for k, v in switches.items() if k in ("enabled", "dryRun") and isinstance(v, bool)
+                    k: v
+                    for k, v in switches.items()
+                    if k in ("enabled", "dryRun", "includePreexisting") and isinstance(v, bool)
                 }
         extra = {k: v for k, v in raw.items() if k not in DATA_RETENTION_DEFAULTS and k != "tasks"}
         return cls(values_ms=values_ms, counts=counts, tasks=tasks, extra=extra, env=dict(env))
@@ -176,6 +180,9 @@ class RetentionSettings:
         dry_run = stored.get("dryRun", default_dry_run)
         forced = env_bool(f"JANITOR_{upper_snake(name)}_DRY_RUN", self.env)
         return TaskSettings(enabled=enabled, dry_run=dry_run if forced is None else forced)
+
+    def include_preexisting(self, name: str) -> bool:
+        return bool((self.tasks.get(name) or {}).get("includePreexisting", False))
 
 
 async def load_retention_settings(config_service: ConfigurationService) -> RetentionSettings:

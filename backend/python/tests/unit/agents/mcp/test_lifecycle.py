@@ -108,6 +108,37 @@ class TestRemoveOrgMcpData:
         assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
 
 
+class TestUserToolRules:
+    def _with_rules(self) -> FakeConfigService:
+        store = _store()
+        store.data.update({
+            "/services/mcp/user-tool-rules/u-alice/gh": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-alice/other": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-bob/gh": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-bob/bob-own": {"rules": {}},
+        })
+        return store
+
+    async def test_server_delete_removes_every_users_rules_for_it(self, refresh_service: MagicMock) -> None:
+        store = self._with_rules()
+
+        removed = await lifecycle.delete_instance_data(store, _instance("gh"))
+
+        assert "/services/mcp/user-tool-rules/u-alice/gh" in removed
+        assert "/services/mcp/user-tool-rules/u-bob/gh" in removed
+        assert "/services/mcp/user-tool-rules/u-alice/other" in store.data
+        assert "/services/mcp/user-tool-rules/u-bob/bob-own" in store.data
+
+    async def test_user_delete_removes_the_users_rules_only(self, refresh_service: MagicMock) -> None:
+        store = self._with_rules()
+
+        await lifecycle.remove_user_mcp_data(store, "org-1", "u-alice")
+
+        assert not [k for k in store.data if k.startswith("/services/mcp/user-tool-rules/u-alice/")]
+        assert "/services/mcp/user-tool-rules/u-bob/gh" in store.data
+        assert "/services/mcp/user-tool-rules/u-bob/bob-own" in store.data
+
+
 class TestBestEffort:
     async def test_one_failing_delete_does_not_stop_the_rest(self, refresh_service: MagicMock) -> None:
         store = _store()

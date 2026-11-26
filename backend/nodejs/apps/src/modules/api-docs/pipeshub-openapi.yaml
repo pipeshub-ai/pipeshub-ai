@@ -22686,6 +22686,7 @@ components:
         fileVersionsKeep: { type: integer, minimum: 1, maximum: 1000, default: 10, description: Versions of a replaced file kept (a count) }
         orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
         tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
+        skillCandidateMaxAgeDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days a skill suggestion nobody acted on is kept }
         tasks:
           type: object
           description: |
@@ -22697,6 +22698,7 @@ components:
             properties:
               enabled: { type: boolean, description: Whether the task runs }
               dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
+              includePreexisting: { type: boolean, description: For a purge task, also purge items deleted before the task first ran }
       example:
         userActivitiesDays: 200
         tasks:
@@ -57832,6 +57834,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /projects/internal/purge:
+    post:
+      tags:
+        - Projects
+      summary: Purge deleted projects (service-to-service)
+      description: |
+        Removes for good the projects of the token's org that were deleted inside the
+        given window, oldest first, after marking their conversations deleted. The query
+        service's cleanup job calls it once per org. With `dryRun` it only counts. Not
+        callable with a user's bearer token.
+      operationId: internalPurgeDeletedProjects
+      x-pipeshub-sdk: false
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - deletedBefore
+              properties:
+                deletedBefore:
+                  type: integer
+                  minimum: 0
+                  description: Epoch milliseconds; only projects deleted before it are purged.
+                deletedSince:
+                  type: integer
+                  minimum: 0
+                  nullable: true
+                  description: |
+                    Epoch milliseconds; only projects deleted at or after it are purged.
+                    `null` also takes projects deleted before the delete time was recorded.
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+                  default: 50
+                dryRun:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: What was found and purged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - found
+                  - purged
+                  - more
+                properties:
+                  found:
+                    type: integer
+                    minimum: 0
+                  purged:
+                    type: integer
+                    minimum: 0
+                  more:
+                    type: boolean
+                    description: The page was full, so more projects may be due.
+        '400':
+          description: The body does not match the schema.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `project:purge`.
+
   /projects/{projectId}:
     get:
       tags:
@@ -61722,6 +61793,92 @@ paths:
           $ref: '#/components/responses/UploadTooLarge'
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+
+  /agents/{agentKey}/conversations/internal/soft-delete:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Soft-delete every conversation of an agent (service-to-service)
+      description: |
+        Marks every live conversation of the agent deleted, in the org named by the scoped
+        token. The query service's cleanup job calls it before it removes a deleted agent
+        for good. Idempotent: a second call finds nothing left to mark. Not callable with
+        a user's bearer token.
+      operationId: internalSoftDeleteAgentConversations
+      security:
+        - scopedToken: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          description: Stable key identifying the agent.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The number of conversations marked deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - deleted
+                properties:
+                  deleted:
+                    type: integer
+                    minimum: 0
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/exists:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which of the named conversations exist (service-to-service)
+      description: |
+        Answers which of the given conversation ids exist in the org named by the scoped token,
+        deleted ones included. The connectors service's artifact sweep calls it to find
+        artifacts whose conversation no longer exists at all. Not callable with a user's
+        bearer token.
+      operationId: internalConversationsExist
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - ids
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                    pattern: '^[a-fA-F0-9]{24}$'
+      responses:
+        '200':
+          description: The ids among those asked that exist.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - existing
+                properties:
+                  existing:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 500 conversation ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:

@@ -275,6 +275,7 @@ export const dataRetentionShape = {
         .object({
           enabled: z.boolean().optional(),
           dryRun: z.boolean().optional(),
+          includePreexisting: z.boolean().optional(),
         })
         .strict(),
     )

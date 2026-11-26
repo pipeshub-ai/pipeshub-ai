@@ -1899,6 +1899,18 @@ export const compareBranchParamsSchema = z.object({
   body: z.object({ userMessageId: objectId('message ID') }),
 });
 
+/** The agent purge's soft-delete of a deleted agent's chats: no body. */
+export const agentChatsSoftDeleteSchema = z.object({
+  params: z.object(agentKeyParam),
+});
+
+/** The artifact sweep's question: which of these conversations exist (the org is the token's). */
+export const conversationsExistSchema = z.object({
+  body: z
+    .object({ ids: z.array(objectId('conversation ID')).min(1).max(500) })
+    .strict(),
+});
+
 export const compareListParamsSchema = z.object({
   params: z.object(conversationIdParam),
 });

@@ -206,6 +206,48 @@ async def delete_instance_credentials(
     return len(own)
 
 
+def sign_in_owner(key: str) -> tuple[str, str] | None:
+    """``(instanceId, ownerId)`` of a key that is exactly ``/services/toolsets/{instanceId}/{ownerId}``."""
+    parts = key.strip("/").split("/")
+    if len(parts) != 4 or parts[:2] != ["services", "toolsets"] or not parts[2] or not parts[3]:
+        return None
+    return parts[2], parts[3]
+
+
+async def delete_owner_credentials(
+    config_service: ConfigurationService, owner_id: str, *, raise_on_error: bool = False,
+) -> int:
+    """Every toolset sign-in owned by `owner_id` (a user or a service-account agent), on any
+    instance, after stopping its token refresh. Owner ids are generated keys, unique across orgs.
+    Returns how many were deleted; failures are logged, and raised only with `raise_on_error`."""
+    if not owner_id or "/" in owner_id:
+        return 0
+    try:
+        keys = await config_service.list_keys_in_directory("/services/toolsets/")
+    except Exception as e:
+        logger.error(f"Could not list toolset sign-ins to remove those of {owner_id}: {e}", exc_info=True)
+        if raise_on_error:
+            raise
+        return 0
+    own = [key for key in keys if (parsed := sign_in_owner(key)) and parsed[1] == owner_id]
+    refresh_service = _refresh_service()
+    deleted = 0
+    for key in own:
+        if refresh_service:
+            try:
+                refresh_service.cancel_refresh_task(key)
+            except Exception as e:
+                logger.warning(f"Could not cancel the token refresh of {key}: {e}")
+        try:
+            if await config_service.delete_config(key):
+                deleted += 1
+        except Exception as e:
+            logger.warning(f"Failed to delete credential {key}: {e}")
+            if raise_on_error:
+                raise
+    return deleted
+
+
 async def delete_instance_rules(config_service: ConfigurationService, instance_id: str) -> None:
     try:
         await config_service.delete_config(get_toolset_tool_rules_path(instance_id))

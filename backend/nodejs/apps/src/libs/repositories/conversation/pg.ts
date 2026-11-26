@@ -1409,6 +1409,51 @@ export class PgConversationRepository
     );
   }
 
+  async softDeleteByAgent(
+    orgId: string,
+    agentKey: string,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    if (!agentKey) return 0;
+    return this.softDeleteWhere(orgId, 'agent', agentKey, deletedBy, tx);
+  }
+
+  async softDeleteByProject(
+    orgId: string,
+    projectId: string,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    const project = oidOf(projectId);
+    if (!project) return 0;
+    return this.softDeleteWhere(orgId, 'project', project, deletedBy, tx);
+  }
+
+  private async softDeleteWhere(
+    orgId: string,
+    by: 'agent' | 'project',
+    value: string,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const now = new Date();
+      const { rowCount } = await k.query(
+        by === 'agent'
+          ? `/* pipeshub:conversation.soft_delete_by_agent */ UPDATE conversation.chat_sessions SET is_deleted = true,
+              deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
+              WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted`
+          : `/* pipeshub:conversation.soft_delete_by_project */ UPDATE conversation.chat_sessions SET is_deleted = true,
+              deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
+              WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted`,
+        [k.orgId, value, (deletedBy && oidOf(deletedBy)) || null, now, now.getTime()],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
   async setProjectLink(
     scope: SessionScope,
     id: string,

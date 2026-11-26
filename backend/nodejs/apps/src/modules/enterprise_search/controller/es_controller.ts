@@ -6455,6 +6455,20 @@ export const deleteAgent =
       }
       const agent = aiResponse.data;
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
+      // Every member's chats go with the agent; the agent purge task repeats this before it removes the agent for good.
+      if (agentKey) {
+        try {
+          const chats = await convRepo().softDeleteByAgent(orgId, agentKey, userId);
+          logger.info('agent.chats_deleted', { requestId, orgId, agentKey, chats });
+        } catch (error) {
+          logger.warn('agent.chats_delete_failed', {
+            requestId,
+            orgId,
+            agentKey,
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      }
       // After the delete: only the query service decides who may delete an agent (C-14 AGENT_DATA_STORES).
       try {
         const erased = agentKey
@@ -6500,6 +6514,41 @@ export const deleteAgent =
       next(backendError);
     }
   };
+
+/** The agent purge, before it removes a deleted agent for good: every chat of that agent in the token's org. */
+export const deleteAgentChatsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    const agentKey = req.params.agentKey as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    if (!agentKey) throw new BadRequestError('Agent key is required');
+    const deleted = await convRepo().softDeleteByAgent(orgId, agentKey, null);
+    res.status(HTTP_STATUS.OK).json({ deleted });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The artifact sweep: which of the named conversations of the token's org exist, deleted ones included. */
+export const conversationsExistInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { ids } = req.body as { ids: string[] };
+    const states = await convRepo().sessionDeletionStates(orgId, ids);
+    res.status(HTTP_STATUS.OK).json({ existing: states.map((s) => s.sessionId) });
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const streamAgentConversation = (
   appConfig: AppConfig,

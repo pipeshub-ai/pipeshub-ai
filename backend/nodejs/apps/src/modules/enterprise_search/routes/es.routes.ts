@@ -90,6 +90,8 @@ import {
   createAgent,
   getAgent,
   deleteAgent,
+  deleteAgentChatsInternal,
+  conversationsExistInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -134,6 +136,8 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   conversationIdParamsSchema,
+  conversationsExistSchema,
+  agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
   slackAddMessageStreamSchema,
@@ -422,6 +426,13 @@ export function createConversationalRouter(container: Container): Router {
     chatPdfUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachments(appConfig),
+  );
+
+  router.post(
+    '/internal/exists',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(conversationsExistSchema),
+    conversationsExistInternal,
   );
 
   router.post(
@@ -1355,6 +1366,13 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
+  );
+
+  router.post(
+    '/:agentKey/conversations/internal/soft-delete',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(agentChatsSoftDeleteSchema),
+    deleteAgentChatsInternal,
   );
 
   router.post(

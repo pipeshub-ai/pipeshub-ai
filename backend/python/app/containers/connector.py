@@ -18,6 +18,7 @@ from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
 from app.health.health import Health
+from app.migrations.agent_org_id_backfill import run_agent_org_id_backfill
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
 from app.migrations.artifact_deleted_at_backfill import run_artifact_deleted_at_backfill
@@ -195,6 +196,7 @@ async def _kh_graph_migrations(
         ("Folder mimeType", run_folder_mime_type_migration, ()),
         ("Artifact deletedAt backfill", run_artifact_deleted_at_backfill, ()),
         ("Dangling team edges", run_dangling_team_edges_migration, ()),
+        ("Agent orgId backfill", run_agent_org_id_backfill, ()),
     ]
     if kb_apps_done:
         steps += [

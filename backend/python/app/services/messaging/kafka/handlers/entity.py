@@ -820,6 +820,9 @@ class EntityEventService(BaseEventService):
                 removed = await toolset_store.remove_org_personal_instances(config_service, org_id)
             else:
                 removed = await toolset_store.remove_user_personal_instances(config_service, org_id, user_id or "")
+                # Their sign-ins to the org's instances too, so no refresh keeps them alive.
+                signed_out = await toolset_store.delete_owner_credentials(config_service, user_id or "")
+                self.logger.info(f"Removed {signed_out} toolset sign-in(s) of deleted user {user_id}")
             self.logger.info(f"Removed {removed} personal toolset instance(s) for deleted {owner_kind} {user_id or org_id}")
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="remove_personal_toolsets", target_user_id=user_id)

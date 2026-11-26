@@ -366,6 +366,40 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
+  // A deleted project takes no more edits, so its updated_at is when it was deleted; a late activity touch only
+  // delays its purge.
+  async listPurgeable(
+    orgId: string,
+    deletedBefore: Date,
+    deletedSince: Date | null,
+    limit: number,
+    afterId?: string,
+  ): Promise<string[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:content.project_list_purgeable */ SELECT id FROM content.projects
+          WHERE org_id = $1 AND is_deleted AND updated_at <= $2 AND ($3::timestamptz IS NULL OR updated_at >= $3)
+          AND ($4::text IS NULL OR id::text > $4) ORDER BY id LIMIT $5`,
+        [k.orgId, deletedBefore, deletedSince, afterId ?? null, limit],
+      );
+      return rows.map((r) => r.id);
+    });
+  }
+
+  async purge(orgId: string, id: string): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:content.project_purge */ DELETE FROM content.projects WHERE org_id = $1 AND id = $2 AND is_deleted',
+        [k.orgId, oid],
+      );
+      return (rowCount ?? 0) > 0;
+    });
+  }
+
   async upsertMembers(
     id: string,
     members: ProjectMemberInput[],

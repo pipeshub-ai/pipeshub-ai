@@ -109,11 +109,14 @@ __all__ = [
     "SkillScope",
     "SkillSharing",
     "SkillVisibility",
+    "delete_skill_versions",
     "erase_org_skill_candidates",
     "erase_session_learned_skills",
     "erase_session_skill_candidates",
     "erase_skill_author",
 ]
+
+logger = logging.getLogger(__name__)
 
 _SKILLS = CollectionNames.AGENT_SKILLS.value
 _VERSIONS = CollectionNames.AGENT_SKILL_VERSIONS.value
@@ -312,10 +315,11 @@ def _resources_to_fields(resources: dict[str, str]) -> dict[str, list[str]]:
 
 def _resources_from_doc(doc: dict) -> dict[str, str]:
     """Inverse of `_resources_to_fields`. Falls back to the legacy nested
-    `resources` map for Arango docs written before the parallel-array
-    encoding."""
+    `resources` map only for Arango docs written before the parallel-array
+    encoding (no `resourcePaths` at all): an empty list means every resource
+    was removed."""
     paths = doc.get("resourcePaths")
-    if paths:
+    if paths is not None:
         contents = doc.get("resourceContents") or []
         return dict(zip(paths, contents))
     legacy = doc.get("resources")
@@ -380,7 +384,8 @@ async def collect_referential_usage(
         if not agent_id:
             continue
         agent_doc = await graph.get_document(agent_id, _AGENT_INSTANCES)
-        if agent_doc:
+        # A deleted agent's assignment goes when the agent is purged; it doesn't hold the skill.
+        if agent_doc and not agent_doc.get("isDeleted"):
             used_by_agents.append({"id": agent_id, "name": agent_doc.get("name", agent_id)})
 
     relation_edges = await graph.get_edges_to_node(skill_full_id, _RELATION)
@@ -1191,16 +1196,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not self._sees(doc):
             return False
         self._check_writable(name, doc, moderation=True)
-        # Revision history in `agentSkillVersions` is intentionally left in
-        # place after a hard-delete — it references this skill by
-        # `skillKey`/`name`, not a live graph edge, and audit/compliance
-        # value outlives the skill itself (same reasoning as an org's
-        # audit log surviving deletion of the thing it describes). The last
-        # content joins it, so runs pinned to it still resolve (P7.1).
-        await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())  # before the delete, as in `update_skill`
         # The node goes with every edge touching it, agent assignments included.
         if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
             raise await self._missed(name, doc)
+        # Versions go with the skill. A failure here is left to the skill-orphans sweep: the skill is already gone.
+        try:
+            await delete_skill_versions(self._graph, self._org_id, name)
+        except Exception as e:
+            logger.warning("Versions of deleted skill %s were not removed: %s", name, type(e).__name__)
         return True
 
     async def get_referential_usage(self, name: str) -> SkillReferentialUsage:
@@ -1708,6 +1711,15 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
 
 SESSION_CANDIDATES_PAGE = 50
+
+
+async def delete_skill_versions(graph: IGraphDBProvider, org_id: str, name: str) -> int:
+    """Every archived version of the org's skill `name`. Raises on a store error. Returns how many went."""
+    versions = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": name}, raise_on_error=True)
+    keys = [k for k in (_doc_id(v) for v in versions) if k]
+    if keys:
+        await graph.delete_nodes(keys, _VERSIONS)
+    return len(keys)
 
 
 async def erase_session_skill_candidates(

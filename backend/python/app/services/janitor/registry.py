@@ -9,6 +9,13 @@ from app.core.org_context import spawn_detached
 from app.services.janitor.heartbeat import HeartbeatTask
 from app.services.janitor.runner import JanitorRunner, janitor_disabled
 from app.services.janitor.settings import TASK_NAME
+from app.services.janitor.tasks.agent_purge import AgentPurgeTask
+from app.services.janitor.tasks.artifact_orphans import ArtifactOrphansTask
+from app.services.janitor.tasks.project_purge import ProjectPurgeTask
+from app.services.janitor.tasks.skill_orphans import SkillOrphansTask
+from app.services.janitor.tasks.toolset_credential_orphans import (
+    ToolsetCredentialOrphansTask,
+)
 
 if TYPE_CHECKING:
     import asyncio
@@ -21,7 +28,16 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
     """The shared tasks, in the order each tick runs them."""
     from app.services.chat_attachments.abandoned import ChatAbandonedUploadsTask
 
-    return [HeartbeatTask(), PushOrphanSweep(), ChatAbandonedUploadsTask()]
+    return [
+        HeartbeatTask(),
+        PushOrphanSweep(),
+        ChatAbandonedUploadsTask(),
+        AgentPurgeTask(),
+        ProjectPurgeTask(),
+        SkillOrphansTask(),
+        ToolsetCredentialOrphansTask(),
+        ArtifactOrphansTask(),
+    ]
 
 
 def _assert_unique_names(tasks: list[JanitorTask]) -> None:

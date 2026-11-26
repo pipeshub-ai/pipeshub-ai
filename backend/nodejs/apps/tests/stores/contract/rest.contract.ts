@@ -309,6 +309,24 @@ export function describeRemainingContract(
       expect(await projects.update(p._id, { name: 'again' })).to.equal(null);
     });
 
+    it('purges a deleted project of its org once due, and never a live one', async () => {
+      const org = fx.newId();
+      const owner = fx.newId();
+      const live = await projects.create(org, owner, { ...base, name: 'Live' });
+      const gone = await projects.create(org, owner, { ...base, name: 'Gone' });
+      await projects.markDeleted(gone._id, owner);
+      const later = new Date(Date.now() + 60_000);
+      expect(await projects.listPurgeable(org, later, null, 10)).to.deep.equal([gone._id]);
+      expect(await projects.listPurgeable(org, new Date(Date.now() - 60_000), null, 10)).to.deep.equal([]);
+      expect(await projects.listPurgeable(org, later, later, 10)).to.deep.equal([]);
+      expect(await projects.listPurgeable(fx.newId(), later, null, 10)).to.deep.equal([]);
+      expect(await projects.purge(org, live._id)).to.equal(false);
+      expect(await projects.purge(org, gone._id)).to.equal(true);
+      expect(await projects.purge(org, gone._id)).to.equal(false);
+      expect(await projects.getDeleted(gone._id)).to.equal(null);
+      expect((await projects.getLive(live._id))?._id).to.equal(live._id);
+    });
+
     it('pins per person: a pin moves the project only in the list of whoever pinned it', async () => {
       const org = fx.newId();
       const me = fx.newId();

@@ -183,6 +183,43 @@ export class MongoProjectRepository implements ProjectRepository {
     return dto(await project.save(session ? { session } : undefined));
   }
 
+  async listPurgeable(
+    orgId: string,
+    deletedBefore: Date,
+    deletedSince: Date | null,
+    limit: number,
+    afterId?: string,
+  ): Promise<string[]> {
+    // A deleted project takes no more edits, so its updatedAt is when it was deleted (as on PostgreSQL).
+    const rows = await Project.find(
+      {
+        orgId: new Types.ObjectId(orgId),
+        isDeleted: true,
+        updatedAt: {
+          $lte: deletedBefore,
+          ...(deletedSince ? { $gte: deletedSince } : {}),
+        },
+        ...(afterId ? { _id: { $gt: new Types.ObjectId(afterId) } } : {}),
+      },
+      { _id: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean()
+      .exec();
+    return rows.map((r) => String(r._id));
+  }
+
+  async purge(orgId: string, id: string): Promise<boolean> {
+    if (!Types.ObjectId.isValid(id)) return false;
+    const result = await Project.deleteOne({
+      _id: new Types.ObjectId(id),
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: true,
+    });
+    return result.deletedCount === 1;
+  }
+
   async upsertMembers(
     id: string,
     members: ProjectMemberInput[],

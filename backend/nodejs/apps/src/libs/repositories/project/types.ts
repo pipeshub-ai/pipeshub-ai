@@ -97,6 +97,19 @@ export interface ProjectRepository {
     tx?: Tx,
   ): Promise<ProjectDto | null>;
   /**
+   * Ids of the organisation's deleted projects deleted at or before `deletedBefore` (and at or after `deletedSince`
+   * when given), in id order after `afterId`.
+   */
+  listPurgeable(
+    orgId: string,
+    deletedBefore: Date,
+    deletedSince: Date | null,
+    limit: number,
+    afterId?: string,
+  ): Promise<string[]>;
+  /** Removes a deleted project of the organisation with its members; false when there is none. */
+  purge(orgId: string, id: string): Promise<boolean>;
+  /**
    * Adds the members, or changes the role of those already listed. The owner is
    * implicit and never stored as a member. Null when there is no live project.
    */

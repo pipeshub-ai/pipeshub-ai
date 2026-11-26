@@ -319,6 +319,22 @@ class TestRevisionRoundTrip:
         versions_after_rollback = await store.list_versions("deploy-service")
         assert {v.version for v in versions_after_rollback} == {"1.0.0", "1.0.1"}
 
+    async def test_delete_takes_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill("deploy-service", _SKILL_MD)
+        await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it twice."))
+        other = _store(graph, org_id="org-2")
+        await other.create_skill("deploy-service", _SKILL_MD)
+        await other.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it twice."))
+
+        assert await store.delete_skill("deploy-service")
+
+        assert not [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
+        assert len(await other.list_versions("deploy-service")) == 1
+        await store.create_skill("deploy-service", _SKILL_MD)
+        assert await store.list_versions("deploy-service") == []
+
     async def test_snapshot_ids_dont_collide_within_the_same_millisecond(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -437,6 +453,16 @@ class TestNeo4jSafeEncoding:
         migrated = graph._col("agentSkills")["org-1_deploy-service"]
         assert migrated["resourcePaths"] == ["scripts/new.py", "scripts/old.py"]
         assert await store.get_resource("deploy-service", "scripts/old.py") == "legacy content"
+
+    async def test_removed_resources_do_not_come_back_from_a_stale_legacy_map(self) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill("deploy-service", _SKILL_MD)
+        doc = graph._col("agentSkills")["org-1_deploy-service"]
+        doc["resourcePaths"], doc["resourceContents"] = [], []
+        doc["resources"] = {"scripts/old.py": "legacy content"}
+
+        assert await store.get_resource("deploy-service", "scripts/old.py") is None
 
     async def test_write_resource_with_a_traversal_path_raises_and_writes_nothing(self) -> None:
         """`SkillValidator.validate_resource_path` is called before the doc
@@ -970,6 +996,20 @@ class TestReferentialUsage:
         after = await store.get_referential_usage("deploy-service")
         assert after.used_by_agents == []
         assert graph._edges["agentHasSkill"] == []
+
+    async def test_a_deleted_agent_does_not_hold_the_skill(self) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill("deploy-service", _SKILL_MD)
+        graph._col("agentInstances")["agent-1"] = {"id": "agent-1", "name": "Old Bot", "isDeleted": True}
+        graph._edges.setdefault("agentHasSkill", []).append({
+            "from_id": "agent-1",
+            "from_collection": "agentInstances",
+            "to_id": "org-1_deploy-service",
+            "to_collection": "agentSkills",
+        })
+
+        assert (await store.get_referential_usage("deploy-service")).used_by_agents == []
 
     async def test_reports_skills_that_require_this_one(self) -> None:
         graph = FakeGraphProvider()

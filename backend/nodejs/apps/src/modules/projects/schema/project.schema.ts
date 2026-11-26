@@ -138,6 +138,10 @@ projectSchema.index({
 projectSchema.index({ orgId: 1, 'members.principalId': 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, visibility: 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, userId: 1, name: 1 });
+projectSchema.index(
+  { orgId: 1, updatedAt: 1 },
+  { partialFilterExpression: { isDeleted: true } },
+);
 
 schemaExtensions.project(projectSchema);
 

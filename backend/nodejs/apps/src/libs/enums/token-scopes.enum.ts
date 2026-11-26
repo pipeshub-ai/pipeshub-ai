@@ -49,6 +49,9 @@ export const TokenScopes = Object.freeze({
   // their lifecycle (an agent's chats on its purge). Never accepted by the
   // Python services.
   CONVERSATION_PURGE: 'conversation:purge',
+  // Connectors' project purge -> Node: remove the token's org's projects
+  // deleted longer ago than the grace window. Never accepted by the Python services.
+  PROJECT_PURGE: 'project:purge',
 } as const);
 
 // Create a type for the TokenScopes keys

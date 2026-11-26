@@ -18,6 +18,7 @@ export const DATA_RETENTION_DEFAULTS = {
   fileVersionsKeep: 10,
   orphanGraphNodeMinAgeDays: 7,
   tempDirMaxAgeHours: 24,
+  skillCandidateMaxAgeDays: 90,
 } as const;
 
 export type DataRetentionKey = keyof typeof DATA_RETENTION_DEFAULTS;
@@ -37,6 +38,7 @@ export const DATA_RETENTION_BOUNDS: Readonly<
   fileVersionsKeep: [1, 1000],
   orphanGraphNodeMinAgeDays: [1, 365],
   tempDirMaxAgeHours: [1, 720],
+  skillCandidateMaxAgeDays: [1, 3650],
 };
 
 export const DATA_RETENTION_KEYS = Object.keys(
@@ -56,11 +58,18 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'heartbeat',
   'pushOrphans',
   'chatAbandonedUploads',
+  'agentPurge',
+  'projectPurge',
+  'skillOrphans',
+  'toolsetCredentialOrphans',
+  'artifactOrphans',
 ];
 
 export interface JanitorTaskSwitches {
   enabled?: boolean;
   dryRun?: boolean;
+  /** For a purge task: also take items deleted before the task first ran. */
+  includePreexisting?: boolean;
 }
 
 /** As stored and as sent: every key optional, missing means default. */
@@ -170,6 +179,8 @@ function readTasks(raw: unknown): Record<string, JanitorTaskSwitches> {
     const out: JanitorTaskSwitches = {};
     if (typeof switches.enabled === 'boolean') out.enabled = switches.enabled;
     if (typeof switches.dryRun === 'boolean') out.dryRun = switches.dryRun;
+    if (typeof switches.includePreexisting === 'boolean')
+      out.includePreexisting = switches.includePreexisting;
     tasks[name] = out;
   }
   return tasks;

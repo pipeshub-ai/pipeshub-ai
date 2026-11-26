@@ -61,6 +61,7 @@ class TestAcceptedServiceScopes:
             TokenScopes.CAPABILITIES_SYNC,
             TokenScopes.CONVERSATION_ATTACHMENT_REFS,
             TokenScopes.CONVERSATION_PURGE,
+            TokenScopes.PROJECT_PURGE,
         ],
     )
     def test_node_only_scopes_are_not_accepted(self, user_held_or_node_only_scope):

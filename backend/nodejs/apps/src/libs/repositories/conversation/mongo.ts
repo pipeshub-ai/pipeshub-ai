@@ -1240,6 +1240,51 @@ export class MongoConversationRepository implements ConversationRepository {
     return saved;
   }
 
+  async softDeleteByAgent(
+    orgId: string,
+    agentKey: string,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    if (!agentKey) return 0;
+    return this.softDeleteWhere({ orgId: oid(orgId), agentKey }, deletedBy, tx);
+  }
+
+  async softDeleteByProject(
+    orgId: string,
+    projectId: string,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    if (!validIds(projectId)) return 0;
+    return this.softDeleteWhere(
+      { orgId: oid(orgId), projectId: oid(projectId) },
+      deletedBy,
+      tx,
+    );
+  }
+
+  private async softDeleteWhere(
+    filter: Record<string, unknown>,
+    deletedBy: string | null,
+    tx?: Tx,
+  ): Promise<number> {
+    const now = Date.now();
+    const result = await ChatSession.updateMany(
+      { ...filter, isDeleted: { $ne: true } },
+      {
+        $set: {
+          isDeleted: true,
+          ...(deletedBy ? { deletedBy: oid(deletedBy) } : {}),
+          lastActivityAt: now,
+          deletedAt: now,
+        },
+      },
+      opts(tx),
+    );
+    return result.modifiedCount ?? 0;
+  }
+
   async setProjectLink(
     scope: SessionScope,
     id: string,
