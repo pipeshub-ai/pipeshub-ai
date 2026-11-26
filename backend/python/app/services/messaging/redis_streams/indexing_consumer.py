@@ -81,6 +81,7 @@ from app.services.messaging.redis_streams.retention import (
     DEFAULT_INTERVAL_SECONDS,
     LEADER_KEY,
     StreamRetention,
+    external_streams,
     retained_streams,
     run_retention_loop,
 )
@@ -846,6 +847,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await run_retention_loop(
                 StreamRetention(self.redis, self.logger, lock, no_group_maxlen=self.config.max_len),  # type: ignore[arg-type]
                 retained_streams(),
+                max_age_ms=external_streams(),
             )
         finally:
             await lock.release()

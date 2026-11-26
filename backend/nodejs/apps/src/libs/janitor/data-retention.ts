@@ -65,6 +65,8 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'artifactOrphans',
   'tempDirs',
   'kbAbandonedUploads',
+  'streamGroups',
+  'orgRedisKeys',
 ];
 
 export interface JanitorTaskSwitches {

@@ -40,6 +40,28 @@ export interface ActivityDto {
   updatedAt?: Date;
 }
 
+export interface ActivityPurgeOptions {
+  /** Rows created before this may go. */
+  cutoff: Date;
+  /** Rows read per page. */
+  limit: number;
+  /** `next` of the previous page; absent starts from the oldest row. */
+  after?: string;
+  /** Count what would go, delete nothing. */
+  dryRun: boolean;
+  /** Only this organisation's rows. */
+  orgId?: string;
+}
+
+export interface ActivityPurgePage {
+  scanned: number;
+  /** Would-delete in dry-run. */
+  deleted: number;
+  kept: number;
+  /** Where the next page starts; null once the rows past the cutoff are all read. */
+  next: string | null;
+}
+
 export interface ActivityRepository {
   record(entry: NewActivity): Promise<void>;
   /** One write for several entries (a role change reaches every membership). */
@@ -62,4 +84,10 @@ export interface ActivityRepository {
     userId: string,
     orgId: string,
   ): Promise<ActivityDto | null>;
+  /**
+   * One page of rows created before the cutoff, oldest first: deletes those no read can return. Every read takes a
+   * person's newest live row of a type, so that row is kept however old it is (a sign-out from a year ago still ends
+   * a token issued before it); older rows of the same person and type, removed rows and attempts with no person go.
+   */
+  purgeBatch(opts: ActivityPurgeOptions): Promise<ActivityPurgePage>;
 }

@@ -553,8 +553,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
 
     describe('the sign-in history trim', () => {
-      const logger = { info: sinon.stub(), error: sinon.stub() };
       const activities = new PgActivityRepository();
+      // every page of the janitor's purge, as the userActivities task runs it; returns the rows (that would be) removed
+      const purgeAll = async (dryRun = false): Promise<number> => {
+        let after: string | undefined;
+        let total = 0;
+        do {
+          const page = await activities.purgeBatch({ cutoff: ago(90 * DAY), limit: 1000, after, dryRun });
+          total += page.deleted;
+          after = page.next ?? undefined;
+        } while (after !== undefined);
+        return total;
+      };
       const org = async (deleted = false): Promise<string> => {
         const id = newId();
         await sql(
@@ -613,9 +623,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           activities.latestSessionEnding(u1, a),
         );
 
-        const sweeper = new TtlSweeper(logger as never, 60_000, () => new Date(), 90);
-        const removed = await sweeper.sweepOnce();
-        expect(removed.user_activities).to.be.at.least(drop.length + 1);
+        const wouldGo = await purgeAll(true);
+        expect(await left(a)).to.have.length(keep.length + drop.length);
+        const removed = await purgeAll();
+        expect(removed).to.be.at.least(drop.length + 1).and.to.equal(wouldGo);
         expect(await left(a)).to.deep.equal([...keep].sort());
         expect(await left(b)).to.deep.equal([bNew]);
         expect(bOld).to.not.equal(bNew);
@@ -625,28 +636,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           activities.latestSessionEnding(u1, a),
         );
         expect(after?._id).to.equal(before?._id).and.to.equal(keep[0]);
-
-        // the trim runs once a day: a second pass the same day leaves new old rows alone
-        await plant(a, [[u1, 'LOGIN', 100]]);
-        expect(await sweeper.sweepOnce()).to.not.have.property('user_activities');
-      });
-
-      it('a trim that fails stays due: the next pass runs it again', async () => {
-        const a = await org();
-        await plant(a, [[null, 'WRONG PASSWORD', 200]]);
-        logger.error.resetHistory();
-        const sweeper = new TtlSweeper(logger as never, 60_000, () => new Date(), 90);
-        await sql('ALTER TABLE identity.user_activities RENAME TO user_activities_away');
-        try {
-          expect(await sweeper.sweepOnce()).to.not.have.property('user_activities');
-          expect(
-            logger.error.calledWithMatch('TTL sweep failed', sinon.match({ target: 'user_activities' })),
-          ).to.equal(true);
-        } finally {
-          await sql('ALTER TABLE identity.user_activities_away RENAME TO user_activities');
-        }
-        expect((await sweeper.sweepOnce()).user_activities).to.be.at.least(1);
-        expect(await left(a)).to.deep.equal([]);
+        expect(await purgeAll()).to.equal(0);
       });
 
       it('pages through an organisation by id, each row read once', async () => {

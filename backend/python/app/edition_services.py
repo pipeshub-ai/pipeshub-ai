@@ -190,6 +190,7 @@ if TYPE_CHECKING:
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.org_redis_keys import OrgRedisKeyPurger
     from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
@@ -234,6 +235,12 @@ def configure_app(app: "FastAPI", service: str) -> None:
 def extra_retained_streams() -> tuple[str, ...]:
     """Streams an edition produces beyond ``Topic`` and the Node topics, for the Redis Streams trimmer. OSS: none."""
     return ()
+
+
+def external_stream_max_age_ms() -> dict[str, int]:
+    """Retained streams a reader outside PipesHub consumes, with the longest an entry stays (ms) while no group reads
+    the stream. The janitor never removes their groups. OSS: none."""
+    return {}
 
 
 def decorate_chat_model(model: "BaseChatModel", provider: str, model_name: str, config: dict) -> "BaseChatModel":
@@ -366,4 +373,10 @@ async def janitor_settings_config(app_container: Any) -> "ConfigurationService":
 
 async def janitor_extra_tasks(app_container: Any, graph_provider: "IGraphDBProvider | None") -> list["JanitorTask"]:  # noqa: ANN401 - an untyped dependency-injection object
     """Janitor tasks an edition runs after the shared ones (``app.services.janitor.registry``). OSS: none."""
+    return []
+
+
+def org_redis_key_purgers() -> list["OrgRedisKeyPurger"]:
+    """The edition's own per-organisation Redis keys, which the janitor's ``orgRedisKeys`` task removes once their
+    organisation is gone. OSS: none."""
     return []

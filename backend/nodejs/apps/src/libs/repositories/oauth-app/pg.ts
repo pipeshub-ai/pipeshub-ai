@@ -35,12 +35,14 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
+  type OAuthAppPurgeCandidate,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
   type UpdateOwnedOptions,
 } from './types';
 import { ConflictError } from '../errors';
+import { pgLiveOrgIds } from '../live-orgs-pg';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importOAuthAppDocs } from './pg-import';
 import { kernelTx } from '../pg';
@@ -583,8 +585,8 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     await inOrgUnit(orgId, undefined, true, (k) =>
       k.query(
         fill(
-          `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4
-           WHERE @{M0}`,
+          `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4,
+           client_secret_encrypted = '' WHERE @{M0}`,
           { M0: ACTING_AS_CREATOR },
         ),
         [k.orgId, user, by, new Date()],
@@ -600,7 +602,7 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         id: string;
         client_secret_encrypted: string;
       }>(
-        `/* pipeshub:oauth.app_client_secrets */ SELECT id, client_secret_encrypted FROM oauth.apps WHERE org_id = $1 ORDER BY id`,
+        `/* pipeshub:oauth.app_client_secrets */ SELECT id, client_secret_encrypted FROM oauth.apps WHERE org_id = $1 AND client_secret_encrypted <> '' ORDER BY id`,
         [k.orgId],
       );
       return rows.map((r) => ({
@@ -643,5 +645,59 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         [k.orgId, from, to, new Date()],
       ),
     );
+  }
+
+  /** Each organisation in turn, as that organisation; `cursor` is `<org>:<id>`. */
+  async purgeCandidates(q: {
+    deletedBefore: Date;
+    dynamicCreatedBefore: Date;
+    after?: string;
+    limit: number;
+  }): Promise<OAuthAppPurgeCandidate[]> {
+    const pos = /^([0-9a-f]{24}):([0-9a-f]{0,24})$/.exec(q.after ?? '');
+    const out: OAuthAppPurgeCandidate[] = [];
+    for (const org of await pgLiveOrgIds('janitor.oauthApps')) {
+      if (pos && org < (pos[1] as string)) continue;
+      if (out.length >= q.limit) break;
+      const after = pos && pos[1] === org ? (pos[2] as string) : '';
+      const rows = await inOrgUnit(org, undefined, false, async (k) => {
+        const p = new Params();
+        const { rows: found } = await k.query<{
+          id: string;
+          client_id: string;
+          is_deleted: boolean;
+        }>(
+          `/* pipeshub:oauth.app_purge_candidates */ SELECT id, client_id, is_deleted FROM oauth.apps
+             WHERE org_id = ${p.add(k.orgId)} AND id > ${p.add(after)}::text AND (
+               (is_deleted AND updated_at < ${p.add(q.deletedBefore)} AND client_id <> ${p.add(FIRST_PARTY_DEVICE_CLIENT_ID)}
+                 AND NOT starts_with(client_id, ${p.add(PAT_APP_CLIENT_ID_PREFIX)}) AND NOT starts_with(client_id, ${p.add(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)}))
+               OR (NOT is_deleted AND is_dynamic AND created_at < ${p.add(q.dynamicCreatedBefore)}))
+             ORDER BY id LIMIT ${p.add(q.limit - out.length)}`,
+          p.values,
+        );
+        return found;
+      });
+      for (const r of rows)
+        out.push({
+          orgId: org,
+          id: r.id,
+          clientId: r.client_id,
+          reason: r.is_deleted ? 'deleted' : 'dynamic',
+          cursor: `${org}:${r.id}`,
+        });
+    }
+    return out;
+  }
+
+  async hardDelete(orgId: string, id: string): Promise<boolean> {
+    const appId = oidOf(id);
+    if (appId === undefined) return false;
+    return inOrgUnit(orgId, undefined, true, async (k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:oauth.app_hard_delete */ DELETE FROM oauth.apps WHERE org_id = $1 AND id = $2::text`,
+        [k.orgId, appId],
+      );
+      return rowCount === 1;
+    });
   }
 }

@@ -9,6 +9,8 @@ import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importMailDocs } from './pg-import';
 import { kernelTx } from '../pg';
 import type { Tx } from '../uow';
+import { system } from '../../context/orgContext';
+import { withJobsUow } from '../../db';
 
 export class PgMailLogRepository implements MailLogRepository, Importable {
   /** The migration copy: documents as they were stored (see ./pg-import.ts). */
@@ -40,5 +42,28 @@ export class PgMailLogRepository implements MailLogRepository, Importable {
         ],
       );
     });
+  }
+
+  /** As the jobs role, across organisations (`platform_data_0011`); the table is partitioned by month, so rows go by key. */
+  async purgeBatch(opts: {
+    cutoff: Date;
+    limit: number;
+    dryRun: boolean;
+  }): Promise<{ deleted: number }> {
+    const sql = opts.dryRun
+      ? `/* pipeshub:platform.mail_log_purge_count */ SELECT count(*)::int AS n FROM
+           (SELECT 1 FROM platform.mail_log WHERE created_at < $1 LIMIT $2) c`
+      : `/* pipeshub:platform.mail_log_purge */ WITH gone AS (DELETE FROM platform.mail_log WHERE (org_id, created_at, id) IN
+           (SELECT org_id, created_at, id FROM platform.mail_log WHERE created_at < $1 LIMIT $2) RETURNING 1)
+         SELECT count(*)::int AS n FROM gone`;
+    return system('janitor.mailLog', () =>
+      withJobsUow({ write: !opts.dryRun }, async (k) => {
+        const { rows } = await k.query<{ n: number }>(sql, [
+          opts.cutoff,
+          opts.limit,
+        ]);
+        return { deleted: rows[0]?.n ?? 0 };
+      }),
+    );
   }
 }

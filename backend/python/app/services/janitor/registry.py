@@ -8,8 +8,10 @@ from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
 from app.services.janitor.heartbeat import HeartbeatTask
 from app.services.janitor.kb_abandoned_uploads import KbAbandonedUploads
+from app.services.janitor.org_redis_keys import OrgRedisKeysTask
 from app.services.janitor.runner import JanitorRunner, janitor_disabled
 from app.services.janitor.settings import TASK_NAME
+from app.services.janitor.stream_groups import StreamGroupsTask
 from app.services.janitor.tasks.agent_purge import AgentPurgeTask
 from app.services.janitor.tasks.artifact_orphans import ArtifactOrphansTask
 from app.services.janitor.tasks.project_purge import ProjectPurgeTask
@@ -41,6 +43,8 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         ArtifactOrphansTask(),
         TempDirsTask(),
         KbAbandonedUploads(),
+        StreamGroupsTask(),
+        OrgRedisKeysTask(),
     ]
 
 

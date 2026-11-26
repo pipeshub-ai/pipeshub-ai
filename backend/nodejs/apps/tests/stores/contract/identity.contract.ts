@@ -283,6 +283,31 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await activities.record({ ...base, activityType: 'PASSWORD CHANGED' });
       expect((await activities.latestPasswordChange(uid, org))!.activityType).to.equal('PASSWORD CHANGED');
     });
+
+    it('purgeBatch keeps each person newest row of a type, removes the older ones, and counts the same in dry-run', async () => {
+      const org = await fx.newOrg();
+      const uid = fx.newId();
+      const base = { userId: uid, orgId: org, ipAddress: 'ip' };
+      await activities.record({ ...base, activityType: 'LOGIN' });
+      await new Promise((r) => setTimeout(r, 5));
+      await activities.record({ ...base, activityType: 'LOGOUT' });
+      await new Promise((r) => setTimeout(r, 5));
+      await activities.record({ ...base, activityType: 'LOGIN' });
+      const before = await activities.latestSessionEnding(uid, org);
+      const purge = async (dryRun: boolean): Promise<number> => {
+        let [after, deleted]: [string | undefined, number] = [undefined, 0];
+        do {
+          const page = await activities.purgeBatch({ cutoff: new Date(Date.now() + 60_000), limit: 2, after, dryRun, orgId: org });
+          deleted += page.deleted;
+          after = page.next ?? undefined;
+        } while (after !== undefined);
+        return deleted;
+      };
+      expect(await purge(true)).to.equal(1);
+      expect(await purge(false)).to.equal(1);
+      expect(await purge(false)).to.equal(0);
+      expect((await activities.latestSessionEnding(uid, org))?._id).to.equal(before?._id);
+    });
   });
 
   describe('activity logging', () => {

@@ -8,13 +8,12 @@ const BATCH = 5000;
 
 /** A sweeper whose jobs unit answers from `rowsFor(sql)`; records each statement. */
 function sweeperWith(rowsFor: (sql: string) => number) {
-  const sweeper = new TtlSweeper(silentLogger(), 60_000, () => new Date(1_700_000_000_000), 90);
+  const sweeper = new TtlSweeper(silentLogger(), 60_000, () => new Date(1_700_000_000_000));
   const statements: string[] = [];
   (sweeper as unknown as { inJobs: unknown }).inJobs = async (fn: (k: unknown) => Promise<unknown>) =>
     fn({
       query: async (sql: string) => {
         statements.push(sql);
-        if (sql.includes('activity_trim_orgs')) return { rows: [] };
         return { rowCount: rowsFor(sql), rows: [] };
       },
     });
@@ -77,6 +76,9 @@ describe('ttlSweep janitor task', () => {
 
 describe('janitor registry', () => {
   const deps = { logger: silentLogger(), kv: {} as never };
+  let saved: NodeJS.ProcessEnv;
+  beforeEach(() => { saved = { ...process.env }; });
+  afterEach(() => { process.env = saved; });
   const extra = (name: string, available = true): JanitorTask => ({
     name, intervalMs: 1, leased: true, defaultEnabled: true, defaultDryRun: true, settingKeys: [],
     available: () => available, runBatch: async () => ({ processed: 0, deleted: 0, skipped: 0, failed: 0, more: false }),
@@ -84,11 +86,19 @@ describe('janitor registry', () => {
 
   it('appends the edition tasks after the shared ones and drops unavailable tasks', () => {
     delete process.env.PG_JOBS_URL;
+    delete process.env.DOC_STORE;
     const names = buildJanitorTasks(deps, { janitorTasks: () => [extra('editionTask'), extra('offTask', false)] }).map((t) => t.name);
     expect(names).to.include('nodeHeartbeat');
     expect(names).to.not.include('ttlSweep');
     expect(names).to.not.include('offTask');
     expect(names[names.length - 1]).to.equal('editionTask');
+    expect(names).to.include.members(['userActivities', 'mailLog', 'oauthApps']);
+  });
+
+  it('on PostgreSQL without the jobs role, only the tasks that need no cross-organisation reads run', () => {
+    delete process.env.PG_JOBS_URL;
+    process.env.DOC_STORE = 'postgres';
+    expect(buildJanitorTasks(deps).map((t) => t.name)).to.deep.equal(['nodeHeartbeat']);
   });
 
   it('refuses duplicate and badly formed names', () => {

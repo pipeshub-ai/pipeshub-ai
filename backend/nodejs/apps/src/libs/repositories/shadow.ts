@@ -117,6 +117,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'getRoleSnapshot',
   'getServiceAccount',
   'groupsOfUser',
+  'hasGrantRowsSince',
   'hasRemovedAccount',
   'isAllowed',
   'list',

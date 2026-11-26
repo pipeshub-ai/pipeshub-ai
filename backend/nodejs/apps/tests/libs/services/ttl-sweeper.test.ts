@@ -1,34 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import {
-  TtlSweeper,
-  activityRetentionDays,
-} from '../../../src/libs/services/ttl-sweeper.service';
-
-describe('USER_ACTIVITY_RETENTION_DAYS', () => {
-  // the default is read from the environment, so a developer's own setting must not reach the test
-  let saved: string | undefined;
-  beforeEach(() => {
-    saved = process.env.USER_ACTIVITY_RETENTION_DAYS;
-    delete process.env.USER_ACTIVITY_RETENTION_DAYS;
-  });
-  afterEach(() => {
-    if (saved === undefined) delete process.env.USER_ACTIVITY_RETENTION_DAYS;
-    else process.env.USER_ACTIVITY_RETENTION_DAYS = saved;
-  });
-
-  it('defaults to 90 days and takes a whole number of days', () => {
-    expect(activityRetentionDays()).to.equal(90);
-    expect(activityRetentionDays(undefined)).to.equal(90);
-    expect(activityRetentionDays(' ')).to.equal(90);
-    expect(activityRetentionDays('30')).to.equal(30);
-  });
-
-  it('refuses anything else, naming the setting', () => {
-    for (const bad of ['0', '-1', '1.5', 'ninety', '7d'])
-      expect(() => activityRetentionDays(bad)).to.throw(/USER_ACTIVITY_RETENTION_DAYS/);
-  });
-});
+import { resolveDataRetention } from '../../../src/libs/janitor/data-retention';
+import { TtlSweeper } from '../../../src/libs/services/ttl-sweeper.service';
 
 describe('TtlSweeper targets', () => {
   const HOUR = 3600_000;
@@ -48,7 +21,6 @@ describe('TtlSweeper targets', () => {
         const k = {
           query: async (sql: string, params: unknown[] = []) => {
             calls.push({ sql, params });
-            if (sql.includes('gauge_live_orgs')) return { rows: [], rowCount: 0 };
             const n = answer(sql, calls.filter((c) => c.sql === sql).length);
             if (n instanceof Error) throw n;
             return { rows: [], rowCount: n };
@@ -60,7 +32,7 @@ describe('TtlSweeper targets', () => {
   afterEach(() => sinon.restore());
 
   const sweeper = (): TtlSweeper =>
-    new TtlSweeper({ info: sinon.stub(), error: sinon.stub() } as never, 60_000, () => now, 90);
+    new TtlSweeper({ info: sinon.stub(), error: sinon.stub() } as never, 60_000, () => now);
 
   it('removes used reset links an hour past their expiry', async () => {
     answer = (sql) => (tableOf(sql) === 'identity.used_reset_links' ? 3 : 0);
@@ -98,6 +70,17 @@ describe('TtlSweeper targets', () => {
       if (saved === undefined) delete process.env.SLACK_THREAD_MAP_TTL_SECONDS;
       else process.env.SLACK_THREAD_MAP_TTL_SECONDS = saved;
     }
+  });
+
+  it('under the janitor, the change log keeps dataRetention.docstoreChangesDays', async () => {
+    await sweeper().sweepBatch(resolveDataRetention({ docstoreChangesDays: 30 }, {}));
+    const call = calls.find((c) => tableOf(c.sql) === 'platform.docstore_changes')!;
+    expect((call.params[0] as Date).getTime()).to.equal(now.getTime() - 30 * 24 * HOUR);
+  });
+
+  it('never reads the sign-in history (the userActivities task does)', async () => {
+    await sweeper().sweepOnce();
+    expect(calls.some((c) => /user_activities|gauge_live_orgs/.test(c.sql))).to.equal(false);
   });
 
   it('runs another batch while a batch comes back full', async () => {

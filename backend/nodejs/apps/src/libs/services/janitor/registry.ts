@@ -3,6 +3,9 @@ import { createTtlSweepTask } from '../ttl-sweeper.service';
 import { createFileVersionsTask } from './file-versions.task';
 import { nodeHeartbeatTask } from './heartbeat';
 import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifecycle';
+import { mailLogTask } from './mail-log.task';
+import { oauthAppsTask } from './oauth-apps.task';
+import { createUserActivitiesTask } from './user-activities.task';
 import type { JanitorDeps, JanitorTask } from './types';
 
 /** The shared Node tasks, in the order each tick runs them; add new shared tasks here. */
@@ -14,6 +17,9 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
       ? createChatJanitorTasks({ appConfig: deps.appConfig, kv: deps.kv })
       : []),
     createFileVersionsTask(deps),
+    createUserActivitiesTask(),
+    mailLogTask,
+    oauthAppsTask,
   ];
 }
 

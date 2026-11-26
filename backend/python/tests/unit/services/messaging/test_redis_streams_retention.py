@@ -309,3 +309,36 @@ async def test_missing_stream_is_a_debug_log(redis, caplog) -> None:
     with caplog.at_level(logging.DEBUG):
         await StreamRetention(redis, log, Lease()).trim_once(["not-created-yet"])
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_external_stream_without_a_reader_loses_entries_past_its_age(redis) -> None:
+    for ms in (1_000, 2_000, 9_000, 10_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    r = StreamRetention(redis, log, Lease(), clock=lambda: 10.0)
+    await r.trim_once([S], {S: 5_000})
+    assert [e[0] for e in await redis.xrange(S)] == ["9000-0", "10000-0"]
+    assert (await r.trim_once([S], {S: 5_000}))[S] == 0
+
+
+async def test_age_limit_never_passes_a_reading_group(redis) -> None:
+    for ms in (1_000, 2_000, 9_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await redis.xgroup_create(S, "collector", id="0")
+    await redis.xreadgroup("collector", "c", {S: ">"}, count=1)  # 1000-0 pending
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {S: 5_000})
+    assert await redis.xlen(S) == 3
+
+
+async def test_stream_without_an_age_limit_keeps_old_entries(redis) -> None:
+    for ms in (1_000, 2_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {"other": 1})
+    assert await redis.xlen(S) == 2
+
+
+def test_external_streams_come_from_the_edition(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import external_streams
+
+    monkeypatch.setattr(edition_services, "external_stream_max_age_ms", lambda: {"audit.0": 60_000})
+    assert external_streams() == {"audit.0": 60_000}

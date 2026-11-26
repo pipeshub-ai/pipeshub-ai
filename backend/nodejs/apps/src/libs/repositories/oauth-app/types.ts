@@ -236,7 +236,10 @@ export interface OAuthAppRepository {
     userId: string,
     deletedBy: string,
   ): Promise<void>;
-  /** Every app of the org with its stored secret, deleted ones too (the `SECRET_KEY` rotation's walk, ADR-KEY-01). */
+  /**
+   * Every app of the org with its stored secret, deleted ones too (the `SECRET_KEY` rotation's walk, ADR-KEY-01).
+   * A deleted app whose secret was cleared has nothing to re-encrypt and is left out.
+   */
   listClientSecrets(
     orgId: string,
   ): Promise<Array<{ id: string; clientSecretEncrypted: string }>>;
@@ -253,4 +256,26 @@ export interface OAuthAppRepository {
     fromUserId: string,
     toUserId: string,
   ): Promise<void>;
+  /**
+   * Apps the retention purge may remove, in every organisation, by id after `after` (a previous candidate's `cursor`):
+   * deleted apps last changed before `deletedBefore` that are not internal clients (personal-token, service-token and
+   * first-party device apps), and live dynamically registered apps created before `dynamicCreatedBefore`.
+   */
+  purgeCandidates(q: {
+    deletedBefore: Date;
+    dynamicCreatedBefore: Date;
+    after?: string;
+    limit: number;
+  }): Promise<OAuthAppPurgeCandidate[]>;
+  /** Removes the app row; false when it was already gone. Its tokens and codes must be gone first. */
+  hardDelete(orgId: string, id: string): Promise<boolean>;
+}
+
+export interface OAuthAppPurgeCandidate {
+  orgId: string;
+  id: string;
+  clientId: string;
+  reason: 'deleted' | 'dynamic';
+  /** Where the next page starts. */
+  cursor: string;
 }

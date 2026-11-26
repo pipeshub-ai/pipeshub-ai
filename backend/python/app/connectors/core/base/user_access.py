@@ -8,15 +8,23 @@ the connector.
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import (
     ConfigurationService,
     delete_config_confirmed,
 )
+from app.core.org_context import spawn_in_request
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    import asyncio
+
+_logger = logging.getLogger(__name__)
+_pruning: set[asyncio.Task[None]] = set()
 
 ACCESS_MODE_FIELD = "accessMode"
 ACCESS_MODE_WORKSPACE = "workspace"
@@ -34,6 +42,9 @@ METHOD_CONNECTOR = "connector"
 
 # A user whose last complete listing is older than this loses access until one completes.
 STALE_AFTER_MS = 48 * 60 * 60 * 1000
+
+# Removal markers kept per user; only the newest is ever read (``_removed_at``).
+REMOVAL_MARKERS_KEEP = 20
 
 
 def connections_prefix(connector_id: str) -> str:
@@ -241,6 +252,33 @@ async def mark_removed(config_service: ConfigurationService, connector_id: str, 
         removal_path(connector_id, user_id, now_ms), {"removedAt": now_ms}, keep_in_cache=False
     ):
         raise RuntimeError(f"Could not record the removal of user {user_id} from {connector_id}")
+    await _prune_removals_quietly(config_service, connector_id, user_id)
+
+
+async def prune_removals(
+    config_service: ConfigurationService, connector_id: str, user_id: str, keep: int = REMOVAL_MARKERS_KEEP
+) -> int:
+    """Delete all but the user's newest ``keep`` removal markers; returns how many went. The newest decides
+    ``_removed_at``, so its answer does not change."""
+    prefix = f"{removals_prefix(connector_id)}{user_id}/"
+    markers = sorted(
+        (int(stamp), key)
+        for key in await config_service.list_keys_in_directory(prefix)
+        if (stamp := _after(key, prefix)).isdigit()
+    )
+    removed = 0
+    for _, key in markers[:-keep] if keep > 0 else markers:
+        if await delete_config_confirmed(config_service, key):
+            removed += 1
+    return removed
+
+
+async def _prune_removals_quietly(config_service: ConfigurationService, connector_id: str, user_id: str) -> None:
+    # The marker is written; an over-cap set is pruned on a later removal or listing.
+    try:
+        await prune_removals(config_service, connector_id, user_id)
+    except Exception as exc:
+        _logger.warning("Could not prune removal markers of a user on %s: %s", connector_id, type(exc).__name__)
 
 
 async def delete_connection(config_service: ConfigurationService, connector_id: str, user_id: str) -> bool:
@@ -258,10 +296,17 @@ async def list_connections(config_service: ConfigurationService, connector_id: s
             connections.append(UserConnection.from_dict(data))
     # Removals listed after the connections were read: a stale write needs its removal marked before it,
     # so every marker that can make a connection read above stale is in this list.
-    removed_users = {
-        _after(key, removals_prefix(connector_id)).split("/", 1)[0]
-        for key in await config_service.list_keys_in_directory(removals_prefix(connector_id))
-    }
+    markers_per_user: dict[str, int] = {}
+    for key in await config_service.list_keys_in_directory(removals_prefix(connector_id)):
+        user = _after(key, removals_prefix(connector_id)).split("/", 1)[0]
+        markers_per_user[user] = markers_per_user.get(user, 0) + 1
+    removed_users = set(markers_per_user)
+    for user, count in markers_per_user.items():
+        if count > REMOVAL_MARKERS_KEEP:
+            # In the caller's context: the store is read and written as the caller's organisation.
+            task = spawn_in_request(_prune_removals_quietly(config_service, connector_id, user))
+            _pruning.add(task)
+            task.add_done_callback(_pruning.discard)
     return [
         c for c in connections
         if c.user_id not in removed_users or not _removed(c, await _removed_at(config_service, connector_id, c.user_id))

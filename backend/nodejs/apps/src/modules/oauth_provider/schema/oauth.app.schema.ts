@@ -65,7 +65,13 @@ const OAuthAppSchema = new Schema<IOAuthApp>(
       unique: true,
       index: true,
     },
-    clientSecretEncrypted: { type: String, required: true },
+    // A deleted app's secret is cleared at delete (an empty string).
+    clientSecretEncrypted: {
+      type: String,
+      required(this: { isDeleted?: boolean }) {
+        return this.isDeleted !== true;
+      },
+    },
     name: {
       type: String,
       required: [true, 'App name is required'],

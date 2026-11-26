@@ -13,7 +13,10 @@ A stream with no consumer group yet has nothing to be behind, so it is capped at
 whose every group is unread (no consumer has joined and the cursor is still ``0-0``), such as
 a group made only so another pool's backlog can be measured. A stream longer than
 ``alert_length``, or a group with no live consumer, logs a warning naming the
-group, so a stuck backlog is visible instead of lost. Groups are never deleted.
+group, so a stuck backlog is visible instead of lost. A stream read by a reader outside
+PipesHub may also carry an age limit (``external_stream_max_age_ms``): while no group reads
+it, entries older than the limit go as well. Groups are never deleted here (the janitor's
+``streamGroups`` task removes abandoned ones).
 Redis older than 6.2 has no ``MINID``: that is logged once and trimming stops.
 """
 from __future__ import annotations
@@ -28,7 +31,7 @@ from redis.exceptions import ResponseError
 from app.services.messaging.config import MessageBrokerType, Topic
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from logging import Logger
 
     from app.services.redis.connection_provider import RedisClient
@@ -58,6 +61,14 @@ def retained_streams() -> list[str]:
     return [stream for topic in topics for stream in lane_topics_for(topic, MessageBrokerType.REDIS)]
 
 
+def external_streams() -> dict[str, int]:
+    """Retained streams whose groups belong to a reader outside PipesHub, with the longest an entry may stay (ms)
+    while no group reads it. Their groups are never removed by the janitor."""
+    from app.edition_services import external_stream_max_age_ms
+
+    return dict(external_stream_max_age_ms())
+
+
 class _Lease(Protocol):
     async def try_acquire(self) -> bool: ...
 
@@ -83,12 +94,14 @@ class StreamRetention:
         lease: _Lease,
         alert_length: int = DEFAULT_ALERT_LENGTH,
         no_group_maxlen: int = DEFAULT_ALERT_LENGTH,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._redis = redis
         self._logger = logger
         self._lease = lease
         self._alert_length = alert_length
         self._no_group_maxlen = no_group_maxlen
+        self._clock = clock
         self._minid_unsupported = False
         self._last_warned: dict[str, float] = {}
 
@@ -130,9 +143,9 @@ class StreamRetention:
         """The lowest floor of any group: nothing at or above it may be trimmed."""
         return min(floors.values(), key=_id_key) if floors else None
 
-    async def _trim(self, stream: str, floor: str) -> int:
+    async def _trim(self, stream: str, floor: str, *, approximate: bool = True) -> int:
         try:
-            return int(await self._redis.xtrim(stream, minid=floor, approximate=True))  # type: ignore[union-attr]
+            return int(await self._redis.xtrim(stream, minid=floor, approximate=approximate))  # type: ignore[union-attr]
         except ResponseError as e:
             # Only the parser rejecting MINID (Redis < 6.2) is permanent. READONLY
             # (failover), LOADING, WRONGTYPE etc. are retried by the next pass.
@@ -146,8 +159,10 @@ class StreamRetention:
             )
             return 0
 
-    async def trim_once(self, streams: "Iterable[str]") -> dict[str, int]:
-        """One pass; returns entries trimmed per stream. A no-op unless this replica leads."""
+    async def trim_once(self, streams: "Iterable[str]", max_age_ms: "Mapping[str, int] | None" = None) -> dict[str, int]:
+        """One pass; returns entries trimmed per stream. A no-op unless this replica leads.
+
+        ``max_age_ms``: per stream, the longest an entry stays while no group reads the stream."""
         if not await self._lease.try_acquire():
             return {}
         trimmed: dict[str, int] = {}
@@ -160,6 +175,11 @@ class StreamRetention:
                     trimmed[stream] = int(
                         await self._redis.xtrim(stream, maxlen=self._no_group_maxlen, approximate=True)  # type: ignore[union-attr]
                     )
+                    age = (max_age_ms or {}).get(stream)
+                    if age is not None and not self._minid_unsupported:
+                        oldest_kept = f"{max(0, int(self._clock() * 1000) - age)}-0"
+                        # Exact: an age limit is a promise about every entry, not about whole radix nodes.
+                        trimmed[stream] += await self._trim(stream, oldest_kept, approximate=False)
                 elif not self._minid_unsupported and floor and floor != "0-0":
                     trimmed[stream] = await self._trim(stream, floor)
                 length = int(await self._redis.xlen(stream))  # type: ignore[union-attr]
@@ -212,11 +232,12 @@ async def run_retention_loop(
     retention: StreamRetention,
     streams: "Iterable[str]",
     interval: float = DEFAULT_INTERVAL_SECONDS,
+    max_age_ms: "Mapping[str, int] | None" = None,
 ) -> None:
     streams = list(streams)
     while True:
         try:
-            await retention.trim_once(streams)
+            await retention.trim_once(streams, max_age_ms)
         except asyncio.CancelledError:
             raise
         except Exception as e:

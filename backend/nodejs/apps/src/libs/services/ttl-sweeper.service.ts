@@ -4,11 +4,10 @@ import { Tx, withJobsUow } from '../db';
 import { docstoreMetrics } from '../repositories/metrics';
 import { AGENT_CALL_EVENT_RETENTION_DAYS } from '../repositories/agent-call-event/types';
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
-import { trimActivitiesPage } from '../repositories/activity/pg';
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
 import { slackThreadLinkTtlSeconds } from '../repositories/slack-thread/types';
-import type { ResolvedRetention } from '../janitor/data-retention';
+import { retentionMs, type ResolvedRetention } from '../janitor/data-retention';
 import type { JanitorTask } from './janitor/types';
 
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -20,25 +19,6 @@ const AGENT_CALL_EVENTS_KEEP_MS =
   AGENT_CALL_EVENT_RETENTION_DAYS * 24 * HOUR_MS;
 // A rollback follower trims behind itself; one more than 14 days behind cannot catch up anyway.
 const DOCSTORE_CHANGES_KEEP_MS = 14 * 24 * HOUR_MS;
-// Sign-in history is read only through each person's newest row of a type, which the trim keeps; the rest is history no screen
-// shows. 90 days is three times the longest default token lifetime (REFRESH_TOKEN_EXPIRY, EMAIL_VERIFIED_TOKEN_EXPIRY: 30 days).
-const DEFAULT_ACTIVITY_RETENTION_DAYS = 90;
-// a pass reads every activity row of every organisation once, so it runs daily rather than on every tick
-const ACTIVITY_SWEEP_EVERY_MS = 24 * HOUR_MS;
-
-/** `USER_ACTIVITY_RETENTION_DAYS`: whole days of sign-in history to keep (default 90); anything else stops the start. */
-export function activityRetentionDays(
-  raw = process.env.USER_ACTIVITY_RETENTION_DAYS,
-): number {
-  if (raw === undefined || raw.trim() === '')
-    return DEFAULT_ACTIVITY_RETENTION_DAYS;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1)
-    throw new Error(
-      `USER_ACTIVITY_RETENTION_DAYS must be a whole number of days, at least 1 (got ${JSON.stringify(raw)})`,
-    );
-  return n;
-}
 
 // a row stays an hour past its expiry so that a caller can still say "expired" rather than "unknown"
 const expiredAnHourAgo = (now: Date): Date => new Date(now.getTime() - HOUR_MS);
@@ -122,6 +102,8 @@ const TARGETS: Target[] = [
     sql: `/* pipeshub:platform.ttl_sweep_docstore_changes */ DELETE FROM platform.docstore_changes WHERE ctid IN
             (SELECT h.ctid FROM (SELECT ctid, at FROM platform.docstore_changes ORDER BY id LIMIT $2) h WHERE h.at < $1)`,
     cutoff: (now) => new Date(now.getTime() - DOCSTORE_CHANGES_KEEP_MS),
+    cutoffFrom: (r, now) =>
+      new Date(now.getTime() - retentionMs(r, 'docstoreChangesDays')),
   },
   {
     name: 'agent_call_events',
@@ -147,25 +129,19 @@ const TARGETS: Target[] = [
 /**
  * Removes what the document store no longer shows: notifications past retention, delivered outbox rows, expired OAuth tokens,
  * codes and device authorizations, delegation events past their retention, used password-reset links (the work Mongo's TTL indexes
- * did), consumer inbox rows past the replay window, idle Slack thread links, and change log rows past 14 days. Runs as the jobs role across every org, in
- * batches so no pass holds a long lock.
- * Once a day it also trims each live organisation's sign-in history (`identity.user_activities`) as that organisation: the jobs role
- * holds no privilege on that table, and only lists the organisations.
+ * did), consumer inbox rows past the replay window, idle Slack thread links, and change log rows past
+ * `dataRetention.docstoreChangesDays` (14 days without the janitor's settings). Runs as the jobs role across every org, in
+ * batches so no pass holds a long lock. Sign-in history is the janitor's `userActivities` task.
  */
 export class TtlSweeper {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
-  private nextActivitySweepMs = 0;
-  private readonly activityKeepMs: number;
 
   constructor(
     private readonly logger: Logger,
     private readonly intervalMs: number = DEFAULT_INTERVAL_MS,
     private readonly clock: () => Date = () => new Date(),
-    activityDays: number = activityRetentionDays(),
-  ) {
-    this.activityKeepMs = activityDays * 24 * HOUR_MS;
-  }
+  ) {}
 
   start(): void {
     if (this.timer) return;
@@ -190,7 +166,7 @@ export class TtlSweeper {
 
   /**
    * One batch per target (the janitor's unit): `more` when a target removed a full batch, `failed` the targets that
-   * failed. The daily sign-in history trim runs inside it as before.
+   * failed.
    */
   async sweepBatch(retention?: ResolvedRetention): Promise<{
     removed: Record<string, number>;
@@ -229,17 +205,6 @@ export class TtlSweeper {
         });
         if (!ok) failed += 1;
       }
-      if (now.getTime() >= this.nextActivitySweepMs) {
-        // the day's slot is taken only by a trim that finished: a failed one (a lock timeout, a blip) stays due for the next tick
-        const ok = await this.guarded('user_activities', removed, async () => {
-          const n = await this.trimActivities(
-            new Date(now.getTime() - this.activityKeepMs),
-          );
-          this.nextActivitySweepMs = now.getTime() + ACTIVITY_SWEEP_EVERY_MS;
-          return n;
-        });
-        if (!ok) failed += 1;
-      }
       const total = Object.values(removed).reduce((a, b) => a + b, 0);
       if (total > 0) this.logger.info('TTL sweep removed rows', removed);
     } finally {
@@ -268,42 +233,6 @@ export class TtlSweeper {
     }
   }
 
-  private async trimActivities(cutoff: Date): Promise<number> {
-    const orgs = await this.inJobs(
-      async (k) =>
-        (
-          await k.query<{ org_id: string }>(
-            '/* pipeshub:identity.activity_trim_orgs */ SELECT org_id FROM identity.gauge_live_orgs()',
-          )
-        ).rows,
-    );
-    let total = 0;
-    let failed = 0;
-    // one organisation that fails must not keep the ones after it from being trimmed
-    for (const { org_id: org } of orgs) {
-      try {
-        let after = '';
-        for (;;) {
-          const page = await trimActivitiesPage(org, after, cutoff, BATCH);
-          total += page.removed;
-          if (page.last === null) break;
-          after = page.last;
-        }
-      } catch (error) {
-        failed += 1;
-        this.logger.error('Sign-in history trim failed for an organisation', {
-          orgId: org,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    if (failed > 0)
-      throw new Error(
-        `${String(failed)} of ${String(orgs.length)} organisations failed (${String(total)} rows removed)`,
-      );
-    return total;
-  }
-
   private inJobs<T>(fn: (k: Tx) => Promise<T>): Promise<T> {
     return system('ttl-sweeper', () => withJobsUow({ write: true }, fn));
   }
@@ -324,7 +253,7 @@ export function createTtlSweepTask(
     leased: false,
     defaultEnabled: true,
     defaultDryRun: false,
-    settingKeys: [],
+    settingKeys: ['docstoreChangesDays'],
     available: () => docStore() === 'postgres' && !!process.env.PG_JOBS_URL,
     async runBatch(ctx) {
       if (ctx.task.dryRun)
