@@ -112,11 +112,6 @@ async def test_three_repositories_sync_through_git_and_match_github(world, org) 
         assert any(f"/acme/{r.name}.git" in p for p in world.git_host.paths), f"{r.name} was never fetched from git"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="TG-42 is not built: the git host's redirect for a renamed repository falls back to the REST path; the repository "
-    "lookup is not refreshed and the fetch is not retried under the new name",
-)
 async def test_a_renamed_repository_is_fetched_again_under_its_new_name(world, org) -> None:
     gh, repo = world.gh, org["repo"]
     gh.commit(repo, code_files(10))

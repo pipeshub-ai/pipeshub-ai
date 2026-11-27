@@ -280,20 +280,11 @@ async def test_a_repository_with_a_path_that_escapes_is_refused_closed(
     assert err.value.failure.detail == fsck_id
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-S8a-12: the listing fetch lacks the fsck tolerance list the chunk fetch has (git_source.GitFetchRunner.git_args never adds "
-    "git_spawn.fsck_args), so a repository with a badTimezone commit fails the listing although TG-39 says it is accepted",
-)
 async def test_a_commit_with_a_bad_timezone_is_accepted_by_the_listing(evil: tuple[Path, GitHttpHost, str]) -> None:
     _srv, commit = _hostile_repo(evil[0], "badtz", timezone="+99999")
     assert await _list(evil, "badtz", commit) == [b"ok.txt"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-S8a-12: as above, for a zero-padded file mode in a tree",
-)
 async def test_a_tree_with_a_zero_padded_filemode_is_accepted_by_the_listing(evil: tuple[Path, GitHttpHost, str]) -> None:
     _srv, commit = _hostile_repo(evil[0], "padded", entries=[("0100644", b"ok.txt", "BLOB")])
     assert await _list(evil, "padded", commit) == [b"ok.txt"]
@@ -307,10 +298,6 @@ def test_no_message_is_both_tolerated_and_fatal_and_the_tolerated_ones_are_passe
     assert not any(f"fetch.fsck.{m}" in " ".join(args) for m in git_spawn.FSCK_FATAL), "a fatal message was switched off"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="TG-43 is not built: a SHA-256 repository is refused (fail closed: class 'other') but not with the class object_format",
-)
 async def test_a_sha256_repository_is_refused_with_the_object_format_class(evil: tuple[Path, GitHttpHost, str]) -> None:
     tmp, host, ca = evil
     srv = tmp / "srv" / "acme" / "sha256.git"

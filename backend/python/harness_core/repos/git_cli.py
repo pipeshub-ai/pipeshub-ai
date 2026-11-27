@@ -289,7 +289,7 @@ _SIGXFSZ: Final = int(signal.SIGXFSZ)
 
 def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_limit: bool = False) -> GitFailure:
     """The class of a failed git command from its stderr (and exit code): ``redirect``, ``ref_not_found``,
-    ``not_our_ref``, ``auth``, ``not_found``, ``fsck(<msg-id>)``, ``tls``, ``disk``, ``memory``, ``http_status(<n>)``,
+    ``not_our_ref``, ``object_format``, ``auth``, ``not_found``, ``fsck(<msg-id>)``, ``tls``, ``disk``, ``memory``, ``http_status(<n>)``,
     ``stopped``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
     are matched, not only numbers. ``hit_file_limit``: the caller saw a file stop growing exactly at the
     ``ulimit -f`` it ran under; git reports the index-pack it lost to SIGXFSZ only as ``invalid index-pack output``
@@ -303,6 +303,8 @@ def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_lim
         return GitFailure("ref_not_found")
     if "not our ref" in text:
         return GitFailure("not_our_ref")
+    if re.search(r"mismatched algorithms|object[- ]format|hash algorithm", text):
+        return GitFailure("object_format")  # a SHA-256 repository: git mode is for SHA-1 hosts, the API lists it
     if re.search(r"returned error: (401|403)|authentication|could not read username", text):
         return GitFailure("auth")
     if re.search(r"returned error: 404|not found", text):

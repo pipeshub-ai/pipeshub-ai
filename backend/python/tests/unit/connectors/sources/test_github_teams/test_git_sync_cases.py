@@ -285,11 +285,6 @@ async def test_a_listing_with_nothing_in_it_never_prunes_the_stored_records(rig:
 
 
 # -- TG-42 -----------------------------------------------------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="TG-42 is not built: a renamed repository's redirect class falls back to the REST path (full_sync returns None); the "
-    "repository lookup is not refreshed and the fetch is not retried under the new name",
-)
 async def test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_new_name(rig: SyncRig) -> None:
     repos, _ = rig.repos()
     src = rig.source

@@ -453,28 +453,47 @@ def second_commit(src: Path) -> str:
     return git(src, "rev-parse", "HEAD")
 
 
-def test_a_copy_that_fails_the_connectivity_check_is_a_failed_fetch_and_publishes_nothing(tmp_path: Path, source) -> None:
+def test_a_copy_that_fails_the_fsck_is_a_failed_fetch_and_publishes_nothing(tmp_path: Path, source) -> None:
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
-    real = repo._run_git
-    seen: list[tuple[str, ...]] = []
+    called: list[Path] = []
 
-    async def run_git(r: Path, *args: str, init: bool = False) -> None:
-        seen.append(args)
-        if "fsck" in args:
-            raise ListingError(git_cli.GitFailure("fsck", "missing"))
-        await real(r, *args, init=init)
+    async def fsck(work: Path) -> None:
+        called.append(work)
+        raise ListingError(git_cli.GitFailure("fsck", "missing"))
 
-    repo._run_git = run_git  # type: ignore[method-assign]
+    repo._fsck = fsck  # type: ignore[method-assign]
     with pytest.raises(ListingError) as err:
         run(repo.refresh(KEY, head, stop=Stop()))
-    assert err.value.failure.kind == "fsck"
-    assert any("fsck" in a and "--connectivity-only" in a for a in seen), "the check is a connectivity-only fsck"
+    assert err.value.failure.kind == "fsck" and called, "the staging copy is checked before it is published"
     assert repo.current(KEY) is None, "a copy that failed its check was published"
     assert not list(layout.staging_dir(tmp_path / "cache", KEY, "x").parent.glob("*")), "staging was left behind"
 
 
-def test_the_real_connectivity_check_passes_on_a_good_refresh_and_the_pointer_is_durable(tmp_path: Path, source, monkeypatch) -> None:
+def test_the_real_fsck_rejects_a_copy_with_a_missing_tree_and_publishes_nothing(tmp_path: Path, source) -> None:
+    """The check is real: remove a tree object of the fetched copy and the refresh fails closed."""
+    src, head = source
+
+    class Damaging(LocalRunner):
+        async def __call__(self, repo: Path, sha: str, *, stop: Stop) -> FetchResult:
+            result = await super().__call__(repo, sha, stop=stop)
+            subprocess.run(["git", "--git-dir", str(repo), "repack", "-adq"], env=ENV, check=True)
+            for pack in (repo / "objects" / "pack").glob("*.promisor"):
+                pack.unlink()  # not a promised gap any more: a missing object is damage
+            for f in (repo / "objects" / "pack").glob("*.pack"):
+                f.chmod(0o644)
+                data = bytearray(f.read_bytes())
+                data[len(data) // 2] ^= 0xFF
+                f.write_bytes(bytes(data))
+            return result
+
+    repo = listing_repo(tmp_path, Damaging(src))
+    with pytest.raises(ListingError):
+        run(repo.refresh(KEY, head, stop=Stop()))
+    assert repo.current(KEY) is None
+
+
+def test_the_real_fsck_passes_on_a_good_refresh_and_the_pointer_is_durable(tmp_path: Path, source, monkeypatch) -> None:
     src, head = source
     synced: list[int] = []
     real_fsync = os.fsync

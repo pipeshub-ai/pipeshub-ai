@@ -94,8 +94,11 @@ def fsck_args() -> list[str]:
 
 
 def fsck_check_args() -> list[str]:
-    """The same tolerated messages for ``git fsck`` itself (its keys are ``fsck.<id>``, the fetch's ``fetch.fsck.<id>``)."""
-    return config_args((f"fsck.{msg}", "ignore") for msg in FSCK_TOLERATED)
+    """The same policy for ``git fsck`` itself (its keys are ``fsck.<id>``, the fetch's ``fetch.fsck.<id>``): the tolerated
+    messages are ignored and the fatal ones are errors (fsck only warns of ``hasDotgit`` and others by default)."""
+    return config_args(
+        [*((f"fsck.{msg}", "ignore") for msg in FSCK_TOLERATED), *((f"fsck.{msg}", "error") for msg in sorted(FSCK_FATAL))]
+    )
 
 
 def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:

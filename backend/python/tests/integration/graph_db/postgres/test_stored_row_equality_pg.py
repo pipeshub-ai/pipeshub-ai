@@ -47,9 +47,6 @@ async def test_the_listing_separates_live_and_trashed_records_as_the_sync_pages_
         await check_visibility(world)
 
 
-@pytest.mark.xfail(strict=True, reason="QA-S8a-1 finding: the transactional read returns the base Record, which has no file_hash, "
-                   "so StoredRow.sha falls back to external_revision_id; the listing returns the typed record. They differ "
-                   "when a record's revision is not its content hash")
 async def test_a_record_with_a_revision_apart_from_its_hash_gives_one_row(world: World) -> None:
     with bind(OrgContext(world.org, None, "job", "job:test", "t")):
         await check_divergent(world)

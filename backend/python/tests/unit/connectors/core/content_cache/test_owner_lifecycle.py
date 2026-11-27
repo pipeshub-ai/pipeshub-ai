@@ -212,8 +212,8 @@ async def test_spawn_owned_records_the_group_and_limits(tmp_path: Path, reaper: 
     # exec'd in place: the leader becomes `sleep`. On a loaded host the shell can still be running when the owner file is
     # read, so the command line is read until the exec has happened.
     deadline = time.monotonic() + 30
-    while "ulimit" in Path(f"/proc/{proc.pid}/cmdline").read_text() and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)  # noqa: ASYNC110  (polls /proc: no event to await)
+    while "ulimit" in Path(f"/proc/{proc.pid}/cmdline").read_text() and time.monotonic() < deadline:  # noqa: ASYNC110  (polls /proc: no event to await)
+        await asyncio.sleep(0.05)
     assert "ulimit" not in Path(f"/proc/{proc.pid}/cmdline").read_text()
     lifecycle.kill_own_group(proc.pid)()
     await proc.wait()

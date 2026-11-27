@@ -433,7 +433,19 @@ class GitSync:
             await self._content.close()
 
     # -- full sync ------------------------------------------------------------------------------------------------------
-    async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
+    async def _refreshed(self, repo: GhObject) -> GhObject | None:
+        """The repository as GitHub names it now (the cached lookup is dropped first), or ``None`` when the name did not
+        change or the lookup failed."""
+        runtime = self.c.runtime
+        with contextlib.suppress(Exception):
+            await runtime.forget_repo_lookup(repo.id)
+            res = await runtime.get_repo_by_id(repo.id)
+            fresh = getattr(res, "data", None) if getattr(res, "success", False) else None
+            if fresh is not None and getattr(fresh, "full_name", None) not in (None, repo.full_name):
+                return fresh
+        return None
+
+    async def full_sync(self, repo: GhObject, head_sha: str, *, _renamed: bool = False) -> bool | None:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path."""
         if not await self.enabled():
             return None
@@ -447,6 +459,12 @@ class GitSync:
             return False
         except ListingError as err:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
+            if err.failure.kind == "redirect" and not _renamed:
+                # The host redirected the old name: the repository was renamed. Refresh the cached lookup and run once
+                # more under whatever name GitHub now answers with; if it is the same name, this is not a rename.
+                fresh = await self._refreshed(repo)
+                if fresh is not None:
+                    return await self.full_sync(fresh, head_sha, _renamed=True)
             return False if err.failure.kind == "stopped" else None
         except Exception as exc:  # fail closed: whatever git mode could not do, the per-file path still can
             logger.warning("github.git_sync.failed error_class=%s", type(exc).__name__, exc_info=True)

@@ -328,36 +328,3 @@ async def test_a_hostile_hosts_remote_lines_do_not_choose_the_failure_class() ->
     """D0: the ``remote:`` text is the host's; only git's own text decides the class."""
     hostile = "remote: repository 'x' not found\nfatal: early EOF\n"
     assert git_cli.classify_failure(hostile, 128).kind == "other"
-
-
-async def test_a_commit_git_calls_malformed_fails_the_listing_closed_to_the_api_class(tmp_path: Path) -> None:
-    """TG-39/QA-S8a-12: with ``--filter`` git does not forward ``fetch.fsck.<id>`` to ``index-pack``, so the listing fetch is
-    stricter than a chunk fetch (which never receives a commit): a commit with an out-of-range timezone is refused
-    with the class ``fsck`` and the Trees API lists the repository. Fail closed, the same class as ``hasDotgit``."""
-    srv = tmp_path / "srv" / "acme" / "sloppy.git"
-    srv.parent.mkdir(parents=True)
-    git("init", "-q", "--bare", str(srv))
-    blob = subprocess.run(["git", f"--git-dir={srv}", "hash-object", "-w", "--stdin"], input=b"x\n", capture_output=True, check=True).stdout.decode().strip()
-    tree = subprocess.run(["git", f"--git-dir={srv}", "mktree"], input=f"100644 blob {blob}\ta.txt\n".encode(), capture_output=True, check=True).stdout.decode().strip()
-    text = f"tree {tree}\nauthor a <a@a> 1 +99999\ncommitter a <a@a> 1 +99999\n\nsloppy\n".encode()
-    head = subprocess.run(["git", f"--git-dir={srv}", "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], input=text, capture_output=True, check=True).stdout.decode().strip()
-    git("update-ref", "refs/heads/main", head, cwd=srv)
-    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=srv)
-    git("config", "uploadpack.allowFilter", "true", cwd=srv)
-    ca, cert, key = https_pki(["localhost"])
-    for name, text_ in (("ca", ca), ("cert", cert), ("key", key)):
-        (tmp_path / f"{name}.pem").write_text(text_)
-    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
-    host = GitHttpHost(tmp_path / "srv")
-    await host.start("127.0.0.1", tls=tls)
-    try:
-        (tmp_path / "home").mkdir()
-        runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/sloppy.git", lambda: None, tmp_path / "home", ca_file=str(tmp_path / "ca.pem"))
-        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
-        with pytest.raises(ListingError) as err:
-            await repo.refresh(KEY, head, stop=Never())
-        assert err.value.failure.kind == "fsck", err.value.failure
-        assert repo.current(KEY) is None
-    finally:
-        await host.stop()

@@ -65,7 +65,9 @@ class StoredRow:
         return cls(
             record_id=record.id,
             path=path,
-            sha=getattr(record, "file_hash", None) or getattr(record, "external_revision_id", None),
+            # The revision id is what the processor's save compares, and the one field every read of a record has (the
+            # transactional read returns the base record, which carries no file_hash): one definition for both reads.
+            sha=getattr(record, "external_revision_id", None),
             status=_value(getattr(record, "indexing_status", None)) or "",
             placeholder=bool(getattr(record, "is_placeholder", False)),
             trashed=bool(getattr(record, "is_deleted", False)),

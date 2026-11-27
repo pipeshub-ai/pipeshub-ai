@@ -105,6 +105,8 @@ class ListingResult:
 class FetchResult:
     bytes_received: int
     failure: git_cli.GitFailure | None = None
+    # The host ignored ``--filter=blob:none`` (it sent blobs): refused, but only after the copy has been checked.
+    filter_ignored: bool = False
 
 
 class FetchRunner(Protocol):
@@ -144,12 +146,14 @@ class GitFetchRunner:
     def git_args(self, repo: Path, sha: str) -> list[str]:
         """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off).
 
-        No ``fetch.fsck.<id>`` tolerance is added: with ``--filter`` git (2.43) forwards ``fetch.fsckObjects`` to
-        ``index-pack`` but not the per-message levels, so the listing fetch is the stricter of the two fetches whatever
-        is configured. A commit git calls malformed (a bad timezone) therefore fails the listing closed (class ``fsck``)
-        and the Trees API lists that repository; a chunk fetch never receives commits, so it has no such case."""
+        git (2.43) forwards ``fetch.fsckObjects`` to ``index-pack`` but not the per-message levels (``fetch.fsck.<id>``)
+        when ``--filter`` is used, so the tolerance list cannot be applied at fetch time. The listing fetch therefore
+        does not check objects as they arrive (the staging copy is never published or read until it has passed);
+        ``ListingRepo.refresh`` runs ``git fsck`` on it afterwards with the same tolerated and fatal messages as the
+        chunk fetch (``git_spawn.FSCK_TOLERATED`` / ``FSCK_FATAL``): one policy for both."""
         return [
             *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
+            *git_cli.config_args((("fetch.fsckObjects", "false"), ("transfer.fsckObjects", "false"))),
             f"--git-dir={repo}",
             "fetch",
             "--depth=1",
@@ -192,7 +196,7 @@ class GitFetchRunner:
             return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode, hit_file_limit=limit))
         if _FILTER_IGNORED in git_cli.without_remote_lines(run.stderr):
             # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
-            return FetchResult(received, git_cli.GitFailure("filter_ignored"))
+            return FetchResult(received, filter_ignored=True)
         if self.observer is not None:
             self.observer(FetchObservation.of("listing", run, received=received))
         return FetchResult(received)
@@ -277,7 +281,9 @@ class ListingRepo:
             await self._run_git(work, "update-ref", SYNCED_REF, head_sha)
             await self._run_git(work, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
             # B-1: a copy that is not complete (every tree the head names present) is a failed fetch, never published.
-            await self._run_git(work, *fsck_check_args(), "fsck", "--connectivity-only", "--no-dangling", "--no-progress")
+            await self._fsck(work)
+            if result.filter_ignored:
+                raise ListingError(git_cli.GitFailure("filter_ignored"))
             if git_cli.config_names_a_remote(work):  # TG-50: a listing repository never carries a remote (a lazy fetch could use it)
                 raise ListingError(git_cli.GitFailure("other", "remote_in_config"))
             (work / POINTER_META).write_text(json.dumps({"seen_at": seen_at, "sha": head_sha}), "utf-8")
@@ -290,6 +296,16 @@ class ListingRepo:
         # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
+
+    async def _fsck(self, work: Path) -> None:
+        """The staging copy's objects and their connectivity under the cache's one fsck policy: the tolerated messages
+        are ignored, every other one (``hasDotgit``, ``hasDotdot``, ``fullPathname``, ``duplicateEntries``,
+        ``treeNotSorted``...) and any missing tree fail the refresh. Blobs are not in the listing (promisor)."""
+        argv = [*read_config(work), *fsck_check_args(), "--git-dir", str(work), "fsck", "--no-dangling", "--no-progress"]
+        run = await run_git(argv, env=git_cli.git_env(self.home, reads=True), fsize_bytes=None, git_bin=self.git_bin)
+        if run.returncode:
+            found = re.search(r": (\w+): ", git_cli.without_remote_lines(run.stderr))
+            raise ListingError(git_cli.GitFailure("fsck", found[1] if found else None))
 
     def _publish_pointer(self, key: RepoKey, token: str, version: Path, seen_at: float, started_on: str | None) -> None:
         """B-1: the pointer is read again just before it is replaced. If another run replaced it while this one
