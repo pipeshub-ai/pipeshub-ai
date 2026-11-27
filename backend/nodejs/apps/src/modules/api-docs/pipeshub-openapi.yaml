@@ -47168,7 +47168,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable - Connector service is unreachable
+          description: |
+            Service unavailable - Connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47343,7 +47351,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47436,7 +47452,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47585,7 +47609,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47684,7 +47716,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -47956,7 +47996,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48174,7 +48222,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48249,7 +48305,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -48388,7 +48452,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -49111,7 +49183,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -49213,6 +49293,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Upload Endpoints --------------------
   /knowledgeBase/{kbId}/upload:
@@ -49445,6 +49527,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /knowledgeBase/limits:
     get:
       tags:
@@ -50044,7 +50128,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50201,7 +50293,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable - Connector service is unreachable
+          description: |
+            Service unavailable - Connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50293,7 +50393,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50436,7 +50544,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -50580,7 +50696,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Service unavailable — connector service is unreachable
+          description: |
+            Service unavailable — connector service is unreachable.
+            Also sent, with `Retry-After`, when the database could not answer a read the request depends on (your
+            account, the item); a knowledge base or item that really is missing keeps its 404.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:

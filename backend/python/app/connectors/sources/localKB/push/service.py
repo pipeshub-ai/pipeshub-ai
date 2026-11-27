@@ -242,6 +242,8 @@ class KbPushService:
                 raise _refuse(404, "KB_NOT_FOUND", "Knowledge base not found.")
             if code == 409:
                 raise _refuse(409, "KB_BEING_DELETED", "This knowledge base is being deleted.")
+            if code == 503:
+                raise _refuse(503, "DATABASE_UNAVAILABLE", "The database could not answer just now; retry.", retryAfter=5)
             raise _refuse(500, "INTERNAL_ERROR", "The push could not be started.")
         return user_key
 

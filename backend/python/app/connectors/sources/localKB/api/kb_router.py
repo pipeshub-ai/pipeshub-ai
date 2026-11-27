@@ -1,7 +1,7 @@
 # router.py fixes - Add return type annotations
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
@@ -137,6 +137,18 @@ HTTP_MIN_STATUS = 100
 HTTP_MAX_STATUS = 600
 HTTP_INTERNAL_SERVER_ERROR = 500
 
+
+def _raise_refusal(result: dict[str, Any] | None, fallback: str = "Unknown error") -> NoReturn:
+    """Raise the service's refusal dict as its HTTP answer. A 503 (the store could not answer) says when to ask again."""
+    error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
+    status_code = error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR
+    raise HTTPException(
+        status_code=status_code,
+        detail=(result or {}).get("reason") or fallback,
+        headers={"Retry-After": "5"} if status_code == status.HTTP_503_SERVICE_UNAVAILABLE else None,
+    )
+
+
 # `UpdateRecordResponseSchema.record` documents these although they are internal elsewhere: a
 # record in the trash can still be renamed, and the answer carries its trash state.
 UPDATE_RESPONSE_DOCUMENTED_FIELDS = frozenset({"deletedAtTimestamp", "deleteBatchId", "deleteSource"})
@@ -245,12 +257,7 @@ async def create_knowledge_base(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return CreateKnowledgeBaseResponse(**result)
 
@@ -301,12 +308,7 @@ async def list_user_knowledge_bases(
             sort_order=sort_order
         )
         if isinstance(result, dict) and result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         if isinstance(result, dict) and result.get("knowledgeBases"):
             # shortcut: hiding after paging can leave a page short and the totals
@@ -349,12 +351,7 @@ async def get_knowledge_base(
         result = await kb_service.get_knowledge_base(kb_id=kb_id, user_id=user_id)
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -406,12 +403,7 @@ async def update_knowledge_base(
             )
         result = await kb_service.update_knowledge_base(kb_id=kb_id, user_id=user_id, updates=updates)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return SuccessResponse(message="Knowledge base updated successfully")
 
     except HTTPException as he:
@@ -447,12 +439,7 @@ async def delete_knowledge_base(
         org_id = request.state.user.get("orgId")
         result = await kb_service.delete_knowledge_base(kb_id=kb_id, user_id=user_id, org_id=org_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         kb_connector = getattr(container, "connectors_map", {}).pop(kb_id, None)
         if kb_connector is not None:
@@ -588,12 +575,7 @@ async def upload_records_to_kb(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch events
         container = request.app.container
@@ -684,12 +666,7 @@ async def upload_records_to_folder(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch events
         container = request.app.container
@@ -763,12 +740,7 @@ async def validate_folder_for_upload(
         )
 
         if not result or result.get("valid") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason,
-            )
+            _raise_refusal(result)
 
         return SuccessResponse(message="Folder is valid for upload")
 
@@ -837,12 +809,7 @@ async def create_folder_in_kb_root(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -899,12 +866,7 @@ async def create_nested_folder(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -938,12 +900,7 @@ async def update_folder(
         user_id = request.state.user.get("userId")
         result = await kb_service.updateFolder(folder_id=folder_id, kb_id=kb_id, user_id=user_id, name=body.get("name"))
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return SuccessResponse(message="Folder updated successfully")
 
     except HTTPException as he:
@@ -976,12 +933,7 @@ async def delete_folder(
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_folder(kb_id=kb_id, folder_id=folder_id, user_id=user_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch deletion events
         event_data = result.get("eventData")
@@ -1057,12 +1009,7 @@ async def get_kb_children(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         hide_source_paths(request, result, kb_id)
         return result
@@ -1142,12 +1089,7 @@ async def get_folder_children(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         hide_source_paths(request, result, kb_id)
         return result
@@ -1202,12 +1144,7 @@ async def create_kb_permissions(
             role=role,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1269,12 +1206,7 @@ async def update_kb_permission(
             new_role=new_role,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1319,12 +1251,7 @@ async def remove_kb_permission(
             team_ids=body.get("teamIds"),
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1353,12 +1280,7 @@ async def list_kb_permissions(
         user_id = request.state.user.get("userId")
         result = await kb_service.list_kb_permissions(kb_id=kb_id, requester_id=user_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1406,12 +1328,7 @@ async def update_record(
             file_metadata=body.get("fileMetadata"),
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish update event
         event_data = result.get("eventData")
@@ -1563,12 +1480,7 @@ async def delete_records_in_kb(
             user_id=user_id,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -1615,12 +1527,7 @@ async def delete_record_in_folder(
             user_id=user_id,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -1643,14 +1550,6 @@ def _outside_connection(request: Request) -> ConnectionCheck | None:
     user = request.state.user
     return lambda kb_id, live_ids, trashed: ids_outside_connection_on_restore(
         request, request.app.state.graph_provider, user.get("orgId"), user.get("userId"), kb_id, live_ids, trashed,
-    )
-
-
-def _raise_refusal(result: dict[str, Any] | None) -> None:
-    error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
-    raise HTTPException(
-        status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-        detail=(result or {}).get("reason") or action_failed("restore this item"),
     )
 
 
@@ -1679,7 +1578,7 @@ async def restore_record(
             outside=_outside_connection(request),
         )
         if not result or result.get("success") is False:
-            _raise_refusal(result)
+            _raise_refusal(result, action_failed("restore this item"))
         return RestoreRecordResponse(**result)
     except HTTPException:
         raise
@@ -1717,7 +1616,7 @@ async def restore_records(
             outside=_outside_connection(request),
         )
         if result.get("code") == status.HTTP_400_BAD_REQUEST:
-            _raise_refusal(result)
+            _raise_refusal(result, action_failed("restore these items"))
         return RestoreRecordsResponse(**result)
     except HTTPException:
         raise
@@ -1756,13 +1655,13 @@ async def list_trash(
             cursor=cursor,
         )
         if not result or result.get("success") is False:
-            error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
-            status_code = error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR
-            detail = (result or {}).get("reason") or action_failed("load the recently deleted items")
             if (result or {}).get("errorCode") == PAGE_BEYOND_LIMIT:
                 # The gateway tells this 400 apart by its code, not its words.
-                return JSONResponse(status_code=status_code, content={"detail": detail, "errorCode": PAGE_BEYOND_LIMIT})
-            raise HTTPException(status_code=status_code, detail=detail)
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"detail": result["reason"], "errorCode": PAGE_BEYOND_LIMIT},
+                )
+            _raise_refusal(result, action_failed("load the recently deleted items"))
         return ListTrashResponse(**result)
     except HTTPException:
         raise
@@ -1822,12 +1721,7 @@ async def move_record(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return SuccessResponse(message="Record moved successfully")
 

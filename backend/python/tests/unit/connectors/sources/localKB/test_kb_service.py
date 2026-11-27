@@ -40,7 +40,7 @@ from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 
 @pytest.fixture(autouse=True)
@@ -834,12 +834,11 @@ class TestDeleteKnowledgeBase:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_publishes_bulk_delete_event(self, service, mock_kafka_service):
@@ -2694,11 +2693,10 @@ class TestRemoveKbPermissionException:
 
 class TestDeleteFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.delete_folder("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_delete_fails(self, service):
@@ -2718,11 +2716,10 @@ class TestDeleteFolderException:
 
 class TestUpdateFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.updateFolder("f1", "kb1", "user1", "New Name")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):

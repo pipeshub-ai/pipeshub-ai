@@ -78,10 +78,11 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     MoveDestinationMissing,
 )
+from app.utils import error_class
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_caller_user
-from app.utils.user_messages import PEOPLE_GONE, action_failed, folder_in_trash, not_found
+from app.utils.user_messages import DATABASE_UNREACHABLE, PEOPLE_GONE, action_failed, folder_in_trash, not_found
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -156,6 +157,14 @@ OWNER_USER_ID_HIDDEN_ONLY_REASON = (
 )
 HIDDEN_GRANTS_ONLY_REASON = (
     "Initial member grants are only valid when creating a hidden knowledge base"
+)
+KB_CREATED_SHARING_UNFINISHED_REASON = (
+    "The knowledge base was created, but sharing it with everyone could not be finished. "
+    "Share it again instead of creating it again."
+)
+KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON = (
+    "The new people were added, but the role change for people already in this knowledge base "
+    "could not be saved. Change their role again."
 )
 
 
@@ -257,6 +266,13 @@ def _mutation_succeeded(result: object) -> bool:
     if isinstance(result, dict):
         return bool(result.get("success"))
     return bool(result)
+
+
+def _after_write(refusal: dict | None, landed_reason: str) -> dict | None:
+    """A refusal from a step after a write landed: a 503 says nothing was done and invites a retry, so it is a 500."""
+    if (refusal or {}).get("code") == 503:
+        return {"success": False, "code": 500, "reason": landed_reason}
+    return refusal
 
 
 def _deleted() -> dict:
@@ -437,6 +453,19 @@ class KnowledgeBaseService:
         # Needed to resolve the storage endpoint for upload signed-url routes.
         self.config_service = config_service
 
+    async def _read_or_refusal[T](self, read: Awaitable[T]) -> tuple[T | None, dict | None]:
+        """(``read``'s answer, None); (None, a 503 refusal) when the graph store could not answer it.
+
+        The refusal is what ``get_document_or_503`` answers, as a dict: ``kb_router`` sends a 503 with ``Retry-After``.
+        Pass a read made with ``raise_on_error=True``; without it a failed read is None, which reads as absent.
+        """
+        try:
+            return await read, None
+        except Exception as e:
+            # Logged here: the exception stops here, so no cause reaches the request log. A driver's text can quote what was sent.
+            error_class.log_failure(self.logger, "kb.store_read.failed", e, include_error_text=False)
+            return None, {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
     def _mutation_failure(self, result: object, action: str) -> dict:
         """Turn a failed graph-provider write into something a person can act on.
 
@@ -518,7 +547,9 @@ class KnowledgeBaseService:
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
         """
-        user = await get_caller_user(self.graph_provider, user_id)
+        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if refusal:
+            return None, None, refusal
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -738,7 +769,9 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user = await get_caller_user(self.graph_provider, user_id)
+            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found: {user_id}")
                 return {
@@ -911,7 +944,8 @@ class KnowledgeBaseService:
                 extra_teams,
             )
             if share_error:
-                return share_error
+                # A retry would write a second knowledge base: each create makes a new kb_key.
+                return _after_write(share_error, KB_CREATED_SHARING_UNFINISHED_REASON)
 
             caller_role = "OWNER" if requester_key == owner_key else "WRITER"
             self.logger.info(f"✅ KB '{name}' created successfully: {kb_key}")
@@ -1028,8 +1062,9 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user = await get_caller_user(self.graph_provider, user_id)
-
+            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found for user_id: {user_id}")
                 return {
@@ -1850,6 +1885,10 @@ class KnowledgeBaseService:
 
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
+        # The user first: the KB context read answers None when it fails, so an outage would read as a missing record.
+        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if refusal:
+            return None, refusal
         kb_context = await self.graph_provider._get_kb_context_for_record(record_id)
         if not kb_context:
             return None, {
@@ -1857,7 +1896,6 @@ class KnowledgeBaseService:
                 "code": 404,
                 "reason": "Knowledge base context not found for record",
             }
-        user = await get_caller_user(self.graph_provider, user_id)
         if not user:
             return None, {
                 "success": False,
@@ -2168,7 +2206,11 @@ class KnowledgeBaseService:
         try:
             if not await is_soft_delete_enabled(self.config_service):
                 return {"success": False, "code": 403, "reason": RESTORE_TURNED_OFF_REASON}
-            record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+            record, refusal = await self._read_or_refusal(
+                self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            )
+            if refusal:
+                return refusal
             # Another org's record answers exactly like a missing one, so ids can't be probed.
             if not record or not org_id or record.get("orgId") != org_id:
                 return {"success": False, "code": 404, "reason": not_found("This item")}
@@ -2749,7 +2791,7 @@ class KnowledgeBaseService:
                 if not (updated or {}).get("success"):
                     # The new members above are already written.
                     await notify_kb_records_changed(kb_id, scope_org=_ambient_org())
-                    return updated
+                    return _after_write(updated, KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON)
             if result.get("success"):
                 result["updatedUsers"] = role_changes
                 self.logger.info(f"✅ Permissions created: {result['grantedCount']} granted")
