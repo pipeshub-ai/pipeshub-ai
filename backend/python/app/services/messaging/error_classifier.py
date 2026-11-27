@@ -292,6 +292,9 @@ class MessageErrorClassifier:
         0b2. ServiceAuthRefusedError = TRANSIENT (an internal service refused
             our service token: a deployment fault, not a document fault)
         0c2. A parse worker killed under memory pressure, first time for its record = TRANSIENT
+        0c3. A provider account out of credit = TERMINAL
+        0c4. A plain DocumentProcessingError raised from an LLMUnavailableError = TRANSIENT
+            (a model outage under the processor's catch-all, not a fault in the file)
         0c. ParsingClientError(PARSE_BACKPRESSURE) = TRANSIENT (saturated, not
             failed); every other ParsingClientError code = TERMINAL
         1. Extract HTTP status code if available and classify by status
@@ -401,6 +404,30 @@ class MessageErrorClassifier:
         if is_retrying_death(exc):
             return MessageErrorType.TRANSIENT
 
+        # 0c3. A provider account that is out of credit answers 429 like a rate
+        # limit (OpenAI's insufficient_quota), but no redelivery refills it: the
+        # record fails with that reason instead of spending its retries. Before 0c4:
+        # a chat model's empty balance reaches here as an LLMUnavailableError.
+        try:
+            from app.utils.embedding_retry import is_quota_exhausted
+
+            if is_quota_exhausted(exc):
+                return MessageErrorType.TERMINAL
+        except ImportError:
+            pass
+
+        # 0c4. A model provider that could not serve a call, under the processor's catch-all
+        # DocumentProcessingError (which says only where it was caught, and which 0d would read as
+        # the file's fault). Exact type: a subclass raised from the outage is a verdict.
+        if type(exc) is DocumentProcessingError:
+            try:  # lazy, and only for the wrapper: app.utils.llm is heavy
+                from app.utils.llm import LLMUnavailableError
+
+                if isinstance(exc.__cause__, LLMUnavailableError):
+                    return MessageErrorType.TRANSIENT
+            except ImportError:
+                pass
+
         # 0d. Scan full chain for terminal exception types before HTTP status rules.
         # Processing failures must win over incidental infrastructure errors deeper in the chain.
         # A wrapped DocumentProcessingError must be caught before an ApiCallError 500.
@@ -452,17 +479,6 @@ class MessageErrorClassifier:
             if isinstance(cause, UnicodeDecodeError):
                 return MessageErrorType.TERMINAL
             cause = cause.__cause__
-
-        # 0f. A provider account that is out of credit answers 429 like a rate
-        # limit (OpenAI's insufficient_quota), but no redelivery refills it: the
-        # record fails with that reason instead of spending its retries.
-        try:
-            from app.utils.embedding_retry import is_quota_exhausted
-
-            if is_quota_exhausted(exc):
-                return MessageErrorType.TERMINAL
-        except ImportError:
-            pass
 
         # 1. Check for HTTP status code in exception
         status_code = extract_status_code(root_exc)
