@@ -1,0 +1,168 @@
+"""The spawn chain and hostile-repository settings of the content fetch (TG-40, TG-39, TG-50, TG-51, TG-55, TG-9)."""
+
+import asyncio
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from app.connectors.core.base.content_cache import content_fetch, git_spawn, size_budget
+from app.connectors.core.base.content_cache.git_spawn import (
+    UnsafeRepository,
+    assert_readable,
+    classify,
+    fetch_config,
+    fetch_env,
+    fsck_args,
+    not_our_ref_sha,
+    run_git,
+    spawn_argv,
+    ulimit_blocks,
+)
+
+needs_setpriv = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+
+
+def test_ulimit_is_counted_in_512_byte_blocks() -> None:
+    assert ulimit_blocks(5120) == 10 and ulimit_blocks(5121) == 11 and ulimit_blocks(0) == 0
+    argv = spawn_argv(["status"], fsize_bytes=1_000_000)
+    assert argv[:6] == ["setpriv", "--pdeathsig", "KILL", "--", "/bin/sh", "-c"]
+    assert argv[7:] == ["sh", "1954", "git", "status"]
+    assert spawn_argv(["x"])[8] == "unlimited"
+
+
+def test_dash_really_reads_the_limit_as_blocks(tmp_path) -> None:
+    """TG-40's unit: ``ulimit -f 10`` lets a 5,120-byte file through and no more (a bytes reading would allow 10)."""
+    subprocess.run(
+        ["/bin/sh", "-c", "ulimit -f 10; head -c 6000 /dev/zero > out"], cwd=tmp_path, check=False,
+        capture_output=True, env={"PATH": "/usr/bin:/bin"},
+    )
+    assert (tmp_path / "out").stat().st_size == 5120
+
+
+@needs_setpriv
+async def test_the_child_gets_no_core_file_and_the_file_size_limit_through_the_chain(tmp_path) -> None:
+    result = await run_git(
+        ["/proc/self/limits"], env={"PATH": "/usr/bin:/bin"}, fsize_bytes=1_000_000, git_bin="cat", cwd=tmp_path
+    )
+    limits = result.stdout.decode()
+    core = next(line for line in limits.splitlines() if line.startswith("Max core file size"))
+    fsize = next(line for line in limits.splitlines() if line.startswith("Max file size"))
+    assert core.split()[-3:-1] == ["0", "0"]
+    assert fsize.split()[-3:-1] == [str(1954 * 512)] * 2
+
+
+@needs_setpriv
+async def test_a_write_past_the_limit_dies_of_sigxfsz_and_is_classified_disk(tmp_path) -> None:
+    result = await run_git(
+        ["-c", "dd if=/dev/zero of=big bs=1k count=64 2>&1"],
+        env={"PATH": "/usr/bin:/bin"}, fsize_bytes=10 * 1024, git_bin="sh", cwd=tmp_path,
+    )
+    assert result.returncode != 0
+    assert (tmp_path / "big").stat().st_size == 10 * 1024
+    assert classify("fatal: index-pack died of signal 25", 128).kind == "disk"
+    assert classify("", -25).kind == "disk"
+
+
+@needs_setpriv
+async def test_stop_kills_the_whole_group_and_a_member_that_left_it(tmp_path) -> None:
+    started = time.monotonic()
+    flag = {"stop": False}
+
+    async def raise_flag() -> None:
+        await asyncio.sleep(0.4)
+        flag["stop"] = True
+
+    asyncio.ensure_future(raise_flag())
+    pidfile = tmp_path / "child.pid"
+    result = await run_git(
+        ["-c", f"set -m; sleep 60 & echo $! > {pidfile}; sleep 60"],
+        env={"PATH": "/usr/bin:/bin"}, git_bin="sh", stop=lambda: flag["stop"], tick_s=0.1,
+    )
+    assert result.stopped and time.monotonic() - started < 10
+    child = int(pidfile.read_text())
+    await asyncio.sleep(0.2)
+    assert not Path(f"/proc/{child}").exists() or "Z" in Path(f"/proc/{child}/stat").read_text().split(")")[-1][:3]
+
+
+@needs_setpriv
+async def test_silence_kills_a_stalled_fetch_but_growth_is_a_sign_of_life(tmp_path) -> None:
+    grow = {"n": 0}
+
+    def progress() -> int:
+        grow["n"] += 1
+        return grow["n"]
+
+    alive = await run_git(
+        ["-c", "sleep 1.2"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", silence_s=0.5, tick_s=0.1, progress_of=progress
+    )
+    assert not alive.stalled and alive.returncode == 0
+    stalled = await run_git(
+        ["-c", "sleep 30"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", silence_s=0.5, tick_s=0.1, progress_of=lambda: 0
+    )
+    assert stalled.stalled
+
+
+def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:
+    url = "https://github.com/acme/widgets.git"
+    args = fetch_config(tmp_path, url, threads=3)
+    assert f"remote.origin.url={url}" in args
+    assert "pack.threads=3" in args and "fetch.unpackLimit=1" in args
+    assert not any("bigFileThreshold" in a for a in args), "git's default stays (S1b: no RSS difference)"
+    assert "gc.auto=0" in args and "maintenance.auto=false" in args and "http.followRedirects=false" in args
+    env = fetch_env(tmp_path, url, "ghp_SECRET")
+    assert env["GIT_ALLOW_PROTOCOL"] == "https" and env["GIT_NO_LAZY_FETCH"] == "1"
+    assert "ghp_SECRET" not in " ".join(args) and "ghp_SECRET" not in " ".join(spawn_argv(args))
+    assert env["GIT_CONFIG_KEY_0"] == f"http.{url}.extraHeader" and env["GIT_CONFIG_COUNT"] == "1"
+    assert "ghp_SECRET" not in "".join(v for k, v in env.items() if k != "GIT_CONFIG_VALUE_0")
+    assert "GIT_CONFIG_COUNT" not in fetch_env(tmp_path, url, None)
+
+
+def test_fsck_ignores_only_the_benign_messages_and_leaves_the_dangerous_ones_fatal() -> None:
+    args = " ".join(fsck_args())
+    for benign in ("badTimezone", "zeroPaddedFilemode"):
+        assert f"fetch.fsck.{benign}=ignore" in args
+    for fatal in git_spawn.FSCK_FATAL:
+        assert fatal.lower() not in args.lower()
+    assert classify("error: object 1234: hasDotgit: contains '.git'\nfatal: fsck error in packed object", 128) == (
+        git_spawn.GitFailure("fsck", "hasDotgit")
+    )
+
+
+def test_not_our_ref_names_the_sha_and_nothing_else_does() -> None:
+    sha = "ab" * 20
+    assert not_our_ref_sha(f"fatal: remote error: upload-pack: not our ref {sha}") == sha
+    assert not_our_ref_sha("fatal: remote error: upload-pack: not our ref zzz") is None
+    assert classify(f"fatal: remote error: upload-pack: not our ref {sha}", 128).kind == "not_our_ref"
+
+
+def _bare(path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True, env={"PATH": "/usr/bin:/bin"})
+    return path
+
+
+def test_a_read_refuses_a_promisor_repository_and_one_that_names_a_remote(tmp_path) -> None:
+    repo = _bare(tmp_path / "ok.git")
+    assert_readable(repo)
+    promisor = _bare(tmp_path / "p.git")
+    (promisor / "objects" / "pack" / "pack-x.promisor").write_text("")
+    with pytest.raises(UnsafeRepository):
+        assert_readable(promisor)
+    partial = _bare(tmp_path / "q.git")
+    (partial / "config").write_text("[remote \"origin\"]\n\tpromisor = true\n")
+    with pytest.raises(UnsafeRepository):
+        assert_readable(partial)
+    remote = _bare(tmp_path / "r.git")
+    (remote / "config").write_text("[remote \"origin\"]\n\turl = https://example.test/x.git\n")
+    with pytest.raises(UnsafeRepository):
+        assert_readable(remote)
+
+
+def test_the_spawn_code_uses_neither_prlimit_nor_preexec_fn_nor_ctypes() -> None:
+    for module in (git_spawn, content_fetch, size_budget):
+        source = Path(module.__file__).read_text()
+        code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith(("#", '"""')))
+        assert not re.search(r"preexec_fn\s*=|\bctypes\b|\"prlimit\"|'prlimit'", code), module.__name__
