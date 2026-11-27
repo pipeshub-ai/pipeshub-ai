@@ -297,7 +297,7 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "cloudflare_r2",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
@@ -374,7 +374,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "databricks", "discord",
             "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
             "zoom",
@@ -385,6 +385,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
     "cifs": ("smb",),
+    "cloudflare_r2": ("cloudflare_r2",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim"),
@@ -397,7 +398,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
     "linear": ("linear",),
     "minio": ("minio",),
-    "s3": ("s3", "minio"),
+    # The R2 connector is the S3 one with R2's settings (sources/cloudflare_r2 imports sources/s3 and client/s3).
+    "s3": ("s3", "minio", "cloudflare_r2"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
