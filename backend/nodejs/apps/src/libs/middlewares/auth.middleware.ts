@@ -35,11 +35,10 @@ import {
   stripTokenDisplayPrefix,
 } from '../../modules/oauth_provider/constants/constants';
 import {
-  AuthAttemptMethod,
-  recordAuthAttempt,
+  type AuthAttemptMethod,
   refusalOutcome,
-} from '../services/telemetry/telemetry-impl';
-import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
+} from '../utils/auth-attempt.utils';
+import { emitPlatformEvent } from '../platform-events';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
   setContextIdentity,
@@ -142,7 +141,7 @@ export class AuthMiddleware {
       }
 
       accepted = true;
-      recordAuthAttempt(method, 'success');
+      emitPlatformEvent('auth.attempted', { method, outcome: 'success' });
       recordAgentCall(req, res);
 
       // A build may refuse the request here, after its token is accepted and before it runs.
@@ -167,7 +166,10 @@ export class AuthMiddleware {
     } catch (error) {
       // A request with no credential is not an attempt; a handler's error after acceptance is not a refusal.
       if (presented && !accepted)
-        recordAuthAttempt(method, refusalOutcome(error));
+        emitPlatformEvent('auth.attempted', {
+          method,
+          outcome: refusalOutcome(error),
+        });
       next(error);
     }
   }
