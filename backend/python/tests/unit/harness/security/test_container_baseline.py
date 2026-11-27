@@ -44,7 +44,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
 # fixtures live in integration/ (INTEGRATION_FILES below).
-NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml")
+NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
+               "docker-compose.integration.azure-blob-sim.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.

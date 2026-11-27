@@ -1,0 +1,99 @@
+# Azure Blob Storage emulator (Azurite) for the azure_blob suite (integration-tests/connectors/azure_blob).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.azure-blob-sim.yml up -d
+#
+# The connector takes a connection string whose BlobEndpoint can name any host, so it reaches Azurite by its
+# service name (http://azure-blob-sim:10000/devstoreaccount1) with no host aliases or certificates. That name
+# resolves to a private address, which PipesHub accepts for a source an admin configures unless
+# PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on, and the connector already signs its download links for plain http
+# when the endpoint is http. The test process seeds and checks blobs on the published port; both connection
+# strings are in integration-tests/connectors/azure_blob_sim.env. The account is Azurite's published
+# development account (devstoreaccount1), whose key is public, so nothing here is a secret.
+#
+# The image is the Azurite build the storage-backend tests already run (.github/workflows/storage-backends.yml,
+# backend/python/tests/integration/compose/storage.yml), pinned by digest. Only the blob service runs:
+#   --inMemoryPersistence     nothing on disk. A restart of azure-blob-sim loses every blob and the container;
+#                             run `up azure-blob-sim-init` again (the suite fails in CI on a missing container).
+#   --extentMemoryLimit 256   the cap on blob data held in memory, under mem_limit; the suite writes a few hundred KB.
+#   --disableProductStyleUrl  always read the account from the first path segment. Without it, a host name
+#                             with a dot (a network alias, a FQDN) would be taken as <account>.<domain>.
+#   --loose                   ignore headers the SDK sends that Azurite does not implement.
+#   --skipApiVersionCheck     accept the SDK's newest x-ms-version before Azurite lists it.
+#   --disableTelemetry        Azurite reports usage to Microsoft by default; a CI run should call nothing outside.
+#
+# The suite never creates its container (connector_lifecycle.ensure_resource_exists): on Azure it is made out
+# of band. azure-blob-sim-init makes it here, and pipeshub-ai waits for that, so no suite starts before it exists.
+services:
+  azure-blob-sim:
+    image: mcr.microsoft.com/azure-storage/azurite:3.37.0@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5
+    restart: always
+    command: >-
+      azurite-blob --blobHost 0.0.0.0 --blobPort 10000
+      --inMemoryPersistence --extentMemoryLimit 256
+      --disableProductStyleUrl --loose --skipApiVersionCheck --disableTelemetry
+    # 10000, Azurite's own blob port: nothing else in the stack publishes it.
+    ports:
+      - "127.0.0.1:10000:10000"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "10000"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+
+  azure-blob-sim-init:
+    # The same image, for its Node: Create Container is one request signed with the account key (Shared Key).
+    image: mcr.microsoft.com/azure-storage/azurite:3.37.0@sha256:830430c1da1a2d537e08f3e6764dd1f5ae00cf0346bcaf625b968ec3f0971fd5
+    depends_on:
+      azure-blob-sim:
+        condition: service_healthy
+    environment:
+      AZURE_BLOB_SIM_HOST: azure-blob-sim
+      # connector_lifecycle.RESOURCE_NAME, the container every test in the suite syncs from.
+      AZURE_BLOB_SIM_CONTAINERS: pipeshub-integration-tests
+    entrypoint: ["node", "-e"]
+    # 201 Created, or 409 when it is already there (a second `up`), is success.
+    # No "$" below: Compose would read it as a variable.
+    command:
+      - |
+        const crypto = require("crypto"), http = require("http");
+        const account = "devstoreaccount1";
+        const key = Buffer.from("Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", "base64");
+        const create = (container) => new Promise((resolve, reject) => {
+          const date = new Date().toUTCString(), version = "2021-08-06";
+          const toSign = ["PUT", "", "", "", "", "", "", "", "", "", "", "",
+            "x-ms-date:" + date, "x-ms-version:" + version,
+            "/" + account + "/" + account + "/" + container + "\nrestype:container"].join("\n");
+          const signature = crypto.createHmac("sha256", key).update(toSign, "utf8").digest("base64");
+          const req = http.request({
+            host: process.env.AZURE_BLOB_SIM_HOST, port: 10000, method: "PUT",
+            path: "/" + account + "/" + container + "?restype=container",
+            headers: { "x-ms-date": date, "x-ms-version": version, "Content-Length": 0,
+                       Authorization: "SharedKey " + account + ":" + signature },
+          }, (res) => {
+            let body = "";
+            res.on("data", (c) => (body += c));
+            res.on("end", () => {
+              const outcome = "container " + container + ": HTTP " + res.statusCode;
+              if (res.statusCode === 201 || res.statusCode === 409) {
+                console.log(outcome);
+                resolve();
+              } else {
+                reject(new Error(outcome + " " + body));
+              }
+            });
+          });
+          req.on("error", reject);
+          req.end();
+        });
+        (async () => {
+          for (const c of process.env.AZURE_BLOB_SIM_CONTAINERS.split(",")) await create(c.trim());
+          console.log("azure blob containers ready");
+        })().catch((e) => { console.error(e.message); process.exit(1); });
+    mem_limit: 128m
+
+  pipeshub-ai:
+    depends_on:
+      azure-blob-sim-init:
+        condition: service_completed_successfully
