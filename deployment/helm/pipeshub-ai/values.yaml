@@ -678,6 +678,8 @@ config:
   # Per-event-loop connection-pool bound. redis-py otherwise defaults to
   # effectively unbounded, so a closed connection is replaced by a new connect.
   indexingConcurrencyRedisMaxConnections: 32
+  # Indexing's drain on stop. The process monitor waits this plus 20 s before it stops Node (8 s more), so keep
+  # shutdownTaskTimeout + 28 within terminationGracePeriodSeconds.
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
