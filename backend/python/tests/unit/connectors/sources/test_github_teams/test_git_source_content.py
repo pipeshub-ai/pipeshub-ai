@@ -1,4 +1,3 @@
-# ruff: noqa: F811
 """The content half of the git source end to end over a local host (TG-1 fetch half, TG-41, TG-44, TG-31 shape)."""
 
 from __future__ import annotations

@@ -84,3 +84,32 @@ def test_a_status_list_rule_would_have_missed_these(index: RepoIndex) -> None:
     index.mark_complete()
     listed = {e.path: d for d, e in index.classify(lambda k, s: s is None or s.status in {"NOT_STARTED", "PAUSED"}) if d is not Decision.PRUNE}
     assert listed == {b"reenabled": Decision.SKIP_UNCHANGED, b"restored": Decision.SKIP_UNCHANGED}
+
+
+def test_a_row_the_processor_cannot_answer_from_the_row_alone_is_held(index: RepoIndex) -> None:
+    """A record renamed onto another stored row's id, or an external id another org owns: the row says 'unchanged', but
+    the full processor must decide after the content is cached."""
+    same = stored(b"a.py", A, S.COMPLETED.value)
+    unchanged = {KeptEntry(b"a.py", A, 0o100644).path: Decision.SKIP_UNCHANGED}
+    assert decisions(index, [KeptEntry(b"a.py", A, 0o100644)], [same]) == unchanged
+    index.remove()
+    ix2 = RepoIndex(index.path.with_name("index.run2.sqlite"))
+    try:
+        from dataclasses import replace
+
+        got = decisions(ix2, [KeptEntry(b"a.py", A, 0o100644), KeptEntry(b"b.py", A, 0o100644)],
+                        [replace(same, undecidable=True), replace(stored(b"b.py", A, S.COMPLETED.value), undecidable=True)])
+        assert set(got.values()) == {Decision.HOLD}
+    finally:
+        ix2.close()
+
+
+def test_from_record_builds_the_listing_row_and_flags_a_foreign_or_renamed_record() -> None:
+    rec = incoming(KeptEntry(b"src/a.py", A, 0o100644))
+    rec.indexing_status = S.COMPLETED.value
+    row = StoredRow.from_record(rec, b"src/a.py", org_id="o", external_id="src/a.py")
+    assert (row.record_id, row.sha, row.status, row.name, row.origin, row.mime) == (
+        "i-a.py", A, "COMPLETED", "a.py", "CONNECTOR", "text/x-python")
+    assert not row.undecidable
+    assert StoredRow.from_record(rec, b"src/a.py", org_id="other-org").undecidable
+    assert StoredRow.from_record(rec, b"src/a.py", external_id="other/path").undecidable

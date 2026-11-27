@@ -18,9 +18,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from pathlib import Path
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache import owner as owner_mod
@@ -31,10 +29,15 @@ from app.connectors.core.base.content_cache.git_spawn import (  # noqa: F401  (r
     require_housekeeping_off,
     ulimit_blocks,
 )
-from app.connectors.core.base.content_cache.owner import OwnerFile
-from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey, StopReason
 from harness_core.repos.git_cli import kill_group, session_members
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from pathlib import Path
+
+    from app.connectors.core.base.content_cache.owner import OwnerFile
+    from app.connectors.core.base.content_cache.tombstone import Tombstones
 
 logger = logging.getLogger(__name__)
 

@@ -18,13 +18,15 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import quote, unquote
 
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -363,7 +365,7 @@ class OwedLedger:
     def _owns(self, key: RepoKey) -> bool:
         return key.org_id == self._org_id and key.connector_id == self._connector_id
 
-    async def write(self, account: str, key: RepoKey, snapshot: int, persisted: bool) -> None:
+    async def write(self, account: str, key: RepoKey, snapshot: int, *, persisted: bool) -> None:
         if not self._owns(key):
             raise PermissionError("a ledger key is written only by its owning connector")
         if _count(snapshot) is None:

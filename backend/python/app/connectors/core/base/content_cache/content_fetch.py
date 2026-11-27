@@ -23,7 +23,7 @@ import shutil
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache.git_spawn import (
@@ -49,12 +49,13 @@ from app.connectors.core.base.content_cache.size_budget import (
     effective_cpus,
     halve,
 )
-from app.connectors.core.base.content_cache.lifecycle import StopSignal
 from app.connectors.core.base.content_cache.types import Budget, RepoKey
 from harness_core.repos.git_cli import GitFailure, classify_failure, git_env, kill_group
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from app.connectors.core.base.content_cache.lifecycle import StopSignal
 
 _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only through its .idx: moved last
 MEMBERS_SUFFIX: Final = ".members"

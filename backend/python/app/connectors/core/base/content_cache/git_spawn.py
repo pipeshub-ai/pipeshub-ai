@@ -18,8 +18,6 @@ from typing import TYPE_CHECKING, Final
 
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
-    GitFailure,
-    classify_failure,
     config_args,
     config_names_a_remote,
     config_pairs,

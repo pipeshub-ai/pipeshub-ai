@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 _PERCENT_HEX = re.compile(rb"%[0-9A-Fa-f]{2}")
 
@@ -45,6 +46,42 @@ class StoredRow:
     revision: str | None
     mime: str | None
     name: str
+    # The row cannot answer whether saving would publish: another org holds the external id, or the record is stored
+    # under another external id than its path implies (a rename onto another row). Classify then HOLDs the entry, and
+    # the full processor decides after the content is cached.
+    undecidable: bool = False
+
+    @classmethod
+    def from_record(
+        cls, record: Any, path: bytes, *, org_id: str | None = None, external_id: str | None = None  # noqa: ANN401
+    ) -> StoredRow:
+        """The row of a stored ``Record`` as the listing reads it: the same fields the transactional save reads.
+        ``org_id`` / ``external_id`` are what this sync expects of the record at ``path``; a different one marks the
+        row undecidable."""
+        origin = getattr(record, "origin", None)
+        delete_source = getattr(record, "delete_source", None)
+        stored_org = getattr(record, "org_id", None)
+        stored_external = getattr(record, "external_record_id", None)
+        return cls(
+            record_id=record.id,
+            path=path,
+            sha=getattr(record, "file_hash", None) or getattr(record, "external_revision_id", None),
+            status=_value(getattr(record, "indexing_status", None)) or "",
+            placeholder=bool(getattr(record, "is_placeholder", False)),
+            trashed=bool(getattr(record, "is_deleted", False)),
+            delete_source=_value(delete_source),
+            origin=str(_value(origin) or ""),
+            revision=getattr(record, "external_revision_id", None),
+            mime=getattr(record, "mime_type", None),
+            name=getattr(record, "record_name", "") or "",
+            undecidable=(org_id is not None and stored_org not in (None, org_id))
+            or (external_id is not None and stored_external not in (None, external_id)),
+        )
+
+
+def _value(field: Any) -> Any:  # noqa: ANN401
+    """An enum member's value, or the plain value."""
+    return getattr(field, "value", field)
 
 
 class Decision(Enum):

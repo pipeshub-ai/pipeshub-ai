@@ -20,12 +20,14 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from harness_core.repos.git_cli import kill_group, session_members
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DEAD_AFTER_TICKS: Final = 4
 _BOOT_ID: Final = Path("/proc/sys/kernel/random/boot_id")

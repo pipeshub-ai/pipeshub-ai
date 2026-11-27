@@ -15,8 +15,15 @@ from app.connectors.core.base.content_cache.repo_index import RepoIndex
 from app.connectors.core.base.content_cache.types import Decision, RepoKey, decode_path
 from app.connectors.sources.github_teams import git_source as gs
 from app.connectors.sources.github_teams.git_source import (
-    SYNCED_REF, FetchResult, GitFetchRunner, ListingCounts, ListingError, ListingRepo, api_kept_entries,
-    doubtful_path, index_listing,
+    SYNCED_REF,
+    FetchResult,
+    GitFetchRunner,
+    ListingCounts,
+    ListingError,
+    ListingRepo,
+    api_kept_entries,
+    doubtful_path,
+    index_listing,
 )
 from harness_core.repos import git_cli
 
@@ -277,7 +284,11 @@ def test_list_tree_unreadable_repo_raises_and_early_close_kills(tmp_path: Path, 
 
 def test_fetch_argv_negotiation_tip_and_no_token_in_argv_or_url(tmp_path: Path):
     runner = GitFetchRunner("/usr/bin/git", "https://github.com/o/r.git", lambda: "ghp_SECRET123", tmp_path)
-    argv = runner.git_args(tmp_path / "r", "a" * 40)
+    repo = tmp_path / "r"
+    assert not any(a.startswith("--negotiation-tip") for a in runner.git_args(repo, "a" * 40)), "a first fetch has no tip"
+    (repo / SYNCED_REF).parent.mkdir(parents=True)
+    (repo / SYNCED_REF).write_text("b" * 40)
+    argv = runner.git_args(repo, "a" * 40)
     assert f"--negotiation-tip={SYNCED_REF}" in argv and "--no-write-fetch-head" in argv and "--filter=blob:none" in argv
     assert "--depth=1" in argv and "--no-tags" in argv
     # one -c set for every fetch: the hardened pairs plus housekeeping off (the lifecycle's set)

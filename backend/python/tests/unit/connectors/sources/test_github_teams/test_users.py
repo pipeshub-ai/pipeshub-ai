@@ -19,7 +19,6 @@ import pytest
 
 from app.connectors.sources.github_teams import users as users_mod
 from app.connectors.sources.github_teams.users import UsersSync, _is_noreply_email
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,

@@ -20,10 +20,9 @@ import logging
 import os
 import shutil
 import socket
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import unquote
 
 from app.connectors.core.base.content_cache import layout
@@ -36,8 +35,12 @@ from app.connectors.core.base.content_cache.owner import (
     owner_gone_here,
     read_owner,
 )
-from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 from app.connectors.core.base.content_cache.tombstone import Tombstones
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
 logger = logging.getLogger(__name__)
 

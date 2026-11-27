@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from app.connectors.core.base.content_cache import content_fetch, git_spawn, size_budget
-from harness_core.repos.git_cli import classify_failure as classify
 from app.connectors.core.base.content_cache.git_spawn import (
     UnsafeRepository,
     assert_readable,
@@ -22,6 +21,8 @@ from app.connectors.core.base.content_cache.git_spawn import (
     spawn_argv,
     ulimit_blocks,
 )
+from harness_core.repos.git_cli import GitFailure
+from harness_core.repos.git_cli import classify_failure as classify
 
 needs_setpriv = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
 
@@ -128,7 +129,7 @@ def test_fsck_ignores_only_the_benign_messages_and_leaves_the_dangerous_ones_fat
     for fatal in git_spawn.FSCK_FATAL:
         assert fatal.lower() not in args.lower()
     assert classify("error: object 1234: hasDotgit: contains '.git'\nfatal: fsck error in packed object", 128) == (
-        git_spawn.GitFailure("fsck", "hasDotgit")
+        GitFailure("fsck", "hasDotgit")
     )
 
 

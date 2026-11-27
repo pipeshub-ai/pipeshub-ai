@@ -31,19 +31,33 @@ from app.connectors.core.base.content_cache.git_spawn import (
     run_git,
     spawn_argv,
 )
-from app.connectors.core.base.content_cache.size_budget import BOOTSTRAP_P99, ChunkCursor, ChunkPlan
+from app.connectors.core.base.content_cache.size_budget import (
+    BOOTSTRAP_P99,
+    ChunkCursor,
+    ChunkPlan,
+)
 from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, encode_path
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
     from pathlib import Path
 
     from app.connectors.core.base.content_cache.content_fetch import ContentCache
-    from app.connectors.core.base.content_cache.types import Budget, HeldBlob, StopReason
-
     from app.connectors.core.base.content_cache.lifecycle import StopSignal
     from app.connectors.core.base.content_cache.repo_index import RepoIndex
+    from app.connectors.core.base.content_cache.types import (
+        Budget,
+        HeldBlob,
+        StopReason,
+    )
 
 SYNCED_REF: Final = "refs/pipeshub/synced"
 _VERSION_RE: Final = re.compile(r"[0-9a-f]{32}")
@@ -118,7 +132,8 @@ class GitFetchRunner:
             "--no-tags",
             "--no-write-fetch-head",
             "--no-auto-gc",
-            f"--negotiation-tip={SYNCED_REF}",
+            # The commit the previous sync recorded is what the server is told we have; a first fetch has none.
+            *([f"--negotiation-tip={SYNCED_REF}"] if (repo / SYNCED_REF).is_file() else []),
             "--quiet",
             "origin",
             sha,
@@ -274,18 +289,45 @@ class ListingRepo:
                 lifecycle.release_reader(reader)
 
     def _ls_tree(self, listing: ListingResult) -> Iterator[git_cli.TreeEntry]:
+        yield from self._stream(
+            listing, ["ls-tree", "-r", "-t", "-z", "--full-tree", listing.head_sha], git_cli.iter_ls_tree
+        )
+
+    def diff_tree(self, listing: ListingResult, from_sha: str) -> Iterator[DiffEntry]:
+        """``git diff-tree -r`` between the commit the previous sync recorded and the head, blobs and gitlinks only.
+        Both trees are in the listing version (the previous one's synced commit, then this fetch's); no blob is read
+        and no transport is used."""
+        if not _SHA_RE.fullmatch(from_sha):
+            raise ListingError(git_cli.GitFailure("other", "from"))
+        reader = lifecycle.claim_reader(listing.version_dir) if listing.version_dir.is_dir() else None
+        try:
+            yield from self._stream(
+                listing,
+                ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", from_sha, listing.head_sha],
+                iter_diff_tree,
+            )
+        finally:
+            if reader is not None:
+                lifecycle.release_reader(reader)
+
+    def has_commit_tree(self, version_dir: Path, sha: str) -> bool:
+        """Whether ``version_dir`` holds the tree of commit ``sha`` (it was the synced commit of an earlier fetch)."""
+        if not _SHA_RE.fullmatch(sha):
+            return False
         argv = spawn_argv(
-            [
-                *read_config(listing.version_dir),
-                "--git-dir",
-                str(listing.version_dir),
-                "ls-tree",
-                "-r",
-                "-t",
-                "-z",
-                "--full-tree",
-                listing.head_sha,
-            ],
+            [*read_config(version_dir), "--git-dir", str(version_dir), "rev-parse", "--verify", "--quiet", f"{sha}^{{tree}}"],
+            git_bin=self.git_bin,
+            fsize_bytes=0,
+        )
+        done = subprocess.run(
+            argv, env=git_cli.git_env(self.home, reads=True), stdin=subprocess.DEVNULL,
+            capture_output=True, check=False, start_new_session=True,
+        )
+        return done.returncode == 0
+
+    def _stream(self, listing: ListingResult, git_args: list[str], parse: Callable[[Iterable[bytes]], Iterator]) -> Iterator:
+        argv = spawn_argv(
+            [*read_config(listing.version_dir), "--git-dir", str(listing.version_dir), *git_args],
             git_bin=self.git_bin,
             fsize_bytes=0,
         )
@@ -300,7 +342,7 @@ class ListingRepo:
             assert proc.stdout is not None
             done = False
             try:
-                yield from git_cli.iter_ls_tree(iter(lambda: proc.stdout.read(1 << 16), b""))  # type: ignore[union-attr]
+                yield from parse(iter(lambda: proc.stdout.read(1 << 16), b""))  # type: ignore[union-attr]
                 done = True
             finally:
                 if not done:
@@ -308,6 +350,67 @@ class ListingRepo:
             err = proc.stderr.read() if proc.stderr else b""
             if proc.wait():
                 raise ListingError(git_cli.classify_failure(err.decode("utf-8", "replace"), proc.returncode))
+
+
+@dataclass(frozen=True, slots=True)
+class DiffEntry:
+    status: bytes  # A, D, M, T
+    old_mode: int
+    new_mode: int
+    old_sha: str
+    new_sha: str
+    path: bytes
+
+
+def iter_diff_tree(chunks: Iterable[bytes]) -> Iterator[DiffEntry]:
+    """Parses ``git diff-tree -r -z --raw`` output: ``:<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0``."""
+    pending = b""
+    header: bytes | None = None
+    for chunk in chunks:
+        pending += chunk
+        *tokens, pending = pending.split(b"\0")
+        for token in tokens:
+            if header is None:
+                header = token
+                continue
+            fields = header.lstrip(b":").split(b" ")
+            header_ok = len(fields) == 5
+            if header_ok:
+                yield DiffEntry(
+                    fields[4][:1], int(fields[0], 8), int(fields[1], 8),
+                    fields[2].decode("ascii"), fields[3].decode("ascii"), token,
+                )
+            header = None
+    if pending or header is not None:
+        raise ListingError(git_cli.GitFailure("other", "diff_tree_output"))
+
+
+_GITLINK: Final = 0o160000
+_EMPTY_SHA: Final = "0" * 40
+
+
+def map_diff(entries: Iterable[DiffEntry]) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """``(deletes, adds, modifies)`` as ``{stored path: blob sha}`` for the records of a delta.
+
+    Gitlinks are not files (dropped; a gitlink turned into a file is an add, a file turned into a gitlink a delete).
+    A change of the executable bit alone, same blob, is no change to a record; a file turned into a symlink (or back)
+    is a modify even when the blob is the same, because the record's content is read differently.
+    """
+    deletes: dict[str, str] = {}
+    adds: dict[str, str] = {}
+    modifies: dict[str, str] = {}
+    for e in entries:
+        path = encode_path(e.path).decode("utf-8")
+        old_file, new_file = e.old_mode in _BLOB_MODES.values(), e.new_mode in _BLOB_MODES.values()
+        if old_file and not new_file:
+            deletes[path] = e.old_sha
+        elif new_file and not old_file:
+            adds[path] = e.new_sha
+        elif old_file and new_file:
+            symlink_flip = (e.old_mode == 0o120000) != (e.new_mode == 0o120000)
+            if e.old_sha != e.new_sha or symlink_flip:
+                modifies[path] = e.new_sha
+    return deletes, adds, modifies
 
 
 def _tree_bytes(path: Path) -> int:
@@ -413,6 +516,7 @@ class ContentStep:
     sizes: Mapping[str, int]
     plan: ChunkPlan
     reason: str
+    failure: str = ""  # the neutral class of the failure behind a REST or DEFERRED step, never git's text
 
 
 class FetchStopped(Exception):
@@ -462,4 +566,8 @@ async def content_steps(
                         yield ContentStep(StepKind.OVERSIZE, big, {s: part.sizes[s] for s in big}, part.plan, part.reason)
                 else:
                     kind = StepKind.DEFERRED if part.disposition == "deferred" else StepKind.REST
-                    yield ContentStep(kind, part.shas, {}, part.plan, part.reason)
+                    failed = part.failure
+                    yield ContentStep(
+                        kind, part.shas, {}, part.plan, part.reason,
+                        f"{failed.kind}:{failed.detail}" if failed is not None else "",
+                    )

@@ -134,8 +134,8 @@ class GitHttpHost:
             "CONTENT_TYPE": request.headers.get("Content-Type", ""),
             "CONTENT_LENGTH": str(len(body)),
         }
-        if "Content-Encoding" in request.headers:
-            env["HTTP_CONTENT_ENCODING"] = request.headers["Content-Encoding"]
+        # aiohttp has already inflated a gzip request body (git gzips a POST over its buffer, as a fetch of many wants
+        # is): passing the header on would make http-backend inflate it a second time ("incorrect header check").
         if "Git-Protocol" in request.headers:
             env["GIT_PROTOCOL"] = request.headers["Git-Protocol"]
         process = await asyncio.create_subprocess_exec(

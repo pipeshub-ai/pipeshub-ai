@@ -15,7 +15,12 @@ import time
 from pathlib import Path
 
 from app.connectors.core.base.content_cache import layout
-from app.connectors.core.base.content_cache.lifecycle import FetchRegistry, Watchdog, kill_own_group, spawn_owned
+from app.connectors.core.base.content_cache.lifecycle import (
+    FetchRegistry,
+    Watchdog,
+    kill_own_group,
+    spawn_owned,
+)
 from app.connectors.core.base.content_cache.owner import write_owner
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey

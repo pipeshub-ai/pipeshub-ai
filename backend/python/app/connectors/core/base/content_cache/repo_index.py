@@ -29,7 +29,8 @@ _SCHEMA: Final = """
 CREATE TABLE kept (path BLOB PRIMARY KEY, sha TEXT NOT NULL, mode INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE stored (
     path BLOB PRIMARY KEY, record_id TEXT NOT NULL, sha TEXT, status TEXT NOT NULL, placeholder INTEGER NOT NULL,
-    trashed INTEGER NOT NULL, delete_source TEXT, origin TEXT NOT NULL, revision TEXT, mime TEXT, name TEXT NOT NULL
+    trashed INTEGER NOT NULL, delete_source TEXT, origin TEXT NOT NULL, revision TEXT, mime TEXT, name TEXT NOT NULL,
+    undecidable INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TABLE held (path BLOB PRIMARY KEY, sha TEXT NOT NULL, chunk INTEGER) WITHOUT ROWID;
 CREATE INDEX held_sha ON held (sha);
@@ -88,7 +89,7 @@ class RepoIndex:
 
     def add_stored(self, rows: Iterable[StoredRow]) -> None:
         self._write(
-            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 (
                     r.path,
@@ -102,6 +103,7 @@ class RepoIndex:
                     r.revision,
                     r.mime,
                     r.name,
+                    int(r.undecidable),
                 )
                 for r in rows
             ),
@@ -143,7 +145,7 @@ class RepoIndex:
         while True:
             page = db.execute(
                 "SELECT k.path, k.sha, k.mode, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source,"
-                " s.origin, s.revision, s.mime, s.name FROM kept k LEFT JOIN stored s ON s.path = k.path"
+                " s.origin, s.revision, s.mime, s.name, s.undecidable FROM kept k LEFT JOIN stored s ON s.path = k.path"
                 " WHERE k.path > ? ORDER BY k.path LIMIT ?",
                 (last, batch),
             ).fetchall()
@@ -155,7 +157,11 @@ class RepoIndex:
             for row in page:
                 kept = KeptEntry(bytes(row[0]), row[1], row[2])
                 stored = None if row[3] is None else _stored(bytes(row[0]), row[3:])
-                decision = _decide(kept, stored, publishes=would_publish(kept, stored))
+                decision = (
+                    Decision.HOLD
+                    if stored is not None and stored.undecidable
+                    else _decide(kept, stored, publishes=would_publish(kept, stored))
+                )
                 if decision is Decision.HOLD:
                     held.append((kept.path, kept.sha))
                 decided.append((decision, kept))
@@ -176,6 +182,41 @@ class RepoIndex:
         )
         for path, sha, size, chunk in cursor:
             yield HeldBlob(bytes(path), sha, size, chunk)
+
+    def held_stats(self) -> tuple[int, int, int]:
+        """``(distinct held shas, of them with a measured size, bytes of those)``: what the content-source choice prices."""
+        self._need_complete()
+        n, known, known_bytes = self.db.execute(
+            "SELECT COUNT(*), COUNT(z.size), COALESCE(SUM(z.size), 0) FROM"
+            " (SELECT DISTINCT sha FROM held) h LEFT JOIN sizes z ON z.sha = h.sha"
+        ).fetchone()
+        return int(n), int(known), int(known_bytes)
+
+    def iter_held_paths(self, batch: int = 5000) -> Iterator[list[HeldBlob]]:
+        """Every held path (not only one per sha), in path order, in batches: the records to persist when the content
+        comes from per-file REST and nothing has to be fetched first."""
+        self._need_complete()
+        last = b""
+        while True:
+            rows = self.db.execute(
+                "SELECT h.path, h.sha, z.size, h.chunk FROM held h LEFT JOIN sizes z ON z.sha = h.sha"
+                " WHERE h.path > ? ORDER BY h.path LIMIT ?",
+                (last, batch),
+            ).fetchall()
+            if not rows:
+                return
+            last = rows[-1][0]
+            yield [HeldBlob(bytes(p), sha, size, chunk) for p, sha, size, chunk in rows]
+
+    def stored_statuses(self, paths: Sequence[bytes]) -> dict[bytes, str]:
+        """The stored status of each path that has a stored row (a path with none is not in the answer)."""
+        found: dict[bytes, str] = {}
+        for start in range(0, len(paths), 500):
+            part = list(paths[start : start + 500])
+            marks = ",".join("?" * len(part))
+            for path, status in self.db.execute(f"SELECT path, status FROM stored WHERE path IN ({marks})", part):
+                found[bytes(path)] = status
+        return found
 
     def held_paths(self, shas: Sequence[str]) -> Iterator[HeldBlob]:
         """Every held path of these shas (the records to persist once their chunk is in place)."""
@@ -205,7 +246,7 @@ class RepoIndex:
         while True:
             page = self.db.execute(
                 "SELECT s.path, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source, s.origin,"
-                " s.revision, s.mime, s.name FROM stored s LEFT JOIN kept k ON k.path = s.path"
+                " s.revision, s.mime, s.name, s.undecidable FROM stored s LEFT JOIN kept k ON k.path = s.path"
                 " WHERE k.path IS NULL AND s.path > ? ORDER BY s.path LIMIT 5000",
                 (last,),
             ).fetchall()
@@ -230,7 +271,7 @@ class RepoIndex:
 
 def _stored(path: bytes, f: Sequence) -> StoredRow:
     return StoredRow(
-        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9]
+        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10])
     )
 
 

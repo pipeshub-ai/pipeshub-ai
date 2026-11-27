@@ -520,6 +520,10 @@ class GitHubTeamsConnector(BaseConnector):
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
         await self.repos.timestamps.cancel()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git content cache: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from app.connectors.core.base.content_cache.repo_index import IndexNotComplete, RepoIndex
+from app.connectors.core.base.content_cache.repo_index import (
+    IndexNotComplete,
+    RepoIndex,
+)
 from app.connectors.core.base.content_cache.types import Decision, KeptEntry, StoredRow
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40

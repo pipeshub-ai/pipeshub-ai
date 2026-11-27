@@ -78,7 +78,7 @@ class Rig:
 
 
 @pytest.fixture
-async def rig(tmp_path: Path):  # noqa: ANN201
+async def rig(tmp_path: Path):
     blobs = {
         "a.txt": b"alpha\n" * 10,
         "b.txt": b"beta\r\n" * 10,
@@ -139,7 +139,7 @@ async def test_the_token_reaches_the_host_but_never_a_command_line(rig: Rig, mon
     seen: list[tuple[tuple[str, ...], dict[str, str]]] = []
     real = asyncio.create_subprocess_exec
 
-    async def spy(*argv, **kw):  # noqa: ANN202
+    async def spy(*argv, **kw):
         seen.append((tuple(argv), dict(kw.get("env") or {})))
         return await real(*argv, **kw)
 
@@ -222,7 +222,7 @@ class Limited(GitHttpHost):
 
     limit: int = 200
 
-    async def _handle(self, request):  # noqa: ANN202
+    async def _handle(self, request):
         from aiohttp import web
 
         if request.method == "POST" and (request.content_length or 0) > self.limit:

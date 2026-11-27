@@ -23,27 +23,27 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
+from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
-
+from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
 from app.connectors.sources.github_teams.models import (
     blob_external_id as _blob_external_id,
+)
+from app.connectors.sources.github_teams.models import (
     tree_external_id as _tree_external_id,
 )
 from app.connectors.sources.github_teams.repos import ReposSync
 from app.connectors.sources.github_teams.timestamps import (
     aggregate_folder_timestamps as _aggregate_folder_timestamps,
 )
-from app.config.constants.arangodb import ProgressStatus
-from app.connectors.core.registry.filters import FilterCollection
 from app.models.entities import CodeFileRecord
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.services.graph_db.common.record_visibility import RecordVisibility
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
-    make_comparison,
     make_compare_file,
+    make_comparison,
     make_git_tree,
     make_mock_connector,
     make_repo,
@@ -1136,7 +1136,9 @@ class TestIncrementalSyncEndToEnd:
     async def test_overflow_files_limit_triggers_fallback(self) -> None:
         c = make_mock_connector()
         repo = make_repo(repo_id=1)
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_FILES_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_FILES_LIMIT,
+        )
         many_files = [
             make_compare_file(filename=f"f{i}.py", status="modified", sha=f"sha-{i}")
             for i in range(COMPARE_COMMITS_FILES_LIMIT)
@@ -1814,7 +1816,9 @@ class TestFullSyncFailures:
 
 class TestIncrementalCompareLimits:
     async def test_compare_files_cap_returns_false(self) -> None:
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_FILES_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_FILES_LIMIT,
+        )
 
         c = make_mock_connector()
         files = [
@@ -1826,7 +1830,9 @@ class TestIncrementalCompareLimits:
         assert await ReposSync(c)._incremental_sync(make_repo(repo_id=1), "old", "new") is False
 
     async def test_compare_commits_cap_returns_false(self) -> None:
-        from app.connectors.sources.github_teams.constants import COMPARE_COMMITS_TOTAL_LIMIT
+        from app.connectors.sources.github_teams.constants import (
+            COMPARE_COMMITS_TOTAL_LIMIT,
+        )
 
         c = make_mock_connector()
         truncated = make_git_tree([], truncated=True)
