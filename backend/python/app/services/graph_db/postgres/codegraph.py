@@ -53,6 +53,24 @@ def _filters(filters: dict | None, in_filters: dict | None = None) -> list:
     return [[_field(k) for k in keys], [_j((filters or {})[k]) for k in keys], _j({_field(k): list(v) for k, v in (in_filters or {}).items()})]
 
 
+def _records_by_group(collection: str, filters: dict[str, Any] | None, in_filters: dict[str, list[Any]] | None) -> tuple[str, list[str] | None, str | None] | None:
+    """The arguments of ``graph.records_count_by_group`` when ``count_nodes_by_filters`` asks exactly what it answers (the records of one group, optionally at some
+    statuses, optionally with the org the record carries), else None. Anything else (another key, a value that is not a string) stays on the generic statement."""
+    filters = filters or {}
+    group = filters.get("recordGroupId")
+    if collection != CollectionNames.RECORDS.value or not isinstance(group, str) or not 1 <= len(group) <= 200 or not set(filters) <= {"recordGroupId", "orgId"}:
+        return None
+    doc_org = filters.get("orgId")
+    if "orgId" in filters and not (isinstance(doc_org, str) and 1 <= len(doc_org) <= 200):
+        return None
+    if not set(in_filters or {}) <= {"indexingStatus"}:
+        return None
+    statuses = (in_filters or {}).get("indexingStatus")
+    if statuses is not None and not (isinstance(statuses, list) and len(statuses) <= 64 and all(isinstance(v, str) and 1 <= len(v) <= 200 for v in statuses)):
+        return None
+    return group, statuses, doc_org
+
+
 def _like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -377,6 +395,11 @@ class CodeGraphMixin(PgBase):
     async def count_nodes_by_filters(self, collection: str, filters: dict[str, Any] | None = None, in_filters: dict[str, list[Any]] | None = None,
                                      transaction: str | None = None) -> int:
         org = current_org_id()
+        if (group := _records_by_group(collection, filters, in_filters)) is not None:
+            # The one count a connector sync owes: by group and status, from the vetted function that reads the partial index (a plain statement under row-level
+            # security cannot use it). The same rows as the statement below counts.
+            return int(await self._q(lambda tx: tx.fetchval(
+                "/* pipeshub:graph.records_count_by_group */ SELECT graph.records_count_by_group($1, $2, $3)", *group), transaction) or 0)
         keys, vals, ins = _filters(filters, in_filters)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_nodes_by_filters */ SELECT count(*) FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = $2

@@ -7,7 +7,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Coroutine
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from dependency_injector import providers
 
@@ -222,6 +222,14 @@ _LOCK_RELEASE_RETRY_DELAY = 0.1
 MAX_REQUEUE_IDS = 500
 
 
+class ConnectorCacheMarks(Protocol):
+    """What a connector's on-disk cache lets the delete path undo: the marks a delete leaves for other processes
+    (a tombstone on a shared volume) that must not outlive a delete that was reverted. Implementations never raise
+    for a missing or unreachable cache."""
+
+    async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+
 class EventService:
     """Event service for handling connector-specific events"""
 
@@ -230,10 +238,24 @@ class EventService:
         logger: logging.Logger,
         app_container: ConnectorAppContainer,
         graph_provider: IGraphDBProvider,
+        cache_marks: ConnectorCacheMarks | None = None,
     ) -> None:
         self.logger = logger
         self.graph_provider = graph_provider
         self.app_container = app_container
+        self.cache_marks = cache_marks
+
+    async def _clear_cache_marks(self, org_id: str, connector_id: str) -> None:
+        """After a reverted delete: the connector lives, so a mark that says it is going away is removed. A cache that
+        cannot be reached never fails the revert; the sweeper removes a stale mark."""
+        if self.cache_marks is None:
+            return
+        try:
+            await self.cache_marks.clear_delete_marks(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                f"Could not clear the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
+            )
 
     async def _update_app_status(
         self,
@@ -2013,6 +2035,7 @@ class EventService:
                     CollectionNames.APPS.value
                 )
                 self.logger.info(f"Reverted status for connector {connector_id}")
+                await self._clear_cache_marks(org_id, connector_id)
             except Exception as revert_err:
                 self.logger.error(
                     f"Failed to revert status for connector {connector_id}: {revert_err}. "
