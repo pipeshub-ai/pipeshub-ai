@@ -3,6 +3,7 @@
 """S3 setup: the Enable connection test (PP-112) and its notice (PP-120), and the setup guidance in the registry (PP-102, PP-104, PP-111)."""
 
 import logging
+import os
 import time
 import uuid
 
@@ -15,7 +16,8 @@ from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 logger = logging.getLogger("s3-setup-test")
 
 # Owned by AWS: any other account's key can list its own buckets but gets 403 listing this one.
-UNREADABLE_BUCKET = "aws"
+# The simulator has no other account; s3_sim.env names a bucket of its own the key is denied on.
+UNREADABLE_BUCKET = os.getenv("S3_UNREADABLE_BUCKET") or "aws"
 
 
 def _wait_for_notification_title(client: PipeshubClient, prefix: str, timeout: float = 60) -> str | None:

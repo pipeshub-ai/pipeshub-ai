@@ -2,9 +2,9 @@
 
 """S3 on a shared AWS account: a read-only key that can list more buckets than it may read.
 
-Runs against real AWS with the suite's S3 key and writes nothing to S3. The key
-must be able to list its buckets, read at least one, and be refused on at least
-one other; otherwise the module skips.
+Runs against real AWS, or the S3 simulator (see conftest.py), with the suite's S3
+key and writes nothing to S3. The key must be able to list its buckets, read at
+least one, and be refused on at least one other; otherwise the module skips.
 
   TC-SHARED-001  Only the readable buckets get a group; every object of them has a record
   TC-SHARED-002  One notice names every bucket that was skipped; no per-bucket notices
@@ -12,6 +12,7 @@ one other; otherwise the module skips.
   TC-SHARED-004  A record streams the object's bytes; its console link encodes the key
   TC-SHARED-005  A wrong secret is refused with AWS's own reason
   TC-SHARED-006  Bucket Names options page with AWS's own token and search with its Prefix
+                 (skips in the simulator: moto returns no ListBuckets ContinuationToken)
   Teardown       Deleting the connector removes all of its graph
 """
 
@@ -26,6 +27,7 @@ import pytest
 import pytest_asyncio
 from botocore.exceptions import ClientError
 
+from connectors.s3.conftest import skip_in_simulator
 from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import async_poll_until
@@ -199,6 +201,10 @@ class TestS3SharedAccount:
     async def test_tc_shared_006_bucket_options_page_and_search_at_aws(
         self, shared_account, s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient,
     ) -> None:
+        skip_in_simulator(
+            "moto 5.2.5 stops ListBuckets at MaxBuckets but returns no ContinuationToken "
+            "(moto/s3/responses.py all_buckets), so a second page cannot be asked for"
+        )
         cid = shared_account["connector_id"]
         names = sorted(set(shared_account["readable"]) | set(shared_account["denied"]))
         # The shared prefix of the most buckets, so the search spans more than one page.
