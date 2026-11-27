@@ -1,0 +1,169 @@
+"""Chunk sizing from measured resources (S8a part 2; TG-14 model use, TG-31/TG-44 planning rules)."""
+
+import os
+from collections.abc import Iterator
+from types import SimpleNamespace
+
+import pytest
+
+from app.connectors.core.base.content_cache import size_budget as sb
+from app.connectors.core.base.content_cache.size_budget import (
+    BootstrapRss,
+    ChunkCursor,
+    ChunkPlan,
+    chunk_floor,
+    halve,
+    measure_budget,
+    plan_chunks,
+)
+from app.connectors.core.base.content_cache.types import Budget, HeldBlob
+
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+ROOMY = Budget(disk_bytes=10 * GIB, mem_anon_bytes=8 * GIB, mem_cache_bytes=GIB, inodes=10**6)
+
+
+def blob(n: int, size: int | None) -> HeldBlob:
+    return HeldBlob(path=f"f{n}".encode(), sha=f"{n:040x}", size_est=size, chunk=None)
+
+
+def test_known_sizes_pack_up_to_the_disk_budget_and_every_blob_lands_in_exactly_one_chunk() -> None:
+    held = [blob(i, 10 * MIB) for i in range(100)]
+    budget = Budget(250 * MIB, 8 * GIB, 0, 10**6)
+    plans = list(plan_chunks(held, budget, blob_cap=20 * MIB))
+    assert len(plans) > 1
+    assert all(p.est_bytes <= 250 * MIB and not p.below_floor for p in plans)
+    assert [s for p in plans for s in p.shas] == [b.sha for b in held]
+    assert [p.index for p in plans] == list(range(len(plans)))
+
+
+def test_one_unknown_blob_is_costed_at_the_floor_and_the_rest_at_p99() -> None:
+    held = [blob(i, None) for i in range(5)]
+    plan = next(plan_chunks(held, ROOMY, blob_cap=100 * MIB, p99=2 * MIB))
+    assert plan.est_bytes == 100 * MIB + 4 * 2 * MIB
+    assert plan.unknown == 5
+
+
+def test_budget_below_the_floor_sends_unknown_sized_members_to_rest_not_to_an_error() -> None:
+    held = [blob(i, None) for i in range(3)]
+    plans = list(plan_chunks(held, Budget(50 * MIB, 8 * GIB, 0, 10**6), blob_cap=sb.PLATFORM_MAX_BLOB))
+    assert [p.below_floor for p in plans] == [True]
+    assert plans[0].fsize_bytes == 0 and len(plans[0].shas) == 3
+
+
+def test_a_known_blob_larger_than_the_budget_is_its_own_rest_chunk_between_git_chunks() -> None:
+    held = [blob(1, MIB), blob(2, 500 * MIB), blob(3, MIB)]
+    plans = list(plan_chunks(held, Budget(100 * MIB, 8 * GIB, 0, 10**6), blob_cap=20 * MIB))
+    assert [(p.below_floor, p.shas) for p in plans] == [
+        (False, (held[0].sha,)),
+        (True, (held[1].sha,)),
+        (False, (held[2].sha,)),
+    ]
+
+
+def test_inodes_below_one_chunks_need_send_everything_to_rest() -> None:
+    plans = list(plan_chunks([blob(1, 10)], Budget(10 * GIB, 8 * GIB, 0, 3), blob_cap=MIB))
+    assert plans and all(p.below_floor for p in plans)
+
+
+def test_memory_model_limits_the_object_count_and_the_floor_stands_in_for_the_largest_unknown() -> None:
+    model = BootstrapRss()
+    mem = model.expected(10, 5 * MIB)
+    held = [blob(i, 5 * MIB) for i in range(50)]
+    plan = next(plan_chunks(held, Budget(100 * GIB, mem, 0, 10**6), blob_cap=5 * MIB))
+    assert len(plan.shas) == 10
+    # An unknown member must be priced at the floor: 100 MiB of floor does not fit a 64 MiB anonymous budget.
+    tight = Budget(100 * GIB, 64 * MIB, 0, 10**6)
+    assert next(plan_chunks([blob(1, None)], tight, blob_cap=sb.PLATFORM_MAX_BLOB)).below_floor
+
+
+def test_the_want_list_is_bounded_and_duplicate_shas_are_wanted_once() -> None:
+    same = [HeldBlob(f"p{i}".encode(), "a" * 40, 5, None) for i in range(10)]
+    plan = next(plan_chunks(same, ROOMY, blob_cap=MIB))
+    assert plan.shas == ("a" * 40,)
+    many = [blob(i, 1) for i in range(30)]
+    cursor = ChunkCursor(many, blob_cap=MIB, max_wants=10)
+    assert [len(cursor.next(ROOMY).shas) for _ in range(3)] == [10, 10, 10]  # type: ignore[union-attr]
+    assert cursor.next(ROOMY) is None
+
+
+def test_the_cursor_is_lazy_so_a_huge_listing_is_never_materialised() -> None:
+    pulled = []
+
+    def stream() -> Iterator[HeldBlob]:
+        for i in range(10**9):
+            pulled.append(i)
+            yield blob(i, 1)
+
+    cursor = ChunkCursor(stream(), blob_cap=MIB, max_wants=100)
+    cursor.next(ROOMY)
+    assert len(pulled) <= 102
+
+
+def test_the_budget_is_read_again_for_each_chunk() -> None:
+    cursor = ChunkCursor([blob(i, 10 * MIB) for i in range(20)], blob_cap=MIB)
+    first = cursor.next(Budget(100 * MIB, 8 * GIB, 0, 10**6))
+    second = cursor.next(Budget(30 * MIB, 8 * GIB, 0, 10**6))
+    assert first and second and len(first.shas) > len(second.shas)
+
+
+def test_halving_keeps_members_sizes_and_the_budget_and_stops_at_one() -> None:
+    plan = ChunkPlan(0, ("a" * 40, "b" * 40, "c" * 40), 30, 999, False, 1, (("a" * 40, 10), ("b" * 40, 20)))
+    left, right = halve(plan)  # type: ignore[misc]
+    assert (left.shas, right.shas) == (("a" * 40,), ("b" * 40, "c" * 40))
+    assert left.fsize_bytes == right.fsize_bytes == 999 and right.unknown == 1 and left.est_bytes == 10
+    assert halve(left) is None
+
+
+def test_floor_is_the_largest_measured_blob_only_when_all_are_measured() -> None:
+    assert chunk_floor(20 * MIB, all_measured=True) == 20 * MIB
+    assert chunk_floor(20 * MIB, all_measured=False) == sb.PLATFORM_MAX_BLOB
+    assert chunk_floor(None, all_measured=True) == sb.PLATFORM_MAX_BLOB
+
+
+def _vfs(blocks: int, avail: int, files: int, favail: int) -> SimpleNamespace:
+    return SimpleNamespace(f_frsize=4096, f_blocks=blocks, f_bavail=avail, f_files=files, f_favail=favail)
+
+
+def test_measured_budget_is_free_space_less_the_reserve_split_between_concurrent_fetches(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 600, 1000, 500))
+    one = measure_budget(tmp_path, concurrent_fetches=1, reserve=10)
+    two = measure_budget(tmp_path, concurrent_fetches=2, reserve=10)
+    assert one.disk_bytes == (600 - 100) * 4096 and one.inodes == 400
+    assert two.disk_bytes == one.disk_bytes // 2 and two.inodes == 200
+
+
+def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 600, 1000, 500))
+    assert measure_budget(tmp_path, concurrent_fetches=1, reserve=10, cap_bytes=MIB, used_bytes=MIB - 5).disk_bytes == 5
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 50, 1000, 50))
+    assert measure_budget(tmp_path, concurrent_fetches=1, reserve=10).disk_bytes == 0
+
+
+def test_the_container_ledger_takes_memory_off_every_process_budget(tmp_path) -> None:
+    class Ledger:
+        def __init__(self, held: int) -> None:
+            self.held = held
+
+        def committed(self) -> int:
+            return self.held
+
+        def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+            return None
+
+        def release(self, ticket: str) -> None: ...
+
+    free = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(0))
+    held = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(free.mem_anon_bytes // 2))
+    assert held.mem_anon_bytes < free.mem_anon_bytes
+    assert measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(10**15)).mem_anon_bytes == 0
+
+
+def test_effective_cpus_is_at_least_one() -> None:
+    assert sb.effective_cpus() >= 1
+
+
+@pytest.mark.parametrize("value", ["", "x", "-1", "100", "250"])
+def test_a_bad_reserve_percent_falls_back_to_the_default(monkeypatch, value) -> None:
+    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", value)
+    assert sb.reserve_percent() == sb.DEFAULT_RESERVE_PERCENT

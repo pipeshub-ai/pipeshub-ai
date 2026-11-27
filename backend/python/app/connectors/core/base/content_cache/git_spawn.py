@@ -1,0 +1,245 @@
+"""Running git on a hostile repository: the spawn chain, the environment, the fsck policy and the process watch.
+
+Every command goes through ``setpriv --pdeathsig KILL -- /bin/sh -c 'ulimit -c 0 && ulimit -f "$1" && shift && exec
+"$@"'``: git dies with its parent, writes no core file (which would hold the token), and cannot write a file larger
+than the chunk's budget. ``prlimit`` is not in the product image, and no Python runs between fork and exec.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import os
+import re
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final
+
+from harness_core.repos.git_cli import (
+    HOUSEKEEPING_OFF,
+    GitFailure,
+    classify_failure,
+    config_args,
+    config_names_a_remote,
+    config_pairs,
+    drain_stderr,
+    git_env,
+    kill_group,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
+
+SHELL: Final = "/bin/sh"
+_ULIMIT_SCRIPT: Final = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"'
+# dash counts ``ulimit -f`` in 512-byte blocks (bash in 1024): the unit this chain is written for.
+FSIZE_BLOCK: Final = 512
+
+# Messages a hostile or merely sloppy repository may carry that do not make its blobs unsafe to read. Everything
+# else git's fsck calls an error stays fatal: hasDotgit, hasDotdot, fullPathname, duplicateEntries, treeNotSorted...
+FSCK_TOLERATED: Final = (
+    "badTimezone",
+    "badDate",
+    "badDateOverflow",
+    "zeroPaddedDate",
+    "zeroPaddedFilemode",
+    "missingEmail",
+    "badEmail",
+    "missingSpaceBeforeEmail",
+    "missingSpaceBeforeDate",
+    "badName",
+    "emptyName",
+    "missingNameBeforeEmail",
+)
+FSCK_FATAL: Final = frozenset({"hasDotgit", "hasDotdot", "hasDot", "fullPathname", "duplicateEntries", "treeNotSorted"})
+
+_SHA: Final = re.compile(r"[0-9a-f]{40}")
+
+
+def is_sha(value: str) -> bool:
+    return _SHA.fullmatch(value) is not None
+
+
+def ulimit_blocks(nbytes: int) -> int:
+    return -(-max(0, nbytes) // FSIZE_BLOCK)
+
+
+def spawn_argv(git_args: Sequence[str], *, git_bin: str = "git", fsize_bytes: int | None = None) -> list[str]:
+    """The command line of one git command inside the spawn chain. ``fsize_bytes=None`` leaves file size unlimited."""
+    limit = "unlimited" if fsize_bytes is None else str(ulimit_blocks(fsize_bytes))
+    return ["setpriv", "--pdeathsig", "KILL", "--", SHELL, "-c", _ULIMIT_SCRIPT, "sh", limit, git_bin, *git_args]
+
+
+def fsck_args() -> list[str]:
+    return config_args((f"fetch.fsck.{msg}", "ignore") for msg in FSCK_TOLERATED)
+
+
+def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
+    """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
+    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
+    pairs = [
+        *config_pairs(),
+        *HOUSEKEEPING_OFF,
+        ("pack.threads", str(threads)),
+        ("fetch.unpackLimit", "1"),
+        ("transfer.unpackLimit", "1"),
+        ("safe.directory", str(git_dir)),
+    ]
+    if ca_file:
+        pairs.append(("http.sslCAInfo", ca_file))
+    return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
+
+
+def read_config(git_dir: Path) -> list[str]:
+    return config_args((*config_pairs(reads=True), *HOUSEKEEPING_OFF, ("safe.directory", str(git_dir))))
+
+
+def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
+    """The environment of a fetch, built from nothing. The token is one URL-scoped header in the environment: it is on
+    no command line and in no file."""
+    env = git_env(home)
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env |= {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+        }
+    return env
+
+
+class UnsafeRepository(RuntimeError):
+    """A read command was asked to run in a repository that could fetch lazily: it is a promisor repository or its
+    config names a remote. Never run, because the read could reach the network or die at the first missing object."""
+
+
+def assert_readable(git_dir: Path) -> None:
+    pack = git_dir / "objects" / "pack"
+    if pack.is_dir() and any(name.endswith(".promisor") for name in os.listdir(pack)):
+        raise UnsafeRepository("promisor repository")
+    try:
+        text = (git_dir / "config").read_text("utf-8", "replace").lower()
+    except FileNotFoundError:
+        text = ""
+    if "promisor" in text or "partialclone" in text:
+        raise UnsafeRepository("promisor repository")
+    if config_names_a_remote(git_dir):
+        raise UnsafeRepository("remote url in config")
+
+
+_SIGXFSZ_TEXT: Final = re.compile(r"died of signal 25|file size limit exceeded", re.IGNORECASE)
+_NOT_OUR_REF: Final = re.compile(r"not our ref ([0-9a-f]{40})")
+
+
+def classify(stderr: str, returncode: int | None) -> GitFailure:
+    """``classify_failure`` plus the SIGXFSZ wording git uses for a child killed by the file-size limit."""
+    if _SIGXFSZ_TEXT.search(stderr):
+        return GitFailure("disk")
+    return classify_failure(stderr, returncode)
+
+
+def not_our_ref_sha(stderr: str) -> str | None:
+    found = _NOT_OUR_REF.search(stderr)
+    return found[1] if found else None
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    returncode: int
+    stdout: bytes
+    stderr: str
+    stopped: bool = False
+    stalled: bool = False
+    pid: int = 0
+
+
+async def run_git(
+    git_args: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    cwd: Path | None = None,
+    stdin: bytes | None = None,
+    fsize_bytes: int | None = None,
+    stop: Callable[[], bool] | None = None,
+    tick_s: float = 0.25,
+    silence_s: float | None = None,
+    progress_of: Callable[[], int] | None = None,
+    on_spawn: Callable[[int], None] | None = None,
+    git_bin: str = "git",
+) -> RunResult:
+    """Runs one git command in its own session, draining stderr into a bounded tail. ``stop`` is asked every tick and
+    kills the whole group; ``silence_s`` kills it when neither stderr nor ``progress_of()`` (a size, for a growing
+    temporary pack) has moved for that long. Progress text, including the host's ``remote:`` lines, is only used as
+    a sign of life and is never kept."""
+    process = await asyncio.create_subprocess_exec(
+        *spawn_argv(git_args, git_bin=git_bin, fsize_bytes=fsize_bytes),
+        env=dict(env),
+        cwd=cwd,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    if on_spawn is not None:
+        on_spawn(process.pid)
+    seen = {"at": time.monotonic()}
+
+    def alive(_line: str) -> None:
+        seen["at"] = time.monotonic()
+
+    tail = drain_stderr(process.stderr, on_progress=alive)
+
+    async def feed() -> None:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            if stdin:
+                process.stdin.write(stdin)
+                await process.stdin.drain()
+            process.stdin.close()
+
+    async def collect() -> bytes:
+        return await process.stdout.read()  # type: ignore[union-attr]
+
+    feeding = asyncio.ensure_future(feed())
+    out = asyncio.ensure_future(collect())
+    waiter = asyncio.ensure_future(process.wait())
+    stopped = stalled = False
+    last_progress = progress_of() if progress_of else 0
+    try:
+        while True:
+            done, _ = await asyncio.wait({waiter}, timeout=tick_s)
+            if done:
+                break
+            if stop is not None and stop():
+                stopped = True
+            elif silence_s is not None:
+                now_progress = progress_of() if progress_of else 0
+                if now_progress != last_progress:
+                    last_progress = now_progress
+                    seen["at"] = time.monotonic()
+                elif time.monotonic() - seen["at"] > silence_s:
+                    stalled = True
+            if stopped or stalled:
+                kill_group(process.pid)
+                await waiter
+                break
+    except BaseException:
+        kill_group(process.pid)
+        raise
+    finally:
+        if not waiter.done():
+            kill_group(process.pid)
+            await asyncio.shield(waiter)
+        feeding.cancel()
+    # A straggler outside the session that still holds the pipes must not hold us.
+    done, _ = await asyncio.wait({out, tail}, timeout=5 if (stopped or stalled) else None)
+    data = out.result() if out in done else b""
+    text = tail.result().text() if tail in done else ""
+    for task in (out, tail):
+        task.cancel()
+    if stopped or stalled:
+        kill_group(process.pid)  # a member that left the group (setsid) is found by session
+    return RunResult(process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid)

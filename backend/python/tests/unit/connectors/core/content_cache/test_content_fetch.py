@@ -1,0 +1,416 @@
+"""Chunked blob-by-sha fetch, sizing checks, serving and eviction against a local smart-HTTP host
+(S8a part 2: TG-1 fetch half, TG-9, TG-17, TG-20, TG-41, TG-44, TG-50, TG-55, TG-59)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import os
+import shutil
+import ssl
+import stat
+import subprocess
+import time
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.connectors.core.base.content_cache import git_spawn
+from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.size_budget import ChunkPlan
+from app.connectors.core.base.content_cache.types import Budget, RepoKey, StopReason
+from tests.support.git_host import (
+    GitHttpHost,
+    bare_repository,
+    git,
+    https_pki,
+    working_copy,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+
+KEY = RepoKey("org1", "conn1", "repo1")
+BUDGET = Budget(10 * 1024**3, 8 * 1024**3, 0, 10**6)
+TOKEN = "ghp_NotARealToken0123456789"
+
+
+class Never:
+    def reason(self) -> StopReason | None:
+        return None
+
+
+class Flag:
+    def __init__(self) -> None:
+        self.on = False
+
+    def reason(self) -> StopReason | None:
+        return StopReason.EVENT if self.on else None
+
+
+def blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+class Rig:
+    def __init__(self, tmp: Path, host: GitHttpHost, ca: str, blobs: dict[str, bytes]) -> None:
+        self.host, self.ca, self.blobs, self.tmp = host, ca, blobs, tmp
+        self.url = f"https://localhost:{host.port}/acme/widgets.git"
+        self.sha = {name: blob_sha(data) for name, data in blobs.items()}
+
+    def cache(self, **kw) -> ContentCache:
+        async def remote(_key: RepoKey) -> GitRemote:
+            return GitRemote(self.url, TOKEN)
+
+        return ContentCache(self.tmp / "cache", remote, ca_file=self.ca, tick_s=0.05, **kw)
+
+    def plan(self, *names: str, index: int = 0, fsize: int = 0, known: bool = True) -> ChunkPlan:
+        shas = tuple(self.sha[n] for n in names)
+        sizes = tuple((self.sha[n], len(self.blobs[n])) for n in names) if known else ()
+        return ChunkPlan(index, shas, sum(v for _, v in sizes), fsize, False, 0 if known else len(names), sizes)
+
+    @property
+    def uploads(self) -> int:
+        return sum(1 for p in self.host.paths if p.endswith("git-upload-pack") and "service=" not in p)
+
+
+@pytest.fixture
+async def rig(tmp_path: Path):  # noqa: ANN201
+    blobs = {
+        "a.txt": b"alpha\n" * 10,
+        "b.txt": b"beta\r\n" * 10,
+        "c.bin": os.urandom(2000),
+        "d.bin": os.urandom(300_000),
+        "e.bin": os.urandom(300_000),
+        "f.bin": os.urandom(300_000),
+        "g.bin": os.urandom(300_000),
+    }
+    seed = working_copy(tmp_path / "seed")
+    for name, data in blobs.items():
+        (seed / name).write_bytes(data)
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "all", cwd=seed)
+    bare = bare_repository(tmp_path / "srv", "acme/widgets", seed)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    host = GitHttpHost(tmp_path / "srv")
+    await host.start("127.0.0.1", tls=tls)
+    yield Rig(tmp_path, host, str(tmp_path / "ca.pem"), blobs)
+    await host.stop()
+
+
+def packs(cache: ContentCache) -> list[str]:
+    d = cache.content_dir(KEY) / "objects" / "pack"
+    return sorted(os.listdir(d)) if d.is_dir() else []
+
+
+async def test_a_chunk_is_one_request_without_a_filter_into_a_non_promisor_repo_with_measured_sizes(rig: Rig) -> None:
+    cache = rig.cache()
+    plan = rig.plan("a.txt", "b.txt", "c.bin")
+    result = await cache.fetch_chunk(KEY, plan, stop=Never(), budget=BUDGET)
+    assert result.failure is None and result.missing == () and result.fetched == 3
+    assert result.sizes == {rig.sha[n]: len(rig.blobs[n]) for n in ("a.txt", "b.txt", "c.bin")}
+    assert rig.uploads == 1, "one POST for the whole chunk"
+    names = packs(cache)
+    assert sum(n.endswith(".pack") for n in names) == sum(n.endswith(".idx") for n in names) == 1
+    assert not any(n.endswith(".promisor") for n in names)
+    config = (cache.content_dir(KEY) / "config").read_text()
+    assert "url" not in config and "promisor" not in config.lower(), "no remote URL in any repo config"
+    staging = cache.cache_dir / "org1" / "conn1" / "repo1" / "staging"
+    assert not staging.exists() or os.listdir(staging) == []
+    assert result.bytes_received > 0
+
+
+async def test_a_one_blob_chunk_is_still_a_pack_not_a_loose_object(rig: Rig) -> None:
+    """``fetch.unpackLimit=1``: git's default would unpack fewer than 100 objects loose, with no index to read."""
+    cache = rig.cache()
+    result = await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    assert result.failure is None and result.fetched == 1 and len(packs(cache)) >= 3
+
+
+async def test_the_token_reaches_the_host_but_never_a_command_line(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[tuple[str, ...], dict[str, str]]] = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*argv, **kw):  # noqa: ANN202
+        seen.append((tuple(argv), dict(kw.get("env") or {})))
+        return await real(*argv, **kw)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    cache = rig.cache()
+    await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    expected = "Basic " + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    assert expected in rig.host.authorizations
+    assert seen and all(TOKEN not in " ".join(argv) and expected not in " ".join(argv) for argv, _ in seen)
+    fetches = [(a, e) for a, e in seen if "fetch" in a]
+    assert fetches and all(TOKEN not in v for _, e in fetches for k, v in e.items() if k != "GIT_CONFIG_VALUE_0")
+    reads = [e for a, e in seen if "cat-file" in a or "show-index" in a]
+    assert reads and all(e["GIT_ALLOW_PROTOCOL"] == "" and e["GIT_NO_LAZY_FETCH"] == "1" for e in reads)
+    assert all("GIT_CONFIG_COUNT" not in e for e in reads), "reads carry no token"
+
+
+async def test_an_omitted_blob_is_absent_after_fetch_and_goes_to_rest_never_oversized(rig: Rig, tmp_path: Path) -> None:
+    """TG-41 (iii): a host that leaves out one wanted object (the wrapper drops the first want before the fetch)."""
+    wrapper = tmp_path / "git-omit"
+    wrapper.write_text(
+        '#!/bin/sh\ncase " $* " in *" fetch "*) tail -n +2 | /usr/bin/git "$@";; *) exec /usr/bin/git "$@";; esac\n'
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    cache = rig.cache(git_bin=str(wrapper))
+    plan = rig.plan("a.txt", "b.txt", "c.bin")
+    steps = [s async for s in cache.fetch_plan(KEY, plan, stop=Never(), budget=BUDGET)]
+    by = {s.disposition: s for s in steps}
+    assert by["rest"].shas == (rig.sha["a.txt"],) and by["rest"].reason == "absent_after_fetch"
+    assert set(by["present"].shas) == {rig.sha["b.txt"], rig.sha["c.bin"]}
+    assert all(s.sizes == {} or s.disposition == "present" for s in steps)
+
+
+async def test_an_unknown_sha_mid_list_goes_to_rest_and_the_rest_of_the_chunk_is_retried_once(rig: Rig) -> None:
+    ghost = "ab" * 20
+    plan = ChunkPlan(0, (rig.sha["a.txt"], ghost, rig.sha["b.txt"]), 0)
+    cache = rig.cache()
+    steps = [s async for s in cache.fetch_plan(KEY, plan, stop=Never(), budget=BUDGET)]
+    kinds = {s.disposition: s for s in steps}
+    assert kinds["rest"].shas == (ghost,) and kinds["rest"].reason == "not_our_ref"
+    assert set(kinds["present"].shas) == {rig.sha["a.txt"], rig.sha["b.txt"]}
+    assert rig.uploads == 2, "the first request is refused as a whole, then the rest is asked for once"
+
+
+async def test_a_second_not_our_ref_defers_the_remaining_members(rig: Rig) -> None:
+    g1, g2 = "ab" * 20, "cd" * 20
+    plan = ChunkPlan(0, (g1, rig.sha["a.txt"], g2), 0)
+    steps = [s async for s in rig.cache().fetch_plan(KEY, plan, stop=Never(), budget=BUDGET)]
+    assert [s.disposition for s in steps if s.disposition == "present"] == []
+    deferred = [s for s in steps if s.disposition == "deferred"]
+    assert deferred and set(deferred[0].shas) == {rig.sha["a.txt"], g2}
+    assert any(s.disposition == "rest" and s.shas == (g1,) for s in steps)
+
+
+async def test_a_disk_breach_halves_the_chunk_and_a_single_member_above_the_budget_goes_to_rest(rig: Rig) -> None:
+    """TG-44 (ii): an RLIMIT_FSIZE of 400 KB holds one 300 KB blob per pack, never two; the 600 KB pair is halved."""
+    names = ("d.bin", "e.bin")
+    cache = rig.cache()
+    plan = rig.plan(*names, fsize=400_000)
+    steps = [s async for s in cache.fetch_plan(KEY, plan, stop=Never(), budget=BUDGET)]
+    present = [sha for s in steps if s.disposition == "present" for sha in s.shas]
+    assert set(present) == {rig.sha[n] for n in names}
+    assert not [s for s in steps if s.disposition == "rest"]
+    assert rig.uploads >= 3, "one failed whole, then each half"
+    tiny = rig.plan("d.bin", "e.bin", fsize=100_000)
+    steps = [s async for s in rig.cache().fetch_plan(RepoKey("o", "c", "r2"), tiny, stop=Never(), budget=BUDGET)]
+    assert {s.disposition for s in steps} == {"rest"}
+    assert {sha for s in steps for sha in s.shas} == {rig.sha["d.bin"], rig.sha["e.bin"]}
+    assert all(s.reason == "disk_singleton" and s.failure and s.failure.kind == "disk" for s in steps)
+
+
+async def test_a_plan_below_the_floor_makes_no_request(rig: Rig) -> None:
+    plan = ChunkPlan(0, (rig.sha["a.txt"],), 0, 0, True)
+    steps = [s async for s in rig.cache().fetch_plan(KEY, plan, stop=Never(), budget=BUDGET)]
+    assert [(s.disposition, s.reason) for s in steps] == [("rest", "below_floor")]
+    assert rig.host.paths == []
+
+
+class Limited(GitHttpHost):
+    """A host that refuses (413) an upload request body larger than ``limit`` bytes."""
+
+    limit: int = 200
+
+    async def _handle(self, request):  # noqa: ANN202
+        from aiohttp import web
+
+        if request.method == "POST" and (request.content_length or 0) > self.limit:
+            self.paths.append(request.path_qs)
+            return web.Response(status=413)
+        return await super()._handle(request)
+
+
+async def test_a_refused_want_list_is_halved_until_the_host_accepts_it(rig: Rig) -> None:
+    ca, cert, key = https_pki(["localhost"])
+    del ca
+    (rig.tmp / "cert2.pem").write_text(cert)
+    (rig.tmp / "key2.pem").write_text(key)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(rig.tmp / "cert.pem"), str(rig.tmp / "key.pem"))
+    limited = Limited(rig.tmp / "srv")
+    await limited.start("127.0.0.1", tls=tls)
+    try:
+        names = ("a.txt", "b.txt", "c.bin", "d.bin")
+        rig.url = f"https://localhost:{limited.port}/acme/widgets.git"
+        steps = [s async for s in rig.cache().fetch_plan(KEY, rig.plan(*names), stop=Never(), budget=BUDGET)]
+    finally:
+        await limited.stop()
+    present = {sha for s in steps if s.disposition == "present" for sha in s.shas}
+    assert present == {rig.sha[n] for n in names}
+    assert sum(p.endswith("git-upload-pack") for p in limited.paths) > 3
+
+
+async def test_read_blob_serves_blob_bytes_misses_for_absent_objects_and_picks_up_later_packs(rig: Rig) -> None:
+    cache = rig.cache()
+    try:
+        await cache.fetch_chunk(KEY, rig.plan("a.txt", "b.txt"), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["b.txt"]) == rig.blobs["b.txt"], "CRLF bytes as stored, not checkout"
+        assert await cache.read_blob(KEY, rig.sha["c.bin"]) is None
+        assert await cache.read_blob(KEY, "zz") is None and await cache.read_blob(KEY, "ab" * 20) is None
+        await cache.fetch_chunk(KEY, rig.plan("c.bin", index=1), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["c.bin"]) == rig.blobs["c.bin"], "a pack moved in under a live server"
+        assert cache.server_restarts == 0
+    finally:
+        await cache.close()
+
+
+async def test_a_corrupt_pack_is_a_miss_never_wrong_bytes_and_a_dead_server_restarts_on_the_next_read(rig: Rig) -> None:
+    cache = rig.cache()
+    try:
+        await cache.fetch_chunk(KEY, rig.plan("a.txt", "c.bin"), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) == rig.blobs["a.txt"]
+        server = cache._servers[KEY]
+        os.kill(server.process.pid, 9)
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) is None, "a server that exits is a miss"
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) == rig.blobs["a.txt"], "and the next read starts a new one"
+        await cache.restart_server(KEY)
+        pack = next(p for p in (cache.content_dir(KEY) / "objects" / "pack").iterdir() if p.suffix == ".pack")
+        data = bytearray(pack.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        pack.unlink()
+        pack.write_bytes(bytes(data))
+        got = await cache.read_blob(KEY, rig.sha["c.bin"])
+        assert got is None or got == rig.blobs["c.bin"]
+    finally:
+        await cache.close()
+
+
+async def test_eviction_restarts_the_server_so_the_unlinked_pack_is_unmapped(rig: Rig) -> None:
+    """TG-20: an unlinked pack stays mapped (and its disk in use) until the reader closes it."""
+    cache = rig.cache()
+    try:
+        await cache.fetch_chunk(KEY, rig.plan("d.bin", "e.bin", index=7), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["d.bin"]) == rig.blobs["d.bin"]
+        pack_dir = cache.content_dir(KEY) / "objects" / "pack"
+        for p in pack_dir.iterdir():  # what an eviction without the restart does
+            p.unlink()
+        assert cache.unlinked_mapped_bytes(KEY) >= 300_000, "control: the server still maps the deleted pack"
+        await cache.restart_server(KEY)
+        assert cache.unlinked_mapped_bytes(KEY) == 0
+        await cache.fetch_chunk(KEY, rig.plan("f.bin", "g.bin", index=8), stop=Never(), budget=BUDGET)
+        assert await cache.read_blob(KEY, rig.sha["f.bin"]) == rig.blobs["f.bin"]
+        before = cache.server_restarts
+        await cache.evict(KEY, 8)
+        assert cache.server_restarts == before + 1
+        assert cache.unlinked_mapped_bytes(KEY) == 0
+        assert [p for p in pack_dir.iterdir() if p.suffix in {".pack", ".idx", ".members"}] == []
+        assert await cache.read_blob(KEY, rig.sha["f.bin"]) is None
+    finally:
+        await cache.close()
+
+
+async def test_every_pack_carries_a_members_manifest_a_later_run_can_evict_from(rig: Rig) -> None:
+    """TG-59 at the cache: a new process (no RepoIndex, no chunk map) evicts earlier chunks from their manifests."""
+    first = rig.cache()
+    members = {rig.sha["d.bin"]: ["rec-1", "rec-2"], rig.sha["e.bin"]: ["rec-3"]}
+    await first.fetch_chunk(KEY, rig.plan("d.bin", "e.bin", index=0), stop=Never(), budget=BUDGET, members=members)
+    await first.fetch_chunk(KEY, rig.plan("f.bin", index=1), stop=Never(), budget=BUDGET, members={rig.sha["f.bin"]: ["rec-4"]})
+    await first.close()
+    second = rig.cache()
+    try:
+        found = second.pack_members(KEY)
+        assert len(found) == 2
+        by_records = {m.record_ids: m for m in found}
+        assert set(by_records) == {("rec-1", "rec-2", "rec-3"), ("rec-4",)}
+        terminal = {"rec-1", "rec-2", "rec-3"}
+        for m in found:
+            if set(m.record_ids) <= terminal:
+                await second.evict_packs(KEY, [m.pack])
+        assert [m.record_ids for m in second.pack_members(KEY)] == [("rec-4",)]
+        assert await second.read_blob(KEY, rig.sha["d.bin"]) is None
+        assert await second.read_blob(KEY, rig.sha["f.bin"]) == rig.blobs["f.bin"]
+        with pytest.raises(ValueError, match="not a pack name"):
+            await second.evict_packs(KEY, ["../../etc"])
+    finally:
+        await second.close()
+
+
+async def test_a_promisor_content_repository_is_never_read(rig: Rig) -> None:
+    """TG-55: a read there could lazily fetch or die at the first missing object (exit 128)."""
+    cache = rig.cache()
+    await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    pack_dir = cache.content_dir(KEY) / "objects" / "pack"
+    (pack_dir / "pack-0000.promisor").write_text("")
+    try:
+        assert await cache.read_blob(KEY, rig.sha["a.txt"]) is None
+        with pytest.raises(git_spawn.UnsafeRepository):
+            await cache._read(cache.content_dir(KEY), ["cat-file", "--batch-check"], stdin=b"x\n")
+    finally:
+        await cache.close()
+
+
+async def test_stop_kills_the_fetch_leaves_no_staging_dir_and_no_process(rig: Rig) -> None:
+    rig.host.delay_s = 4
+    flag = Flag()
+    cache = rig.cache()
+    started = time.monotonic()
+    task = asyncio.ensure_future(cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=flag, budget=BUDGET))
+    await asyncio.sleep(1.0)
+    flag.on = True
+    result = await asyncio.wait_for(task, 10)
+    assert result.failure is not None and result.failure.kind == "stopped" and time.monotonic() - started < 8
+    staging = cache.cache_dir / "org1" / "conn1" / "repo1" / "staging"
+    assert not staging.exists() or os.listdir(staging) == []
+    steps = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=flag, budget=BUDGET)]
+    assert [s.disposition for s in steps] == ["deferred"]
+
+
+async def test_a_stalled_fetch_is_killed_after_the_silence_threshold(rig: Rig) -> None:
+    rig.host.delay_s = 4
+    result = await rig.cache().fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET, silence_s=1.0)
+    assert result.failure is not None and result.failure.kind == "stalled"
+
+
+async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig: Rig) -> None:
+    class Full:
+        def committed(self) -> int:
+            return 0
+
+        def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+            return None
+
+        def release(self, ticket: str) -> None: ...
+
+    class Open(Full):
+        released: list[str] = []
+
+        def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+            return "t1"
+
+        def release(self, ticket: str) -> None:
+            self.released.append(ticket)
+
+    refused = await rig.cache(ledger=Full()).fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    assert refused.failure is not None and refused.failure.kind == "admission" and rig.host.paths == []
+    ledger = Open()
+    ok = await rig.cache(ledger=ledger).fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    assert ok.failure is None and ledger.released == ["t1"]
+
+
+async def test_a_want_that_is_not_a_sha_is_refused_before_anything_runs(rig: Rig) -> None:
+    bad = ChunkPlan(0, (rig.sha["a.txt"], "HEAD\nrefs/heads/*:refs/x"), 0)
+    with pytest.raises(ValueError, match="40-hex"):
+        await rig.cache().fetch_chunk(KEY, bad, stop=Never(), budget=BUDGET)
+    assert rig.host.paths == []
+
+
+async def test_a_hostile_blob_the_host_serves_is_stored_by_its_hash_so_reads_are_verified(rig: Rig) -> None:
+    cache = rig.cache()
+    await cache.fetch_chunk(KEY, rig.plan("c.bin"), stop=Never(), budget=BUDGET)
+    out = subprocess.run(
+        ["git", f"--git-dir={cache.content_dir(KEY)}", "fsck", "--no-dangling"],
+        capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin"},
+    )
+    assert out.returncode == 0, out.stderr
+    assert stat.S_IMODE(os.stat(cache.cache_dir / ".git-home").st_mode) == 0o700
