@@ -25,9 +25,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
     from pathlib import Path
 
-# Stored statuses of a record whose indexing has not finished: re-persisting it needs no new content.
-PENDING_STATUSES: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS"})
-
 _SCHEMA: Final = """
 CREATE TABLE kept (path BLOB PRIMARY KEY, sha TEXT NOT NULL, mode INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE stored (
@@ -135,11 +132,10 @@ class RepoIndex:
     ) -> Iterator[tuple[Decision, KeptEntry | StoredRow]]:
         """Every kept entry's decision, in path order, then every stored row to prune.
 
-        ``would_publish`` is DSEP's ``save_would_publish`` applied to this entry: whether saving it would publish a
+        ``would_publish`` is DSEP's ``save_would_publish`` applied to this entry (see ``publish_rule.would_publish_for``): whether saving it would publish a
         record (a new or changed one). Not publishing and nothing stored → ``PERSIST_NOW`` (no content work); not
-        publishing and stored → ``SKIP_UNCHANGED``. Publishing → ``HOLD`` (it needs content), except a stored row
-        of the same sha whose indexing is still pending, which is ``PERSIST_NOW``. ``HOLD`` entries are recorded
-        in the held table as the iterator advances.
+        publishing and stored → ``SKIP_UNCHANGED``. Publishing → ``HOLD`` (its content must be in place first).
+        ``HOLD`` entries are recorded in the held table as the iterator advances.
         """
         self._need_complete()
         db = self.db
@@ -241,10 +237,4 @@ def _stored(path: bytes, f: Sequence) -> StoredRow:
 def _decide(kept: KeptEntry, stored: StoredRow | None, *, publishes: bool) -> Decision:
     if not publishes:
         return Decision.SKIP_UNCHANGED if stored is not None else Decision.PERSIST_NOW
-    if (
-        stored is not None
-        and stored.sha == kept.sha
-        and stored.status in PENDING_STATUSES
-    ):
-        return Decision.PERSIST_NOW
     return Decision.HOLD
