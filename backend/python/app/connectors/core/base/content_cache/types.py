@@ -130,7 +130,9 @@ def decode_component(component: bytes) -> bytes:
     """Inverse of ``encode_component``: a component with a ``%XX`` is decoded, any other is literal."""
     if not _PERCENT_HEX.search(component):
         return component
-    return re.sub(rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), component)
+    return re.sub(
+        rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), component
+    )
 
 
 def encode_path(path: bytes) -> bytes:

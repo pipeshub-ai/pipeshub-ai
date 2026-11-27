@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from app.connectors.core.base.content_cache.types import RepoKey
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from app.connectors.core.base.content_cache.types import RepoKey
 
 LISTING_POINTER = "listing.current"
 OWNER_FILE = "owner.json"
