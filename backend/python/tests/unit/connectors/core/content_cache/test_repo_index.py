@@ -69,12 +69,12 @@ def test_classify_decisions_and_prune(index: RepoIndex):
 
     def would(kept, stored):
         seen.append(kept.path)
-        return kept.path not in (b"same", b"link")
+        return kept.path not in (b"same", b"link")  # "pending" publishes here: a lost event or a changed type
 
     got = {(d, e.path) for d, e in index.classify(would, batch=2)}
     assert got == {
         (Decision.HOLD, b"new"), (Decision.SKIP_UNCHANGED, b"same"), (Decision.HOLD, b"changed"),
-        (Decision.PERSIST_NOW, b"pending"), (Decision.SKIP_UNCHANGED, b"link"), (Decision.HOLD, b"dup"),
+        (Decision.HOLD, b"pending"), (Decision.SKIP_UNCHANGED, b"link"), (Decision.HOLD, b"dup"),
         (Decision.PRUNE, b"gone"),
     }
     assert sorted(seen) == sorted([b"new", b"same", b"changed", b"pending", b"link", b"dup"])  # each once, across batches
