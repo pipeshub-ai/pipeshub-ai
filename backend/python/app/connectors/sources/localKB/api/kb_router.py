@@ -19,6 +19,7 @@ from app.api.connection_limit import (
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -195,13 +196,7 @@ async def create_knowledge_base(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> CreateKnowledgeBaseResponse:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
         # Validate required field - accept both "name" and "kbName" for compatibility
         name = body.get("name") or body.get("kbName")
@@ -381,13 +376,7 @@ async def update_knowledge_base(
 ) -> SuccessResponse:
     try:
         user_id = request.state.user.get("userId")
-        try:
-            raw_body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        raw_body = await read_json_object(request)
         try:
             body = UpdateKnowledgeBaseRequest(**raw_body)
         except ValidationError as ve:
@@ -547,13 +536,7 @@ async def upload_records_to_kb(
         # Input validation
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
         files_data = _upload_files(body)
 
@@ -638,13 +621,7 @@ async def upload_records_to_folder(
         # Input validation
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         files_data = _upload_files(body)
 
         if not user_id or not org_id:
@@ -768,13 +745,7 @@ async def create_folder_in_kb_root(
 ) -> Union[CreateFolderResponse, Dict[str, Any]]:
     """Create folder in KB root"""
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         if (
@@ -841,13 +812,7 @@ async def create_nested_folder(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"Conflicting {param_name} query parameter specified.",
                     )
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         # Accept both "name" and "folderName" for compatibility
@@ -890,13 +855,7 @@ async def update_folder(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> SuccessResponse:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.updateFolder(folder_id=folder_id, kb_id=kb_id, user_id=user_id, name=body.get("name"))
         if not result or result.get("success") is False:
@@ -1116,13 +1075,7 @@ async def create_kb_permissions(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[CreatePermissionsResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         # Role is required for users, but optional for teams (teams don't have roles)
         role = body.get("role")
@@ -1171,13 +1124,7 @@ async def update_kb_permission(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[UpdatePermissionResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         # Teams don't have roles, so we can only update user permissions
         user_ids = body.get("userIds") or []
@@ -1236,13 +1183,7 @@ async def remove_kb_permission(
     Remove permissions for users and teams from a knowledge base
     """
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.remove_kb_permission(
             kb_id=kb_id,
@@ -1313,13 +1254,7 @@ async def update_record(
     try:
         container = request.app.container
         logger = container.logger()
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.update_record(
             user_id=user_id,
@@ -1466,13 +1401,7 @@ async def delete_records_in_kb(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[DeleteRecordResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_records_in_kb(
             kb_id=kb_id,
@@ -1512,13 +1441,7 @@ async def delete_record_in_folder(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[DeleteRecordResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_records_in_folder(
             kb_id=kb_id,
@@ -1699,13 +1622,7 @@ async def move_record(
         - newParentId: Target folder ID, or null to move to KB root
     """
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
         user_id = request.state.user.get("userId")
         new_parent_id = body.get("newParentId")  # None for KB root, folder_id for folder
@@ -1842,7 +1759,7 @@ async def push_record(
     except ClientDisconnect:
         # The caller went away mid-body: nothing was read to the end and nothing is written.
         _log.info("push_record: the client disconnected before the body ended")
-        return _refusal_response(PushRefusal(400, "CLIENT_DISCONNECTED", "The client closed the connection before the body ended."))
+        return _refusal_response(PushRefusal(400, "CLIENT_DISCONNECTED", CLIENT_LEFT))
     except Exception as e:
         _log.error("push_record failed: %s", e, exc_info=True)
         return _refusal_response(PushRefusal(500, "INTERNAL_ERROR", action_failed("push this record")))

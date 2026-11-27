@@ -338,25 +338,6 @@ class TestFormatToolsetData:
         assert result["tools"][0]["fullName"] == "jira.search"
 
 
-class TestParseRequestJson:
-    def test_valid(self):
-        from app.api.routes.toolsets import _parse_request_json
-        result = _parse_request_json(MagicMock(), b'{"name": "test"}')
-        assert result == {"name": "test"}
-
-    def test_empty_body(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json")
-        assert exc.value.status_code == 400
-
-
 class TestGetOAuthConfigsForType:
     @pytest.mark.asyncio
     async def test_success(self):

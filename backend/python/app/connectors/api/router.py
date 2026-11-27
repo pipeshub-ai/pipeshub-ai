@@ -76,6 +76,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.api.request_body import read_json_object, text_field
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService, delete_config_confirmed
 from app.config.constants.arangodb import (
@@ -3024,6 +3025,11 @@ def _parse_reindex_body(request_body: dict | None) -> tuple[int, list[str] | Non
     if not request_body:
         return 0, None
     depth = request_body.get("depth", 0)
+    if isinstance(depth, bool) or not isinstance(depth, int):
+        raise HTTPException(
+            status_code=HttpStatusCode.UNPROCESSABLE_ENTITY.value,
+            detail="depth must be a whole number.",
+        )
     raw_filters = request_body.get("statusFilters")
     if raw_filters is None:
         return depth, None
@@ -3102,11 +3108,7 @@ async def reindex_single_record(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except (json.JSONDecodeError, TypeError):
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         depth, status_filters = _parse_reindex_body(request_body)
 
         logger.info(
@@ -3240,11 +3242,7 @@ async def reindex_record_group(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except json.JSONDecodeError:
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         depth, status_filters = _parse_reindex_body(request_body)
 
         logger.info(
@@ -3515,11 +3513,7 @@ async def reindex_connector(
         if not user_id or not org_id:
             raise HTTPException(status_code=401, detail="User not authenticated")
 
-        request_body: dict | None = None
-        try:
-            request_body = await request.json()
-        except (json.JSONDecodeError, TypeError):
-            request_body = None
+        request_body = await read_json_object(request, required=False)
         status_filters = _parse_status_filters(request_body)
         stages = _parse_stages(request_body)
 
@@ -5297,9 +5291,9 @@ async def create_connector_instance(
                 detail="User not authenticated"
             )
 
-        body = await request.json()
+        body = await read_json_object(request)
         connector_type = body.get(ConnectorRequestKeys.CONNECTOR_TYPE)
-        instance_name = (body.get(ConnectorRequestKeys.INSTANCE_NAME) or "").strip()
+        instance_name = text_field(body, ConnectorRequestKeys.INSTANCE_NAME)
         config = _trim_connector_config(body.get(ConnectorRequestKeys.CONFIG, {})) if body.get(ConnectorRequestKeys.CONFIG) else {}
         if isinstance(config, dict):
             # A null auth on create means no auth section yet.
@@ -5307,7 +5301,7 @@ async def create_connector_instance(
         oauth_config_id = body.get(ConnectorRequestKeys.OAUTH_CONFIG_ID)
         selected_auth_type = body.get(ConnectorRequestKeys.AUTH_TYPE)
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
-        scope = (body.get(ConnectorRequestKeys.SCOPE) or ConnectorScope.PERSONAL.value).lower()
+        scope = (text_field(body, ConnectorRequestKeys.SCOPE) or ConnectorScope.PERSONAL.value).lower()
 
         # ============================================================
         # 2. Validate Request Parameters
@@ -6024,7 +6018,7 @@ async def update_connector_instance_auth_config(
         is_admin = is_request_admin(request)
         connector_type = instance.get("type", "")
 
-        body = await request.json()
+        body = await read_json_object(request)
         base_url = body.get("baseUrl", "")
 
         if "auth" not in body:
@@ -6301,7 +6295,7 @@ async def update_connector_instance_filters_sync_config(
         org_id = request.state.user.get("orgId")
         is_admin = is_request_admin(request)
 
-        body = await request.json()
+        body = await read_json_object(request)
 
         if "sync" not in body and "filters" not in body:
             raise HTTPException(
@@ -6466,7 +6460,7 @@ async def update_connector_instance_config(
         is_admin = is_request_admin(request)
         connector_type = instance.get("type", "")
 
-        body = await request.json()
+        body = await read_json_object(request)
         base_url = body.get("baseUrl", "")
         oauth_config_id = body.get("oauthConfigId")  # Reference to stored OAuth config
 
@@ -6582,11 +6576,12 @@ async def update_connector_instance_config(
         if auth_updated:
             new_auth_type = None
             if OAuthConfigKeys.AUTH in body and ConnectorRequestKeys.AUTH_TYPE in body.get(OAuthConfigKeys.AUTH, {}):
-                new_auth_type = body[OAuthConfigKeys.AUTH].get(ConnectorRequestKeys.AUTH_TYPE, "").upper()
+                new_auth_type = text_field(body[OAuthConfigKeys.AUTH], ConnectorRequestKeys.AUTH_TYPE).upper()
             elif ConnectorRequestKeys.AUTH_TYPE in body:
-                new_auth_type = body.get(ConnectorRequestKeys.AUTH_TYPE, "").upper()
+                new_auth_type = text_field(body, ConnectorRequestKeys.AUTH_TYPE).upper()
 
-            if new_auth_type:
+            # A sent authType that is null or empty is a change too, so it can't clear the stored one.
+            if new_auth_type is not None:
                 existing_auth_type = instance.get("authType", "").upper()
                 if new_auth_type != existing_auth_type:
                     logger.error(f"Cannot change auth type from '{existing_auth_type}' to '{new_auth_type}'. Auth type cannot be changed after connector creation.")
@@ -6892,10 +6887,10 @@ async def update_connector_instance_name(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
             )
-        body = await request.json()
-        instance_name = (body or {}).get("instanceName", "")
+        body = await read_json_object(request)
+        instance_name = text_field(body, "instanceName")
 
-        if not instance_name or not instance_name.strip():
+        if not instance_name:
             logger.error("instanceName is required")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -8552,7 +8547,7 @@ async def save_connector_instance_filters(
         # Get and validate user context
         user_context = _get_user_context(request)
 
-        body = await request.json()
+        body = await read_json_object(request)
         filter_selections = body.get("filters", {})
 
         if not filter_selections:
@@ -9012,8 +9007,10 @@ async def toggle_connector_instance(
     }
 
 
+    # Read by the catch-all's log line, which an error before the body is read also reaches.
+    toggle_type = None
     try:
-        body = await request.json()
+        body = await read_json_object(request)
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
         if not toggle_type or toggle_type not in ["sync", "agent"]:
@@ -9746,8 +9743,8 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
             detail=f"{connector_type} has no connection check"
         )
 
-    body = _trim_connector_config(await request.json())
-    auth = body.get(OAuthConfigKeys.AUTH) if isinstance(body, dict) else None
+    body = _trim_connector_config(await read_json_object(request))
+    auth = body.get(OAuthConfigKeys.AUTH)
     if not isinstance(auth, dict):
         raise HTTPException(
             status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -9864,6 +9861,8 @@ async def get_active_agent_instances(
                 "success": True,
                 **connectors
             }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting active agent instances: {str(e)}")
         raise HTTPException(
@@ -10616,8 +10615,8 @@ async def create_oauth_config(
         user_context = _get_user_context(request)
         _validate_admin_only(is_admin=user_context["is_admin"], action="create OAuth configurations")
 
-        body = await request.json()
-        oauth_instance_name = (body.get(OAUTH_INSTANCE_NAME) or "").strip()
+        body = await read_json_object(request)
+        oauth_instance_name = text_field(body, OAUTH_INSTANCE_NAME)
         config = strip_redacted_fields(body.get(ConnectorRequestKeys.CONFIG, {}) or {})
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
         connector_registry = getattr(request.app.state, "connector_registry", None)
@@ -10977,7 +10976,7 @@ async def update_oauth_config(
         user_context = _get_user_context(request)
         _validate_admin_only(is_admin=user_context["is_admin"], action="update OAuth configurations")
 
-        body = await request.json()
+        body = await read_json_object(request)
         new_name = body.get(OAUTH_INSTANCE_NAME)
         new_config = body.get(ConnectorRequestKeys.CONFIG)
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
