@@ -127,7 +127,7 @@ class FakeHubSpot:
 
     def _list_objects(self, object_type: str, limit: int = 100, after: str | None = None,
                       properties: list | None = None, archived: bool = False) -> HubSpotResponse:
-        items = self.archived.get(object_type, []) if archived else self.objects[object_type]
+        items = self.archived.get(object_type, []) if archived else self.objects.get(object_type, [])
         return self._page("list_objects", items, limit, after)
 
     def _search_objects(self, object_type: str, filter_groups: list, sorts: list, properties: list,
@@ -148,7 +148,8 @@ class FakeHubSpot:
         found = self.details.get(object_type, {})
         return self._answer("batch_read_objects", {"results": [{"id": i, "properties": found[i]} for i in ids if i in found]})
 
-    def _search_files(self, limit: int, after: str | None, updated_at_gte: datetime | None, sort: list) -> HubSpotResponse:
+    def _search_files(self, limit: int, after: str | None = None, updated_at_gte: datetime | None = None,
+                      sort: list | None = None) -> HubSpotResponse:
         items = [f for f in self.files if updated_at_gte is None or f["updated_at"] >= updated_at_gte]
         return self._page("search_files", items, limit, after)
 
@@ -516,14 +517,29 @@ async def test_an_oauth_401_refreshes_once_and_retries(hubspot: FakeHubSpot, mon
     assert len([c for c in hubspot.calls if c[0] == "get_account_details"]) == 2
 
 
-async def test_connection_test_names_the_refusal(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
-    hubspot.failures["list_users"] = [HubSpotResponse(
-        success=False, status_code=403, category="MISSING_SCOPES",
-        error="MISSING_SCOPES: This app hasn't been granted all required scopes (HTTP 403)")]
+async def test_connection_test_names_every_missing_scope(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    # HubSpot's 403 does not always say which scope is missing; the probe that failed does.
+    refused = HubSpotResponse(success=False, status_code=403, category="MISSING_SCOPES",
+                              error="MISSING_SCOPES: The scope needed for this API call isn't available (HTTP 403)")
+    hubspot.failures["list_users"] = [refused]
+    hubspot.failures["search_files"] = [refused]
     connector = _connector(hubspot, monkeypatch)
 
-    with pytest.raises(ConnectorInitError, match="MISSING_SCOPES"):
+    with pytest.raises(ConnectorInitError, match="missing the HubSpot scopes settings.users.read, files.read"):
         await connector.test_connection_and_access()
+
+
+async def test_connection_test_says_a_rejected_key_is_wrong(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    hubspot.failures["get_account_details"] = [HubSpotResponse(
+        success=False, status_code=401, error="INVALID_AUTHENTICATION: Authentication credentials not found (HTTP 401)")]
+    connector = _connector(hubspot, monkeypatch)
+
+    with pytest.raises(ConnectorInitError, match="did not accept the sign-in.*copied in full"):
+        await connector.test_connection_and_access()
+
+
+async def test_connection_test_passes_with_every_scope(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert await _connector(hubspot, monkeypatch).test_connection_and_access()
 
 
 async def test_indexing_filter_off_stores_without_indexing(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:

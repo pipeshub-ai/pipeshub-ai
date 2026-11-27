@@ -130,6 +130,20 @@ HUBSPOT_SCOPES = [
     "settings.users.read",
     "settings.users.teams.read",
 ]
+# One cheap read per scope. HubSpot's 403 only sometimes names the missing scope, so the probe names it.
+SCOPE_PROBES = (
+    ("settings.users.read", "list_users", (), {"limit": 1}),
+    ("settings.users.teams.read", "list_teams", (), {}),
+    ("crm.objects.owners.read", "list_owners", (), {"limit": 1}),
+    ("crm.objects.deals.read", "list_objects", ("deals",), {"limit": 1}),
+    ("crm.objects.tickets.read", "list_objects", ("tickets",), {"limit": 1}),
+    ("crm.objects.contacts.read", "list_objects", ("contacts",), {"limit": 1}),
+    ("crm.objects.companies.read", "list_objects", ("companies",), {"limit": 1}),
+    ("crm.objects.products.read", "list_objects", ("products",), {"limit": 1}),
+    ("crm.objects.line_items.read", "list_objects", ("line_items",), {"limit": 1}),
+    ("sales-email-read", "list_objects", ("emails",), {"limit": 1}),
+    ("files.read", "search_files", (), {"limit": 1}),
+)
 CONFIG_PATH = "/services/connectors/{connector_id}/config"
 
 
@@ -792,15 +806,29 @@ class HubSpotConnector(BaseConnector):
         await self.init()
         try:
             await self._api("read account details", "get_account_details")
-            await self._api("list users", "list_users", limit=1)
-            await self._api("list deals", "list_objects", "deals", limit=1)
-            await self._api("list tickets", "list_objects", "tickets", limit=1)
-        except HubSpotApiError as e:
+        except HubSpotAuthError as e:
             self.logger.error("HubSpot connection test for connector %s failed: %s", self.connector_id, e)
             raise ConnectorInitError(
-                f"HubSpot refused {self.display_name}: {e.response.error}. Check that the token has the read scopes "
-                f"{', '.join(s for s in HUBSPOT_SCOPES if s != 'oauth')}."
+                f"HubSpot did not accept the sign-in for {self.display_name}. If you use a service key, check that it "
+                "was copied in full and has not been rotated or deleted. If you use OAuth, sign in again."
             ) from e
+        except HubSpotApiError as e:
+            self.logger.error("HubSpot connection test for connector %s failed: %s", self.connector_id, e)
+            raise ConnectorInitError(f"HubSpot refused {self.display_name}: {e.response.error}") from e
+        missing = []
+        for scope, method, args, kwargs in SCOPE_PROBES:
+            try:
+                await self._api(f"check scope {scope}", method, *args, **kwargs)
+            except HubSpotApiError as e:
+                if e.response.status_code != HTTPStatus.FORBIDDEN:
+                    raise ConnectorInitError(f"HubSpot refused {self.display_name}: {e.response.error}") from e
+                missing.append(scope)
+        if missing:
+            self.logger.error("HubSpot connector %s lacks scopes: %s", self.connector_id, ", ".join(missing))
+            raise ConnectorInitError(
+                f"{self.display_name} is missing the HubSpot scopes {', '.join(missing)}. Add them to the service key, "
+                "or sign in again so the app asks for them."
+            )
         return True
 
     async def get_filter_options(
