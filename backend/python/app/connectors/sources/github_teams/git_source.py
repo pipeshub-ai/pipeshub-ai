@@ -14,34 +14,44 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import IO, TYPE_CHECKING, Final, Protocol, TypeVar
 
 from app.connectors.core.base.content_cache import layout, lifecycle
 from app.connectors.core.base.content_cache.git_spawn import (
+    FetchObservation,
     fetch_config,
     fetch_env,
+    fsck_check_args,
+    reached_file_limit,
     read_config,
     run_git,
     spawn_argv,
 )
+from app.connectors.core.base.content_cache.git_spawn import tree_size as _tree_bytes
 from app.connectors.core.base.content_cache.size_budget import (
     BOOTSTRAP_P99,
     ChunkCursor,
     ChunkPlan,
+    RssPricer,
 )
 from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, encode_path
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
     from collections.abc import (
-        AsyncIterator,
+        AsyncGenerator,
+        Awaitable,
         Callable,
         Iterable,
         Iterator,
@@ -50,7 +60,10 @@ if TYPE_CHECKING:
     )
     from pathlib import Path
 
-    from app.connectors.core.base.content_cache.content_fetch import ContentCache
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ContentCache,
+        Resolved,
+    )
     from app.connectors.core.base.content_cache.lifecycle import StopSignal
     from app.connectors.core.base.content_cache.repo_index import RepoIndex
     from app.connectors.core.base.content_cache.types import (
@@ -67,6 +80,9 @@ _REPLACEMENT: Final = "�".encode()
 _PERCENT_HEX: Final = re.compile(rb"%[0-9A-Fa-f]{2}")
 FOLDER_BATCH: Final = 5000
 STOP_TICK_S: Final = 1.0
+_FILTER_IGNORED: Final = "filtering not recognized by server"
+POINTER_META: Final = "pipeshub-listing.json"
+STDERR_TAIL: Final = 64 * 1024
 
 
 class ListingError(Exception):
@@ -112,17 +128,26 @@ class GitFetchRunner:
         *,
         ca_file: str | None = None,
         threads: int = 1,
-        fsize_bytes: int | None = None,
+        fsize_bytes: int | Callable[[], int | None] | None = None,
         on_spawn: Callable[[Path, int], None] | None = None,
         tick_s: float = STOP_TICK_S,
-        silence_s: float | None = None,
+        silence_s: float | Callable[[], float | None] | None = None,
+        observer: Callable[[FetchObservation], None] | None = None,
     ) -> None:
+        """``fsize_bytes`` (the disk the fetch may write) and ``silence_s`` (how long without a sign of life before the
+        fetch is killed) are numbers or callables read when the fetch starts: both come from measurements of the moment."""
         self.git_bin, self.remote_url, self.token, self.home = git_bin, remote_url, token, home
         self.ca_file, self.threads, self.fsize_bytes = ca_file, threads, fsize_bytes
         self.on_spawn, self.tick_s, self.silence_s = on_spawn, tick_s, silence_s
+        self.observer = observer
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
-        """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off)."""
+        """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off).
+
+        No ``fetch.fsck.<id>`` tolerance is added: with ``--filter`` git (2.43) forwards ``fetch.fsckObjects`` to
+        ``index-pack`` but not the per-message levels, so the listing fetch is the stricter of the two fetches whatever
+        is configured. A commit git calls malformed (a bad timezone) therefore fails the listing closed (class ``fsck``)
+        and the Trees API lists that repository; a chunk fetch never receives commits, so it has no such case."""
         return [
             *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
             f"--git-dir={repo}",
@@ -143,25 +168,33 @@ class GitFetchRunner:
         return fetch_env(self.home, self.remote_url, self.token())
 
     async def __call__(self, repo: Path, sha: str, *, stop: StopSignal) -> FetchResult:
-        before = _tree_bytes(repo)
+        before = await asyncio.to_thread(_tree_bytes, repo)
+        fsize = self.fsize_bytes() if callable(self.fsize_bytes) else self.fsize_bytes
+        silence = self.silence_s() if callable(self.silence_s) else self.silence_s
         run = await run_git(
             self.git_args(repo, sha),
             env=self.env(),
-            fsize_bytes=self.fsize_bytes,
+            fsize_bytes=fsize,
             stop=lambda: stop.reason() is not None,
             tick_s=self.tick_s,
-            silence_s=self.silence_s,
+            silence_s=silence,
             progress_of=lambda: _tree_bytes(repo),
-            on_spawn=(lambda pid: self.on_spawn(repo, pid)) if self.on_spawn else None,
+            on_spawn=(lambda pid, spawned=self.on_spawn: spawned(repo, pid)) if self.on_spawn else None,
             git_bin=self.git_bin,
         )
-        received = max(0, _tree_bytes(repo) - before)
+        received = max(0, await asyncio.to_thread(_tree_bytes, repo) - before)
         if run.stopped:
             return FetchResult(received, git_cli.GitFailure("stopped"))
         if run.stalled:
             return FetchResult(received, git_cli.GitFailure("stalled"))
         if run.returncode:
-            return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode))
+            limit = bool(fsize) and await asyncio.to_thread(reached_file_limit, repo, fsize or 0)
+            return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode, hit_file_limit=limit))
+        if _FILTER_IGNORED in git_cli.without_remote_lines(run.stderr):
+            # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
+            return FetchResult(received, git_cli.GitFailure("filter_ignored"))
+        if self.observer is not None:
+            self.observer(FetchObservation.of("listing", run, received=received))
         return FetchResult(received)
 
 
@@ -177,19 +210,27 @@ class ListingRepo:
         home: Path | None = None,
         claim: Callable[[Path], None] | None = None,
         keep_versions: int = 2,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.cache, self.runner, self.git_bin = cache, runner, git_bin
         self.home = home or cache
         self.claim = claim  # writes the working dir's owner file (the lifecycle part)
         self.keep_versions = keep_versions
+        self._clock = clock  # wall time: the order of two runs' head readings, on any host that shares the volume
+        self._streams: set[subprocess.Popen[bytes]] = set()
+        self._streams_lock = threading.Lock()
 
-    def current(self, key: RepoKey) -> Path | None:
-        """The complete version the pointer names, or ``None`` (no pointer, a bad name, a missing dir)."""
+    def _pointer_name(self, key: RepoKey) -> str | None:
         try:
             name = layout.listing_pointer(self.cache, key).read_text("ascii").strip()
         except (FileNotFoundError, UnicodeDecodeError):
             return None
-        if not _VERSION_RE.fullmatch(name):
+        return name if _VERSION_RE.fullmatch(name) else None
+
+    def current(self, key: RepoKey) -> Path | None:
+        """The complete version the pointer names, or ``None`` (no pointer, a bad name, a missing dir)."""
+        name = self._pointer_name(key)
+        if name is None:
             return None
         version = layout.listing_version(self.cache, key, name)
         return version if version.is_dir() else None
@@ -201,14 +242,24 @@ class ListingRepo:
             return None
         return sha if _SHA_RE.fullmatch(sha) else None
 
+    def _head_seen_at(self, version: Path) -> float | None:
+        """When the run that published ``version`` read its head (wall clock), or ``None``."""
+        try:
+            seen = json.loads((version / POINTER_META).read_text("utf-8"))["seen_at"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return float(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
+
     async def refresh(
         self, key: RepoKey, head_sha: str, *, stop: StopSignal
     ) -> ListingResult:
         if not _SHA_RE.fullmatch(head_sha):
             raise ListingError(git_cli.GitFailure("other", "head"))
+        seen_at = self._clock()  # the head was read just before this call: the order two concurrent runs are judged by
         current = self.current(key)
         if current is not None and self._synced(current) == head_sha:
             return ListingResult(current, head_sha, False, 0)
+        started_on = self._pointer_name(key)
         token = uuid.uuid4().hex
         stage = layout.staging_dir(self.cache, key, token)
         stage.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -225,15 +276,32 @@ class ListingRepo:
                 raise ListingError(result.failure)
             await self._run_git(work, "update-ref", SYNCED_REF, head_sha)
             await self._run_git(work, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
+            # B-1: a copy that is not complete (every tree the head names present) is a failed fetch, never published.
+            await self._run_git(work, *fsck_check_args(), "fsck", "--connectivity-only", "--no-dangling", "--no-progress")
+            if git_cli.config_names_a_remote(work):  # TG-50: a listing repository never carries a remote (a lazy fetch could use it)
+                raise ListingError(git_cli.GitFailure("other", "remote_in_config"))
+            (work / POINTER_META).write_text(json.dumps({"seen_at": seen_at, "sha": head_sha}), "utf-8")
             version = layout.listing_version(self.cache, key, token)
             version.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.replace(work, version)  # publish the directory, then the pointer
-            self._swap_pointer(key, token)
+            os.replace(work, version)  # publish the directory, then (maybe) the pointer
+            self._publish_pointer(key, token, version, seen_at, started_on)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
         # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
+
+    def _publish_pointer(self, key: RepoKey, token: str, version: Path, seen_at: float, started_on: str | None) -> None:
+        """B-1: the pointer is read again just before it is replaced. If another run replaced it while this one
+        fetched and its head was read later, the newer head stays: this run's version is left unreferenced (the
+        sweeper removes it), and its caller still lists from it. Last-writer-wins would let an old head overwrite a
+        newer one; it costs a rebuild, never a wrong listing, but the newer head is the one worth keeping."""
+        now_name = self._pointer_name(key)
+        if now_name is not None and now_name != started_on and now_name != token:
+            theirs = self._head_seen_at(layout.listing_version(self.cache, key, now_name))
+            if theirs is not None and theirs >= seen_at:
+                return
+        self._swap_pointer(key, token)
 
     async def _seed(self, current: Path | None, work: Path) -> None:
         """A staging copy of the current version (reflink when the file system can, else a plain copy; never a
@@ -275,8 +343,20 @@ class ListingRepo:
     def _swap_pointer(self, key: RepoKey, name: str) -> None:
         pointer = layout.listing_pointer(self.cache, key)
         tmp = pointer.with_name(f"{pointer.name}.{uuid.uuid4().hex}.tmp")
-        tmp.write_text(name, "ascii")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, name.encode("ascii"))
+            os.fsync(fd)  # the bytes are on disk before the name points at them
+        finally:
+            os.close(fd)
         os.replace(tmp, pointer)
+        dir_fd = os.open(pointer.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass  # a file system that cannot fsync a directory: the rename is still atomic
+        finally:
+            os.close(dir_fd)
 
     def list_tree(self, listing: ListingResult) -> Iterator[git_cli.TreeEntry]:
         """``git ls-tree -r -t -z`` of the head, streamed. Reads only: no transport, no lazy fetch, no blob command.
@@ -325,12 +405,20 @@ class ListingRepo:
         )
         return done.returncode == 0
 
-    def _stream(self, listing: ListingResult, git_args: list[str], parse: Callable[[Iterable[bytes]], Iterator]) -> Iterator:
+    def kill_streams(self) -> None:
+        """Ends every read command this repo has open (a cancelled run's ``ls-tree`` must not outlive it)."""
+        with self._streams_lock:
+            doomed = list(self._streams)
+        for proc in doomed:
+            git_cli.kill_group(proc.pid)
+
+    def _stream(self, listing: ListingResult, git_args: list[str], parse: Callable[[Iterable[bytes]], Iterator[object]]) -> Iterator[object]:
         argv = spawn_argv(
             [*read_config(listing.version_dir), "--git-dir", str(listing.version_dir), *git_args],
             git_bin=self.git_bin,
             fsize_bytes=0,
         )
+        tail: deque[bytes] = deque()
         with subprocess.Popen(
             argv,
             env=git_cli.git_env(self.home, reads=True),
@@ -339,7 +427,12 @@ class ListingRepo:
             stderr=subprocess.PIPE,
             start_new_session=True,
         ) as proc:
-            assert proc.stdout is not None
+            assert proc.stdout is not None and proc.stderr is not None
+            with self._streams_lock:
+                self._streams.add(proc)
+            # stderr is read while stdout is: git never blocks on a full pipe, and only the last bytes are kept.
+            drain = threading.Thread(target=_drain_tail, args=(proc.stderr, tail), daemon=True)
+            drain.start()
             done = False
             try:
                 yield from parse(iter(lambda: proc.stdout.read(1 << 16), b""))  # type: ignore[union-attr]
@@ -347,9 +440,47 @@ class ListingRepo:
             finally:
                 if not done:
                     git_cli.kill_group(proc.pid)
-            err = proc.stderr.read() if proc.stderr else b""
-            if proc.wait():
-                raise ListingError(git_cli.classify_failure(err.decode("utf-8", "replace"), proc.returncode))
+                with self._streams_lock:
+                    self._streams.discard(proc)
+            returncode = proc.wait()
+            drain.join(timeout=5)
+            if returncode:
+                err = b"".join(tail).decode("utf-8", "replace")
+                raise ListingError(git_cli.classify_failure(err, returncode))
+
+
+def _drain_tail(stream: IO[bytes], tail: deque[bytes]) -> None:
+    """Reads ``stream`` to its end keeping the last ``STDERR_TAIL`` bytes."""
+    size = 0
+    with contextlib.suppress(OSError, ValueError):
+        while chunk := stream.read(8192):
+            tail.append(chunk)
+            size += len(chunk)
+            while size > STDERR_TAIL and len(tail) > 1:
+                size -= len(tail.popleft())
+
+
+_T = TypeVar("_T")
+_DONE: Final = object()
+
+
+async def off_loop(items: Iterator[_T], *, kill: Callable[[], None] | None = None) -> AsyncGenerator[_T, None]:
+    """Iterates a blocking iterator (a pipe read plus parsing) with every ``next`` in a worker thread, so the event
+    loop keeps running however long the stream is. On cancel or an early close, ``kill`` ends the command so the worker
+    returns at once."""
+    try:
+        while True:
+            item = await asyncio.to_thread(next, items, _DONE)
+            if item is _DONE:
+                return
+            yield item  # type: ignore[misc]
+    finally:
+        if kill is not None:
+            kill()
+        with contextlib.suppress(ValueError, RuntimeError):  # ValueError: a worker is still inside it
+            close = getattr(items, "close", None)
+            if close is not None:
+                await asyncio.to_thread(close)
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,15 +544,6 @@ def map_diff(entries: Iterable[DiffEntry]) -> tuple[dict[str, str], dict[str, st
     return deletes, adds, modifies
 
 
-def _tree_bytes(path: Path) -> int:
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            with contextlib.suppress(OSError):
-                total += os.lstat(os.path.join(root, name)).st_size
-    return total
-
-
 @dataclass(slots=True)
 class ListingCounts:
     folders: int = 0
@@ -476,6 +598,24 @@ def index_listing(
     index.add_kept(kept)
     if folders:
         yield folders
+
+
+async def stream_listing(
+    repo: ListingRepo,
+    listing: ListingResult,
+    index: RepoIndex,
+    keep_path: Callable[[bytes], bool],
+    counts: ListingCounts,
+    *,
+    batch: int = FOLDER_BATCH,
+) -> AsyncGenerator[list[tuple[str, str]], None]:
+    """``index_listing`` of the listing's ``ls-tree`` with the blocking part (the pipe read, the parsing, the index
+    writes) in a worker thread: the event loop keeps serving the watchdog, other repositories and the content server
+    however long the listing is. Folder batches arrive on the loop; closing this generator ends the command."""
+    batches = off_loop(index_listing(repo.list_tree(listing), index, keep_path, counts, batch=batch), kill=repo.kill_streams)
+    async with contextlib.aclosing(batches):
+        async for folders in batches:
+            yield folders
 
 
 def api_kept_entries(
@@ -543,31 +683,79 @@ async def content_steps(
     members_for: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None,
     p99: int = BOOTSTRAP_P99,
     silence_s: float | None = None,
-) -> AsyncIterator[ContentStep]:
+    refresh: Callable[[], Awaitable[None]] | None = None,
+    admission_wait: Callable[[float], float | None] | None = None,
+    model: RssPricer | None = None,
+) -> AsyncGenerator[ContentStep, None]:
     """``blob_cap`` is the chunk floor, ``oversize_above`` the largest indexable blob, ``measure`` reads the budget
-    again before each chunk and ``members_for`` maps a chunk's shas to the record ids written in its pack manifest."""
-    cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99)
+    again before each chunk (in a worker thread, with ``refresh`` awaited first) and ``members_for`` maps a chunk's
+    shas to the record ids written in its pack manifest.
+
+    ``admission_wait(waited_s)`` answers a memory-admission refusal: seconds to wait before the chunk is tried again,
+    or ``None`` to defer it to the next sync (see ``wait_or_defer``). A refusal never sends blobs to per-file REST.
+    ``silence_s=None`` leaves the stall limit to the cache's own liveness rule."""
+    cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model)
+
+    async def budget() -> Budget:
+        if refresh is not None:
+            await refresh()
+        return await asyncio.to_thread(measure)
+
     while True:
         _check(stop)
-        plan = cursor.next(measure())
+        plan = cursor.next(await budget())
         if plan is None:
             return
         members = members_for(plan.shas) if members_for is not None else None
-        parts = cache.fetch_plan(key, plan, stop=stop, budget=measure(), members=members, silence_s=silence_s)
-        async with contextlib.aclosing(parts):
-            async for part in parts:
-                _check(stop)
-                if part.disposition == "present":
-                    big = tuple(s for s in part.shas if part.sizes[s] > oversize_above)
-                    ok = tuple(s for s in part.shas if part.sizes[s] <= oversize_above)
-                    if ok:
-                        yield ContentStep(StepKind.PRESENT, ok, {s: part.sizes[s] for s in ok}, part.plan, part.reason)
-                    if big:
-                        yield ContentStep(StepKind.OVERSIZE, big, {s: part.sizes[s] for s in big}, part.plan, part.reason)
-                else:
-                    kind = StepKind.DEFERRED if part.disposition == "deferred" else StepKind.REST
-                    failed = part.failure
-                    yield ContentStep(
-                        kind, part.shas, {}, part.plan, part.reason,
-                        f"{failed.kind}:{failed.detail}" if failed is not None else "",
-                    )
+        waited = 0.0
+        while plan is not None:
+            starved: list[ChunkPlan] = []
+            parts = cache.fetch_plan(key, plan, stop=stop, budget=await budget(), members=members, silence_s=silence_s)
+            async with contextlib.aclosing(parts):
+                async for part in parts:
+                    _check(stop)
+                    if part.disposition == "admission":
+                        starved.append(part.plan)
+                        continue
+                    for step in _steps_of(part, oversize_above):
+                        yield step
+            plan = None
+            if starved:
+                pause = admission_wait(waited) if admission_wait is not None else None
+                if pause is None:
+                    for part_plan in starved:
+                        yield ContentStep(StepKind.DEFERRED, part_plan.shas, {}, part_plan, "admission", "admission:")
+                    continue
+                waited += pause
+                end = time.monotonic() + pause
+                while (left := end - time.monotonic()) > 0:
+                    _check(stop)
+                    await asyncio.sleep(min(left, STOP_TICK_S))
+                plan = _merge(starved)
+
+
+def _merge(plans: list[ChunkPlan]) -> ChunkPlan:
+    shas = tuple(dict.fromkeys(sha for plan in plans for sha in plan.shas))
+    known = tuple(dict.fromkeys(item for plan in plans for item in plan.known))
+    first = plans[0]
+    return ChunkPlan(
+        first.index, shas, sum(p.est_bytes for p in plans), first.fsize_bytes, False,
+        sum(p.unknown for p in plans), known,
+    )
+
+
+def _steps_of(part: Resolved, oversize_above: int) -> Iterator[ContentStep]:
+    """The steps one settled part gives (a present part splits into persistable and measured-oversize members)."""
+    if part.disposition == "present":
+        big = tuple(s for s in part.shas if part.sizes[s] > oversize_above)
+        ok = tuple(s for s in part.shas if part.sizes[s] <= oversize_above)
+        if ok:
+            yield ContentStep(StepKind.PRESENT, ok, {s: part.sizes[s] for s in ok}, part.plan, part.reason)
+        if big:
+            yield ContentStep(StepKind.OVERSIZE, big, {s: part.sizes[s] for s in big}, part.plan, part.reason)
+        return
+    kind = StepKind.DEFERRED if part.disposition == "deferred" else StepKind.REST
+    failed = part.failure
+    yield ContentStep(
+        kind, part.shas, {}, part.plan, part.reason, f"{failed.kind}:{failed.detail}" if failed is not None else "",
+    )

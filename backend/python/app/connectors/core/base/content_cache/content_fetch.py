@@ -21,13 +21,13 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache.git_spawn import (
-    FSIZE_BLOCK,
+    FetchObservation,
     RunResult,
     UnsafeRepository,
     assert_readable,
@@ -36,10 +36,11 @@ from app.connectors.core.base.content_cache.git_spawn import (
     fsck_args,
     is_sha,
     not_our_ref_sha,
+    reached_file_limit,
     read_config,
     run_git,
     spawn_argv,
-    ulimit_blocks,
+    tree_size,
 )
 from app.connectors.core.base.content_cache.size_budget import (
     BootstrapRss,
@@ -61,6 +62,14 @@ _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only 
 MEMBERS_SUFFIX: Final = ".members"
 # A refused want list: the host's limit on the request body.
 _REFUSED_WANTS: Final = frozenset({"400", "413"})
+
+
+class BlobTooLarge(Exception):
+    """The blob is larger than the reader was willing to take; ``size`` is its measured size. Nothing of it was kept."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__(size)
+        self.size = size
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +110,7 @@ class Resolved:
     """One settled part of a plan. ``present``: in content.git with the measured ``sizes``; ``rest``: per-file REST
     decides; ``deferred``: left to a fresh listing at the next sync."""
 
-    disposition: str  # "present" | "rest" | "deferred"
+    disposition: str  # "present" | "rest" | "deferred" | "admission" (memory was not admitted: nothing was fetched)
     shas: tuple[str, ...]
     sizes: Mapping[str, int]
     plan: ChunkPlan
@@ -122,6 +131,8 @@ class ContentCache:
         ledger: RssLedger | None = None,
         rss: RssPricer | None = None,
         threads: int | None = None,
+        observer: Callable[[FetchObservation], None] | None = None,
+        liveness: Callable[[ChunkPlan], float | None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float = 30.0,
     ) -> None:
@@ -132,6 +143,8 @@ class ContentCache:
         self._on_spawn = on_spawn
         self._ledger = ledger
         self._rss = rss or BootstrapRss()
+        self._observer = observer
+        self._liveness = liveness
         self._threads = threads or effective_cpus()
         self._tick = tick_s
         self._server_timeout = server_timeout_s
@@ -191,6 +204,8 @@ class ContentCache:
         await self._init(content)
         remaining = wanted
         dropped: list[str] = []
+        if silence_s is None and self._liveness is not None:
+            silence_s = self._liveness(plan)
         for attempt in (1, 2):
             ticket = None
             if self._ledger is not None:
@@ -203,6 +218,14 @@ class ContentCache:
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
+            if outcome.failure is None and outcome.run is not None and self._observer is not None:
+                self._observer(
+                    FetchObservation.of(
+                        "chunk", outcome.run, received=outcome.result.bytes_received,
+                        blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining),
+                        largest=max(outcome.result.sizes.values(), default=0),
+                    )
+                )
             if outcome.failure is None or outcome.failure.kind != "not_our_ref":
                 return _merged(outcome, dropped, ())
             bad = outcome.bad_sha
@@ -248,9 +271,10 @@ class ContentCache:
                 stop=lambda: stop.reason() is not None,
                 tick_s=self._tick,
                 silence_s=silence_s,
-                progress_of=lambda: _tree_size(staging / "objects"),
-                on_spawn=(lambda pid: self._on_spawn(staging, pid)) if self._on_spawn else None,
+                progress_of=lambda: tree_size(staging / "objects"),
+                on_spawn=(lambda pid, spawned=self._on_spawn: spawned(staging, pid)) if self._on_spawn else None,
                 git_bin=self._git,
+                sample_memory=self._observer is not None,
             )
             if run.stopped:
                 return _Once(ChunkResult(0, (), 0, GitFailure("stopped")))
@@ -260,10 +284,12 @@ class ContentCache:
                 failure = classify_failure(
                     run.stderr,
                     run.returncode,
-                    hit_file_limit=bool(plan.fsize_bytes) and _reached_file_limit(staging, plan.fsize_bytes),
+                    hit_file_limit=bool(plan.fsize_bytes) and reached_file_limit(staging, plan.fsize_bytes),
                 )
                 return _Once(ChunkResult(0, (), 0, failure), not_our_ref_sha(run.stderr))
-            return await self._admit_packs(key, staging, wanted, plan, members)
+            admitted = await self._admit_packs(key, staging, wanted, plan, members)
+            admitted.run = run
+            return admitted
         finally:
             await asyncio.to_thread(shutil.rmtree, staging, True)
 
@@ -327,7 +353,7 @@ class ContentCache:
         budget: Budget,
         members: Mapping[str, Sequence[str]] | None = None,
         silence_s: float | None = None,
-    ) -> AsyncIterator[Resolved]:
+    ) -> AsyncGenerator[Resolved, None]:
         """Settles every member of ``plan``: yields ``present`` parts (in ``content.git``, sizes measured), ``rest``
         parts (per-file REST) and ``deferred`` parts. Never raises for size."""
         if plan.below_floor:
@@ -370,6 +396,10 @@ class ContentCache:
             if failure.kind == "stopped":
                 yield Resolved("deferred", retry.shas, {}, retry, "stopped", failure)
                 return
+            if failure.kind == "admission":
+                # A memory squeeze is not a reason to send blobs to per-file REST: the caller waits or defers.
+                yield Resolved("admission", retry.shas, {}, retry, "not_admitted", failure)
+                continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)
 
     # -- eviction -----------------------------------------------------------------------------------------------
@@ -414,9 +444,10 @@ class ContentCache:
         return _deleted_pack_bytes(server.process.pid)
 
     # -- serving ----------------------------------------------------------------------------------------------------
-    async def read_blob(self, key: RepoKey, sha: str) -> bytes | None:
+    async def read_blob(self, key: RepoKey, sha: str, *, max_bytes: int | None = None) -> bytes | None:
         """The blob's bytes, or ``None`` for a miss (absent, wrong bytes, or a server that died): the caller falls
-        back to REST. The bytes are hashed against ``sha`` before they are returned."""
+        back to REST. The bytes are hashed against ``sha`` before they are returned. A blob over ``max_bytes`` raises
+        ``BlobTooLarge`` with its size, read past in blocks and never held in memory."""
         if not is_sha(sha):
             return None
         lock = self._locks.setdefault(key, asyncio.Lock())
@@ -426,7 +457,9 @@ class ContentCache:
             except (OSError, UnsafeRepository):
                 return None
             try:
-                return await asyncio.wait_for(server.read(sha), self._server_timeout)
+                return await asyncio.wait_for(server.read(sha, max_bytes), self._server_timeout)
+            except BlobTooLarge:
+                raise
             except (TimeoutError, asyncio.IncompleteReadError, BrokenPipeError, ConnectionError, ValueError):
                 self._drop_server(key)
                 return None
@@ -485,6 +518,7 @@ class ContentCache:
 class _Once:
     result: ChunkResult
     bad_sha: str | None = None
+    run: RunResult | None = None
 
     @property
     def failure(self) -> GitFailure | None:
@@ -495,7 +529,7 @@ class _Server:
     def __init__(self, process: asyncio.subprocess.Process) -> None:
         self.process = process
 
-    async def read(self, sha: str) -> bytes | None:
+    async def read(self, sha: str, max_bytes: int | None = None) -> bytes | None:
         stdin, stdout = self.process.stdin, self.process.stdout
         assert stdin is not None and stdout is not None
         stdin.write(f"{sha}\n".encode())
@@ -508,6 +542,11 @@ class _Server:
         if len(header) != 3 or header[0].decode("ascii", "replace") != sha:
             raise ValueError("unexpected answer")
         size = int(header[2])
+        if max_bytes is not None and header[1] == b"blob" and size > max_bytes:
+            left = size + 1
+            while left:  # past the object in blocks: the stream stays in step, the bytes are not kept
+                left -= len(await stdout.readexactly(min(left, 1 << 16)))
+            raise BlobTooLarge(size)
         body = await stdout.readexactly(size + 1)
         if header[1] != b"blob":
             return None
@@ -535,29 +574,6 @@ def _write_json(path: Path, data: object) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(data), "utf-8")
     os.replace(tmp, path)
-
-
-def _reached_file_limit(root: Path, fsize_bytes: int) -> bool:
-    """Whether a file under ``root`` stopped growing exactly at the RLIMIT_FSIZE the command ran with."""
-    limit = ulimit_blocks(fsize_bytes) * FSIZE_BLOCK
-    for base, _dirs, files in os.walk(root):
-        for name in files:
-            with contextlib.suppress(OSError):
-                if os.stat(os.path.join(base, name)).st_size >= limit:
-                    return True
-    return False
-
-
-def _tree_size(root: Path) -> int:
-    total = 0
-    try:
-        for base, _dirs, files in os.walk(root):
-            for name in files:
-                with contextlib.suppress(OSError):
-                    total += os.stat(os.path.join(base, name)).st_size
-    except OSError:
-        pass
-    return total
 
 
 def _deleted_pack_bytes(pid: int) -> int:

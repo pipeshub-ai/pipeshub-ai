@@ -88,7 +88,7 @@ async def test_without_a_cache_the_revert_is_as_before() -> None:
     service.graph_provider.batch_upsert_nodes.assert_awaited()
 
 
-def _marks(**kw):
+def _marks(**kw) -> object:
     return MagicMock(write_delete_marks=AsyncMock(), clear_delete_marks=AsyncMock(), **kw)
 
 

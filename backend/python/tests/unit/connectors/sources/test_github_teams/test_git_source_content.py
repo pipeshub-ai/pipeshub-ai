@@ -10,13 +10,12 @@ from app.connectors.sources.github_teams.git_source import (
     StepKind,
     content_steps,
 )
-from tests.unit.connectors.core.content_cache.test_content_fetch import (  # noqa: F401
+from tests.unit.connectors.core.content_cache.test_content_fetch import (
     BUDGET,
     KEY,
     Flag,
     Never,
     Rig,
-    rig,
 )
 
 

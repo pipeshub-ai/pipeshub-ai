@@ -11,7 +11,7 @@ import contextlib
 import os
 import sqlite3
 import stat
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from app.connectors.core.base.content_cache import owner as owner_mod
 from app.connectors.core.base.content_cache.types import (
@@ -55,7 +55,7 @@ class RepoIndex:
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         # Who owns this scratch file: the sweeper removes an index only when this owner is gone.
         owner_mod.write_owner(owner_mod.index_owner_file(path), owner_mod.new_owner())
-        db = sqlite3.connect(path, isolation_level=None, check_same_thread=True)
+        db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         try:
             db.execute("PRAGMA journal_mode=OFF")
             db.execute("PRAGMA synchronous=OFF")
@@ -71,7 +71,7 @@ class RepoIndex:
             raise ValueError("index is closed")
         return self._db
 
-    def _write(self, sql: str, rows: Iterable[tuple]) -> None:
+    def _write(self, sql: str, rows: Iterable[tuple[object, ...]]) -> None:
         db = self.db
         db.execute("BEGIN")
         try:
@@ -269,7 +269,7 @@ class RepoIndex:
             owner_mod.index_owner_file(self.path).unlink()
 
 
-def _stored(path: bytes, f: Sequence) -> StoredRow:
+def _stored(path: bytes, f: Sequence[Any]) -> StoredRow:
     return StoredRow(
         f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10])
     )

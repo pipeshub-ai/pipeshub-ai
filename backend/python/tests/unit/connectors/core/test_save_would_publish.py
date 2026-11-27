@@ -14,7 +14,9 @@ import pytest
 
 from app.config.constants.arangodb import DeleteSource, ProgressStatus
 from app.connectors.core.base.content_cache.types import StoredRow
-from app.connectors.core.base.data_processor import data_source_entities_processor as dsep
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as dsep,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
     save_would_publish,
@@ -29,7 +31,7 @@ def _rows() -> list[list]:
     return json.loads(matrix.GOLDEN.read_text())["rows"]
 
 
-def _incoming(row: list):
+def _incoming(row: list) -> object:
     kind, revision, file_type, status, placeholder, origin, *_ = row[:WIDTH]
     return matrix._incoming(kind, revision, file_type, status, placeholder, origin)
 
@@ -125,7 +127,7 @@ def test_negative_control_a_function_that_never_keeps_stored_state_is_caught(mon
 def test_negative_control_the_status_list_rule_fails_on_reenable_and_restore() -> None:
     """The first design: publish when new, changed, or stored NOT_STARTED/PAUSED. It misses re-enabled indexing and restores."""
 
-    def status_list(incoming, stored, *, publishes_event):
+    def status_list(incoming, stored, *, publishes_event) -> bool:
         if stored is None:
             return True
         return incoming.external_revision_id != stored.revision or stored.status in {

@@ -9,9 +9,9 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -38,6 +38,9 @@ from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey, StopReason
 from harness_core.repos.git_cli import HARDENED_BASE
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 WORKER = Path(__file__).with_name("_owner_worker.py")
 ROOT = Path(__file__).resolve().parents[5]  # backend/python
 KEY = RepoKey("o1", "c1", "r1")
@@ -60,8 +63,10 @@ def _alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return stat.exists() and stat.read_text().rsplit(")", 1)[-1].split()[0] != "Z"
+    try:  # the process can exit between the signal and the read: that is "not alive", not an error
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
@@ -204,7 +209,12 @@ async def test_spawn_owned_records_the_group_and_limits(tmp_path: Path, reaper: 
     assert owner.pgid == proc.pid and owner.group_start_ticks == start_ticks_of(proc.pid) != 0
     assert os.getpgid(proc.pid) == proc.pid
     assert read_owner(layout.owner_file(tmp_path)) == owner
-    assert "ulimit" not in Path(f"/proc/{proc.pid}/cmdline").read_text()  # exec'd in place: the leader is `sleep`
+    # exec'd in place: the leader becomes `sleep`. On a loaded host the shell can still be running when the owner file is
+    # read, so the command line is read until the exec has happened.
+    deadline = time.monotonic() + 30
+    while "ulimit" in Path(f"/proc/{proc.pid}/cmdline").read_text() and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)  # noqa: ASYNC110  (polls /proc: no event to await)
+    assert "ulimit" not in Path(f"/proc/{proc.pid}/cmdline").read_text()
     lifecycle.kill_own_group(proc.pid)()
     await proc.wait()
 

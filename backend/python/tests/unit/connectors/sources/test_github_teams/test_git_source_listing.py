@@ -6,7 +6,8 @@ import os
 import random
 import subprocess
 import sys
-from pathlib import Path
+import time
+from typing import TYPE_CHECKING, Never
 
 import pytest
 
@@ -21,11 +22,16 @@ from app.connectors.sources.github_teams.git_source import (
     ListingCounts,
     ListingError,
     ListingRepo,
+    ListingResult,
     api_kept_entries,
     doubtful_path,
     index_listing,
 )
 from harness_core.repos import git_cli
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 KEY = RepoKey("org1", "con1", "42")
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
@@ -38,17 +44,17 @@ def git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
 
 
 class Stop:
-    def reason(self):
+    def reason(self) -> None:
         return None
 
 
 class LocalRunner:
     """Fetches from a local source repository over file://, shaped like the production fetch."""
 
-    def __init__(self, source: Path):
+    def __init__(self, source: Path) -> None:
         self.source, self.calls, self.fail_at = source, [], None
 
-    async def __call__(self, repo: Path, sha: str, *, stop):
+    async def __call__(self, repo: Path, sha: str, *, stop) -> FetchResult:
         self.calls.append(sha)
         if self.fail_at == "before":
             return FetchResult(0, git_cli.GitFailure("http_status", "502"))
@@ -84,15 +90,15 @@ FILES = {b"a.txt": b"a", b"d/e.txt": b"e", b"d/f/g.txt": b"g", b"bad\xff.txt": b
 
 
 @pytest.fixture
-def source(tmp_path: Path):
+def source(tmp_path: Path) -> tuple[Path, str]:
     return make_source(tmp_path, FILES)
 
 
-def run(coro):
+def run(coro) -> object:
     return asyncio.run(coro)
 
 
-def test_refresh_lists_everything_with_tree_shas_gitlinks_dropped_symlinks_kept(tmp_path: Path, source):
+def test_refresh_lists_everything_with_tree_shas_gitlinks_dropped_symlinks_kept(tmp_path: Path, source) -> None:
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
     listing = run(repo.refresh(KEY, head, stop=Stop()))
@@ -116,7 +122,7 @@ def test_refresh_lists_everything_with_tree_shas_gitlinks_dropped_symlinks_kept(
     index.close()
 
 
-def test_same_head_is_no_refetch_and_new_head_seeds_from_current(tmp_path: Path, source):
+def test_same_head_is_no_refetch_and_new_head_seeds_from_current(tmp_path: Path, source) -> None:
     src, head = source
     runner = LocalRunner(src)
     repo = listing_repo(tmp_path, runner)
@@ -141,7 +147,7 @@ def test_same_head_is_no_refetch_and_new_head_seeds_from_current(tmp_path: Path,
     assert not inodes_new & inodes_old
 
 
-def test_failed_fetch_leaves_previous_version_current_and_no_staging(tmp_path: Path, source):
+def test_failed_fetch_leaves_previous_version_current_and_no_staging(tmp_path: Path, source) -> None:
     src, head = source
     runner = LocalRunner(src)
     repo = listing_repo(tmp_path, runner)
@@ -159,10 +165,10 @@ def test_failed_fetch_leaves_previous_version_current_and_no_staging(tmp_path: P
 
 
 @pytest.mark.parametrize("window", ["after_rename", "pointer_tmp", "pointer_swapped"])
-def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_version(tmp_path: Path, source, monkeypatch, window):
+def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_version(tmp_path: Path, source, monkeypatch, window) -> None:
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
-    first = run(repo.refresh(KEY, head, stop=Stop()))
+    run(repo.refresh(KEY, head, stop=Stop()))
     (src / "n2").write_text("2")
     git(src, "add", "-A")
     git(src, "commit", "-q", "-m", "2")
@@ -179,7 +185,7 @@ def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_versio
     else:
         real_swap = repo._swap_pointer
 
-        def swap_then_crash(k, n):
+        def swap_then_crash(k, n) -> Never:
             real_swap(k, n)
             raise Crash
 
@@ -194,7 +200,7 @@ def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_versio
     assert repo.current(KEY) == after.version_dir
 
 
-def test_old_versions_are_left_to_the_sweeper_which_keeps_the_pointer_and_every_reader(tmp_path: Path, source):
+def test_old_versions_are_left_to_the_sweeper_which_keeps_the_pointer_and_every_reader(tmp_path: Path, source) -> None:
     """B-1: a refresh never removes a version (a concurrent reader may be using it); the sweeper does, honouring
     the pointer and every reader's owner file."""
     from app.connectors.core.base.content_cache import lifecycle
@@ -212,7 +218,7 @@ def test_old_versions_are_left_to_the_sweeper_which_keeps_the_pointer_and_every_
     base = layout.listing_dir(tmp_path / "cache", KEY)
     assert len([p for p in base.iterdir() if p.name.startswith("v.")]) == 4  # nothing removed by refresh
 
-    async def live(_o, _c):
+    async def live(_o, _c) -> str:
         return "ACTIVE"
 
     sweeper = Sweeper(tmp_path / "cache")
@@ -224,7 +230,7 @@ def test_old_versions_are_left_to_the_sweeper_which_keeps_the_pointer_and_every_
     assert {p.name for p in base.iterdir() if p.name.startswith("v.")} == {repo.current(KEY).name}
 
 
-def test_list_tree_claims_its_version_while_streaming_and_releases_it(tmp_path: Path, source):
+def test_list_tree_claims_its_version_while_streaming_and_releases_it(tmp_path: Path, source) -> None:
     from app.connectors.core.base.content_cache import owner
 
     src, head = source
@@ -237,7 +243,7 @@ def test_list_tree_claims_its_version_while_streaming_and_releases_it(tmp_path: 
     assert not owner.reader_owner_file(listing.version_dir, os.getpid()).exists()
 
 
-def test_pointer_to_garbage_or_missing_dir_means_no_current(tmp_path: Path):
+def test_pointer_to_garbage_or_missing_dir_means_no_current(tmp_path: Path) -> None:
     repo = listing_repo(tmp_path, None)
     ptr = layout.listing_pointer(tmp_path / "cache", KEY)
     ptr.parent.mkdir(parents=True)
@@ -246,19 +252,19 @@ def test_pointer_to_garbage_or_missing_dir_means_no_current(tmp_path: Path):
         assert repo.current(KEY) is None
 
 
-def test_bad_head_refused(tmp_path: Path):
+def test_bad_head_refused(tmp_path: Path) -> None:
     with pytest.raises(ListingError):
         run(listing_repo(tmp_path, None).refresh(KEY, "main", stop=Stop()))
 
 
-def test_list_tree_runs_read_only_with_no_transport(tmp_path: Path, source, monkeypatch):
+def test_list_tree_runs_read_only_with_no_transport(tmp_path: Path, source, monkeypatch) -> None:
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
     listing = run(repo.refresh(KEY, head, stop=Stop()))
     seen = {}
     real = subprocess.Popen
 
-    def spy(argv, **kw):
+    def spy(argv, **kw) -> subprocess.CompletedProcess:
         seen.update(argv=argv, env=kw["env"])
         return real(argv, **kw)
 
@@ -270,7 +276,7 @@ def test_list_tree_runs_read_only_with_no_transport(tmp_path: Path, source, monk
     assert not git_cli.config_names_a_remote(listing.version_dir)
 
 
-def test_list_tree_unreadable_repo_raises_and_early_close_kills(tmp_path: Path, source):
+def test_list_tree_unreadable_repo_raises_and_early_close_kills(tmp_path: Path, source) -> None:
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
     listing = run(repo.refresh(KEY, head, stop=Stop()))
@@ -282,7 +288,7 @@ def test_list_tree_unreadable_repo_raises_and_early_close_kills(tmp_path: Path, 
         list(repo.list_tree(bad))
 
 
-def test_fetch_argv_negotiation_tip_and_no_token_in_argv_or_url(tmp_path: Path):
+def test_fetch_argv_negotiation_tip_and_no_token_in_argv_or_url(tmp_path: Path) -> None:
     runner = GitFetchRunner("/usr/bin/git", "https://github.com/o/r.git", lambda: "ghp_SECRET123", tmp_path)
     repo = tmp_path / "r"
     assert not any(a.startswith("--negotiation-tip") for a in runner.git_args(repo, "a" * 40)), "a first fetch has no tip"
@@ -303,13 +309,13 @@ def test_fetch_argv_negotiation_tip_and_no_token_in_argv_or_url(tmp_path: Path):
     assert "GIT_CONFIG_KEY_0" not in GitFetchRunner("g", "https://x/y", lambda: None, tmp_path).env()
 
 
-def test_fetch_runner_stop_kills_the_child(tmp_path: Path):
+def test_fetch_runner_stop_kills_the_child(tmp_path: Path) -> None:
     sleeper = tmp_path / "git"
     sleeper.write_text("#!/bin/sh\nsleep 60\n")
     sleeper.chmod(0o755)
 
     class Stopper:
-        def reason(self):
+        def reason(self) -> str:
             return "event"
 
     repo = tmp_path / "r"
@@ -324,12 +330,12 @@ def test_fetch_runner_stop_kills_the_child(tmp_path: Path):
 
 # --- names (TG-37) -------------------------------------------------------------------------------------------------
 
-def entries_for(paths):
+def entries_for(paths) -> Iterator[git_cli.TreeEntry]:
     for i, p in enumerate(paths):
         yield git_cli.TreeEntry(b"100644", b"blob", b"%040x" % i, p)
 
 
-def test_hostile_names_distinct_and_escaped(tmp_path: Path):
+def test_hostile_names_distinct_and_escaped(tmp_path: Path) -> None:
     names = [b"a%FF", b"a\xff", b"p%41", b"p%41/\xff", b"file%20name.txt", b"x\x1b[31m", b"x\nz", b"Case", b"case"]
     index = RepoIndex(tmp_path / "i.sqlite")
     list(index_listing(entries_for(names), index, lambda p: True, ListingCounts()))
@@ -341,7 +347,7 @@ def test_hostile_names_distinct_and_escaped(tmp_path: Path):
     index.close()
 
 
-def test_path_policy_sees_raw_bytes_and_excluded_counted(tmp_path: Path):
+def test_path_policy_sees_raw_bytes_and_excluded_counted(tmp_path: Path) -> None:
     seen = []
     index = RepoIndex(tmp_path / "i.sqlite")
     counts = ListingCounts()
@@ -351,7 +357,7 @@ def test_path_policy_sees_raw_bytes_and_excluded_counted(tmp_path: Path):
 
 
 @pytest.mark.parametrize("seed", [4242, 90210, 777001])
-def test_listing_generator_end_to_end_no_collisions(tmp_path: Path, seed: int):
+def test_listing_generator_end_to_end_no_collisions(tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
     alpha = [b"%", b"4", b"1", b"F", b"a", b"/", "é".encode(), b"\xff", b"\x80", b" "]
     raws = set()
@@ -368,7 +374,7 @@ def test_listing_generator_end_to_end_no_collisions(tmp_path: Path, seed: int):
 
 # --- Trees API fallback: keep on doubt ------------------------------------------------------------------------------
 
-def test_api_entries_encoded_like_git_and_lossy_paths_skipped():
+def test_api_entries_encoded_like_git_and_lossy_paths_skipped() -> None:
     got = list(api_kept_entries([("a/b.txt", "1" * 40, "100644"), ("file%20name.txt", "2" * 40, "100644"),
                                  ("bad�.txt", "3" * 40, "100644"), ("l", "4" * 40, "120000"), ("x", "5" * 40, "100755")],
                                 lambda p: True))
@@ -376,11 +382,11 @@ def test_api_entries_encoded_like_git_and_lossy_paths_skipped():
 
 
 @pytest.mark.parametrize("path,doubt", [(b"a%FF", True), (b"p%2541/x", True), (b"a\xef\xbf\xbdb", True), (b"plain/ok.txt", False), (b"100%", False)])
-def test_doubtful_path(path, doubt):
+def test_doubtful_path(path, doubt) -> None:
     assert doubtful_path(path) is doubt
 
 
-def test_fallback_alternation_does_not_flip_flop(tmp_path: Path):
+def test_fallback_alternation_does_not_flip_flop(tmp_path: Path) -> None:
     """git -> API -> git: a record stored in git mode under an encoded name is never pruned or re-created by the API run."""
     from app.connectors.core.base.content_cache.types import StoredRow
     stored = [StoredRow("r1", b"a%FF", "1" * 40, "COMPLETED", False, False, None, "CONNECTOR", "1" * 40, None, "a%FF"),
@@ -418,7 +424,218 @@ shutil.rmtree(d)
 
 
 @pytest.mark.parametrize("n", [100_000, 1_000_000])
-def test_streamed_listing_memory_is_flat(n):
+def test_streamed_listing_memory_is_flat(n) -> None:
     out = subprocess.run([sys.executable, "-c", STREAM, str(n)], capture_output=True, text=True, check=True, timeout=600,
                          env={"PYTHONPATH": os.pathsep.join(sys.path), "PATH": "/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp")})
     assert int(out.stdout.strip()) <= 64
+
+
+# --- B-1: a refresh is verified before it is published, and an older head never replaces a newer one ----------------------
+
+
+class GatedRunner(LocalRunner):
+    """A ``LocalRunner`` whose fetch waits for ``gate`` first: the run is held between its start and its publish."""
+
+    def __init__(self, source: Path, gate: asyncio.Event | None = None) -> None:
+        super().__init__(source)
+        self.gate = gate
+
+    async def __call__(self, repo: Path, sha: str, *, stop) -> FetchResult:
+        if self.gate is not None:
+            await self.gate.wait()
+        return await super().__call__(repo, sha, stop=stop)
+
+
+def second_commit(src: Path) -> str:
+    (src / "new.txt").write_text("new\n")
+    git(src, "add", "-A")
+    git(src, "commit", "-q", "-m", "second")
+    return git(src, "rev-parse", "HEAD")
+
+
+def test_a_copy_that_fails_the_connectivity_check_is_a_failed_fetch_and_publishes_nothing(tmp_path: Path, source) -> None:
+    src, head = source
+    repo = listing_repo(tmp_path, LocalRunner(src))
+    real = repo._run_git
+    seen: list[tuple[str, ...]] = []
+
+    async def run_git(r: Path, *args: str, init: bool = False) -> None:
+        seen.append(args)
+        if "fsck" in args:
+            raise ListingError(git_cli.GitFailure("fsck", "missing"))
+        await real(r, *args, init=init)
+
+    repo._run_git = run_git  # type: ignore[method-assign]
+    with pytest.raises(ListingError) as err:
+        run(repo.refresh(KEY, head, stop=Stop()))
+    assert err.value.failure.kind == "fsck"
+    assert any("fsck" in a and "--connectivity-only" in a for a in seen), "the check is a connectivity-only fsck"
+    assert repo.current(KEY) is None, "a copy that failed its check was published"
+    assert not list(layout.staging_dir(tmp_path / "cache", KEY, "x").parent.glob("*")), "staging was left behind"
+
+
+def test_the_real_connectivity_check_passes_on_a_good_refresh_and_the_pointer_is_durable(tmp_path: Path, source, monkeypatch) -> None:
+    src, head = source
+    synced: list[int] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd))[1])
+    repo = listing_repo(tmp_path, LocalRunner(src))
+    listing = run(repo.refresh(KEY, head, stop=Stop()))
+    assert repo.current(KEY) == listing.version_dir
+    assert synced, "the pointer's bytes are fsynced before the rename"
+
+
+def test_a_run_that_read_an_older_head_does_not_replace_the_pointer_of_a_newer_one(tmp_path: Path, source) -> None:
+    src, head1 = source
+    head2 = second_commit(src)
+    gate = asyncio.Event()
+    slow = ListingRepo(tmp_path / "cache", GatedRunner(src, gate), home=tmp_path / "home", clock=lambda: 100.0)
+    fast = ListingRepo(tmp_path / "cache", GatedRunner(src), home=tmp_path / "home", clock=lambda: 200.0)
+
+    async def both() -> tuple[ListingResult, ListingResult]:
+        first = asyncio.ensure_future(slow.refresh(KEY, head1, stop=Stop()))  # read its head first, publishes last
+        await asyncio.sleep(0.05)
+        newer = await fast.refresh(KEY, head2, stop=Stop())
+        gate.set()
+        return await first, newer
+
+    older, newer = run(both())
+    assert fast.current(KEY) == newer.version_dir, "the older head replaced the newer one"
+    assert older.version_dir != newer.version_dir and older.version_dir.is_dir(), "the older run still lists from its own version"
+    assert (older.version_dir / SYNCED_REF).read_text().strip() == head1
+
+
+def test_a_run_that_read_a_newer_head_replaces_the_pointer_of_an_older_one_that_finished_first(tmp_path: Path, source) -> None:
+    src, head1 = source
+    head2 = second_commit(src)
+    gate = asyncio.Event()
+    slow = ListingRepo(tmp_path / "cache", GatedRunner(src, gate), home=tmp_path / "home", clock=lambda: 200.0)
+    fast = ListingRepo(tmp_path / "cache", GatedRunner(src), home=tmp_path / "home", clock=lambda: 100.0)
+
+    async def both() -> ListingResult:
+        first = asyncio.ensure_future(slow.refresh(KEY, head2, stop=Stop()))
+        await asyncio.sleep(0.05)
+        await fast.refresh(KEY, head1, stop=Stop())
+        gate.set()
+        return await first
+
+    newer = run(both())
+    assert slow.current(KEY) == newer.version_dir and (newer.version_dir / SYNCED_REF).read_text().strip() == head2
+
+
+# --- QA-S8a-3: the listing never blocks the event loop -----------------------------------------------------------------
+
+FAKE_LS_TREE = """#!/usr/bin/env python3
+import sys
+n = int(sys.argv[-1])
+out = sys.stdout.buffer
+for start in range(0, n, 20000):
+    out.write(b"".join(b"100644 blob %040x\\td%d/f%d.c\\0" % (i, i % 1000, i) for i in range(start, min(n, start + 20000))))
+    out.flush()
+"""
+
+
+@pytest.mark.parametrize("n", [200_000, 1_000_000])
+async def test_the_listing_does_not_stall_the_event_loop(tmp_path: Path, n: int) -> None:
+    """A million-entry ``ls-tree`` is read, parsed and indexed while the loop keeps ticking: the longest gap between
+    two ticks stays far below the listing's own duration (a listing read on the loop froze it for all of it: 4.5 s at
+    1M). The ``git`` here prints ``n`` records, which is all the stream's cost depends on."""
+    fake = tmp_path / "fake-git"
+    fake.write_text(FAKE_LS_TREE)
+    fake.chmod(0o755)
+    version = tmp_path / "v.git"
+    version.mkdir()
+    repo = ListingRepo(tmp_path / "cache", None, git_bin=str(fake), home=tmp_path / "home")  # type: ignore[arg-type]
+    (tmp_path / "scratch").mkdir(mode=0o700)
+    index = RepoIndex(tmp_path / "scratch" / "i.sqlite")
+    gaps: list[float] = []
+    running = True
+
+    async def ticker() -> None:
+        last = time.monotonic()
+        while running:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.ensure_future(ticker())
+    await asyncio.sleep(0.1)
+    before = len(gaps)
+    started = time.monotonic()
+    counts = ListingCounts()
+    listing = gs.ListingResult(version, str(n), False, 0)  # ``ls-tree`` gets the head last: the fake reads the count there
+    async for _batch in gs.stream_listing(repo, listing, index, lambda raw: True, counts):
+        pass
+    elapsed = time.monotonic() - started
+    ticks = len(gaps) - before
+    running = False
+    await task
+    index.close()
+    assert counts.kept == n
+    # Read on the loop, the loop does not tick at all while the listing runs (the longest gap is the whole listing and
+    # the ticks are a few). Off the loop it ticks throughout; a loaded runner (load 50 on the shared host) still adds
+    # scheduling gaps, so both bounds are relative to the listing's own duration, never absolute.
+    assert ticks >= 0.1 * elapsed / 0.02, f"{ticks} ticks in a {elapsed:.2f}s listing: the loop was blocked"
+    assert max(gaps) < 0.6 * elapsed, f"the loop stood still for {max(gaps):.2f}s of a {elapsed:.2f}s listing"
+
+
+async def test_a_listing_that_writes_a_lot_to_stderr_cannot_block_on_the_pipe(tmp_path: Path) -> None:
+    """git's stderr is read while its stdout is (a 64 KiB pipe would otherwise stop it before it wrote a byte of
+    output); only the last bytes are kept, and the failure class comes from git's own words."""
+    fake = tmp_path / "fake-git"
+    fake.write_text(
+        "#!/usr/bin/env python3\nimport sys\nsys.stderr.write('x' * 500000)\nsys.stderr.write('\\nfatal: not a git repository\\n')\n"
+        "sys.stderr.flush()\nsys.stdout.buffer.write(b'100644 blob ' + b'a' * 40 + b'\\tf\\0')\nsys.exit(128)\n"
+    )
+    fake.chmod(0o755)
+    version = tmp_path / "v.git"
+    version.mkdir()
+    repo = ListingRepo(tmp_path / "cache", None, git_bin=str(fake), home=tmp_path / "home")  # type: ignore[arg-type]
+    listing = gs.ListingResult(version, "a" * 40, False, 0)
+    with pytest.raises(ListingError):
+        await asyncio.wait_for(asyncio.to_thread(lambda: list(repo.list_tree(listing))), 30)
+
+
+def test_a_listing_repository_that_names_a_remote_is_never_published(tmp_path: Path, source) -> None:
+    """TG-50: after every fetch the config is checked; a remote URL in it (which a lazy fetch could follow) fails the refresh."""
+    src, head = source
+
+    class Leaky(LocalRunner):
+        async def __call__(self, repo: Path, sha: str, *, stop: Stop) -> FetchResult:
+            result = await super().__call__(repo, sha, stop=stop)
+            git(repo, "config", "remote.origin.url", "https://example.invalid/x.git")
+            return result
+
+    repo = listing_repo(tmp_path, Leaky(src))
+    with pytest.raises(ListingError):
+        run(repo.refresh(KEY, head, stop=Stop()))
+    assert repo.current(KEY) is None
+
+
+def test_the_diff_tree_mapping_on_a_real_repository_covers_every_change_shape(tmp_path: Path) -> None:
+    """TG-16: mode-only change (no record change), file to symlink and back (a modify), gitlink added or removed (not a
+    file), file to gitlink (a delete), gitlink to file (an add), file to directory and back."""
+    repo = tmp_path / "r.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+
+    def g(*args: str, data: bytes | None = None) -> str:
+        return subprocess.run(["git", f"--git-dir={repo}", *args], input=data, capture_output=True, check=True, env=ENV).stdout.decode().strip()
+
+    one, two, link = g("hash-object", "-w", "--stdin", data=b"one\n"), g("hash-object", "-w", "--stdin", data=b"two\n"), g("hash-object", "-w", "--stdin", data=b"one")
+    sub = "1" * 40
+
+    def commit(lines: list[str], parent: str | None = None) -> str:
+        stream = "commit refs/heads/main\ncommitter q <q@q> 0 +0000\ndata 1\nx\n" + (f"from {parent}\n" if parent else "") + "deleteall\n"
+        g("fast-import", "--quiet", "--force", data=(stream + "".join(f"{line}\n" for line in lines) + "\n").encode())
+        return g("rev-parse", "refs/heads/main")
+
+    old = commit([f"M 100644 {one} modeonly", f"M 100644 {one} tolink", f"M 120000 {link} tofile", f"M 160000 {sub} gl_removed",
+                  f"M 100644 {one} file_to_gl", f"M 160000 {sub} gl_to_file", f"M 100644 {one} f2d", f"M 100644 {one} d2f/inner", f"M 100644 {one} same"])
+    new = commit([f"M 100755 {one} modeonly", f"M 120000 {one} tolink", f"M 100644 {link} tofile", f"M 160000 {sub} gl_added",
+                  f"M 160000 {sub} file_to_gl", f"M 100644 {two} gl_to_file", f"M 100644 {one} f2d/child", f"M 100644 {one} d2f", f"M 100644 {one} same"], old)
+    lr = ListingRepo(tmp_path, None, git_bin="/usr/bin/git", home=tmp_path)  # type: ignore[arg-type]
+    deletes, adds, modifies = gs.map_diff(lr.diff_tree(gs.ListingResult(repo, new, False, 0), old))
+    assert set(deletes) == {"file_to_gl", "f2d", "d2f/inner"}
+    assert set(adds) == {"gl_to_file", "f2d/child", "d2f"}
+    assert set(modifies) == {"tolink", "tofile"}

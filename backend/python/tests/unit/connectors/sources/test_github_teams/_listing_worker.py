@@ -23,7 +23,7 @@ def die() -> None:
 
 
 class Never:
-    def reason(self):
+    def reason(self) -> None:
         return None
 
 
@@ -81,7 +81,7 @@ async def main(cache: Path, url: str, ca: str, head: str, step: str) -> None:
     if step == "h":
         real_exec = asyncio.create_subprocess_exec
 
-        async def create(*argv: str, **kw: object):
+        async def create(*argv: str, **kw: object) -> asyncio.subprocess.Process:
             proc = await real_exec(*argv, **kw)
             if argv and argv[0] == "/bin/cp":
                 die()  # mid-copy of the staging version

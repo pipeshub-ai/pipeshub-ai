@@ -9,9 +9,8 @@ import shutil
 import signal
 import subprocess
 import threading
-from collections.abc import Iterator
 from dataclasses import replace
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -39,13 +38,17 @@ from app.connectors.core.base.content_cache.sweeper import (
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator
+    from pathlib import Path
+
 KEY = RepoKey("o1", "c1", "r1")
 NOW = 2_000_000_000.0
 
 
-def _status(table: dict[tuple[str, str], str | None | Exception]):
+def _status(table: dict[tuple[str, str], str | None | Exception]) -> Callable[[str, str], Awaitable[str | None]]:
     async def read(org: str, connector: str) -> str | None:
-        value = table.get((org, connector), None)
+        value = table.get((org, connector))
         if isinstance(value, Exception):
             raise value
         return value

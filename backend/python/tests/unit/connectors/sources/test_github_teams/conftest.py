@@ -13,6 +13,10 @@ import pytest
 
 from app.connectors.sources.github_teams.runtime import RefreshOutcome
 
+# The content-fetch rig (a local smart-HTTP host and a repository) is a fixture here too: test_git_source_content uses it
+# as a parameter, which importing it into the test module would shadow (F811).
+from tests.unit.connectors.core.content_cache.test_content_fetch import rig  # noqa: F401
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 

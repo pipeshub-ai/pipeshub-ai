@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -31,7 +32,6 @@ MAX_WANTS: Final = 50_000
 OBJECT_OVERHEAD: Final = 128
 # A chunk's staging repo, three pack files and the manifest.
 INODES_PER_CHUNK: Final = 64
-DEFAULT_RESERVE_PERCENT: Final = 10
 
 
 class RssPricer(Protocol):
@@ -61,15 +61,6 @@ class RssLedger(Protocol):
     def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None: ...
 
     def release(self, ticket: str) -> None: ...
-
-
-def reserve_percent() -> int:
-    raw = os.environ.get("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "")
-    try:
-        value = int(raw)
-    except ValueError:
-        return DEFAULT_RESERVE_PERCENT
-    return value if 0 <= value < 100 else DEFAULT_RESERVE_PERCENT
 
 
 def effective_cpus() -> int:
@@ -131,6 +122,56 @@ def memory_limit() -> int:
     return _meminfo("MemAvailable") + _anonymous_in_use(1)
 
 
+@dataclass(frozen=True, slots=True)
+class Need:
+    """What the planned job itself needs of the volume besides the chunk being sized: the staging copy the next
+    listing refresh makes of the current listing version, the run's index file when it lives on the same volume.
+    Each is a measured size (a ``stat`` or a count of files), never a share of the volume."""
+
+    disk_bytes: int = 0
+    inodes: int = 0
+    anon_bytes: int = 0
+
+
+class TenantWatch:
+    """What the other users of the volume and of the memory limit are observed to take between two measurements.
+
+    Each ``observe`` is one measurement of the free space, free inodes and anonymous memory in use, with what this job
+    holds of each (its own tree, the ledger's committed memory). The drop in free space that this job's own growth
+    does not explain is another tenant's, and the largest of the last ``keep`` such drops is the room that must stay
+    free for them: derived from observation, not from a percentage. Nothing observed means no reserve.
+    """
+
+    def __init__(self, *, keep: int = 32) -> None:
+        self._keep = max(1, keep)
+        self._last: tuple[int, int, int, int, int, int] | None = None
+        self._drops: dict[str, deque[int]] = {k: deque(maxlen=self._keep) for k in ("disk", "inodes", "anon")}
+
+    def observe(
+        self, *, free_disk: int, free_inodes: int, anon_used: int, own_disk: int = 0, own_inodes: int = 0, own_anon: int = 0
+    ) -> None:
+        now = (free_disk, free_inodes, max(0, anon_used - own_anon), own_disk, own_inodes, own_anon)
+        last = self._last
+        self._last = now
+        if last is None:
+            return
+        self._drops["disk"].append(max(0, (last[0] - now[0]) - (now[3] - last[3])))
+        self._drops["inodes"].append(max(0, (last[1] - now[1]) - (now[4] - last[4])))
+        self._drops["anon"].append(max(0, now[2] - last[2]))
+
+    @property
+    def disk(self) -> int:
+        return max(self._drops["disk"], default=0)
+
+    @property
+    def inodes(self) -> int:
+        return max(self._drops["inodes"], default=0)
+
+    @property
+    def anon(self) -> int:
+        return max(self._drops["anon"], default=0)
+
+
 def measure_budget(
     cache_dir: Path,
     *,
@@ -138,27 +179,42 @@ def measure_budget(
     ledger: RssLedger | None = None,
     used_bytes: int = 0,
     cap_bytes: int | None = None,
-    reserve: int | None = None,
+    need: Need | None = None,
+    watch: TenantWatch | None = None,
+    own_inodes: int = 0,
+    sample: bool = True,
 ) -> Budget:
     """What one of ``concurrent_fetches`` fetches may use right now.
 
-    Disk and inodes: ``statvfs`` free minus the reserve (a percent of the volume, bytes and inodes alike), under the
-    operator's cap when there is one (``cap_bytes`` less ``used_bytes`` already cached). Memory: the cgroup limit (or
-    the host's available memory) less the anonymous memory in use, the reserve and what the ledger holds committed
-    for every process of the container. The page cache the kernel can reclaim is reported separately.
+    Disk and inodes: ``statvfs`` free (``f_bavail`` already leaves out what the file system keeps for root) less the
+    reserve, under the operator's cap when there is one (``cap_bytes`` less ``used_bytes`` already cached). Memory:
+    the cgroup limit (or the host's available memory) less the anonymous memory in use, the reserve and what the
+    ledger holds committed for every process of the container.
+
+    The reserve is derived, there is no default percentage: what the planned job needs besides the chunk (``need``)
+    plus what other tenants of the volume are observed to take between measurements (``watch``). A full small disk
+    therefore still gives a budget of what is really free, and a large shared one keeps back what its other users use.
+    ``sample=False`` reads the reserve without adding a measurement: a reading taken while this job's own writes are
+    in flight (its footprint is only known between chunks) would count them as another tenant's.
     """
     share = max(1, concurrent_fetches)
-    percent = reserve_percent() if reserve is None else reserve
+    need = need or Need()
     st = os.statvfs(cache_dir)
     free = st.f_bavail * st.f_frsize
-    disk = max(0, free - st.f_blocks * st.f_frsize * percent // 100)
-    if cap_bytes is not None:
-        disk = min(disk, max(0, cap_bytes - used_bytes))
-    inodes = max(0, st.f_favail - st.f_files * percent // 100) if st.f_files else 2**31
+    free_inodes = st.f_favail if st.f_files else 2**31
     limit = memory_limit()
     anon_used = _anonymous_in_use(limit)
     committed = ledger.committed() if ledger is not None else 0
-    anon_free = max(0, limit - anon_used - limit * percent // 100 - committed)
+    if watch is not None and sample:
+        watch.observe(
+            free_disk=free, free_inodes=free_inodes, anon_used=anon_used, own_disk=used_bytes, own_inodes=own_inodes,
+            own_anon=committed,
+        )
+    disk = max(0, free - need.disk_bytes - (watch.disk if watch else 0))
+    if cap_bytes is not None:
+        disk = min(disk, max(0, cap_bytes - used_bytes))
+    inodes = max(0, free_inodes - need.inodes - (watch.inodes if watch else 0))
+    anon_free = max(0, limit - anon_used - need.anon_bytes - (watch.anon if watch else 0) - committed)
     anon_share = anon_free // share
     cache_headroom = max(0, limit - anon_used - anon_free) // share
     return Budget(disk // share, anon_share, cache_headroom, inodes // share)
@@ -317,6 +373,8 @@ __all__ = [
     "BOOTSTRAP_P99",
     "INODES_PER_CHUNK",
     "MAX_WANTS",
+    "Need",
+    "TenantWatch",
     "OBJECT_OVERHEAD",
     "PLATFORM_MAX_BLOB",
     "BootstrapRss",

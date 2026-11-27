@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
+import os
 import ssl
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -24,11 +24,15 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
-pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+pytestmark = needs_setpriv
 
 N_FILES = 2000
 TOKEN = "ghp_NotARealToken0123456789"
@@ -58,13 +62,13 @@ class FakeProcessor:
             self.records[record.external_record_id] = record
             self.log.append((record.external_record_id, getattr(record, "file_hash", None)))
 
-    async def get_records_in_record_group(self, *, connector_id, external_group_id, limit, after_key=None, visibility=None):
+    async def get_records_in_record_group(self, *, connector_id, external_group_id, limit, after_key=None, visibility=None) -> list[Any]:
         rows = sorted(self.records.values(), key=lambda r: r.id)
         if after_key is not None:
             rows = [r for r in rows if r.id > after_key]
         return rows[:limit] if str(visibility).endswith("LIVE") else []
 
-    async def on_records_deleted_cascade(self, ids, connector_id, include_trashed_roots=False):
+    async def on_records_deleted_cascade(self, ids, connector_id, include_trashed_roots=False) -> dict[str, bool]:
         gone = set(ids)
         for ext, rec in list(self.records.items()):
             if rec.id in gone:
@@ -72,13 +76,13 @@ class FakeProcessor:
                 self.deleted.append(ext)
         return {"success": True}
 
-    async def get_record_by_external_id(self, connector_id, external_id):
+    async def get_record_by_external_id(self, connector_id, external_id) -> object:
         return self.records.get(external_id)
 
-    async def get_records_by_parent(self, connector_id, external_id):
+    async def get_records_by_parent(self, connector_id, external_id) -> list[Any]:
         return []
 
-    async def on_record_deleted(self, record_id):
+    async def on_record_deleted(self, record_id) -> None:
         for ext, rec in list(self.records.items()):
             if rec.id == record_id:
                 del self.records[ext]
@@ -95,17 +99,17 @@ class KV:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
 
-    async def get_config(self, key, default=None, **_kw):
+    async def get_config(self, key, default=None, **_kw) -> object:
         return self.data.get(key, default)
 
-    async def set_config(self, key, value, **_kw):
+    async def set_config(self, key, value, **_kw) -> bool:
         self.data[key] = value
         return True
 
-    async def delete_config(self, key):
+    async def delete_config(self, key) -> bool:
         return self.data.pop(key, None) is not None
 
-    async def list_keys_in_directory(self, directory):
+    async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.data if k.startswith(directory)]
 
 
@@ -145,7 +149,7 @@ class Rig:
         return repos, c
 
     @staticmethod
-    def repo() -> Any:
+    def repo() -> object:
         return SimpleNamespace(id=42, name="widgets", full_name="acme/widgets", html_url="https://github.com/acme/widgets",
                                default_branch="main", owner=SimpleNamespace(login="acme"))
 
@@ -155,9 +159,7 @@ def content(i: int) -> bytes:
 
 
 @pytest.fixture
-async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    # the host running the suite may have less than the default 10 % of its volume free: the fixture does not test that
-    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "0")
+async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Rig]:
     seed = working_copy(tmp_path / "seed")
     for i in range(N_FILES):
         path = seed / f"d{i % 40}" / f"s{i % 5}" / f"f{i}.py"
@@ -187,7 +189,7 @@ async def test_full_sync_lists_and_fetches_2000_files_with_no_rest_and_persists_
     repos, _ = rig.repos()
     seen_before_persist: list[bool] = []
 
-    async def at_persist(record: Any) -> None:
+    async def at_persist(record: object) -> None:
         # (TG-1) a held record is saved only when its blob is already readable from content.git
         seen_before_persist.append(await repos.git.read_blob(42, record.file_hash) is not None)
 
@@ -321,9 +323,257 @@ async def test_trees_api_mode_keeps_doubtful_paths_and_never_creates_lossy_ones(
 async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
     repos, _ = rig.repos()
     task = asyncio.ensure_future(repos._full_sync(rig.repo(), rig.head()))
-    while not rig.host.paths:
+    while not rig.host.paths:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
         await asyncio.sleep(0.01)
     repos.git.registry.request_stop("org1", "conn1")
     assert await task is False
     assert not [k for k, _ in rig.proc.log if k.startswith("/42/blob/")] or len(rig.proc.log) < N_FILES
 
+
+
+# --- round 2: gates, derived rates, admission, the owed ledger ------------------------------------------------------------
+
+
+def _graph_with_status(state: dict[str, str]) -> SimpleNamespace:
+    return SimpleNamespace(
+        graph_provider=SimpleNamespace(get_document=AsyncMock(side_effect=lambda *a, **k: {"status": state["status"]}))
+    )
+
+
+async def test_every_chunk_is_gated_again_just_before_its_persist(rig: Rig) -> None:
+    """B-3: the connector is deleted (on another replica) after a chunk was fetched and before its records were saved:
+    the three stop signals are read again at that point, so not one record of that chunk is written. The watchdog's
+    own tick cannot have seen it: the status changes inside the observer, between the fetch and the persist."""
+    repos, _ = rig.repos()
+    state = {"status": "ACTIVE"}
+    rig.proc.data_store_provider = _graph_with_status(state)
+    real = repos.git._observe
+
+    def observe(fetch: FetchObservation) -> None:
+        real(fetch)
+        if fetch.kind == "chunk":
+            state["status"] = "DELETING"
+
+    repos.git._observe = observe  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    assert not blobs(rig.proc), "records of a chunk were written after the connector's delete"
+    assert not rig.rest.await_count
+
+
+async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
+    """A listing that came back with no kept path (a failed or truncated read that looked complete) must not delete
+    the repository's records: the prune is refused and the stored records stay."""
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    rig.proc.complete_all()
+    git("rm", "-rq", ".", cwd=rig.seed)
+    git("commit", "-q", "--allow-empty", "-m", "empty", cwd=rig.seed)
+    rig.push()
+    await repos._full_sync(rig.repo(), rig.head())
+    assert not rig.proc.deleted, "an empty listing pruned the stored records"
+    assert len(blobs(rig.proc)) == N_FILES
+
+
+async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig: Rig) -> None:
+    """D0/TG-37: the stored path of ``p%41/x.py`` is ``p%2541/x.py``; the policy judges what git has, the name as it is."""
+    for raw in (b"p%41/x.py", b"bad\xff.py"):
+        full = os.path.join(bytes(rig.seed), raw)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as handle:
+            handle.write(b"x = 1\n")
+    git("add", "-A", cwd=rig.seed)
+    git("commit", "-q", "-m", "odd names", cwd=rig.seed)
+    rig.push()
+    repos, _ = rig.repos()
+    seen: list[str] = []
+    real = repos._keeps_file
+    repos._keeps_file = lambda path: (seen.append(path), real(path))[1]  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert "p%41/x.py" in seen and "p%2541/x.py" not in seen
+    assert "bad\udcff.py" in seen, "invalid UTF-8 reaches the policy as the bytes it has"
+
+
+async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig: Rig) -> None:
+    """D2 learns from real fetches: the want factor, the time to first byte, the throughput and the gap between signs of
+    life are observed, saved under the account, and a fresh process starts from them. The stall limit is derived from
+    them, not a fixed 120 s."""
+    repos, c = rig.repos()
+    c._github_login = "Octo-Cat"
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    rates = repos.git.rates
+    for kind in ("connect_s", "throughput_bps", "want_factor", "gap_s", "chunk_s", "listing_s"):
+        assert rates.to_dict().get(kind), f"{kind} was never observed"
+    assert 0 < rates.estimate("want_factor", -1) < 3
+    saved = [k for k in rig.kv.data if k.startswith("/services/connectors/github/learned/")]
+    assert len(saved) == 1 and saved[0].endswith(repos.git._account_key())
+
+    fresh, c2 = rig.repos()
+    c2._github_login = "octo-cat"  # the same account (a login is case-insensitive)
+    await fresh.git._ensure_learned()
+    assert fresh.git.rates.estimate("want_factor", -1) == rates.estimate("want_factor", -1)
+    plan = SimpleNamespace(est_bytes=10_000_000)
+    assert 0 < fresh.git._chunk_liveness(plan) < 120.0
+    assert fresh.git._chunk_liveness(SimpleNamespace(est_bytes=10**12)) > fresh.git._chunk_liveness(plan)
+
+
+async def test_the_delta_path_prices_content_with_the_same_observations(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repos, _ = rig.repos()
+    called: list[tuple[int, int, int]] = []
+    real = repos.git._price
+
+    async def price(n_need: int, n_known: int, known_bytes: int) -> object:
+        called.append((n_need, n_known, known_bytes))
+        return await real(n_need, n_known, known_bytes)
+
+    monkeypatch.setattr(repos.git, "_price", price)
+    await repos.git.delta_content(rig.repo(), {"a.py": "a" * 40, "b.py": "b" * 40}, rig.head())
+    assert called == [(2, 0, 0)]
+
+
+class _Ledger:
+    """Admits only after ``refusals`` refusals (memory held by another process of the container)."""
+
+    def __init__(self, refusals: float) -> None:
+        self.refusals, self.asked = refusals, 0
+
+    def committed(self) -> int:
+        return 0
+
+    def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+        self.asked += 1
+        return None if self.asked <= self.refusals else f"t{self.asked}"
+
+    def release(self, ticket: str) -> None: ...
+
+
+async def test_a_memory_admission_refusal_waits_and_then_fetches_it_does_not_send_the_chunk_to_rest(rig: Rig) -> None:
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=2)  # type: ignore[assignment]
+    repos.git.rates.observe("chunk_s", 0.05)
+    repos.git.rates.observe("sync_s", 100.0)
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git._ledger.asked >= 3
+    assert repos.git.stats.rest == 0 and repos.git.stats.deferred == 0
+    assert len(blobs(rig.proc)) == N_FILES and not rig.rest.await_count
+
+
+async def test_a_memory_that_never_frees_defers_the_chunk_to_the_next_sync_not_to_rest(rig: Rig) -> None:
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=float("inf"))  # type: ignore[assignment]
+    repos.git.rates.observe("chunk_s", 0.05)
+    repos.git.rates.observe("sync_s", 0.3)
+    repos.git.rates.observe("listing_s", 0.3)
+    assert await repos._full_sync(rig.repo(), rig.head()) is False, "a deferred chunk holds the checkpoint back"
+    assert repos.git.stats.rest == 0 and repos.git.stats.deferred == N_FILES
+    assert not blobs(rig.proc) and not rig.rest.await_count
+
+
+async def test_the_owed_ledger_key_survives_a_token_refresh_and_old_keys_are_removed(rig: Rig) -> None:
+    repos, c = rig.repos()
+    c._github_login = "octo"
+    tokens = iter(["tok-1", "tok-2", "tok-3"])
+    c.external_client = SimpleNamespace(get_token=lambda: next(tokens))
+    first = repos.git._account_key()
+    assert repos.git._account_key() == first == repos.git._account_key(), "the key follows the token"
+    assert "tok" not in first
+    old = "/services/connectors/github/owed/0123456789abcdef/org1/conn1/42"
+    other = "/services/connectors/github/owed/0123456789abcdef/org1/someone-else/7"
+    rig.kv.data[old] = {"snapshot": 5, "persisted": False}
+    rig.kv.data[other] = {"snapshot": 9, "persisted": False}
+    window = repos.git._account_window()
+    await repos.git._outstanding(window)
+    assert old not in rig.kv.data, "a key of the old token-hash scheme was left behind"
+    assert other in rig.kv.data, "another connector's key is not ours to remove"
+
+
+async def test_the_owed_sum_is_not_read_again_for_every_repository(rig: Rig) -> None:
+    """QA-S8a-8: a decision per repository used to read every key of the account each time (repositories times keys)."""
+    repos, c = rig.repos()
+    c._github_login = "octo"
+    reads = 0
+    real_get = rig.kv.get_config
+
+    async def get(key, default=None, **kw) -> object:
+        nonlocal reads
+        reads += 1
+        await asyncio.sleep(0.002)  # a store that is not in this process
+        return await real_get(key, default, **kw)
+
+    rig.kv.get_config = get  # type: ignore[method-assign]
+    account = repos.git._account_key()
+    for repo_id in range(20):
+        rig.kv.data[f"/services/connectors/github/owed/{account}/org1/conn1/{repo_id}"] = {"snapshot": 3, "persisted": False}
+    window = repos.git._account_window()
+    for _ in range(50):  # fifty repositories deciding one after another
+        assert await repos.git._outstanding(window) == 60
+    assert reads <= 2 * 20, f"{reads} store reads for 50 decisions over 20 keys"
+
+
+async def test_the_sweeper_is_built_with_the_owed_ledger_and_the_process_wide_heartbeat_watcher(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.connectors.core.base.content_cache import sweeper as sweeper_mod
+    from app.connectors.sources.github_teams import git_sync
+
+    built: list[dict[str, Any]] = []
+
+    class Spy:
+        def __init__(self, cache: object, **kw: object) -> None:
+            built.append(kw)
+
+        async def run_once(self, now: float, live: object) -> None: ...
+
+    monkeypatch.setattr(sweeper_mod, "Sweeper", Spy)
+    repos, _ = rig.repos()
+    await repos.git.sweep()
+    await repos.git.sweep()
+    assert all(kw["owed"] is rig.kv for kw in built), "the owed sweep never runs without owed="
+    assert all(kw["watcher"] is git_sync._HEARTBEATS for kw in built), "a watcher per sweep never sees a second sighting"
+    assert len(built) == 2
+
+
+async def test_a_dead_dir_of_another_host_is_reclaimed_by_the_second_sweep_of_one_process(rig: Rig) -> None:
+    """QA-S8a-9: a replica that crashed leaves a staging dir; its counter stands still. The first sighting only starts
+    the clock, so the dir goes on a later sweep of the same process (a watcher per sweep never got there)."""
+    from dataclasses import replace
+
+    from app.connectors.core.base.content_cache import owner as owner_mod
+
+    repos, _ = rig.repos()
+    staging = repos.git.cache_root / "org1" / "conn1" / "42" / "staging" / ("a" * 32)
+    staging.mkdir(parents=True)
+    dead = replace(owner_mod.new_owner(tick_s=0.05), hostname="another-host", heartbeat=7)
+    owner_mod.write_owner(staging / "owner.json", dead)
+    old = staging.stat().st_mtime - 10**6
+    os.utime(staging, (old, old))
+    assert await repos.git.enabled()
+    await repos.git.sweep()
+    assert staging.exists(), "the first sighting must not call anyone dead"
+    await asyncio.sleep(0.5)
+    await repos.git.sweep()
+    assert not staging.exists(), "the dir of a host whose counter stood still was not reclaimed"
+
+
+def _api_tree(rig: Rig) -> SimpleNamespace:
+    """The Trees API answer for the seed's head: every path with its blob size."""
+    listing = git("ls-tree", "-r", "-l", "HEAD", cwd=rig.seed)
+    tree = []
+    for line in listing.splitlines():
+        meta, path = line.split("\t", 1)
+        mode, kind, sha, size = meta.split()
+        tree.append(SimpleNamespace(path=path, type=kind, sha=sha, size=int(size)))
+    return SimpleNamespace(success=True, data=SimpleNamespace(truncated=False, tree=tree), error=None)
+
+
+async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_its_calls_cost(rig: Rig) -> None:
+    """D2 prices the Trees API size walk (``use_size_walk``). Nothing observed: no saving, no walk (the other tests of
+    this file assert no REST call at all). With the account's blobs seen to be small and a small disk, the chunks that
+    measured sizes save outweigh the walk's calls: it runs once, and the held blobs get their sizes."""
+    repos, _ = rig.repos()
+    rig.rest.return_value = _api_tree(rig)
+    repos.git.cap_bytes = 3 * 1024 * 1024  # a small volume: unmeasured blobs (1 MiB each) would make hundreds of chunks
+    repos.git.rates.observe("blob_mean_bytes", 100.0)
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
+    assert len(blobs(rig.proc)) == N_FILES and repos.git.stats.rest == 0
+    assert all(f.size_in_bytes is not None for f in blobs(rig.proc).values())

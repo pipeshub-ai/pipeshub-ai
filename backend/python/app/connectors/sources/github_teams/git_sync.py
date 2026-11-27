@@ -25,38 +25,56 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import tempfile
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from app.config.constants.arangodb import CollectionNames
-from app.connectors.core.base.content_cache import layout, lifecycle
+from app.connectors.core.base.content_cache import layout, learned, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
 from app.connectors.core.base.content_cache.publish_rule import would_publish_for
 from app.connectors.core.base.content_cache.repo_index import RepoIndex
-from app.connectors.core.base.content_cache.rss_ledger import RssLedger, RssModel
+from app.connectors.core.base.content_cache.rss_ledger import (
+    FittedRss,
+    RssLedger,
+    RssModel,
+)
 from app.connectors.core.base.content_cache.size_budget import (
     BOOTSTRAP_P99,
     BootstrapRss,
+    Need,
+    TenantWatch,
     chunk_floor,
     measure_budget,
 )
 from app.connectors.core.base.content_cache.source_choice import (
+    BOOTSTRAP_GIT,
+    PRIOR_GAP_S,
     AccountWindow,
+    AmortisedOutstanding,
     DeltaRates,
-    GitRates,
     LedgerUnavailable,
     ObservedRates,
     OwedLedger,
+    SourceDecision,
     SourceInputs,
     choose_delta,
     choose_source,
+    chunk_capacity,
+    git_rates,
+    liveness_s,
+    observe_fetch,
+    use_size_walk,
+    wait_or_defer,
 )
 from app.connectors.core.base.content_cache.tombstone import (
     Tombstones,
@@ -70,7 +88,6 @@ from app.connectors.core.base.content_cache.types import (
     RepoKey,
     StopReason,
     StoredRow,
-    encode_path,
 )
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
 from app.connectors.sources.github_teams.git_source import (
@@ -81,18 +98,22 @@ from app.connectors.sources.github_teams.git_source import (
     ListingRepo,
     StepKind,
     content_steps,
-    index_listing,
     map_diff,
+    off_loop,
+    stream_listing,
 )
 from app.connectors.sources.github_teams.models import (
     blob_external_id,
     path_from_external_id,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+    from app.connectors.core.base.content_cache.size_budget import ChunkPlan
     from app.connectors.sources.github_teams.repos import ReposSync
     from app.models.entities import Record
     from app.sources.external.github.github_async import GhObject
@@ -105,10 +126,21 @@ MAX_BYTES_ENV: Final = "PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"
 WATCH_TICK_S: Final = 1.0
 PENDING: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
 PRUNE_BATCH: Final = 2000
-# Bootstrap rates until this process has observed its own (Spike 1: want-mode pack is about 2.4x the blob bytes).
-BOOTSTRAP_GIT: Final = GitRates(connect_s=1.0, build_s=0.5, throughput_bps=20e6, want_factor=2.4, requests_per_chunk=1)
+# One heartbeat watcher for the whole process: a dir of another host is dead only after its counter stood still for
+# several recorded ticks, so the first sighting must outlive one sweep (a watcher per sweep never reached the second).
+_HEARTBEATS = HeartbeatWatcher()
 DELTA_BOOTSTRAP: Final = DeltaRates(delta_per_path_s=0.02, full_listing_s=10.0, full_per_path_s=0.0002)
 _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
+
+
+class _LiveRss:
+    """The memory model as the sync has it now: loading an account's saved samples replaces the fitted model."""
+
+    def __init__(self, owner: GitSync) -> None:
+        self._owner = owner
+
+    def expected(self, objects: int, largest: int) -> int:
+        return self._owner.rss.expected(objects, largest)
 
 
 class _Run:
@@ -178,7 +210,17 @@ class GitSync:
         self.tombstones = Tombstones(self.cache_root)
         self.rates = ObservedRates()
         boot = BootstrapRss()
-        self.rss_model = RssModel(boot.a, boot.b, boot.c)
+        self._rss_bootstrap = RssModel(boot.a, boot.b, boot.c)
+        self.rss = FittedRss(self._rss_bootstrap)
+        self.watch = TenantWatch()
+        self._own = (0, 0)  # bytes and files of the cache tree: this process's own footprint, for the budget
+        self._need = Need()
+        self._learned_for: str | None = None
+        self._outstanding_cache = AmortisedOutstanding(self._read_outstanding)
+        self._owed_mine: dict[RepoKey, int] = {}
+        self._top_folders: dict[RepoKey, int] = {}
+        self._owed_migrated = False
+        self._full_window = 5000
         self._runs: dict[RepoKey, _Run] = {}
         self._repos: dict[RepoKey, GhObject] = {}
         self._enabled: bool | None = None
@@ -212,14 +254,15 @@ class GitSync:
     def _remote(self, repo: GhObject) -> GitRemote:
         if self._remote_for is not None:
             return self._remote_for(repo)
-        client = self.c.external_client
+        return GitRemote(f"{self._web_base()}/{repo.full_name}.git", self.c.external_client.get_token())
+
+    def _web_base(self) -> str:
         base = None
         with contextlib.suppress(Exception):
-            base = client.client.get_base_url()
-        web = "https://github.com"
+            base = self.c.external_client.client.get_base_url()
         if base and "api.github.com" not in base:
-            web = base.split("/api/")[0].rstrip("/")
-        return GitRemote(f"{web}/{repo.full_name}.git", client.get_token())
+            return base.split("/api/")[0].rstrip("/")
+        return "https://github.com"
 
     @property
     def ledger(self) -> RssLedger:
@@ -234,8 +277,8 @@ class GitSync:
                 return self._remote(self._repos[key])
 
             self._content = ContentCache(
-                self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=self.rss_model,
-                on_spawn=self._spawn_hook,
+                self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
+                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_liveness,
             )
         return self._content
 
@@ -245,10 +288,74 @@ class GitSync:
             if layout.repo_dir(self.cache_root, key) in directory.parents:
                 run.on_spawn(directory, pid)
 
+    # -- what the fetches teach the cost model ------------------------------------------------------------------------
+    async def _ensure_learned(self) -> None:
+        """Loads this account's saved rates and memory samples once per process (and again if the account changes)."""
+        account = self._account_key()
+        if self._learned_for == account:
+            return
+        self._learned_for = account
+        kv = getattr(self.c, "config_service", None)
+        if kv is None:
+            return
+        rates, rss = await learned.load(kv, account, self._rss_bootstrap)
+        # What this process saw before the load was observed first-hand: it goes on top of the saved history.
+        for kind, values in self.rates.to_dict().items():
+            for value in values:
+                rates.observe(kind, value)
+        self.rates, self.rss = rates, rss
+
+    async def _save_learned(self) -> None:
+        kv = getattr(self.c, "config_service", None)
+        if kv is not None and self._learned_for is not None:
+            await learned.save(kv, self._learned_for, self.rates, self.rss)
+
+    def _observe(self, fetch: FetchObservation) -> None:
+        observe_fetch(self.rates, fetch)
+        if fetch.kind == "chunk":
+            self.rates.observe("chunk_s", fetch.elapsed_s)
+            if fetch.objects and fetch.blob_bytes:
+                self.rates.observe("blob_mean_bytes", fetch.blob_bytes / fetch.objects)
+            self.rss.observe(fetch.objects, fetch.largest, fetch.peak_anon_bytes)
+
+    def _gap_p99(self) -> float:
+        return self.rates.estimate("gap_s", PRIOR_GAP_S, 0.99)
+
+    def _chunk_liveness(self, plan: ChunkPlan) -> float:
+        return liveness_s(git_rates(self.rates), self._gap_p99(), plan.est_bytes)
+
+    def _listing_liveness(self) -> float:
+        # A tree-only fetch's bytes are not known beforehand: its stall limit is the gap a healthy fetch shows plus a refetch's fixed cost.
+        return liveness_s(git_rates(self.rates), self._gap_p99(), 0)
+
+    async def _refresh_own(self, key: RepoKey | None = None) -> None:
+        """Measures (off the loop) this process's footprint in the cache and what the next listing refresh will need:
+        its staging copy of the current listing version."""
+        own = await asyncio.to_thread(_tree_stats, self.cache_root)
+        need = Need()
+        if key is not None:
+            pointer = layout.listing_pointer(self.cache_root, key)
+            with contextlib.suppress(OSError):
+                version = layout.listing_version(self.cache_root, key, pointer.read_text("ascii").strip())
+                if version.is_dir():
+                    size, files = await asyncio.to_thread(_tree_stats, version)
+                    need = Need(disk_bytes=size, inodes=files)
+        self._own, self._need = own, need
+
+    def _measure(self, *, sample: bool = False) -> Budget:
+        """The budget of the moment (no tree walk: the footprint is refreshed between chunks by ``_refresh_own``).
+        Only ``sample=True`` (taken between chunks, right after a refresh) adds a measurement to the tenant watch."""
+        return measure_budget(
+            self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes, used_bytes=self._own[0],
+            own_inodes=self._own[1], need=self._need, watch=self.watch, sample=sample,
+        )
+
     def _listing(self, repo: GhObject) -> ListingRepo:
         runner = GitFetchRunner(
             self.git_bin, self._remote(repo).url, lambda: self._remote(repo).token, self.cache_root / ".git-home",
             on_spawn=self._spawn_hook, ca_file=self.ca_file,
+            # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
+            fsize_bytes=lambda: self._measure().disk_bytes, silence_s=self._listing_liveness, observer=self._observe,
         )
         return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
 
@@ -314,7 +421,10 @@ class GitSync:
             return doc.get("status") or "ACTIVE"
 
         try:
-            await Sweeper(self.cache_root, scratch=self.scratch, ledger=self.ledger).run_once(time.time(), live)
+            await Sweeper(
+                self.cache_root, scratch=self.scratch, ledger=self.ledger, watcher=_HEARTBEATS,
+                owed=getattr(self.c, "config_service", None),
+            ).run_once(time.time(), live)
         except Exception as exc:
             logger.warning("github.git_mode.sweep_failed error_class=%s", type(exc).__name__)
 
@@ -328,6 +438,7 @@ class GitSync:
         if not await self.enabled():
             return None
         key = self.key_of(repo.id)
+        await self._ensure_learned()
         run, watchdog = self._start(key)
         try:
             return await self._full_sync(repo, head_sha, key, run, watchdog)
@@ -342,6 +453,7 @@ class GitSync:
             return None
         finally:
             self._finish(run)
+            await self._save_learned()
 
     async def _full_sync(
         self, repo: GhObject, head_sha: str, key: RepoKey, run: _Run, watchdog: lifecycle.Watchdog
@@ -349,6 +461,9 @@ class GitSync:
         r = self.r
         listing_repo = self._listing(repo)
         started = time.monotonic()
+        await self._refresh_own(key)
+        if self._measure(sample=True).disk_bytes <= 0:
+            raise ListingError(git_cli.GitFailure("disk", "budget"))  # nothing to fetch into: the API path lists
         listing = await listing_repo.refresh(key, head_sha, stop=run)
         await self.sweep()
         index = RepoIndex(self.scratch / f"index.{uuid.uuid4().hex}.sqlite")
@@ -358,28 +473,35 @@ class GitSync:
             code_on, tests_on = r._code_files_indexing_enabled(), r._test_files_indexing_enabled()
 
             def keep_path(raw: bytes) -> bool:
-                return r._keeps_file(encode_path(raw).decode("utf-8"))
+                # The policy sees the path as git has it (decoded bytes), not the stored, percent-encoded form.
+                return r._keeps_file(raw.decode("utf-8", "surrogateescape"))
 
-            for batch in index_listing(listing_repo.list_tree(listing), index, keep_path, counts):
-                await self._gate(run, watchdog)
-                kept = [(p, s) for p, s in batch if r._keeps_folder(p)]
-                folders.update(p for p, _ in kept)
-                if not await self._persist_folders(repo, kept, code_on=code_on):
-                    return False
-                await asyncio.sleep(0)
+            # ls-tree, its parsing and the index writes run in a worker thread (``stream_listing``): the loop keeps running.
+            batches = stream_listing(listing_repo, listing, index, keep_path, counts)
+            async with contextlib.aclosing(batches):
+                async for batch in batches:
+                    await self._gate(run, watchdog)
+                    kept = [(p, s) for p, s in batch if r._keeps_folder(p)]
+                    folders.update(p for p, _ in kept)
+                    if not await self._persist_folders(repo, kept, code_on=code_on):
+                        return False
             self.rates.observe("listing_s", time.monotonic() - started)
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders
+            self._top_folders[key] = sum(1 for path in folders if "/" not in path)
             logger.info(
                 "github.git_sync.listed folders=%d kept=%d excluded=%d gitlinks=%d",
                 counts.folders, counts.kept, counts.excluded, counts.gitlinks,
             )
 
             await self._evict_terminal(key, index)
+            classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
             if not ok:
                 return False
+            if counts.kept:
+                self.rates.observe("full_per_path_s", (time.monotonic() - classified_at) / counts.kept)
             await self._gate(run, watchdog)
             return await self._prune(repo, index, counts.kept, folders, stored_folders)
         finally:
@@ -470,6 +592,9 @@ class GitSync:
         n_need, n_known, known_bytes = index.held_stats()
         if n_need == 0:
             return ok
+        if n_need > n_known and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
+            await self._size_walk(repo, head_sha, index, run, watchdog)
+            n_need, n_known, known_bytes = index.held_stats()
         source = await self._choose(repo, key, index, n_need, n_known, known_bytes)
         self.stats.source = source
         logger.info("github.git_sync.content_source source=%s held=%d", source, n_need)
@@ -495,17 +620,13 @@ class GitSync:
                 found.setdefault(held.sha, []).append(held.path.decode("utf-8"))
             return found
 
-        def measure() -> Budget:
-            return measure_budget(
-                self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes,
-                used_bytes=_tree_bytes(self.cache_root) if self.cap_bytes is not None else 0,
-            )
-
         started = time.monotonic()
+        oversize_bytes = 0
         steps = content_steps(
-            self.content, key, index.held(), measure=measure, blob_cap=chunk_floor(None, all_measured=False),
-            oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run, members_for=members_for, p99=BOOTSTRAP_P99,
-            silence_s=120.0,
+            self.content, key, index.held(), measure=lambda: self._measure(sample=True),
+            blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
+            members_for=members_for, p99=BOOTSTRAP_P99, refresh=lambda: self._refresh_own(key),
+            admission_wait=self._admission_wait, model=self.rss,
         )
         async with contextlib.aclosing(steps):
             async for step in steps:
@@ -520,6 +641,8 @@ class GitSync:
                     self.stats.rest += len(step.shas)
                 if step.sizes:
                     index.set_sizes(step.sizes.items())
+                if step.kind is StepKind.OVERSIZE:
+                    oversize_bytes += sum(step.sizes.values())
                 records = []
                 for held in index.held_paths(list(step.shas)):
                     size = step.sizes.get(held.sha)
@@ -533,26 +656,25 @@ class GitSync:
                 self.stats.persisted += len(records)
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
+        if self.stats.persisted:
+            self.rates.observe("oversize_per_blob_bytes", oversize_bytes / self.stats.persisted)
         return complete
 
-    async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
-        """D2: git when it is sooner and cheaper than one REST call per held blob; the account's owed calls count."""
+    async def _price(self, n_need: int, n_known: int, known_bytes: int) -> SourceDecision:
+        """D2 for ``n_need`` held blobs: git when sooner and cheaper than one REST call per blob, the account's owed
+        calls counted, priced with this account's observed rates and the fitted memory model."""
+        await self._ensure_learned()
         window = self._account_window()
         outstanding = await self._outstanding(window)
-        budget = measure_budget(self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes)
-        rates = GitRates(
-            connect_s=self.rates.estimate("connect_s", BOOTSTRAP_GIT.connect_s),
-            build_s=self.rates.estimate("build_s", BOOTSTRAP_GIT.build_s),
-            throughput_bps=self.rates.estimate("throughput_bps", BOOTSTRAP_GIT.throughput_bps),
-            want_factor=self.rates.estimate("want_factor", BOOTSTRAP_GIT.want_factor),
-            requests_per_chunk=1,
-        )
         inputs = SourceInputs(
-            n_need=n_need, n_known=n_known, known_bytes=known, unknown_blob_bytes=BOOTSTRAP_P99,
-            outstanding=outstanding, account=window, git=rates, budget=budget,
-            fetch_anon_bytes=BootstrapRss().expected(min(n_need, 50_000), BOOTSTRAP_P99),
+            n_need=n_need, n_known=n_known, known_bytes=known_bytes, unknown_blob_bytes=BOOTSTRAP_P99,
+            outstanding=outstanding, account=window, git=git_rates(self.rates), budget=self._measure(),
+            fetch_anon_bytes=self.rss.expected(min(n_need, 50_000), BOOTSTRAP_P99),
         )
-        decision = choose_source(inputs, self._mode())
+        return choose_source(inputs, self._mode())
+
+    async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
+        decision = await self._price(n_need, n_known, known)
         logger.info(
             "github.git_sync.decision source=%s reason=%s t_git_s=%.1f t_api_s=%.1f chunks=%d",
             decision.source.value, decision.reason.value, decision.t_git_s, decision.t_api_s, decision.chunks,
@@ -560,6 +682,52 @@ class GitSync:
         if decision.source.value == "api":
             await self._owed(repo, key, n_need, persisted=False)
         return decision.source.value
+
+    async def _size_walk_pays(self, n_unknown: int, top_folders: int) -> bool:
+        """D2 prices the Trees API size walk (``use_size_walk``): its calls against the chunks that blob sizes save (a
+        chunk of unmeasured blobs is planned at the p99 size, one of measured blobs at what they weigh) and the bytes
+        of blobs too large to index that would be downloaded to find that out. Both come from what this account's
+        fetches have shown; until something was observed nothing is saved and the walk is not run."""
+        if n_unknown <= 0 or self._mode() == "api":
+            return False
+        rates = git_rates(self.rates)
+        cap = chunk_capacity(self._measure(), rates.want_factor)
+        mean = self.rates.estimate("blob_mean_bytes", BOOTSTRAP_P99)
+        saved = max(0, math.ceil(n_unknown * BOOTSTRAP_P99 / cap) - math.ceil(n_unknown * mean / cap)) if cap > 0 else 0
+        oversize = int(self.rates.estimate("oversize_per_blob_bytes", 0.0) * n_unknown)
+        walk = use_size_walk(max(1, top_folders), self._account_window().price, oversize, rates, saved)
+        logger.info("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
+        return walk
+
+    async def _size_walk(self, repo: GhObject, head_sha: str, index: RepoIndex, run: _Run, watchdog: lifecycle.Watchdog) -> None:
+        """Sizes of every blob by the Trees API (one recursive call, split into subtrees where GitHub truncates). A
+        failed or partial walk only leaves some sizes unknown: the chunks are then planned as before."""
+        c = self.c
+        owner, name = repo.owner.login, repo.name
+        queue: deque[tuple[str, bool]] = deque([(head_sha, True)])
+        while queue:
+            sha, recursive = queue.popleft()
+            await self._gate(run, watchdog)
+            res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, sha, recursive)
+            if not res.success or res.data is None:
+                continue
+            entries = list(res.data.tree or [])
+            if getattr(res.data, "truncated", False) and recursive:
+                queue.append((sha, False))  # too large for one call: this level, then each subtree on its own
+                continue
+            index.set_sizes(
+                (el.sha, int(el.size)) for el in entries if el.type == "blob" and getattr(el, "size", None) is not None
+            )
+            if not recursive:
+                queue.extend((el.sha, True) for el in entries if el.type == "tree")
+
+    def _admission_wait(self, waited_s: float) -> float | None:
+        """A chunk the memory ledger would not admit: wait for the holders of the memory (about one observed chunk's
+        time) while the total wait stays within what a deferral costs (the next sync repeats the listing and the sync),
+        else defer. Never REST: a memory squeeze is no reason to spend one API call per blob."""
+        wait = self.rates.estimate("chunk_s", BOOTSTRAP_GIT.connect_s + BOOTSTRAP_GIT.build_s)
+        defer = self.rates.estimate("sync_s", 0.0) + self.rates.estimate("listing_s", DELTA_BOOTSTRAP.full_listing_s)
+        return wait if wait_or_defer(waited_s + wait, defer) == "wait" else None
 
     def _account_window(self) -> AccountWindow:
         ds = self.c.data_source
@@ -571,25 +739,41 @@ class GitSync:
         return AccountWindow(limit, remaining, max(0.0, reset - time.time()), 3600.0, reserve)
 
     def _account_key(self) -> str:
-        with contextlib.suppress(Exception):
-            return hashlib.sha256(self.c.external_client.get_token().encode()).hexdigest()[:16]
-        return "unknown"
+        """The account the REST pool and the owed calls belong to: the GitHub login the connector resolved at init
+        (with the host it is on). It does not change when the access token is refreshed, which a token hash did; a
+        connector that has not resolved one is its own account (it then shares its pool with nobody)."""
+        login = getattr(self.c, "_github_login", None)
+        if isinstance(login, str) and login:
+            return hashlib.sha256(f"{self._web_base()}|{login.lower()}".encode()).hexdigest()[:16]
+        return f"connector-{self.c.connector_id}"
 
     def _owed_ledger(self) -> OwedLedger:
         return OwedLedger(self.c.config_service, org_id=str(self.c.data_entities_processor.org_id), connector_id=str(self.c.connector_id))
 
     async def _outstanding(self, window: AccountWindow) -> int:
-        """Calls already owed on this account by every connector. An unreadable ledger is a full window, never 0."""
+        """Calls already owed on this account by every connector. An unreadable ledger is a full window, never 0.
+        The sum is read at most as often as the read pays for itself (``AmortisedOutstanding``)."""
+        self._full_window = window.usable_per_window
         try:
-            return await self._owed_ledger().sum_for_account(
-                self._account_key(), str(self.c.data_entities_processor.org_id), self._count_pending,
-                full_window=window.usable_per_window,
-            )
+            return await self._outstanding_cache.get()
         except LedgerUnavailable:
             return window.usable_per_window
 
+    async def _read_outstanding(self) -> int:
+        ledger = self._owed_ledger()
+        account = self._account_key()
+        if not self._owed_migrated:
+            self._owed_migrated = True
+            with contextlib.suppress(LedgerUnavailable):
+                await ledger.forget_other_accounts(account)
+        return await ledger.sum_for_account(
+            account, str(self.c.data_entities_processor.org_id), self._count_pending, full_window=self._full_window
+        )
+
     async def _count_pending(self, key: RepoKey) -> int:
         graph = getattr(self.c.data_entities_processor.data_store_provider, "graph_provider", None)
+        if graph is None:
+            raise LedgerUnavailable("no graph to count pending records in")
         group = await graph.get_record_group_by_external_id(key.connector_id, f"{key.repo_id}-code-repository")
         if group is None:
             return 0
@@ -603,6 +787,8 @@ class GitSync:
     async def _owed(self, repo: GhObject, key: RepoKey, n: int, *, persisted: bool) -> None:
         with contextlib.suppress(Exception):
             await self._owed_ledger().write(self._account_key(), key, n, persisted=persisted)
+            self._outstanding_cache.adjust(n - self._owed_mine.get(key, 0))
+            self._owed_mine[key] = n
 
     # -- prune ----------------------------------------------------------------------------------------------------------
     async def _prune(self, repo: GhObject, index: RepoIndex, kept: int, folders: set[str], stored_folders: dict[str, str]) -> bool:
@@ -624,6 +810,14 @@ class GitSync:
         return True
 
     # -- incremental ----------------------------------------------------------------------------------------------------
+    def _delta_rates(self) -> DeltaRates:
+        """The delta-versus-full-sync prices from this account's observations (the bootstrap for what is unseen)."""
+        return DeltaRates(
+            delta_per_path_s=self.rates.estimate("delta_per_path_s", DELTA_BOOTSTRAP.delta_per_path_s),
+            full_listing_s=self.rates.estimate("listing_s", DELTA_BOOTSTRAP.full_listing_s),
+            full_per_path_s=self.rates.estimate("full_per_path_s", DELTA_BOOTSTRAP.full_per_path_s),
+        )
+
     async def delta(
         self, repo: GhObject, from_sha: str, to_sha: str
     ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | None:
@@ -635,13 +829,22 @@ class GitSync:
         run, _watchdog = self._start(key)
         try:
             listing_repo = self._listing(repo)
+            await self._ensure_learned()
+            await self._refresh_own(key)
+            if self._measure(sample=True).disk_bytes <= 0:
+                return None
             listing = await listing_repo.refresh(key, to_sha, stop=run)
-            if not listing_repo.has_commit_tree(listing.version_dir, from_sha):
+            if not await asyncio.to_thread(listing_repo.has_commit_tree, listing.version_dir, from_sha):
                 return None  # the checkpoint's commit is not in this listing: Compare / tree diff decide
-            deletes, adds, modifies = map_diff(listing_repo.diff_tree(listing, from_sha))
+            mapped_at = time.monotonic()
+            diff = off_loop(listing_repo.diff_tree(listing, from_sha), kill=listing_repo.kill_streams)
+            async with contextlib.aclosing(diff):
+                deletes, adds, modifies = map_diff([entry async for entry in diff])
             changed = len(deletes) + len(adds) + len(modifies)
+            if changed:
+                self.rates.observe("delta_per_path_s", (time.monotonic() - mapped_at) / changed)
             total = self._last_paths.get(key, _TERMINAL_UNKNOWN_TOTAL)
-            if choose_delta(changed, total, DELTA_BOOTSTRAP) == "full_sync":
+            if choose_delta(changed, total, self._delta_rates()) == "full_sync":
                 logger.info("github.git_sync.delta_too_large changed=%d total=%d", changed, total)
                 return None
             return deletes, adds, modifies
@@ -661,17 +864,7 @@ class GitSync:
         if not path_to_sha or not await self.enabled():
             return None
         key = self.key_of(repo.id)
-        window = self._account_window()
-        outstanding = await self._outstanding(window)
-        budget = measure_budget(self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes)
-        decision = choose_source(
-            SourceInputs(
-                n_need=len(path_to_sha), n_known=0, known_bytes=0, unknown_blob_bytes=BOOTSTRAP_P99, outstanding=outstanding,
-                account=window, git=BOOTSTRAP_GIT, budget=budget,
-                fetch_anon_bytes=BootstrapRss().expected(len(path_to_sha), BOOTSTRAP_P99),
-            ),
-            self._mode(),
-        )
+        decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same D2, from the same observations
         if decision.source.value == "api":
             return None
         run, watchdog = self._start(key)
@@ -683,10 +876,10 @@ class GitSync:
                 by_sha.setdefault(sha, []).append(path)
             held = [HeldBlob(paths[0].encode("utf-8"), sha, None, None) for sha, paths in sorted(by_sha.items())]
             steps = content_steps(
-                self.content, key, held,
-                measure=lambda: measure_budget(self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes),
+                self.content, key, held, measure=lambda: self._measure(sample=True),
                 blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
-                members_for=lambda shas: {s: by_sha[s] for s in shas}, silence_s=120.0,
+                members_for=lambda shas: {s: by_sha[s] for s in shas}, refresh=lambda: self._refresh_own(key),
+                admission_wait=self._admission_wait, model=self.rss,
             )
             async with contextlib.aclosing(steps):
                 async for step in steps:
@@ -701,22 +894,23 @@ class GitSync:
             self._finish(run)
 
     # -- serving --------------------------------------------------------------------------------------------------------
-    async def read_blob(self, repo_id: int, sha: str) -> bytes | None:
-        """The blob from ``content.git`` (hashed against its sha), or ``None``: per-file REST serves it."""
+    async def read_blob(self, repo_id: int, sha: str, *, max_bytes: int | None = None) -> bytes | None:
+        """The blob from ``content.git`` (hashed against its sha), or ``None``: per-file REST serves it. Over
+        ``max_bytes`` it raises ``BlobTooLarge`` without reading the blob into memory."""
         if self._enabled is not True and not await self.enabled():
             return None
         key = self.key_of(repo_id)
         if not (layout.content_dir(self.cache_root, key) / "HEAD").exists():
             return None
-        return await self.content.read_blob(key, sha)
+        return await self.content.read_blob(key, sha, max_bytes=max_bytes)
 
 
-def _tree_bytes(path: Path) -> int:
-    total = 0
-    for base, _dirs, files in os.walk(path):
-        for name in files:
+def _tree_stats(path: Path) -> tuple[int, int]:
+    """Bytes and file count under ``path`` (a worker thread runs this: it walks the tree)."""
+    total = files = 0
+    for base, _dirs, names in os.walk(path):
+        for name in names:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(base, name)).st_size
-    return total
-
-
+                files += 1
+    return total, files

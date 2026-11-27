@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -23,8 +22,7 @@ from app.connectors.core.base.content_cache.git_spawn import (
 )
 from harness_core.repos.git_cli import GitFailure
 from harness_core.repos.git_cli import classify_failure as classify
-
-needs_setpriv = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+from tests.support.setpriv import needs_setpriv
 
 
 def test_ulimit_is_counted_in_512_byte_blocks() -> None:
@@ -167,3 +165,26 @@ def test_the_spawn_code_uses_neither_prlimit_nor_preexec_fn_nor_ctypes() -> None
         source = Path(module.__file__).read_text()
         code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith(("#", '"""')))
         assert not re.search(r"preexec_fn\s*=|\bctypes\b|\"prlimit\"|'prlimit'", code), module.__name__
+
+
+@needs_setpriv
+async def test_a_run_reports_the_first_sign_of_life_the_gap_between_signs_and_the_peak_anonymous_memory(tmp_path) -> None:
+    """What the cost model learns from a fetch is measured by the one process runner: time to the first sign of life
+    (connect plus the server's build), the p99 gap between signs, and the peak anonymous memory of the command group."""
+    from harness_core.repos.git_cli import git_env
+
+    script = tmp_path / "slow-git"
+    script.write_text(
+        "#!/usr/bin/env python3\nimport sys, time\n"
+        "time.sleep(0.5)\nsys.stderr.write('Receiving objects: 10%\\r'); sys.stderr.flush()\n"
+        "time.sleep(0.3)\nblock = bytes([1]) * (80 * 1024 * 1024)\n"
+        "time.sleep(0.6)\nsys.stderr.write('Receiving objects: 90%\\r'); sys.stderr.flush()\n"
+    )
+    script.chmod(0o755)
+    result = await run_git(["x"], env=git_env(tmp_path), git_bin=str(script), tick_s=0.05, sample_memory=True)
+    assert result.returncode == 0
+    assert result.first_progress_s is not None and 0.45 <= result.first_progress_s < 3.0
+    assert result.gap_p99_s >= 0.55, "the longest silence between two signs is the second gap"
+    assert 0 < result.elapsed_s and result.peak_anon_bytes >= 70 * 1024 * 1024, result.peak_anon_bytes
+    quiet = await run_git(["x"], env=git_env(tmp_path), git_bin=str(script), tick_s=0.05)
+    assert quiet.peak_anon_bytes == 0, "memory is sampled only when asked"

@@ -56,6 +56,7 @@ from app.config.constants.arangodb import (
     get_mime_type_for_extension,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     raise_for_stream_fetch,
@@ -88,7 +89,6 @@ from app.modules.parsers.code_parser.gitattributes import (
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.services.graph_db.common.record_visibility import RecordVisibility
-from app.sources.external.github.github_async import GhObject
 
 from .constants import (
     CODE_FILE_MAX_SIZE_BYTES,
@@ -97,18 +97,19 @@ from .constants import (
     GIT_TREE_TRUNCATION_ENTRY_HINT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
+from .git_source import doubtful_path
+from .git_sync import GitSync
 from .models import (
     GitHubLiterals,
     blob_external_id,
     path_from_external_id,
     tree_external_id,
 )
-from .git_source import doubtful_path
-from .git_sync import GitSync
 from .timestamps import TimestampBackfill
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+    from app.sources.external.github.github_async import GhObject
 
 
 def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int | None]]:
@@ -552,7 +553,6 @@ class ReposSync:
         which left the files of a force push or a default-branch switch to a small
         branch in PipesHub for good, with the checkpoint already advanced.
         """
-        c = self.c
         external_group_id = f"{repo.id}-code-repository"
         try:
             existing = await self._list_code_records_by_path(external_group_id)
@@ -1130,10 +1130,11 @@ class ReposSync:
         if record.file_hash:
             # The blob fetched at sync time, hashed against its sha; a miss (never fetched, evicted, a server that
             # died) is the per-file REST path below.
-            cached = await self.git.read_blob(repo_id, record.file_hash)
+            try:
+                cached = await self.git.read_blob(repo_id, record.file_hash, max_bytes=CODE_FILE_MAX_SIZE_BYTES)
+            except BlobTooLarge as large:  # refused from its header: a 100 MiB blob is never read into memory to be refused
+                raise _oversized(file_path, repo.full_name, large.size) from None
             if cached is not None:
-                if len(cached) > CODE_FILE_MAX_SIZE_BYTES:
-                    raise _oversized(file_path, repo.full_name, len(cached))
                 return cached
         if record.file_hash and size is not None:
             if size > CODE_FILE_MAX_SIZE_BYTES:

@@ -144,3 +144,57 @@ def rss_anon_of(pid: int) -> int:
     except (OSError, ValueError, IndexError):
         pass
     return 0
+
+
+def _children_of(pid: int) -> list[int]:
+    found: list[int] = []
+    try:
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{tid}/children", encoding="ascii") as handle:
+                found.extend(int(x) for x in handle.read().split())
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def group_rss_anon(pid: int) -> int:
+    """``RssAnon`` of ``pid`` and of every process below it (git's transport, index-pack and pack-objects helpers
+    are children of the command): what one fetch holds of anonymous memory right now."""
+    total, seen, todo = 0, set(), [pid]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        total += rss_anon_of(current)
+        todo.extend(_children_of(current))
+    return total
+
+
+class FittedRss:
+    """The memory model learned from this host's own fetches: every finished chunk adds ``(objects, largest object,
+    peak anonymous memory of the command group)`` and the model is refitted. Until a few samples exist the bootstrap
+    stands, and a fit never prices below the bootstrap's part it could not estimate (``fit_rss_model``)."""
+
+    def __init__(self, bootstrap: RssModel, *, keep: int = 256, samples: Sequence[Sequence[int]] | None = None) -> None:
+        self._bootstrap = bootstrap
+        self._keep = keep
+        self._samples: list[tuple[int, int, int]] = []
+        for row in samples or ():
+            if len(row) == 3 and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in row):
+                self._samples.append((row[0], row[1], row[2]))
+        del self._samples[: -self._keep]
+        self.model = fit_rss_model(self._samples, bootstrap)
+
+    def observe(self, objects: int, largest: int, peak_anon_bytes: int) -> None:
+        if objects <= 0 or peak_anon_bytes <= 0:
+            return
+        self._samples.append((int(objects), int(largest), int(peak_anon_bytes)))
+        del self._samples[: -self._keep]
+        self.model = fit_rss_model(self._samples, self._bootstrap)
+
+    def expected(self, objects: int, largest: int) -> int:
+        return self.model.expected(objects, largest)
+
+    def to_list(self) -> list[list[int]]:
+        return [list(row) for row in self._samples]

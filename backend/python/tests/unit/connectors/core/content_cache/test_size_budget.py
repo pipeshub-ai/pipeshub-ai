@@ -4,13 +4,13 @@ import os
 from collections.abc import Iterator
 from types import SimpleNamespace
 
-import pytest
-
 from app.connectors.core.base.content_cache import size_budget as sb
 from app.connectors.core.base.content_cache.size_budget import (
     BootstrapRss,
     ChunkCursor,
     ChunkPlan,
+    Need,
+    TenantWatch,
     chunk_floor,
     halve,
     measure_budget,
@@ -125,19 +125,47 @@ def _vfs(blocks: int, avail: int, files: int, favail: int) -> SimpleNamespace:
     return SimpleNamespace(f_frsize=4096, f_blocks=blocks, f_bavail=avail, f_files=files, f_favail=favail)
 
 
-def test_measured_budget_is_free_space_less_the_reserve_split_between_concurrent_fetches(tmp_path, monkeypatch) -> None:
+def test_measured_budget_is_free_space_less_the_job_need_split_between_concurrent_fetches(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 600, 1000, 500))
-    one = measure_budget(tmp_path, concurrent_fetches=1, reserve=10)
-    two = measure_budget(tmp_path, concurrent_fetches=2, reserve=10)
+    need = Need(disk_bytes=100 * 4096, inodes=100)
+    one = measure_budget(tmp_path, concurrent_fetches=1, need=need)
+    two = measure_budget(tmp_path, concurrent_fetches=2, need=need)
     assert one.disk_bytes == (600 - 100) * 4096 and one.inodes == 400
     assert two.disk_bytes == one.disk_bytes // 2 and two.inodes == 200
 
 
+def test_there_is_no_fixed_percentage_reserve_on_a_nearly_full_volume(tmp_path, monkeypatch) -> None:
+    """A laptop disk at 95 % used: a fixed 10 % reserve left it no budget at all (git mode silently became REST
+    everywhere). The budget is what is free less what the job needs and what other tenants are seen to take."""
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1_000_000, 50_000, 1_000_000, 40_000))
+    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "10")  # a removed knob: ignored
+    budget = measure_budget(tmp_path, concurrent_fetches=1)
+    assert budget.disk_bytes == 50_000 * 4096 and budget.inodes == 40_000
+    assert not hasattr(sb, "DEFAULT_RESERVE_PERCENT") and not hasattr(sb, "reserve_percent")
+    assert measure_budget(tmp_path, concurrent_fetches=1, need=Need(disk_bytes=20_000 * 4096)).disk_bytes == 30_000 * 4096
+
+
+def test_the_reserve_is_what_other_tenants_are_observed_to_take(tmp_path, monkeypatch) -> None:
+    watch = TenantWatch()
+    free = {"avail": 900}
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, free["avail"], 1000, 900))
+    first = measure_budget(tmp_path, concurrent_fetches=1, watch=watch)
+    assert first.disk_bytes == 900 * 4096  # nothing observed yet: no reserve
+    free["avail"] = 700  # another writer took 200 blocks, this job wrote nothing
+    second = measure_budget(tmp_path, concurrent_fetches=1, watch=watch)
+    assert second.disk_bytes == (700 - 200) * 4096
+    free["avail"] = 600  # this job's own tree grew by 100 blocks: that is not a tenant's drain
+    third = measure_budget(tmp_path, concurrent_fetches=1, watch=watch, used_bytes=100 * 4096)
+    assert watch.disk == 200 * 4096 and third.disk_bytes == (600 - 200) * 4096
+    free["avail"] = 650  # space came back: the budget grows with it, the observed drain stays the largest seen
+    assert measure_budget(tmp_path, concurrent_fetches=1, watch=watch, used_bytes=100 * 4096).disk_bytes == (650 - 200) * 4096
+
+
 def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 600, 1000, 500))
-    assert measure_budget(tmp_path, concurrent_fetches=1, reserve=10, cap_bytes=MIB, used_bytes=MIB - 5).disk_bytes == 5
-    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 50, 1000, 50))
-    assert measure_budget(tmp_path, concurrent_fetches=1, reserve=10).disk_bytes == 0
+    assert measure_budget(tmp_path, concurrent_fetches=1, cap_bytes=MIB, used_bytes=MIB - 5).disk_bytes == 5
+    monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, 0, 1000, 0))
+    assert measure_budget(tmp_path, concurrent_fetches=1).disk_bytes == 0
 
 
 def test_the_container_ledger_takes_memory_off_every_process_budget(tmp_path) -> None:
@@ -161,9 +189,3 @@ def test_the_container_ledger_takes_memory_off_every_process_budget(tmp_path) ->
 
 def test_effective_cpus_is_at_least_one() -> None:
     assert sb.effective_cpus() >= 1
-
-
-@pytest.mark.parametrize("value", ["", "x", "-1", "100", "250"])
-def test_a_bad_reserve_percent_falls_back_to_the_default(monkeypatch, value) -> None:
-    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", value)
-    assert sb.reserve_percent() == sb.DEFAULT_RESERVE_PERCENT

@@ -293,7 +293,9 @@ def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_lim
     ``stopped``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
     are matched, not only numbers. ``hit_file_limit``: the caller saw a file stop growing exactly at the
     ``ulimit -f`` it ran under; git reports the index-pack it lost to SIGXFSZ only as ``invalid index-pack output``
-    (exit 128), so that text with a file at the limit is a disk breach."""
+    (exit 128), so that text with a file at the limit is a disk breach. The host's own ``remote:`` lines never take
+    part: only git's text decides the class, so a repository cannot steer it."""
+    stderr = without_remote_lines(stderr)
     text = stderr.lower()
     if re.search(r"returned error: 30[0-9]|redirect", text):
         return GitFailure("redirect")

@@ -7,7 +7,6 @@ import asyncio
 import base64
 import hashlib
 import os
-import shutil
 import ssl
 import stat
 import subprocess
@@ -27,11 +26,13 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
-pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+pytestmark = needs_setpriv
 
 KEY = RepoKey("org1", "conn1", "repo1")
 BUDGET = Budget(10 * 1024**3, 8 * 1024**3, 0, 10**6)
@@ -78,7 +79,7 @@ class Rig:
 
 
 @pytest.fixture
-async def rig(tmp_path: Path):
+async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
     blobs = {
         "a.txt": b"alpha\n" * 10,
         "b.txt": b"beta\r\n" * 10,
@@ -139,7 +140,7 @@ async def test_the_token_reaches_the_host_but_never_a_command_line(rig: Rig, mon
     seen: list[tuple[tuple[str, ...], dict[str, str]]] = []
     real = asyncio.create_subprocess_exec
 
-    async def spy(*argv, **kw):
+    async def spy(*argv, **kw) -> object:
         seen.append((tuple(argv), dict(kw.get("env") or {})))
         return await real(*argv, **kw)
 
@@ -222,7 +223,7 @@ class Limited(GitHttpHost):
 
     limit: int = 200
 
-    async def _handle(self, request):
+    async def _handle(self, request: object) -> object:
         from aiohttp import web
 
         if request.method == "POST" and (request.content_length or 0) > self.limit:
@@ -414,3 +415,50 @@ async def test_a_hostile_blob_the_host_serves_is_stored_by_its_hash_so_reads_are
     )
     assert out.returncode == 0, out.stderr
     assert stat.S_IMODE(os.stat(cache.cache_dir / ".git-home").st_mode) == 0o700
+
+
+async def test_a_server_that_answers_with_other_bytes_than_the_sha_names_is_a_miss(tmp_path: Path) -> None:
+    """TG-20: the bytes are hashed against the sha before they are returned. The ``cat-file`` here is a stand-in that
+    answers every request with a well-formed blob whose bytes do not hash to the sha asked for (what a corrupted or
+    swapped object file would look like); the reader must report a miss, so per-file REST serves it."""
+    fake = tmp_path / "fake-git"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    sha = line.strip()\n"
+        "    sys.stdout.write(f'{sha} blob 3\\nbad\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    fake.chmod(0o755)
+
+    async def remote(_key: RepoKey) -> GitRemote:
+        return GitRemote("https://localhost:1/x.git", None)
+
+    cache = ContentCache(tmp_path / "cache", remote, git_bin=str(fake), tick_s=0.05)
+    try:
+        content = cache.content_dir(KEY)
+        (content / "objects" / "pack").mkdir(parents=True)
+        (content / "HEAD").write_text("ref: refs/heads/main\n")
+        asked = blob_sha(b"what was asked for")
+        assert await cache.read_blob(KEY, asked) is None
+        right = blob_sha(b"bad")
+        assert await cache.read_blob(KEY, right) == b"bad", "the control: bytes that do hash to the sha are served"
+    finally:
+        await cache.close()
+
+
+async def test_a_blob_over_the_readers_limit_is_refused_from_its_header_and_the_server_stays_in_step(rig: Rig) -> None:
+    """QA-S8a-15: the size is known from the header; a blob over the limit is read past in blocks and never held."""
+    from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
+
+    cache = rig.cache()
+    try:
+        await cache.fetch_chunk(KEY, rig.plan("a.txt", "d.bin"), stop=Never(), budget=BUDGET)
+        with pytest.raises(BlobTooLarge) as large:
+            await cache.read_blob(KEY, rig.sha["d.bin"], max_bytes=1000)
+        assert large.value.size == len(rig.blobs["d.bin"])
+        assert await cache.read_blob(KEY, rig.sha["a.txt"], max_bytes=1000) == rig.blobs["a.txt"], "the next read is in step"
+        assert await cache.read_blob(KEY, rig.sha["d.bin"]) == rig.blobs["d.bin"], "no limit, the whole blob"
+    finally:
+        await cache.close()

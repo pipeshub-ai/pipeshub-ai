@@ -6,7 +6,7 @@ type changed, a record whose event was lost, and one whose indexing is pending.
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -15,6 +15,10 @@ from app.connectors.core.base.content_cache.publish_rule import would_publish_fo
 from app.connectors.core.base.content_cache.repo_index import RepoIndex
 from app.connectors.core.base.content_cache.types import Decision, KeptEntry, StoredRow
 from app.models.entities import CodeFileRecord, RecordType
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 A, B = "a" * 40, "b" * 40
 S = ProgressStatus
@@ -36,7 +40,7 @@ def stored(path: bytes, sha: str, status: str, *, trashed: bool = False, source:
 
 
 @pytest.fixture
-def index(tmp_path: Path):
+def index(tmp_path: Path) -> Iterator[RepoIndex]:
     ix = RepoIndex(tmp_path / "scratch" / "index.run1.sqlite")
     yield ix
     ix.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache.lifecycle import (
@@ -20,6 +20,9 @@ from tests.support.git_host import (
     git,
     working_copy,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 FETCHES = 5
 
@@ -52,7 +55,7 @@ async def _run_fetches(tmp_path: Path, pairs: list[tuple[str, str]]) -> tuple[in
             leftovers += background_leftovers(client, owner.pgid)
         await asyncio.sleep(0.3)
         deadline = time.monotonic() + 5
-        while (client / "gc.pid").exists() and time.monotonic() < deadline:
+        while (client / "gc.pid").exists() and time.monotonic() < deadline:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
             await asyncio.sleep(0.05)
     finally:
         await host.stop()

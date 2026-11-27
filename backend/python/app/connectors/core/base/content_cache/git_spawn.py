@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from app.connectors.core.base.content_cache.rss_ledger import group_rss_anon
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
     config_args,
@@ -92,6 +93,11 @@ def fsck_args() -> list[str]:
     return config_args((f"fetch.fsck.{msg}", "ignore") for msg in FSCK_TOLERATED)
 
 
+def fsck_check_args() -> list[str]:
+    """The same tolerated messages for ``git fsck`` itself (its keys are ``fsck.<id>``, the fetch's ``fetch.fsck.<id>``)."""
+    return config_args((f"fsck.{msg}", "ignore") for msg in FSCK_TOLERATED)
+
+
 def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
     kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
@@ -164,6 +170,55 @@ class RunResult:
     stopped: bool = False
     stalled: bool = False
     pid: int = 0
+    # What the run showed of the host and of git, measured here and fed to the cost model (never to a log):
+    elapsed_s: float = 0.0
+    first_progress_s: float | None = None  # spawn to the first sign of life: connect plus the server's build
+    gap_p99_s: float = 0.0  # p99 of the gaps between signs of life
+    peak_anon_bytes: int = 0  # peak anonymous memory of the command and its children
+
+
+def tree_size(root: Path) -> int:
+    """Bytes of every file under ``root`` (0 when it is gone): the growth of a temporary pack is a fetch's sign of life."""
+    total = 0
+    try:
+        for base, _dirs, files in os.walk(root):
+            for name in files:
+                with contextlib.suppress(OSError):
+                    total += os.lstat(os.path.join(base, name)).st_size
+    except OSError:
+        pass
+    return total
+
+
+def reached_file_limit(root: Path, fsize_bytes: int) -> bool:
+    """Whether a file under ``root`` stopped growing exactly at the ``ulimit -f`` the command ran under."""
+    limit = ulimit_blocks(fsize_bytes) * FSIZE_BLOCK
+    for base, _dirs, files in os.walk(root):
+        for name in files:
+            with contextlib.suppress(OSError):
+                if os.stat(os.path.join(base, name)).st_size >= limit:
+                    return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class FetchObservation:
+    """One finished transport fetch as the cost model learns from it. ``blob_bytes`` is the measured size of what the
+    wants named (zero for a tree-only listing, which prices nothing in want mode)."""
+
+    kind: str  # "chunk" | "listing"
+    bytes_received: int
+    blob_bytes: int
+    elapsed_s: float
+    first_progress_s: float | None
+    gap_p99_s: float
+    objects: int = 0
+    largest: int = 0
+    peak_anon_bytes: int = 0
+
+    @classmethod
+    def of(cls, kind: str, run: RunResult, *, received: int, blob_bytes: int = 0, objects: int = 0, largest: int = 0) -> FetchObservation:
+        return cls(kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, run.gap_p99_s, objects, largest, run.peak_anon_bytes)
 
 
 async def run_git(
@@ -179,6 +234,7 @@ async def run_git(
     progress_of: Callable[[], int] | None = None,
     on_spawn: Callable[[int], None] | None = None,
     git_bin: str = "git",
+    sample_memory: bool = False,
 ) -> RunResult:
     """Runs one git command in its own session, draining stderr into a bounded tail. ``stop`` is asked every tick and
     kills the whole group; ``silence_s`` kills it when neither stderr nor ``progress_of()`` (a size, for a growing
@@ -196,19 +252,30 @@ async def run_git(
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     if on_spawn is not None:
         on_spawn(process.pid)
-    seen = {"at": time.monotonic()}
+    started = time.monotonic()
+    seen = {"at": started}
+    signs: list[float] = []  # gaps between signs of life, spawn to the first included
+    first: list[float] = []
+    peak = 0
 
-    def alive(_line: str) -> None:
-        seen["at"] = time.monotonic()
+    def alive(_line: str = "") -> None:
+        now = time.monotonic()
+        if not first:
+            first.append(now - started)
+        signs.append(now - seen["at"])
+        del signs[:-4096]
+        seen["at"] = now
 
     tail = drain_stderr(process.stderr, on_progress=alive)
+
+    pipe = process.stdin
 
     async def feed() -> None:
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             if stdin:
-                process.stdin.write(stdin)
-                await process.stdin.drain()
-            process.stdin.close()
+                pipe.write(stdin)
+                await pipe.drain()
+            pipe.close()
 
     async def collect() -> bytes:
         return await process.stdout.read()  # type: ignore[union-attr]
@@ -225,13 +292,16 @@ async def run_git(
                 break
             if stop is not None and stop():
                 stopped = True
-            elif silence_s is not None:
-                now_progress = progress_of() if progress_of else 0
-                if now_progress != last_progress:
-                    last_progress = now_progress
-                    seen["at"] = time.monotonic()
-                elif time.monotonic() - seen["at"] > silence_s:
+            else:
+                if progress_of is not None:
+                    now_progress = await asyncio.to_thread(progress_of)
+                    if now_progress != last_progress:
+                        last_progress = now_progress
+                        alive()
+                if silence_s is not None and time.monotonic() - seen["at"] > silence_s:
                     stalled = True
+            if sample_memory:
+                peak = max(peak, group_rss_anon(process.pid))
             if stopped or stalled:
                 kill_group(process.pid)
                 await waiter
@@ -252,4 +322,13 @@ async def run_git(
         task.cancel()
     if stopped or stalled:
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
-    return RunResult(process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid)
+    if not first:  # it ended between two looks: the end is the first sign of life it gave
+        first.append(time.monotonic() - started)
+        signs.append(first[0])
+    gaps = sorted(signs)
+    p99 = gaps[min(len(gaps) - 1, int(len(gaps) * 0.99))] if gaps else 0.0
+    return RunResult(
+        process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid,
+        elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, gap_p99_s=p99,
+        peak_anon_bytes=peak,
+    )

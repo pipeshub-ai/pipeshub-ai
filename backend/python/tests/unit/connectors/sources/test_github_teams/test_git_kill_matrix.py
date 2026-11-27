@@ -7,13 +7,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-import shutil
 import signal
 import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -34,8 +34,12 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.setpriv import needs_setpriv
 
-pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = needs_setpriv
 
 KEY = RepoKey("org1", "conn1", "42")
 WORKER = Path(__file__).with_name("_listing_worker.py")
@@ -43,12 +47,12 @@ BACKEND = Path(__file__).resolve().parents[5]
 
 
 class Never:
-    def reason(self):
+    def reason(self) -> None:
         return None
 
 
 @pytest.fixture
-async def world(tmp_path: Path):
+async def world(tmp_path: Path) -> AsyncIterator[tuple[Path, Path, Path, str, str]]:
     seed = working_copy(tmp_path / "seed")
     for i in range(300):
         p = seed / f"d{i % 9}" / f"f{i}.txt"
@@ -120,7 +124,7 @@ async def test_kill_each_step_then_next_fetch_succeeds(world, step: str) -> None
             owner = read_owner(path)
             if owner and owner.pgid > 1:
                 deadline = time.monotonic() + 5
-                while session_members(owner.pgid) and time.monotonic() < deadline:
+                while session_members(owner.pgid) and time.monotonic() < deadline:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
                     await asyncio.sleep(0.05)
                 assert not session_members(owner.pgid), "a git of the killed worker is still running"
 

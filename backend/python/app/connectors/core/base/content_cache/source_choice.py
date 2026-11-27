@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -27,6 +28,8 @@ from app.connectors.core.base.content_cache.types import Budget, ContentSource, 
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +214,56 @@ def choose_source(inp: SourceInputs, mode: Mode = "auto") -> SourceDecision:
     return done(ContentSource.GIT, Reason.CHEAPER)
 
 
+# What a git fetch is priced at before this account has been observed. They are priors, replaced by the first
+# observations; none of them caps anything. ``want_factor`` is bytes received over the blob bytes wanted: a pack holds
+# each object zlib-compressed (and deltified), so it is not larger than the blobs plus a small header per object;
+# the live probe of 2,000 wants on a public repository measured 0.27.
+BOOTSTRAP_GIT = GitRates(connect_s=1.0, build_s=0.5, throughput_bps=20e6, want_factor=1.0, requests_per_chunk=1)
+# The gap between signs of life of a healthy fetch before one has been seen (the measured worst was 1.25 s).
+PRIOR_GAP_S = 12.5
+
+
+def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRates:
+    """The rates D2 prices a fetch with: this account's observed medians, the prior for what has not been seen."""
+    return GitRates(
+        connect_s=observed.estimate("connect_s", prior.connect_s),
+        build_s=observed.estimate("build_s", prior.build_s),
+        throughput_bps=observed.estimate("throughput_bps", prior.throughput_bps),
+        want_factor=observed.estimate("want_factor", prior.want_factor),
+        requests_per_chunk=prior.requests_per_chunk,
+    )
+
+
+def liveness_s(rates: GitRates, gap_p99_s: float, chunk_bytes: float) -> float:
+    """How long a fetch may show no sign of life before it is killed and fetched again (D3 rule b): the p99 gap a
+    healthy fetch shows, plus what a refetch would cost (the server's build and the chunk's bytes at the flowing rate).
+    Waiting longer than a refetch costs is the worse trade; waiting less kills a fetch that was only slow."""
+    refetch = rates.connect_s + rates.build_s
+    if _finite_pos(rates.throughput_bps) and math.isfinite(chunk_bytes) and chunk_bytes > 0:
+        refetch += rates.want_factor * chunk_bytes / rates.throughput_bps
+    return max(gap_p99_s, 0.0) + refetch
+
+
+def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
+    """Feeds one finished fetch to the rates: time to first byte (the server's build included, the client cannot
+    split them), the p99 gap between signs of life, and for a want-mode chunk the bytes per second once flowing and
+    the received bytes over the blob bytes wanted."""
+    if fetch.first_progress_s is not None:
+        observed.observe("connect_s", fetch.first_progress_s)
+        if fetch.kind == "chunk":
+            observed.observe("build_s", 0.0)
+    if fetch.gap_p99_s > 0:
+        observed.observe("gap_s", fetch.gap_p99_s)
+    if fetch.kind != "chunk" or fetch.bytes_received <= 0:
+        return
+    flowing = fetch.elapsed_s - (fetch.first_progress_s or 0.0)
+    if flowing <= 0:  # it ended before it gave a sign: the whole run is the (conservative) time the bytes took
+        flowing = fetch.elapsed_s
+    if flowing > 0:
+        observed.observe("throughput_bps", fetch.bytes_received / flowing)
+    observed.observe_want_factor(fetch.bytes_received, fetch.blob_bytes)
+
+
 def wait_or_defer(t_wait_s: float, t_defer_s: float) -> Literal["wait", "defer"]:
     """A wait during a sync is bounded by deferral: wait only while it is not longer than the time to the next sync plus its listing."""
     if not math.isfinite(t_wait_s) or t_wait_s > t_defer_s:
@@ -319,7 +372,7 @@ class KeyValueConfig(Protocol):
     async def list_keys_in_directory(self, directory: str) -> list[str]: ...
 
 
-def _seg(value: str) -> str:
+def segment(value: str) -> str:
     if not value:
         raise ValueError("empty ledger key segment")
     out = quote(value, safe="")
@@ -327,11 +380,11 @@ def _seg(value: str) -> str:
 
 
 def ledger_directory(account: str) -> str:
-    return f"{LEDGER_ROOT}/{_seg(account)}/"
+    return f"{LEDGER_ROOT}/{segment(account)}/"
 
 
 def ledger_key(account: str, key: RepoKey) -> str:
-    return f"{LEDGER_ROOT}/{_seg(account)}/{_seg(key.org_id)}/{_seg(key.connector_id)}/{_seg(key.repo_id)}"
+    return f"{LEDGER_ROOT}/{segment(account)}/{segment(key.org_id)}/{segment(key.connector_id)}/{segment(key.repo_id)}"
 
 
 def _parse_key(account: str, full_key: str) -> RepoKey | None:
@@ -346,6 +399,46 @@ def _parse_key(account: str, full_key: str) -> RepoKey | None:
 
 def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+class AmortisedOutstanding:
+    """The account's outstanding calls, read from the ledger no more often than the read pays for itself.
+
+    ``OwedLedger.sum_for_account`` is one store read per key, so asking it before every repository's decision costs
+    repositories times keys reads per sync. The cached sum is reused for ``overhead`` times the duration of the read
+    that made it (so the reads take at most ``1 / overhead`` of the time), and the owner's own writes adjust it in
+    place instead of invalidating it. An unreadable ledger is never cached.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], Awaitable[int]],
+        *,
+        overhead: float = 10.0,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self._overhead = overhead
+        self._now = monotonic
+        self._value: int | None = None
+        self._taken = 0.0
+        self._cost = 0.0
+        self.reads = 0
+
+    async def get(self) -> int:
+        if self._value is not None and self._now() - self._taken < self._overhead * self._cost:
+            return self._value
+        started = self._now()
+        value = await self._read()
+        self._taken = self._now()
+        self._cost = self._taken - started
+        self._value = value
+        self.reads += 1
+        return value
+
+    def adjust(self, delta: int) -> None:
+        if self._value is not None:
+            self._value = max(0, self._value + delta)
 
 
 class OwedLedger:
@@ -379,6 +472,31 @@ class OwedLedger:
         if not self._owns(key):
             raise PermissionError("a ledger key is deleted only by its owning connector")
         await self._kv.delete_config(ledger_key(account, key))
+
+    async def forget_other_accounts(self, current_account: str) -> int:
+        """Removes this connector's keys filed under any account other than ``current_account``: the subtrees an older
+        key scheme (a hash of the access token, which changes at every refresh) left behind. Only the owner's own
+        (org, connector) keys are touched. Returns how many were removed."""
+        try:
+            keys = await self._kv.list_keys_in_directory(LEDGER_ROOT + "/")
+        except Exception as exc:
+            raise LedgerUnavailable("owed keys unreadable") from exc
+        removed = 0
+        for full_key in keys:
+            if not full_key.startswith(LEDGER_ROOT + "/"):
+                continue
+            parts = full_key[len(LEDGER_ROOT) + 1 :].split("/")
+            if len(parts) != 4 or not all(parts):
+                continue
+            account, org, connector, _repo = (unquote(p) for p in parts)
+            if account == current_account or (org, connector) != (self._org_id, self._connector_id):
+                continue
+            try:
+                if await self._kv.delete_config(full_key):
+                    removed += 1
+            except Exception:
+                logger.warning("owed ledger: an old key could not be removed")
+        return removed
 
     async def sum_for_account(
         self,

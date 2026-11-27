@@ -1,7 +1,10 @@
+
+from __future__ import annotations
+
 import os
 import sqlite3
 import stat
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -9,7 +12,16 @@ from app.connectors.core.base.content_cache.repo_index import (
     IndexNotComplete,
     RepoIndex,
 )
-from app.connectors.core.base.content_cache.types import Decision, KeptEntry, StoredRow
+from app.connectors.core.base.content_cache.types import (
+    Decision,
+    HeldBlob,
+    KeptEntry,
+    StoredRow,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 
@@ -19,13 +31,13 @@ def row(path: bytes, sha: str | None, status: str = "COMPLETED", rid: str | None
 
 
 @pytest.fixture
-def index(tmp_path: Path):
+def index(tmp_path: Path) -> Iterator[RepoIndex]:
     ix = RepoIndex(tmp_path / "scratch" / "index.run1.sqlite")
     yield ix
     ix.close()
 
 
-def test_file_modes_and_journal(tmp_path: Path):
+def test_file_modes_and_journal(tmp_path: Path) -> None:
     ix = RepoIndex(tmp_path / "s" / "i.sqlite")
     assert stat.S_IMODE((tmp_path / "s").stat().st_mode) == 0o700
     assert stat.S_IMODE((tmp_path / "s" / "i.sqlite").stat().st_mode) == 0o600
@@ -34,13 +46,13 @@ def test_file_modes_and_journal(tmp_path: Path):
     ix.close()
 
 
-def test_existing_name_is_never_reused(tmp_path: Path):
+def test_existing_name_is_never_reused(tmp_path: Path) -> None:
     RepoIndex(tmp_path / "i.sqlite").close()
     with pytest.raises(FileExistsError):
         RepoIndex(tmp_path / "i.sqlite")
 
 
-def test_open_dir_readable_by_others_refused(tmp_path: Path):
+def test_open_dir_readable_by_others_refused(tmp_path: Path) -> None:
     d = tmp_path / "open"
     d.mkdir(mode=0o755)
     os.chmod(d, 0o755)
@@ -48,7 +60,7 @@ def test_open_dir_readable_by_others_refused(tmp_path: Path):
         RepoIndex(d / "i.sqlite")
 
 
-def test_incomplete_index_refuses_prune_classify_and_held(index: RepoIndex):
+def test_incomplete_index_refuses_prune_classify_and_held(index: RepoIndex) -> None:
     index.add_kept([KeptEntry(b"x", A, 0o100644)])
     index.add_stored([row(b"y", B)])
     for call in (lambda: list(index.prune_set()), lambda: list(index.classify(lambda k, s: True)), lambda: list(index.held()),
@@ -59,7 +71,7 @@ def test_incomplete_index_refuses_prune_classify_and_held(index: RepoIndex):
     assert [r.path for r in index.prune_set()] == [b"y"]
 
 
-def test_classify_decisions_and_prune(index: RepoIndex):
+def test_classify_decisions_and_prune(index: RepoIndex) -> None:
     index.add_kept([
         KeptEntry(b"new", A, 0o100644), KeptEntry(b"same", A, 0o100644), KeptEntry(b"changed", B, 0o100644),
         KeptEntry(b"pending", C, 0o100644), KeptEntry(b"link", C, 0o120000), KeptEntry(b"dup", A, 0o100755),
@@ -70,7 +82,7 @@ def test_classify_decisions_and_prune(index: RepoIndex):
     index.mark_complete()
     seen = []
 
-    def would(kept, stored):
+    def would(kept, stored) -> Decision:
         seen.append(kept.path)
         return kept.path not in (b"same", b"link")  # "pending" publishes here: a lost event or a changed type
 
@@ -83,13 +95,13 @@ def test_classify_decisions_and_prune(index: RepoIndex):
     assert sorted(seen) == sorted([b"new", b"same", b"changed", b"pending", b"link", b"dup"])  # each once, across batches
 
 
-def test_no_stored_row_and_no_content_work_persists_now(index: RepoIndex):
+def test_no_stored_row_and_no_content_work_persists_now(index: RepoIndex) -> None:
     index.add_kept([KeptEntry(b"empty", A, 0o100644)])
     index.mark_complete()
     assert [d for d, _ in index.classify(lambda k, s: False)] == [Decision.PERSIST_NOW]
 
 
-def test_held_one_per_sha_chunks_and_sizes(index: RepoIndex):
+def test_held_one_per_sha_chunks_and_sizes(index: RepoIndex) -> None:
     index.add_kept([KeptEntry(b"p1", A, 0o100644), KeptEntry(b"p2", A, 0o100644), KeptEntry(b"q", B, 0o100644)])
     index.set_sizes([(A, 7)])
     index.mark_complete()
@@ -101,7 +113,7 @@ def test_held_one_per_sha_chunks_and_sizes(index: RepoIndex):
     assert [(h.sha, h.chunk) for h in index.held()] == [(A, 3), (B, None)]
 
 
-def test_prune_set_pages_over_batch_boundary(index: RepoIndex):
+def test_prune_set_pages_over_batch_boundary(index: RepoIndex) -> None:
     index.add_stored([row(b"%06d" % i, A) for i in range(12000)])
     index.add_kept([KeptEntry(b"%06d" % i, A, 0o100644) for i in range(0, 12000, 2)])
     index.mark_complete()
@@ -109,7 +121,7 @@ def test_prune_set_pages_over_batch_boundary(index: RepoIndex):
     assert len(gone) == 6000 and gone[0] == b"000001" and gone == sorted(gone)
 
 
-def test_close_then_use_raises_and_remove_deletes(tmp_path: Path):
+def test_close_then_use_raises_and_remove_deletes(tmp_path: Path) -> None:
     ix = RepoIndex(tmp_path / "i.sqlite")
     ix.remove()
     assert not (tmp_path / "i.sqlite").exists()
@@ -117,8 +129,8 @@ def test_close_then_use_raises_and_remove_deletes(tmp_path: Path):
         ix.add_kept([])
 
 
-def test_failed_batch_rolls_back(index: RepoIndex):
-    def gen():
+def test_failed_batch_rolls_back(index: RepoIndex) -> None:
+    def gen() -> Iterator[HeldBlob]:
         yield KeptEntry(b"ok", A, 0o100644)
         raise RuntimeError
 

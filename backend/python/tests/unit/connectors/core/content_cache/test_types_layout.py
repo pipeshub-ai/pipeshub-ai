@@ -1,5 +1,8 @@
+
+from __future__ import annotations
+
 import random
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -12,10 +15,14 @@ from app.connectors.core.base.content_cache.types import (
     encode_path,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
 KEY = RepoKey("o1", "c1", "r1")
 
 
-def test_encoding_named_cases():
+def test_encoding_named_cases() -> None:
     assert encode_component(b"a%FF") != encode_component(b"a\xff")
     assert encode_component(b"a\xff") == b"a%FF"
     assert encode_component(b"a%FF") == b"a%25FF"
@@ -30,24 +37,24 @@ def test_encoding_named_cases():
 ALPHABET = [b"%", b"4", b"1", b"F", b"f", b"a", b"/", "é".encode(), "日".encode(), b"\xff", b"\xc3", b"\x80", b" ", b"\n"]
 
 
-def _paths(seed: int, n: int = 12000):
+def _paths(seed: int, n: int = 12000) -> Iterator[bytes]:
     rng = random.Random(seed)
     for _ in range(n):
         yield b"".join(rng.choice(ALPHABET) for _ in range(rng.randint(1, 9))).strip(b"/") or b"x"
 
 
 @pytest.mark.parametrize("seed", [4242, 90210, 777001])
-def test_component_encoding_generator(seed):
+def test_component_encoding_generator(seed) -> None:
     seen: dict[bytes, bytes] = {}
     folders: dict[bytes, bytes] = {}
     for raw in _paths(seed):
         parts = [c for c in raw.split(b"/") if c]
         if not parts:
             continue
-        raw = b"/".join(parts)
-        enc = encode_path(raw)
-        assert decode_path(enc) == raw  # round trip
-        assert seen.setdefault(enc, raw) == raw  # injective: no two raw paths share a stored form
+        joined = b"/".join(parts)
+        enc = encode_path(joined)
+        assert decode_path(enc) == joined  # round trip
+        assert seen.setdefault(enc, joined) == joined  # injective: no two raw paths share a stored form
         enc_parts = enc.split(b"/")
         assert len(enc_parts) == len(parts)
         # prefix consistency: the encoded parent is the encoding of the raw parent
@@ -57,11 +64,11 @@ def test_component_encoding_generator(seed):
     assert len(seen) > 1000
 
 
-def test_decode_literal_component_untouched():
+def test_decode_literal_component_untouched() -> None:
     assert decode_component(b"100%") == b"100%"
 
 
-def test_layout_paths(tmp_path: Path):
+def test_layout_paths(tmp_path: Path) -> None:
     assert layout.listing_dir(tmp_path, KEY) == tmp_path / "o1/c1/r1/listing"
     assert layout.listing_version(tmp_path, KEY, "abc") == tmp_path / "o1/c1/r1/listing/v.abc"
     assert layout.listing_pointer(tmp_path, KEY).name == "listing.current"
@@ -74,7 +81,7 @@ def test_layout_paths(tmp_path: Path):
 
 
 @pytest.mark.parametrize("bad", ["", "..", ".", "a/b", "../x", ".hidden", "a\0b", "x" * 200, "a b"])
-def test_layout_refuses_unsafe_ids(tmp_path: Path, bad: str):
+def test_layout_refuses_unsafe_ids(tmp_path: Path, bad: str) -> None:
     with pytest.raises(ValueError):
         layout.repo_dir(tmp_path, RepoKey("o1", "c1", bad))
     with pytest.raises(ValueError):

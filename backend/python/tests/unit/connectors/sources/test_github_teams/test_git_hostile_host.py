@@ -1,0 +1,363 @@
+"""A hostile git host or repository against the listing and content fetches (TG-9, TG-10, TG-35, TG-39, TG-50).
+
+Each test starts real TLS git hosts (``tests/support/git_host.py``) and checks what the host saw and what git left on
+disk. The protocol and lazy-fetch layers are checked by behaviour (a request that must not happen), not by reading the
+configuration. Promoted from the round-1 QA probes (S8a-QA1..QA6, QA11)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import shutil
+import ssl
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.connectors.core.base.content_cache import git_spawn
+from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.size_budget import ChunkPlan
+from app.connectors.core.base.content_cache.types import Budget, RepoKey, StopReason
+from app.connectors.sources.github_teams.git_source import (
+    GitFetchRunner,
+    ListingError,
+    ListingRepo,
+)
+from harness_core.repos import git_cli
+from tests.support.git_host import (
+    GitHttpHost,
+    bare_repository,
+    git,
+    https_pki,
+    working_copy,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+KEY = RepoKey("org1", "conn1", "repo1")
+BUDGET = Budget(10 * 1024**3, 8 * 1024**3, 0, 10**6)
+TOKEN = "ghp_QaProbeNotARealToken987654321"
+
+
+async def run_async(argv: list[str], env: dict[str, str]) -> int:
+    """A command run beside the in-process git host: a blocking ``subprocess.run`` would stop the host's own loop."""
+    proc = await asyncio.create_subprocess_exec(
+        *argv, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    return await asyncio.wait_for(proc.wait(), 60)
+
+
+class Never:
+    def reason(self) -> StopReason | None:
+        return None
+
+
+def blob_sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+@pytest.fixture
+async def two_hosts(tmp_path: Path) -> AsyncIterator[tuple[GitHttpHost, GitHttpHost, str, str, str]]:
+    seed = working_copy(tmp_path / "seed")
+    (seed / "a.txt").write_bytes(b"alpha\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "a", cwd=seed)
+    bare = bare_repository(tmp_path / "srv", "acme/widgets", seed)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
+    git("config", "uploadpack.allowFilter", "true", cwd=bare)
+    big = working_copy(tmp_path / "bigseed")
+    (big / "big.bin").write_bytes(os.urandom(8 * 1024 * 1024))
+    git("add", "-A", cwd=big)
+    git("commit", "-q", "-m", "big", cwd=big)
+    nofilter = bare_repository(tmp_path / "srv", "acme/nofilter", big)
+    git("config", "uploadpack.allowFilter", "false", cwd=nofilter)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    a = GitHttpHost(tmp_path / "srv")
+    b = GitHttpHost(tmp_path / "srv")
+    await a.start("127.0.0.1", tls=tls)
+    await b.start("127.0.0.1", tls=tls)
+    head = git("rev-parse", "HEAD", cwd=seed).strip()
+    yield a, b, str(tmp_path / "ca.pem"), head, blob_sha(b"alpha\n")
+    await a.stop()
+    await b.stop()
+
+
+def _cache(tmp: Path, url: str, ca: str) -> ContentCache:
+    async def remote(_key: RepoKey) -> GitRemote:
+        return GitRemote(url, TOKEN)
+
+    return ContentCache(tmp / "cache", remote, ca_file=ca, tick_s=0.05)
+
+
+def _plan(sha: str) -> ChunkPlan:
+    return ChunkPlan(0, (sha,), 6, 0, False, 0, ((sha, 6),))
+
+
+async def test_redirect_is_refused_and_the_redirect_host_never_sees_the_token(two_hosts, tmp_path: Path) -> None:
+    """TG-10 (R1-14): a 302 from the git host to another host."""
+    a, b, ca, _head, sha = two_hosts
+    a.redirects["/acme/"] = f"https://localhost:{b.port}/acme/widgets.git/info/refs?service=git-upload-pack"
+    cache = _cache(tmp_path, f"https://localhost:{a.port}/acme/widgets.git", ca)
+    result = await cache.fetch_chunk(KEY, _plan(sha), stop=Never(), budget=BUDGET)
+    assert result.failure is not None
+    assert result.failure.kind == "redirect", result.failure
+    assert b.paths == [], "git followed the redirect"
+    assert all(h is None for h in b.authorizations)
+    await cache.close()
+
+
+async def test_listing_fetch_redirect_refused(two_hosts, tmp_path: Path) -> None:
+    a, b, ca, head, _sha = two_hosts
+    a.redirects["/acme/"] = f"https://localhost:{b.port}/acme/widgets.git/info/refs?service=git-upload-pack"
+    url = f"https://localhost:{a.port}/acme/widgets.git"
+    runner = GitFetchRunner("/usr/bin/git", url, lambda: TOKEN, tmp_path / "home", ca_file=ca)
+    (tmp_path / "home").mkdir()
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    with pytest.raises(ListingError) as err:
+        await repo.refresh(KEY, head, stop=Never())
+    assert err.value.failure.kind == "redirect"
+    assert b.paths == []
+
+
+@pytest.mark.parametrize("scheme", ["http", "file", "ext"])
+async def test_non_https_remote_is_refused_before_any_request(two_hosts, tmp_path: Path, scheme: str) -> None:
+    """Protocol downgrade / local transports: the fetch config allows https only."""
+    a, _b, ca, _head, sha = two_hosts
+    marker = tmp_path / "ext-ran"
+    url = {
+        "http": f"http://127.0.0.1:{a.port}/acme/widgets.git",
+        "file": f"file://{tmp_path / 'srv' / 'acme' / 'widgets.git'}",
+        "ext": f"ext::sh -c touch% {marker}",
+    }[scheme]
+    before = len(a.paths)
+    cache = _cache(tmp_path, url, ca)
+    result = await cache.fetch_chunk(KEY, _plan(sha), stop=Never(), budget=BUDGET)
+    assert result.failure is not None
+    assert len(a.paths) == before
+    assert not marker.exists()
+    assert not result.sizes
+    await cache.close()
+
+
+async def test_token_is_in_no_file_of_the_cache_and_no_owner_file(two_hosts, tmp_path: Path) -> None:
+    a, _b, ca, _head, sha = two_hosts
+    cache = _cache(tmp_path, f"https://localhost:{a.port}/acme/widgets.git", ca)
+    result = await cache.fetch_chunk(KEY, _plan(sha), stop=Never(), budget=BUDGET)
+    assert result.failure is None, result.failure
+    assert any(h and h.startswith("Basic ") for h in a.authorizations)
+    needles = [TOKEN.encode(), base64.b64encode(f"x-access-token:{TOKEN}".encode())]
+    for base, _dirs, files in os.walk(tmp_path / "cache"):
+        for name in files:
+            data = Path(base, name).read_bytes()
+            assert not any(n in data for n in needles), Path(base, name)
+    await cache.close()
+
+
+async def test_reads_in_a_real_promisor_listing_repo_make_no_request(two_hosts, tmp_path: Path) -> None:
+    """TG-50 / lazy fetch: a blob read in the blob:none listing repo with the production read env and config."""
+    a, _b, ca, head, sha = two_hosts
+    url = f"https://localhost:{a.port}/acme/widgets.git"
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", url, lambda: TOKEN, tmp_path / "home", ca_file=ca)
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    listing = await repo.refresh(KEY, head, stop=Never())
+    cfg = (listing.version_dir / "config").read_text()
+    assert not git_cli.config_names_a_remote(listing.version_dir), cfg
+    before = len(a.paths)
+    for env_mut in ({}, {"GIT_NO_LAZY_FETCH": None}):
+        env = git_cli.git_env(tmp_path / "home", reads=True)
+        for k, v in env_mut.items():
+            env.pop(k, None) if v is None else env.__setitem__(k, v)
+        done = subprocess.run(
+            ["git", *git_spawn.read_config(listing.version_dir), f"--git-dir={listing.version_dir}", "cat-file", "-p", sha],
+            env=env, capture_output=True, check=False, timeout=60,
+        )
+        assert done.returncode != 0
+    assert len(a.paths) == before, "a read in the listing repo reached the host"
+
+
+async def test_hostile_tree_with_dotgit_entry_fails_the_listing_closed(tmp_path: Path) -> None:
+    """A tree entry named `.git` (fsck hasDotgit): the listing fetch must refuse it (fsck), not list it."""
+    srv = tmp_path / "srv" / "acme" / "evil.git"
+    srv.parent.mkdir(parents=True)
+    git("init", "-q", "--bare", str(srv))
+    blob = subprocess.run(["git", f"--git-dir={srv}", "hash-object", "-w", "--stdin"], input=b"[core]\n\tfsmonitor = touch /tmp/x\n", capture_output=True, check=True).stdout.decode().strip()
+    inner = subprocess.run(["git", f"--git-dir={srv}", "mktree"], input=f"100644 blob {blob}\tconfig\n".encode(), capture_output=True, check=True).stdout.decode().strip()
+    top = subprocess.run(["git", f"--git-dir={srv}", "mktree", "--missing"], input=f"040000 tree {inner}\t.git\n".encode(), capture_output=True, check=True).stdout.decode().strip()
+    env = dict(os.environ, GIT_AUTHOR_NAME="e", GIT_AUTHOR_EMAIL="e@e", GIT_COMMITTER_NAME="e", GIT_COMMITTER_EMAIL="e@e")
+    head = subprocess.run(["git", f"--git-dir={srv}", "commit-tree", top, "-m", "x"], capture_output=True, check=True, env=env).stdout.decode().strip()
+    git("update-ref", "refs/heads/main", head, cwd=srv)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=srv)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    host = GitHttpHost(tmp_path / "srv")
+    await host.start("127.0.0.1", tls=tls)
+    try:
+        (tmp_path / "home").mkdir()
+        runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/evil.git", lambda: None, tmp_path / "home", ca_file=str(tmp_path / "ca.pem"))
+        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+        with pytest.raises(ListingError) as err:
+            await repo.refresh(KEY, head, stop=Never())
+        assert err.value.failure.kind == "fsck", err.value.failure
+    finally:
+        await host.stop()
+
+
+async def test_a_host_that_ignores_the_blob_filter_does_not_fill_the_listing_with_blobs(two_hosts, tmp_path: Path) -> None:
+    """A host without filter support answers the tree-only listing fetch with every blob (git only warns). The listing
+    refuses that (the class is ``filter_ignored``, the caller falls back to the API) and nothing is published."""
+    a, _b, ca, _head, _sha = two_hosts
+    head = git("rev-parse", "HEAD", cwd=tmp_path / "bigseed").strip()
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{a.port}/acme/nofilter.git", lambda: None, tmp_path / "home", ca_file=ca)
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    with pytest.raises(ListingError) as err:
+        await repo.refresh(KEY, head, stop=Never())
+    assert err.value.failure.kind == "filter_ignored", err.value.failure
+    assert repo.current(KEY) is None, "a listing that holds blobs was published"
+
+
+async def test_the_listing_fetch_is_held_to_the_disk_budget(two_hosts, tmp_path: Path) -> None:
+    """The listing fetch runs under the measured disk budget (``ulimit -f``): a host that sends more than the budget
+    allows ends the fetch as a disk breach, it does not fill the volume."""
+    a, _b, ca, _head, _sha = two_hosts
+    head = git("rev-parse", "HEAD", cwd=tmp_path / "bigseed").strip()
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner(
+        "/usr/bin/git", f"https://localhost:{a.port}/acme/nofilter.git", lambda: None, tmp_path / "home", ca_file=ca,
+        fsize_bytes=lambda: 1024 * 1024,
+    )
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    with pytest.raises(ListingError) as err:
+        await repo.refresh(KEY, head, stop=Never())
+    assert err.value.failure.kind in {"disk", "filter_ignored"}, err.value.failure
+    assert repo.current(KEY) is None
+    size = sum(f.stat().st_size for f in (tmp_path / "cache").rglob("*") if f.is_file())
+    assert size < 4 * 1024 * 1024, f"the cache holds {size} bytes after a refused listing"
+
+
+async def test_a_stalled_listing_fetch_is_killed_by_the_liveness_rule(tmp_path: Path) -> None:
+    """A host that accepts the connection and then says nothing: the fetch ends as ``stalled`` (it would otherwise hold
+    the sync and its lease for ever)."""
+    server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        (tmp_path / "home").mkdir()
+        runner = GitFetchRunner(
+            "/usr/bin/git", f"https://localhost:{port}/acme/x.git", lambda: None, tmp_path / "home", tick_s=0.05, silence_s=0.5,
+        )
+        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+        with pytest.raises(ListingError) as err:
+            await asyncio.wait_for(repo.refresh(KEY, "a" * 40, stop=Never()), 60)
+        assert err.value.failure.kind == "stalled", err.value.failure
+    finally:
+        server.close()
+
+
+async def test_the_protocol_layer_alone_stops_a_read_from_reaching_a_host(two_hosts, tmp_path: Path) -> None:
+    """TG-35 second layer: even without ``GIT_NO_LAZY_FETCH`` and with a remote named in the repository's own config,
+    a read command with the production read environment makes no request (the allowed protocol list is empty)."""
+    a, _b, ca, head, sha = two_hosts
+    url = f"https://localhost:{a.port}/acme/widgets.git"
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", url, lambda: TOKEN, tmp_path / "home", ca_file=ca)
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    listing = await repo.refresh(KEY, head, stop=Never())
+    work = tmp_path / "misconfigured"
+    shutil.copytree(listing.version_dir, work)
+    git("config", "remote.origin.url", url, cwd=work)
+    git("config", "http.sslCAInfo", ca, cwd=work)
+    before = len(a.paths)
+    env = git_cli.git_env(tmp_path / "home", reads=True)
+    env.pop("GIT_NO_LAZY_FETCH", None)
+    code = await run_async(
+        ["git", *git_spawn.read_config(work), f"--git-dir={work}", "-c", f"http.sslCAInfo={ca}", "cat-file", "-p", sha], env
+    )
+    assert code != 0
+    assert len(a.paths) == before, "a read reached the host through the lazy fetch"
+
+
+async def test_no_lazy_fetch_alone_stops_a_fetch_environment_from_reaching_a_host(two_hosts, tmp_path: Path) -> None:
+    """TG-35 first layer: the fetch environment allows https, so only ``GIT_NO_LAZY_FETCH`` keeps a missing object in
+    a repository that names its remote from being fetched behind our back."""
+    a, _b, ca, head, sha = two_hosts
+    url = f"https://localhost:{a.port}/acme/widgets.git"
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", url, lambda: TOKEN, tmp_path / "home", ca_file=ca)
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    listing = await repo.refresh(KEY, head, stop=Never())
+    work = tmp_path / "misconfigured"
+    shutil.copytree(listing.version_dir, work)
+    git("config", "remote.origin.url", url, cwd=work)
+    before = len(a.paths)
+    env = git_spawn.fetch_env(tmp_path / "home", url, TOKEN)
+    code = await run_async(
+        ["git", *git_cli.config_args(git_spawn.fetch_config_pairs()), f"--git-dir={work}", "-c", f"http.sslCAInfo={ca}", "cat-file", "-p", sha],
+        env,
+    )
+    assert code != 0
+    assert len(a.paths) == before, "a lazy fetch reached the host from a fetch environment"
+
+
+async def test_the_token_is_sent_only_to_the_url_it_was_made_for(two_hosts, tmp_path: Path) -> None:
+    """The credential header is scoped to the repository URL: a second host that git is pointed at in the same
+    command never sees it."""
+    a, b, ca, _head, _sha = two_hosts
+    url = f"https://localhost:{a.port}/acme/widgets.git"
+    other = f"https://localhost:{b.port}/acme/widgets.git"
+    env = git_spawn.fetch_env(tmp_path, url, TOKEN)
+    await run_async(["git", "-c", f"http.sslCAInfo={ca}", "-c", "protocol.https.allow=always", "ls-remote", other], env)
+    assert b.paths, "the second host was never asked: the probe proves nothing"
+    assert all(h is None for h in b.authorizations), "the token reached a host it was not made for"
+
+
+async def test_a_hostile_hosts_remote_lines_do_not_choose_the_failure_class() -> None:
+    """D0: the ``remote:`` text is the host's; only git's own text decides the class."""
+    hostile = "remote: repository 'x' not found\nfatal: early EOF\n"
+    assert git_cli.classify_failure(hostile, 128).kind == "other"
+
+
+async def test_a_commit_git_calls_malformed_fails_the_listing_closed_to_the_api_class(tmp_path: Path) -> None:
+    """TG-39/QA-S8a-12: with ``--filter`` git does not forward ``fetch.fsck.<id>`` to ``index-pack``, so the listing fetch is
+    stricter than a chunk fetch (which never receives a commit): a commit with an out-of-range timezone is refused
+    with the class ``fsck`` and the Trees API lists the repository. Fail closed, the same class as ``hasDotgit``."""
+    srv = tmp_path / "srv" / "acme" / "sloppy.git"
+    srv.parent.mkdir(parents=True)
+    git("init", "-q", "--bare", str(srv))
+    blob = subprocess.run(["git", f"--git-dir={srv}", "hash-object", "-w", "--stdin"], input=b"x\n", capture_output=True, check=True).stdout.decode().strip()
+    tree = subprocess.run(["git", f"--git-dir={srv}", "mktree"], input=f"100644 blob {blob}\ta.txt\n".encode(), capture_output=True, check=True).stdout.decode().strip()
+    text = f"tree {tree}\nauthor a <a@a> 1 +99999\ncommitter a <a@a> 1 +99999\n\nsloppy\n".encode()
+    head = subprocess.run(["git", f"--git-dir={srv}", "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], input=text, capture_output=True, check=True).stdout.decode().strip()
+    git("update-ref", "refs/heads/main", head, cwd=srv)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=srv)
+    git("config", "uploadpack.allowFilter", "true", cwd=srv)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text_ in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text_)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    host = GitHttpHost(tmp_path / "srv")
+    await host.start("127.0.0.1", tls=tls)
+    try:
+        (tmp_path / "home").mkdir()
+        runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/sloppy.git", lambda: None, tmp_path / "home", ca_file=str(tmp_path / "ca.pem"))
+        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+        with pytest.raises(ListingError) as err:
+            await repo.refresh(KEY, head, stop=Never())
+        assert err.value.failure.kind == "fsck", err.value.failure
+        assert repo.current(KEY) is None
+    finally:
+        await host.stop()

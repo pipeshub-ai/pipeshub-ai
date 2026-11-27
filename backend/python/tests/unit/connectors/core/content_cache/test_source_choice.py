@@ -6,6 +6,7 @@ import asyncio
 import math
 import random
 from dataclasses import replace
+from typing import TYPE_CHECKING, Never
 
 import pytest
 from hypothesis import given, settings
@@ -30,6 +31,9 @@ from app.connectors.core.base.content_cache.source_choice import (
 )
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 GIT, API = ContentSource.GIT, ContentSource.API
 MB, GB = 10**6, 10**9
 BIG = Budget(disk_bytes=50 * GB, mem_anon_bytes=GB, mem_cache_bytes=GB, inodes=10**6)
@@ -40,7 +44,7 @@ def window(remaining=4500, reset_in=1800.0, limit=5000, reserve=10) -> AccountWi
     return AccountWindow(limit=limit, remaining=remaining, reset_in_s=reset_in, window_s=3600.0, reserve_percent=reserve)
 
 
-def inputs(n_need, *, known_bytes=0, n_known=None, unknown=MB, outstanding=0, acct=None, git=RATES, budget=BIG, **kw):
+def inputs(n_need, *, known_bytes=0, n_known=None, unknown=MB, outstanding=0, acct=None, git=RATES, budget=BIG, **kw) -> SourceInputs:
     n_known = n_need if n_known is None and known_bytes else (n_known or 0)
     return SourceInputs(
         n_need=n_need, n_known=n_known, known_bytes=known_bytes, unknown_blob_bytes=unknown,
@@ -50,30 +54,30 @@ def inputs(n_need, *, known_bytes=0, n_known=None, unknown=MB, outstanding=0, ac
 
 # ---- named counter-examples ---------------------------------------------------------------------------------
 
-def test_price_is_window_over_usable():
+def test_price_is_window_over_usable() -> None:
     assert window().price == pytest.approx(3600 / 4500)
 
 
-def test_chromium_first_sync_goes_to_git():
+def test_chromium_first_sync_goes_to_git() -> None:
     d = choose_source(inputs(315_000, known_bytes=4 * GB))
     assert d.source is GIT and d.reason is Reason.CHEAPER
     assert d.t_api_s > 60 * 3600  # about 70 windows of calls
 
 
-def test_c1_drained_window_small_delta_stays_on_api():
+def test_c1_drained_window_small_delta_stays_on_api() -> None:
     """Another tool drained the pool: 5 files must not download a repository just because the API route waits."""
     d = choose_source(inputs(5, acct=window(remaining=500 + 3, reset_in=3000)))
     assert d.source is API and d.reason is Reason.DEARER
     assert d.t_git_s < d.t_api_s  # git is sooner, and still wrong: it costs more than 5 calls
 
 
-def test_c2_spent_calls_are_not_counted_twice():
+def test_c2_spent_calls_are_not_counted_twice() -> None:
     """The ledger is state: owed calls already spent are gone, so 100 files with a fresh pool are API at once."""
     d = choose_source(inputs(100, outstanding=0))
     assert d.source is API and d.reason is Reason.SLOWER and d.t_api_s == 0
 
 
-def test_c3_second_connector_small_archive_goes_to_git_large_stays_api():
+def test_c3_second_connector_small_archive_goes_to_git_large_stays_api() -> None:
     acct = window(remaining=4300 + 500, reset_in=1800)
     small = choose_source(inputs(4000, known_bytes=3 * GB, outstanding=4000, acct=acct))
     assert small.source is GIT and small.t_api_s == pytest.approx(1800)
@@ -83,7 +87,7 @@ def test_c3_second_connector_small_archive_goes_to_git_large_stays_api():
     assert large.source is API and large.reason is Reason.SLOWER
 
 
-def test_c3_over_commit_is_what_the_ledger_prevents():
+def test_c3_over_commit_is_what_the_ledger_prevents() -> None:
     acct = window(remaining=4800)
     alone = choose_source(inputs(4000, known_bytes=40 * GB, acct=acct, git=replace(RATES, throughput_bps=5 * MB)))
     assert alone.source is API and alone.t_api_s == 0
@@ -94,11 +98,11 @@ def test_c3_over_commit_is_what_the_ledger_prevents():
 
 
 @pytest.mark.parametrize("n", [1, 2, 10, 50])
-def test_small_deltas_with_a_fresh_pool_are_api(n):
+def test_small_deltas_with_a_fresh_pool_are_api(n) -> None:
     assert choose_source(inputs(n)).source is API
 
 
-def test_want_factor_flips_a_borderline_choice():
+def test_want_factor_flips_a_borderline_choice() -> None:
     """TG-46: with factor 1 git wins; with the observed 2.4 it is slower than the calls."""
     acct = window(remaining=4500, reset_in=700)
     n, size = 4600, 30 * GB
@@ -108,7 +112,7 @@ def test_want_factor_flips_a_borderline_choice():
     assert fast.source is GIT and slow.source is API
 
 
-def test_sweep_seed_20261127_small_deltas_rarely_take_git():
+def test_sweep_seed_20261127_small_deltas_rarely_take_git() -> None:
     rng = random.Random(20261127)
     hits = 0
     draws = 20_000
@@ -126,7 +130,7 @@ def test_sweep_seed_20261127_small_deltas_rarely_take_git():
     assert hits / draws < 0.01
 
 
-def test_sweep_mid_deltas_never_pick_git_when_the_pool_has_the_calls():
+def test_sweep_mid_deltas_never_pick_git_when_the_pool_has_the_calls() -> None:
     rng = random.Random(20261127)
     for _ in range(5000):
         n = rng.randint(51, 4000)
@@ -137,51 +141,51 @@ def test_sweep_mid_deltas_never_pick_git_when_the_pool_has_the_calls():
 # ---- inputs that cannot be priced fail closed ---------------------------------------------------------------
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, math.nan, math.inf])
-def test_unusable_throughput_is_unpriced(bad):
+def test_unusable_throughput_is_unpriced(bad) -> None:
     d = choose_source(inputs(315_000, known_bytes=4 * GB, git=replace(RATES, throughput_bps=bad)))
     assert d.source is API and d.reason is Reason.UNPRICED
 
 
-def test_budget_that_never_admits_is_unpriced():
+def test_budget_that_never_admits_is_unpriced() -> None:
     starved = Budget(disk_bytes=0, mem_anon_bytes=0, mem_cache_bytes=0, inodes=0)
     d = choose_source(inputs(315_000, known_bytes=4 * GB, budget=starved))
     assert d.source is API and d.reason is Reason.UNPRICED
 
 
-def test_a_long_admission_wait_makes_api_win_a_short_one_does_not():
+def test_a_long_admission_wait_makes_api_win_a_short_one_does_not() -> None:
     """TG-7: T_wait is priced; memory or disk wait that is long loses to the calls."""
     low_mem = Budget(disk_bytes=50 * GB, mem_anon_bytes=10 * MB, mem_cache_bytes=0, inodes=10**6)
-    base = dict(known_bytes=60 * GB, acct=window(remaining=4500, reset_in=600))
+    base = {"known_bytes": 60 * GB, "acct": window(remaining=4500, reset_in=600)}
     short = choose_source(inputs(30_000, budget=low_mem, admit_wait_s=60, **base))
     long_ = choose_source(inputs(30_000, budget=low_mem, admit_wait_s=10 * 3600, **base))
     assert short.source is GIT and long_.source is API and long_.reason is Reason.SLOWER
 
 
-def test_no_usable_pool_leaves_git_when_it_is_priced():
+def test_no_usable_pool_leaves_git_when_it_is_priced() -> None:
     dead = AccountWindow(limit=5000, remaining=0, reset_in_s=100, window_s=3600, reserve_percent=100)
     assert choose_source(inputs(10, acct=dead)).source is GIT
     assert choose_source(inputs(10, acct=dead, git=replace(RATES, throughput_bps=0))).source is API
 
 
-def test_modes_are_forced_and_no_work_is_api():
+def test_modes_are_forced_and_no_work_is_api() -> None:
     i = inputs(5)
     assert choose_source(i, "git").source is GIT and choose_source(i, "api").source is API
     assert choose_source(inputs(0)).reason is Reason.NO_WORK
 
 
-def test_inconsistent_counts_raise():
+def test_inconsistent_counts_raise() -> None:
     with pytest.raises(ValueError):
         choose_source(replace(inputs(5), n_known=6))
 
 
-def test_chunks_follow_the_disk_budget_and_a_huge_chunk_never_fails():
+def test_chunks_follow_the_disk_budget_and_a_huge_chunk_never_fails() -> None:
     small_disk = Budget(disk_bytes=2 * GB, mem_anon_bytes=GB, mem_cache_bytes=0, inodes=10**6)
     assert chunk_capacity(small_disk, 2.4) == int(2 * GB / 2.4)
     d = choose_source(inputs(1000, known_bytes=10 * GB, budget=small_disk))
     assert d.chunks == math.ceil(10 * GB / chunk_capacity(small_disk, 2.4)) and d.chunks > 1
 
 
-def test_api_time_windows():
+def test_api_time_windows() -> None:
     acct = window(remaining=5000, reset_in=100)
     assert api_time(inputs(4500, acct=acct)) == 0
     assert api_time(inputs(4501, acct=acct)) == pytest.approx(100)
@@ -191,14 +195,14 @@ def test_api_time_windows():
 
 # ---- wait vs defer, size walk, delta ------------------------------------------------------------------------
 
-def test_wait_vs_defer():
+def test_wait_vs_defer() -> None:
     assert wait_or_defer(10, 100) == "wait"
     assert wait_or_defer(100, 100) == "wait"
     assert wait_or_defer(101, 100) == "defer"
     assert wait_or_defer(math.inf, 1e9) == "defer"
 
 
-def test_size_walk_pricing():
+def test_size_walk_pricing() -> None:
     price = window().price
     # 33 oversize blobs, 345 MB: the download costs 2.4*345e6/20e6 = 41 s; a walk of 50 calls costs 40 s
     assert use_size_walk(50, price, 345 * MB, RATES) is True
@@ -207,7 +211,7 @@ def test_size_walk_pricing():
     assert use_size_walk(0, price, 345 * MB, RATES) is False
 
 
-def test_delta_vs_full_sync():
+def test_delta_vs_full_sync() -> None:
     r = DeltaRates(delta_per_path_s=0.01, full_listing_s=30, full_per_path_s=0.0005)
     assert choose_delta(10, 300_000, r) == "delta"
     assert choose_delta(300_000, 350_000, r) == "full_sync"  # a 300k-path branch switch
@@ -216,7 +220,7 @@ def test_delta_vs_full_sync():
 
 # ---- observed rates -----------------------------------------------------------------------------------------
 
-def test_observed_rates_bootstrap_and_want_factor():
+def test_observed_rates_bootstrap_and_want_factor() -> None:
     r = ObservedRates()
     assert r.estimate("want_factor", 1.0) == 1.0
     r.observe_want_factor(2_400, 1_000)
@@ -226,7 +230,7 @@ def test_observed_rates_bootstrap_and_want_factor():
     assert r.estimate("throughput", 7.0) == 7.0
 
 
-def test_one_slow_observation_does_not_loosen_the_estimate_for_good():
+def test_one_slow_observation_does_not_loosen_the_estimate_for_good() -> None:
     r = ObservedRates()
     r.observe("ttfb", 60.0)
     for _ in range(20):
@@ -235,7 +239,7 @@ def test_one_slow_observation_does_not_loosen_the_estimate_for_good():
     assert r.estimate("ttfb", 0, quantile=0.99) == 2.0 or r.estimate("ttfb", 0, quantile=0.99) == 60.0
 
 
-def test_observed_rates_round_trip_and_junk():
+def test_observed_rates_round_trip_and_junk() -> None:
     r = ObservedRates()
     for v in (1, 2, 3, 10):
         r.observe("x", v)
@@ -248,35 +252,35 @@ def test_observed_rates_round_trip_and_junk():
 # ---- ledger -------------------------------------------------------------------------------------------------
 
 class FakeKV:
-    def __init__(self, fail: str | None = None):
+    def __init__(self, fail: str | None = None) -> None:
         self.data: dict[str, object] = {}
         self.fail = fail
         self.deleted: list[str] = []
 
-    async def get_config(self, key, default=None, *, raise_on_error=False, **kw):
+    async def get_config(self, key, default=None, *, raise_on_error=False, **kw) -> object:
         if self.fail == "get":
             raise ConnectionError("down")
         return self.data.get(key, default)
 
-    async def set_config(self, key, value, **kw):
+    async def set_config(self, key, value, **kw) -> bool:
         self.data[key] = value
         return True
 
-    async def delete_config(self, key):
+    async def delete_config(self, key) -> bool:
         self.deleted.append(key)
         return self.data.pop(key, None) is not None
 
-    async def list_keys_in_directory(self, directory):
+    async def list_keys_in_directory(self, directory) -> list[str]:
         if self.fail == "list":
             raise ConnectionError("down")
         return [k for k in self.data if k.startswith(directory)]
 
 
-def run(coro):
+def run(coro) -> object:
     return asyncio.run(coro)
 
 
-def pending_of(counts: dict[str, int], calls: list | None = None):
+def pending_of(counts: dict[str, int], calls: list | None = None) -> Callable[[RepoKey], Awaitable[int]]:
     async def count(key: RepoKey) -> int:
         if calls is not None:
             calls.append(key)
@@ -287,7 +291,7 @@ def pending_of(counts: dict[str, int], calls: list | None = None):
 A, B = RepoKey("o1", "cA", "r1"), RepoKey("o1", "cB", "r2")
 
 
-def test_outstanding_is_min_of_snapshot_and_pending_for_persisted_snapshots():
+def test_outstanding_is_min_of_snapshot_and_pending_for_persisted_snapshots() -> None:
     kv = FakeKV()
     la, lb = OwedLedger(kv, org_id="o1", connector_id="cA"), OwedLedger(kv, org_id="o1", connector_id="cB")
     run(la.write("acct", A, 4000, persisted=True))
@@ -296,7 +300,7 @@ def test_outstanding_is_min_of_snapshot_and_pending_for_persisted_snapshots():
     assert run(lb.sum_for_account("acct", "o1", pending_of({"r1": 9000, "r2": 0}))) == 4000 + 0
 
 
-def test_unpersisted_snapshot_is_not_reduced_and_pending_not_asked():
+def test_unpersisted_snapshot_is_not_reduced_and_pending_not_asked() -> None:
     """R4-3: A's records are not written yet, pending_now is 0, and B must still see the 4000."""
     kv = FakeKV()
     run(OwedLedger(kv, org_id="o1", connector_id="cA").write("acct", A, 4000, persisted=False))
@@ -305,7 +309,7 @@ def test_unpersisted_snapshot_is_not_reduced_and_pending_not_asked():
     assert calls == []
 
 
-def test_other_org_snapshot_counts_in_full_and_nothing_is_deleted_by_readers():
+def test_other_org_snapshot_counts_in_full_and_nothing_is_deleted_by_readers() -> None:
     kv = FakeKV()
     other = RepoKey("o2", "cZ", "r9")
     run(OwedLedger(kv, org_id="o2", connector_id="cZ").write("acct", other, 500, persisted=True))
@@ -316,14 +320,14 @@ def test_other_org_snapshot_counts_in_full_and_nothing_is_deleted_by_readers():
     assert ledger_key("acct", other) in kv.data
 
 
-def test_accounts_are_separate_and_org_is_in_the_key():
+def test_accounts_are_separate_and_org_is_in_the_key() -> None:
     kv = FakeKV()
     run(OwedLedger(kv, org_id="o1", connector_id="cA").write("alice", A, 10, persisted=False))
     assert "/o1/cA/r1" in ledger_key("alice", A)
     assert run(OwedLedger(kv, org_id="o1", connector_id="cA").sum_for_account("bob", "o1", pending_of({}))) == 0
 
 
-def test_only_the_owner_writes_and_deletes():
+def test_only_the_owner_writes_and_deletes() -> None:
     kv = FakeKV()
     la, lb = OwedLedger(kv, org_id="o1", connector_id="cA"), OwedLedger(kv, org_id="o1", connector_id="cB")
     run(la.write("acct", A, 5, persisted=True))
@@ -338,7 +342,7 @@ def test_only_the_owner_writes_and_deletes():
     assert ledger_key("acct", A) not in kv.data
 
 
-def test_scope_removal_drops_the_owed_calls():
+def test_scope_removal_drops_the_owed_calls() -> None:
     kv = FakeKV()
     la = OwedLedger(kv, org_id="o1", connector_id="cA")
     run(la.write("acct", A, 4000, persisted=True))
@@ -347,7 +351,7 @@ def test_scope_removal_drops_the_owed_calls():
 
 
 @pytest.mark.parametrize("fail", ["list", "get"])
-def test_an_unreadable_store_is_not_zero(fail):
+def test_an_unreadable_store_is_not_zero(fail) -> None:
     kv = FakeKV()
     run(OwedLedger(kv, org_id="o1", connector_id="cA").write("acct", A, 5, persisted=True))
     kv.fail = fail
@@ -355,21 +359,21 @@ def test_an_unreadable_store_is_not_zero(fail):
         run(OwedLedger(kv, org_id="o1", connector_id="cA").sum_for_account("acct", "o1", pending_of({"r1": 5})))
 
 
-def test_a_failed_graph_count_falls_back_to_the_snapshot_and_a_bad_key_is_ignored():
+def test_a_failed_graph_count_falls_back_to_the_snapshot_and_a_bad_key_is_ignored() -> None:
     kv = FakeKV()
     la = OwedLedger(kv, org_id="o1", connector_id="cA")
     run(la.write("acct", A, 40, persisted=True))
     kv.data[ledger_key("acct", B)] = {"snapshot": -3, "persisted": True}
     kv.data["/services/connectors/github/owed/acct/not-a-key"] = {"snapshot": 99}
 
-    async def boom(key):
+    async def boom(key) -> Never:
         raise RuntimeError("graph down")
 
     # B's negative snapshot is malformed: one full window (merge note); the unparsable key is not a ledger key
     assert run(la.sum_for_account("acct", "o1", boom, full_window=100)) == 40 + 100
 
 
-def test_hostile_segments_cannot_escape_the_key():
+def test_hostile_segments_cannot_escape_the_key() -> None:
     key = RepoKey("o1", "c/../x", "..")
     path = ledger_key("a/b", key)
     assert path.count("/") == ledger_key("a", A).count("/")
@@ -381,7 +385,7 @@ def test_hostile_segments_cannot_escape_the_key():
 # ---- properties ---------------------------------------------------------------------------------------------
 
 @st.composite
-def source_inputs(draw):
+def source_inputs(draw) -> SourceInputs:
     n = draw(st.integers(0, 400_000))
     n_known = draw(st.integers(0, n))
     acct = window(
@@ -403,7 +407,7 @@ def source_inputs(draw):
 
 @settings(max_examples=300, deadline=None)
 @given(source_inputs())
-def test_git_only_when_sooner_and_cheaper(inp):
+def test_git_only_when_sooner_and_cheaper(inp) -> None:
     d = choose_source(inp)
     if d.source is GIT:
         assert d.t_git_s < d.t_api_s or not math.isfinite(d.cost_api_s)
@@ -413,14 +417,14 @@ def test_git_only_when_sooner_and_cheaper(inp):
 
 @settings(max_examples=300, deadline=None)
 @given(source_inputs(), st.integers(1, 20_000))
-def test_more_owed_calls_never_move_a_choice_from_git_to_api(inp, extra):
+def test_more_owed_calls_never_move_a_choice_from_git_to_api(inp, extra) -> None:
     if choose_source(inp).source is GIT:
         assert choose_source(replace(inp, outstanding=inp.outstanding + extra)).source is GIT
 
 
 @settings(max_examples=300, deadline=None)
 @given(source_inputs(), st.floats(1.0, 10.0))
-def test_faster_git_never_loses_a_git_choice(inp, factor):
+def test_faster_git_never_loses_a_git_choice(inp, factor) -> None:
     if choose_source(inp).source is GIT:
         faster = replace(inp, git=replace(inp.git, throughput_bps=inp.git.throughput_bps * factor))
         assert choose_source(faster).source is GIT
@@ -428,7 +432,7 @@ def test_faster_git_never_loses_a_git_choice(inp, factor):
 
 @settings(max_examples=300, deadline=None)
 @given(source_inputs(), st.integers(0, 10**10))
-def test_more_bytes_never_move_a_choice_from_api_to_git(inp, extra):
+def test_more_bytes_never_move_a_choice_from_api_to_git(inp, extra) -> None:
     if choose_source(inp).source is API and inp.n_known:
         more = replace(inp, known_bytes=inp.known_bytes + extra)
         assert choose_source(more).source is API
@@ -436,14 +440,14 @@ def test_more_bytes_never_move_a_choice_from_api_to_git(inp, extra):
 
 @settings(max_examples=200, deadline=None)
 @given(source_inputs())
-def test_forced_modes_and_determinism(inp):
+def test_forced_modes_and_determinism(inp) -> None:
     assert choose_source(inp, "git").source is GIT and choose_source(inp, "api").source is API
     assert choose_source(inp) == choose_source(inp)
 
 
 @settings(max_examples=200, deadline=None)
 @given(st.lists(st.floats(0, 1e9), min_size=1, max_size=100), st.floats(0, 1))
-def test_estimate_stays_inside_the_observations(values, q):
+def test_estimate_stays_inside_the_observations(values, q) -> None:
     r = ObservedRates()
     for v in values:
         r.observe("k", v)
@@ -453,7 +457,7 @@ def test_estimate_stays_inside_the_observations(values, q):
 
 @settings(max_examples=100, deadline=None)
 @given(st.lists(st.tuples(st.integers(0, 10_000), st.booleans(), st.integers(0, 10_000)), max_size=12))
-def test_outstanding_is_between_pending_floor_and_snapshot_sum(rows):
+def test_outstanding_is_between_pending_floor_and_snapshot_sum(rows) -> None:
     kv = FakeKV()
     pend = {}
     keys = []
@@ -468,7 +472,7 @@ def test_outstanding_is_between_pending_floor_and_snapshot_sum(rows):
     assert total == sum(min(s, p) if per else s for s, per, p in rows)
 
 
-def test_a_malformed_ledger_value_counts_as_a_full_window():
+def test_a_malformed_ledger_value_counts_as_a_full_window() -> None:
     """Merge note: a value that is not a snapshot is a whole window of owed calls, not 0 (conservative for REST)."""
     kv = FakeKV()
     run(OwedLedger(kv, org_id="o1", connector_id="cA").write("acct", A, 700, persisted=False))
@@ -479,3 +483,155 @@ def test_a_malformed_ledger_value_counts_as_a_full_window():
     run(kv.set_config(bad, "not a dict"))
     assert run(reader.sum_for_account("acct", "o1", pending_of({}), full_window=1234)) == 700 + 1234
     assert run(reader.sum_for_account("acct", "o1", pending_of({}))) == 700 + 5000
+
+
+# ---- round 2: D2 learns from real fetches (QA-S8a-7), derived liveness, the owed reader ----------------------------------
+
+from app.connectors.core.base.content_cache import learned  # noqa: E402
+from app.connectors.core.base.content_cache.git_spawn import FetchObservation  # noqa: E402
+from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel  # noqa: E402
+from app.connectors.core.base.content_cache.source_choice import (  # noqa: E402
+    BOOTSTRAP_GIT,
+    AmortisedOutstanding,
+    git_rates,
+    liveness_s,
+    observe_fetch,
+)
+
+
+def chunk_fetch(**kw) -> FetchObservation:
+    base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7, "gap_p99_s": 0.4}
+    return FetchObservation(**(base | kw))
+
+
+def test_the_prior_does_not_price_a_pack_above_the_blob_bytes_it_carries() -> None:
+    """The live probe: 2,000 wants gave 9.7 MB of pack for 36.4 MB of blobs (0.27). A pack is compressed; the 2.4 of the
+    first round priced git about nine times too dear in bytes."""
+    assert BOOTSTRAP_GIT.want_factor <= 1.0
+
+
+def test_a_want_mode_fetch_feeds_every_rate_the_decision_reads() -> None:
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch())
+    got = git_rates(rates)
+    assert got.want_factor == pytest.approx(9_700_000 / 36_400_000)
+    assert got.connect_s == pytest.approx(0.7) and got.build_s == 0.0
+    assert got.throughput_bps == pytest.approx(9_700_000 / (2.7 - 0.7))
+    assert rates.estimate("gap_s", 99.0, 0.99) == pytest.approx(0.4)
+    assert git_rates(ObservedRates()) == BOOTSTRAP_GIT, "what was never seen stays at the prior"
+
+
+def test_a_tree_only_listing_feeds_the_latency_and_gap_but_never_the_want_factor_or_throughput() -> None:
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", blob_bytes=0))
+    assert rates.to_dict().keys() == {"connect_s", "gap_s"}
+
+
+def test_the_decision_changes_when_the_observed_want_factor_does() -> None:
+    """Observed bytes per blob byte decide git against the API at the margin: a fetch priced from observation, not constants."""
+    heavy = replace(BOOTSTRAP_GIT, want_factor=9.0, throughput_bps=1 * MB)
+    light = replace(BOOTSTRAP_GIT, want_factor=0.27, throughput_bps=1 * MB)
+    n = 40_000
+    assert choose_source(inputs(n, known_bytes=5 * GB, git=heavy, acct=window(remaining=5000, reset_in=0))).source is API
+    assert choose_source(inputs(n, known_bytes=5 * GB, git=light, acct=window(remaining=5000, reset_in=0))).source is GIT
+
+
+def test_liveness_is_the_gap_a_healthy_fetch_shows_plus_what_a_refetch_would_cost() -> None:
+    rates = replace(BOOTSTRAP_GIT, connect_s=0.5, build_s=0.5, throughput_bps=10 * MB, want_factor=1.0)
+    base = liveness_s(rates, 1.0, 0)
+    assert base == pytest.approx(2.0), "gap p99 plus connect and build"
+    assert liveness_s(rates, 1.0, 50 * MB) == pytest.approx(2.0 + 5.0), "a bigger chunk is worth waiting longer for"
+    assert liveness_s(rates, 4.0, 0) > base, "a host with slower gaps gets more patience"
+    assert math.isfinite(liveness_s(BOOTSTRAP_GIT, 0.0, 10**12)) and liveness_s(BOOTSTRAP_GIT, 0.0, 10**12) != 120.0
+
+
+@settings(max_examples=60, deadline=None)
+@given(st.floats(0, 60), st.floats(0, 5e9), st.floats(0.01, 5), st.floats(1e5, 1e9))
+def test_liveness_is_monotone_and_always_finite(gap, nbytes, factor, rate) -> None:
+    r = replace(BOOTSTRAP_GIT, want_factor=factor, throughput_bps=rate)
+    base = liveness_s(r, gap, nbytes)
+    assert math.isfinite(base) and base >= gap
+    assert liveness_s(r, gap + 1, nbytes) >= base and liveness_s(r, gap, nbytes * 2) >= base
+
+
+def test_the_rss_model_is_fitted_from_observed_peaks_and_never_below_the_bootstrap_it_cannot_estimate() -> None:
+    boot = RssModel(32 * MB, 4096.0, 1.0)
+    fitted = FittedRss(boot)
+    assert fitted.expected(1000, 10**6) == boot.expected(1000, 10**6)
+    for objects, largest in ((100, 10**5), (5000, 10**6), (20000, 5 * 10**6), (40000, 10**7), (1000, 10**7), (30000, 10**5)):
+        fitted.observe(objects, largest, 40 * MB + 6000 * objects + 2 * largest)
+    assert fitted.model != boot
+    assert abs(fitted.expected(10_000, 10**6) - (40 * MB + 6000 * 10_000 + 2 * 10**6)) < 4 * MB
+    again = FittedRss(boot, samples=fitted.to_list())
+    assert again.model == fitted.model, "the samples are what is saved"
+    FittedRss(boot).observe(0, 0, 0)  # an unmeasured peak teaches nothing
+
+
+async def test_what_an_account_learned_is_saved_and_loaded_and_an_unreadable_store_starts_fresh() -> None:
+    kv = FakeKV()
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch())
+    rss = FittedRss(RssModel(1, 1, 1))
+    rss.observe(100, 1000, 10 * MB)
+    await learned.save(kv, "acct/1", rates, rss)
+    assert list(kv.data) == [learned.learned_key("acct/1")] and "acct/1" not in learned.learned_key("acct/1")
+    got_rates, got_rss = await learned.load(kv, "acct/1", RssModel(1, 1, 1))
+    assert got_rates.to_dict() == rates.to_dict() and got_rss.to_list() == rss.to_list()
+    fresh_rates, fresh_rss = await learned.load(FakeKV(fail="get"), "acct/1", RssModel(1, 1, 1))
+    assert fresh_rates.to_dict() == {} and fresh_rss.to_list() == []
+
+
+async def test_the_owed_sum_is_read_at_most_as_often_as_the_read_pays_for_itself() -> None:
+    clock = [0.0]
+    reads: list[int] = []
+
+    async def read() -> int:
+        reads.append(1)
+        clock[0] += 2.0  # the read itself takes two seconds
+        return 30
+
+    owed = AmortisedOutstanding(read, overhead=10.0, monotonic=lambda: clock[0])
+    assert await owed.get() == 30
+    for _ in range(5):
+        clock[0] += 1.0
+        assert await owed.get() == 30
+    assert len(reads) == 1, "reused inside ten read-times"
+    owed.adjust(+7)
+    assert await owed.get() == 37, "the owner's own write adjusts the sum in place"
+    clock[0] += 25.0
+    assert await owed.get() == 30 and len(reads) == 2, "and the sum is read again once the read has paid for itself"
+
+
+async def test_an_unreadable_ledger_is_never_cached() -> None:
+    calls = [0]
+
+    async def read() -> int:
+        calls[0] += 1
+        if calls[0] == 1:
+            raise LedgerUnavailable("down")
+        return 5
+
+    owed = AmortisedOutstanding(read)
+    with pytest.raises(LedgerUnavailable):
+        await owed.get()
+    assert await owed.get() == 5
+
+
+async def test_a_connectors_keys_under_other_accounts_are_removed_and_nobody_elses() -> None:
+    kv = FakeKV()
+    me = OwedLedger(kv, org_id="o1", connector_id="c1")
+    await me.write("acct-new", RepoKey("o1", "c1", "1"), 5, persisted=False)
+    kv.data["/services/connectors/github/owed/oldhash/o1/c1/1"] = {"snapshot": 4, "persisted": False}
+    kv.data["/services/connectors/github/owed/oldhash/o1/c1/2"] = {"snapshot": 4, "persisted": False}
+    kv.data["/services/connectors/github/owed/oldhash/o2/c9/1"] = {"snapshot": 8, "persisted": False}
+    assert await me.forget_other_accounts("acct-new") == 2
+    assert "/services/connectors/github/owed/oldhash/o2/c9/1" in kv.data and ledger_key("acct-new", RepoKey("o1", "c1", "1")) in kv.data
+    with pytest.raises(LedgerUnavailable):
+        await OwedLedger(FakeKV(fail="list"), org_id="o1", connector_id="c1").forget_other_accounts("x")
+
+
+def test_a_fetch_that_ended_before_it_gave_a_sign_still_teaches_a_conservative_rate() -> None:
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(elapsed_s=0.2, first_progress_s=0.2, bytes_received=1_000_000, blob_bytes=3_000_000))
+    got = git_rates(rates)
+    assert got.connect_s == pytest.approx(0.2) and got.throughput_bps == pytest.approx(5_000_000)
