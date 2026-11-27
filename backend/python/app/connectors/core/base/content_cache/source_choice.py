@@ -41,6 +41,9 @@ class Reason(Enum):
     DEARER = "dearer"  # git is sooner but costs more account-seconds than the calls it saves
 
 
+DEFAULT_FULL_WINDOW = 5000  # GitHub's primary REST limit per hour for a token
+
+
 @dataclass(frozen=True, slots=True)
 class AccountWindow:
     """One account's REST pool as the last response reported it."""
@@ -376,8 +379,15 @@ class OwedLedger:
         await self._kv.delete_config(ledger_key(account, key))
 
     async def sum_for_account(
-        self, account: str, org_id: str, count_pending: Callable[[RepoKey], Awaitable[int]]
+        self,
+        account: str,
+        org_id: str,
+        count_pending: Callable[[RepoKey], Awaitable[int]],
+        *,
+        full_window: int = DEFAULT_FULL_WINDOW,
     ) -> int:
+        """A value that cannot be read as a snapshot counts as ``full_window`` calls (one whole window of the
+        pool): the conservative answer for the REST quota, which only pushes a choice toward git or deferral."""
         try:
             keys = await self._kv.list_keys_in_directory(ledger_directory(account))
         except Exception as exc:
@@ -395,7 +405,8 @@ class OwedLedger:
                 continue  # removed by its owner since the listing
             snapshot = _count(value.get("snapshot")) if isinstance(value, dict) else None
             if snapshot is None:
-                logger.warning("owed ledger: ignoring a malformed snapshot")
+                logger.warning("owed ledger: a malformed snapshot counts as a full window")
+                total += max(0, int(full_window))
                 continue
             if isinstance(value, dict) and value.get("persisted") is True and key.org_id == org_id:
                 try:

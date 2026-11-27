@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -23,35 +24,38 @@ from typing import Final, Protocol
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache import owner as owner_mod
+from app.connectors.core.base.content_cache.git_spawn import (  # noqa: F401  (re-exported: the cache's -c set)
+    FSIZE_BLOCK,
+    chain_argv,
+    fetch_config_pairs,
+    require_housekeeping_off,
+    ulimit_blocks,
+)
 from app.connectors.core.base.content_cache.owner import OwnerFile
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey, StopReason
-from harness_core.repos.git_cli import (
-    HOUSEKEEPING_OFF,
-    config_pairs,
-    kill_group,
-    session_members,
-)
+from harness_core.repos.git_cli import kill_group, session_members
 
 logger = logging.getLogger(__name__)
 
 APP_STATUS_DELETING: Final = "DELETING"
-# dash's ``ulimit -f`` counts 512-byte blocks (``ulimit -f 10`` allows 5,120 bytes).
-ULIMIT_BLOCK: Final = 512
-_SH_SCRIPT: Final = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"'
 
 
 def limit_blocks(budget_bytes: int) -> int:
-    return max(1, -(-budget_bytes // ULIMIT_BLOCK))
+    return max(1, ulimit_blocks(budget_bytes))
 
 
 def child_argv(budget_bytes: int, argv: Sequence[str]) -> list[str]:
-    """The spawn chain: pdeathsig, no core file, a file-size limit of ``budget_bytes``, then ``argv`` exec'd in place
-    (the group leader is git itself). Nothing runs in the child between fork and exec."""
-    return [
-        "setpriv", "--pdeathsig", "KILL", "--", "/bin/sh", "-c", _SH_SCRIPT, "sh",
-        str(limit_blocks(budget_bytes)), *argv,
-    ]  # fmt: skip
+    """The spawn chain of ``git_spawn`` around ``argv``, with a file-size limit of ``budget_bytes``."""
+    return chain_argv(argv, fsize_bytes=limit_blocks(budget_bytes) * FSIZE_BLOCK)
+
+
+def record_group(directory: Path, pid: int, *, tick_s: float = 1.0) -> OwnerFile:
+    """The ``on_spawn`` hook of every fetch: writes ``directory``'s owner file naming this process and the git group
+    ``pid`` it just started, so a crash of this process leaves a group the next start can find and kill."""
+    owner = owner_mod.new_owner(pgid=pid, tick_s=tick_s)
+    owner_mod.write_owner(layout.owner_file(directory), owner)
+    return owner
 
 
 async def spawn_owned(
@@ -79,19 +83,6 @@ async def spawn_owned(
         kill_group(process.pid)
         raise
     return process, owner
-
-
-def fetch_config_pairs(*, reads: bool = False) -> tuple[tuple[str, str], ...]:
-    """The hardened pairs with background housekeeping off: what every git command of the cache is run with."""
-    return (*config_pairs(reads=reads), *HOUSEKEEPING_OFF)
-
-
-def require_housekeeping_off(pairs: Sequence[tuple[str, str]]) -> None:
-    """Refuse a config that lets git start gc or maintenance."""
-    have = dict(pairs)
-    missing = [k for k, v in HOUSEKEEPING_OFF if have.get(k) != v]
-    if missing:
-        raise ValueError(f"git config must switch background housekeeping off: {', '.join(missing)}")
 
 
 def background_leftovers(git_dir: Path, session: int) -> list[str]:
@@ -238,9 +229,29 @@ def claim(directory: Path) -> None:
     owner_mod.write_owner(layout.owner_file(directory), owner_mod.new_owner())
 
 
+_READERS: dict[Path, int] = {}
+_READERS_LOCK = threading.Lock()
+
+
 def claim_reader(directory: Path) -> Path:
-    """Mark a listing version as in use by this process (``owner.<pid>.json``); the caller removes the returned file
-    when it is done. The sweeper removes an old version only when no such file names a live process."""
+    """Mark a listing version as in use by this process (``owner.<pid>.json``); the caller ends it with
+    ``release_reader``. The sweeper removes an old version only when no such file names a live process. The file is
+    one per process, so claims on the same version are counted: the file goes with the last release."""
     path = owner_mod.reader_owner_file(directory, os.getpid())
-    owner_mod.write_owner(path, owner_mod.new_owner())
+    with _READERS_LOCK:
+        if _READERS.get(path, 0) == 0:
+            owner_mod.write_owner(path, owner_mod.new_owner())
+        _READERS[path] = _READERS.get(path, 0) + 1
     return path
+
+
+def release_reader(path: Path) -> None:
+    """End one ``claim_reader``; removes the owner file when it was the last claim of this process on that version."""
+    with _READERS_LOCK:
+        left = _READERS.get(path, 0) - 1
+        if left > 0:
+            _READERS[path] = left
+            return
+        _READERS.pop(path, None)
+        with contextlib.suppress(OSError):
+            path.unlink()

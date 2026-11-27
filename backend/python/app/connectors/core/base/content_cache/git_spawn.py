@@ -66,10 +66,28 @@ def ulimit_blocks(nbytes: int) -> int:
     return -(-max(0, nbytes) // FSIZE_BLOCK)
 
 
-def spawn_argv(git_args: Sequence[str], *, git_bin: str = "git", fsize_bytes: int | None = None) -> list[str]:
-    """The command line of one git command inside the spawn chain. ``fsize_bytes=None`` leaves file size unlimited."""
+def chain_argv(command: Sequence[str], *, fsize_bytes: int | None = None) -> list[str]:
+    """``command`` inside the spawn chain, the one definition of it. ``fsize_bytes=None`` leaves file size unlimited."""
     limit = "unlimited" if fsize_bytes is None else str(ulimit_blocks(fsize_bytes))
-    return ["setpriv", "--pdeathsig", "KILL", "--", SHELL, "-c", _ULIMIT_SCRIPT, "sh", limit, git_bin, *git_args]
+    return ["setpriv", "--pdeathsig", "KILL", "--", SHELL, "-c", _ULIMIT_SCRIPT, "sh", limit, *command]
+
+
+def spawn_argv(git_args: Sequence[str], *, git_bin: str = "git", fsize_bytes: int | None = None) -> list[str]:
+    """The command line of one git command inside the spawn chain."""
+    return chain_argv([git_bin, *git_args], fsize_bytes=fsize_bytes)
+
+
+def fetch_config_pairs(*, reads: bool = False) -> tuple[tuple[str, str], ...]:
+    """The hardened pairs with background housekeeping off: what every git command of the cache is run with."""
+    return (*config_pairs(reads=reads), *HOUSEKEEPING_OFF)
+
+
+def require_housekeeping_off(pairs: Sequence[tuple[str, str]]) -> None:
+    """Refuse a config that lets git start gc or maintenance (it detaches with ``setsid`` and escapes the group kill)."""
+    have = dict(pairs)
+    missing = [k for k, v in HOUSEKEEPING_OFF if have.get(k) != v]
+    if missing:
+        raise ValueError(f"git config must switch background housekeeping off: {', '.join(missing)}")
 
 
 def fsck_args() -> list[str]:
@@ -80,8 +98,7 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
     kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
     pairs = [
-        *config_pairs(),
-        *HOUSEKEEPING_OFF,
+        *fetch_config_pairs(),
         ("pack.threads", str(threads)),
         ("fetch.unpackLimit", "1"),
         ("transfer.unpackLimit", "1"),
@@ -89,11 +106,14 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     ]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
+    require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 
 
 def read_config(git_dir: Path) -> list[str]:
-    return config_args((*config_pairs(reads=True), *HOUSEKEEPING_OFF, ("safe.directory", str(git_dir))))
+    pairs = (*fetch_config_pairs(reads=True), ("safe.directory", str(git_dir)))
+    require_housekeeping_off(pairs)
+    return config_args(pairs)
 
 
 def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
@@ -130,15 +150,7 @@ def assert_readable(git_dir: Path) -> None:
         raise UnsafeRepository("remote url in config")
 
 
-_SIGXFSZ_TEXT: Final = re.compile(r"died of signal 25|file size limit exceeded", re.IGNORECASE)
 _NOT_OUR_REF: Final = re.compile(r"not our ref ([0-9a-f]{40})")
-
-
-def classify(stderr: str, returncode: int | None) -> GitFailure:
-    """``classify_failure`` plus the SIGXFSZ wording git uses for a child killed by the file-size limit."""
-    if _SIGXFSZ_TEXT.search(stderr):
-        return GitFailure("disk")
-    return classify_failure(stderr, returncode)
 
 
 def not_our_ref_sha(stderr: str) -> str | None:

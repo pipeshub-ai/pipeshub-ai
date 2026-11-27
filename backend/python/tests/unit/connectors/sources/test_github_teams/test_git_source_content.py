@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app.connectors.core.base.content_cache.types import Budget, HeldBlob, StopReason
-from app.connectors.sources.github_teams.git_content import (
+from app.connectors.sources.github_teams.git_source import (
     FetchStopped,
     StepKind,
     content_steps,

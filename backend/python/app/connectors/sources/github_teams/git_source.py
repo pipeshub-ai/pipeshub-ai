@@ -13,7 +13,6 @@ from nothing (``harness_core.repos.git_cli``), and no blob-reading command ever 
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import os
 import re
@@ -21,18 +20,29 @@ import shutil
 import subprocess
 import uuid
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Final, Protocol
 
-from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache import layout, lifecycle
+from app.connectors.core.base.content_cache.git_spawn import (
+    fetch_config,
+    fetch_env,
+    read_config,
+    run_git,
+    spawn_argv,
+)
+from app.connectors.core.base.content_cache.size_budget import BOOTSTRAP_P99, ChunkCursor, ChunkPlan
 from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, encode_path
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
     from pathlib import Path
 
-    from app.connectors.core.base.content_cache.lifecycle import StopSignal
+    from app.connectors.core.base.content_cache.content_fetch import ContentCache
+    from app.connectors.core.base.content_cache.types import Budget, HeldBlob, StopReason
 
+    from app.connectors.core.base.content_cache.lifecycle import StopSignal
     from app.connectors.core.base.content_cache.repo_index import RepoIndex
 
 SYNCED_REF: Final = "refs/pipeshub/synced"
@@ -76,7 +86,8 @@ class FetchRunner(Protocol):
 
 
 class GitFetchRunner:
-    """The production runner: hardened ``git fetch`` over https, the token only in the child's environment."""
+    """The production runner: hardened ``git fetch`` over https through the cache's one spawn chain
+    (``git_spawn.run_git``), the token only in the child's environment."""
 
     def __init__(
         self,
@@ -85,24 +96,22 @@ class GitFetchRunner:
         token: Callable[[], str | None],
         home: Path,
         *,
-        extra_config: tuple[tuple[str, str], ...] = (),
+        ca_file: str | None = None,
+        threads: int = 1,
+        fsize_bytes: int | None = None,
+        on_spawn: Callable[[Path, int], None] | None = None,
+        tick_s: float = STOP_TICK_S,
+        silence_s: float | None = None,
     ) -> None:
-        self.git_bin, self.remote_url, self.token, self.home, self.extra_config = (
-            git_bin,
-            remote_url,
-            token,
-            home,
-            extra_config,
-        )
+        self.git_bin, self.remote_url, self.token, self.home = git_bin, remote_url, token, home
+        self.ca_file, self.threads, self.fsize_bytes = ca_file, threads, fsize_bytes
+        self.on_spawn, self.tick_s, self.silence_s = on_spawn, tick_s, silence_s
 
-    def argv(self, repo: Path, sha: str) -> list[str]:
+    def git_args(self, repo: Path, sha: str) -> list[str]:
+        """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off)."""
         return [
-            self.git_bin,
+            *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
             f"--git-dir={repo}",
-            *git_cli.config_args(
-                (*git_cli.config_pairs(), *git_cli.HOUSEKEEPING_OFF, *self.extra_config)
-            ),
-            *git_cli.remote_url_args(self.remote_url),
             "fetch",
             "--depth=1",
             "--filter=blob:none",
@@ -116,52 +125,28 @@ class GitFetchRunner:
         ]
 
     def env(self) -> dict[str, str]:
-        env = git_cli.git_env(self.home)
-        token = self.token()
-        if token:
-            # In the environment, not argv or the URL: ``/proc/<pid>/cmdline`` is world-readable, ``environ`` is not.
-            raw = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-            env.update(
-                GIT_CONFIG_COUNT="1",
-                GIT_CONFIG_KEY_0="http.extraHeader",
-                GIT_CONFIG_VALUE_0=f"Authorization: Basic {raw}",
-            )
-        return env
+        return fetch_env(self.home, self.remote_url, self.token())
 
     async def __call__(self, repo: Path, sha: str, *, stop: StopSignal) -> FetchResult:
         before = _tree_bytes(repo)
-        process = await asyncio.create_subprocess_exec(
-            *self.argv(repo, sha),
+        run = await run_git(
+            self.git_args(repo, sha),
             env=self.env(),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            fsize_bytes=self.fsize_bytes,
+            stop=lambda: stop.reason() is not None,
+            tick_s=self.tick_s,
+            silence_s=self.silence_s,
+            progress_of=lambda: _tree_bytes(repo),
+            on_spawn=(lambda pid: self.on_spawn(repo, pid)) if self.on_spawn else None,
+            git_bin=self.git_bin,
         )
-        assert process.stderr is not None
-        tail = git_cli.drain_stderr(process.stderr)
-        stopped = False
-        wait = asyncio.ensure_future(process.wait())
-        try:
-            while not (await asyncio.wait({wait}, timeout=STOP_TICK_S))[0]:
-                if stop.reason() is not None:
-                    stopped = True
-                    git_cli.kill_group(process.pid)
-                    await wait
-        except BaseException:
-            git_cli.kill_group(process.pid)
-            raise
-        finally:
-            if stopped or process.returncode is None:
-                git_cli.kill_group(process.pid)
-        text = (await tail).text()
         received = max(0, _tree_bytes(repo) - before)
-        if stopped:
+        if run.stopped:
             return FetchResult(received, git_cli.GitFailure("stopped"))
-        if process.returncode:
-            return FetchResult(
-                received, git_cli.classify_failure(text, process.returncode)
-            )
+        if run.stalled:
+            return FetchResult(received, git_cli.GitFailure("stalled"))
+        if run.returncode:
+            return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode))
         return FetchResult(received)
 
 
@@ -231,55 +216,46 @@ class ListingRepo:
             self._swap_pointer(key, token)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
-        self._retire(
-            key, keep={token, *([current.name.removeprefix("v.")] if current else [])}
-        )
+        # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
+        # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
 
     async def _seed(self, current: Path | None, work: Path) -> None:
         """A staging copy of the current version (reflink when the file system can, else a plain copy; never a
         hard link: a fetch writes into the copy), or a new bare repository."""
         if current is None:
-            await self._run_git(
-                work, "init", "--bare", "--quiet", "--object-format=sha1", init=True
-            )
+            await self._run_git(work, "init", "--bare", "--quiet", "--object-format=sha1", init=True)
             return
-        proc = await asyncio.create_subprocess_exec(
-            "/bin/cp",
-            "-a",
-            "--reflink=auto",
-            str(current),
-            str(work),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        if await proc.wait() != 0:
+        reader = lifecycle.claim_reader(current)  # the sweeper keeps a version somebody reads
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "/bin/cp",
+                "-a",
+                "--reflink=auto",
+                str(current),
+                str(work),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            copied = await proc.wait() == 0
+        finally:
+            lifecycle.release_reader(reader)
+        if not copied:
             raise ListingError(git_cli.GitFailure("disk", "copy"))
+        # The copy carries the reader's owner file of a concurrent reader of ``current``: it is not ours.
+        for stray in work.glob("owner.*.json"):
+            with contextlib.suppress(OSError):
+                stray.unlink()
 
     async def _run_git(self, repo: Path, *args: str, init: bool = False) -> None:
-        argv = [
-            self.git_bin,
-            *git_cli.config_args(git_cli.config_pairs(reads=True)),
-            *(args if init else ("--git-dir", str(repo), *args)),
-        ]
+        """One local command through the shared spawn chain; no transport."""
+        argv = [*read_config(repo), *(args if init else ("--git-dir", str(repo), *args))]
         if init:
             argv.append(str(repo))
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            env=git_cli.git_env(self.home, reads=True),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-        )
-        _, err = await proc.communicate()
-        if proc.returncode:
-            raise ListingError(
-                git_cli.classify_failure(
-                    err.decode("utf-8", "replace"), proc.returncode
-                )
-            )
+        run = await run_git(argv, env=git_cli.git_env(self.home, reads=True), fsize_bytes=None, git_bin=self.git_bin)
+        if run.returncode:
+            raise ListingError(git_cli.classify_failure(run.stderr, run.returncode))
 
     def _swap_pointer(self, key: RepoKey, name: str) -> None:
         pointer = layout.listing_pointer(self.cache, key)
@@ -287,36 +263,32 @@ class ListingRepo:
         tmp.write_text(name, "ascii")
         os.replace(tmp, pointer)
 
-    def _retire(self, key: RepoKey, keep: set[str]) -> None:
-        """Remove versions beyond the ones a concurrent reader may still be using (the sweeper does the rest)."""
-        base = layout.listing_dir(self.cache, key)
-        # A concurrent run may have swapped the pointer since: whatever it names now is also kept.
-        live = self.current(key)
-        if live is not None:
-            keep = {*keep, live.name.removeprefix("v.")}
-        for entry in base.iterdir():
-            if (
-                entry.name.startswith("v.")
-                and entry.name.removeprefix("v.") not in keep
-            ):
-                shutil.rmtree(entry, ignore_errors=True)
-
     def list_tree(self, listing: ListingResult) -> Iterator[git_cli.TreeEntry]:
-        """``git ls-tree -r -t -z`` of the head, streamed. Reads only: no transport, no lazy fetch, no blob command."""
-        argv = [
-            self.git_bin,
-            "-c",
-            f"safe.directory={listing.version_dir}",
-            *git_cli.config_args(git_cli.config_pairs(reads=True)),
-            "--git-dir",
-            str(listing.version_dir),
-            "ls-tree",
-            "-r",
-            "-t",
-            "-z",
-            "--full-tree",
-            listing.head_sha,
-        ]
+        """``git ls-tree -r -t -z`` of the head, streamed. Reads only: no transport, no lazy fetch, no blob command.
+        The version is claimed for this process while the generator runs, so the sweeper does not remove it."""
+        reader = lifecycle.claim_reader(listing.version_dir) if listing.version_dir.is_dir() else None
+        try:
+            yield from self._ls_tree(listing)
+        finally:
+            if reader is not None:
+                lifecycle.release_reader(reader)
+
+    def _ls_tree(self, listing: ListingResult) -> Iterator[git_cli.TreeEntry]:
+        argv = spawn_argv(
+            [
+                *read_config(listing.version_dir),
+                "--git-dir",
+                str(listing.version_dir),
+                "ls-tree",
+                "-r",
+                "-t",
+                "-z",
+                "--full-tree",
+                listing.head_sha,
+            ],
+            git_bin=self.git_bin,
+            fsize_bytes=0,
+        )
         with subprocess.Popen(
             argv,
             env=git_cli.git_env(self.home, reads=True),
@@ -328,20 +300,14 @@ class ListingRepo:
             assert proc.stdout is not None
             done = False
             try:
-                yield from git_cli.iter_ls_tree(
-                    iter(lambda: proc.stdout.read(1 << 16), b"")
-                )  # type: ignore[union-attr]
+                yield from git_cli.iter_ls_tree(iter(lambda: proc.stdout.read(1 << 16), b""))  # type: ignore[union-attr]
                 done = True
             finally:
                 if not done:
                     git_cli.kill_group(proc.pid)
             err = proc.stderr.read() if proc.stderr else b""
             if proc.wait():
-                raise ListingError(
-                    git_cli.classify_failure(
-                        err.decode("utf-8", "replace"), proc.returncode
-                    )
-                )
+                raise ListingError(git_cli.classify_failure(err.decode("utf-8", "replace"), proc.returncode))
 
 
 def _tree_bytes(path: Path) -> int:
@@ -425,3 +391,75 @@ def doubtful_path(stored_path: bytes) -> bool:
     """In Trees API mode a stored record whose path is an encoded form (some component has ``%XX``) or contains
     U+FFFD cannot be proven deleted by a listing that cannot express it: it is kept, never pruned."""
     return _PERCENT_HEX.search(stored_path) is not None or _REPLACEMENT in stored_path
+
+
+# --- content half: held blobs in, settled steps out, one chunk at a time ---------------------------------------
+# Each step is safe to persist the moment it is yielded: a PRESENT step's blobs are in content.git with measured
+# sizes; OVERSIZE is judged only from a measured size; REST and DEFERRED say who decides the rest. The stop signals
+# are checked before every fetch and again before every step is yielded.
+
+
+class StepKind(Enum):
+    PRESENT = "present"  # in content.git, within the size limit: persist the records
+    OVERSIZE = "oversize"  # in content.git, measured over the limit: AUTO_INDEX_OFF with the reason
+    REST = "rest"  # per-file REST by sha decides (below floor, absent after fetch, not our ref, breach, failure)
+    DEFERRED = "deferred"  # left to a fresh listing at the next sync
+
+
+@dataclass(frozen=True, slots=True)
+class ContentStep:
+    kind: StepKind
+    shas: tuple[str, ...]
+    sizes: Mapping[str, int]
+    plan: ChunkPlan
+    reason: str
+
+
+class FetchStopped(Exception):
+    def __init__(self, reason: StopReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+def _check(stop: StopSignal) -> None:
+    reason = stop.reason()
+    if reason is not None:
+        raise FetchStopped(reason)
+
+
+async def content_steps(
+    cache: ContentCache,
+    key: RepoKey,
+    held: Iterable[HeldBlob],
+    *,
+    measure: Callable[[], Budget],
+    blob_cap: int,
+    oversize_above: int,
+    stop: StopSignal,
+    members_for: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None,
+    p99: int = BOOTSTRAP_P99,
+    silence_s: float | None = None,
+) -> AsyncIterator[ContentStep]:
+    """``blob_cap`` is the chunk floor, ``oversize_above`` the largest indexable blob, ``measure`` reads the budget
+    again before each chunk and ``members_for`` maps a chunk's shas to the record ids written in its pack manifest."""
+    cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99)
+    while True:
+        _check(stop)
+        plan = cursor.next(measure())
+        if plan is None:
+            return
+        members = members_for(plan.shas) if members_for is not None else None
+        parts = cache.fetch_plan(key, plan, stop=stop, budget=measure(), members=members, silence_s=silence_s)
+        async with contextlib.aclosing(parts):
+            async for part in parts:
+                _check(stop)
+                if part.disposition == "present":
+                    big = tuple(s for s in part.shas if part.sizes[s] > oversize_above)
+                    ok = tuple(s for s in part.shas if part.sizes[s] <= oversize_above)
+                    if ok:
+                        yield ContentStep(StepKind.PRESENT, ok, {s: part.sizes[s] for s in ok}, part.plan, part.reason)
+                    if big:
+                        yield ContentStep(StepKind.OVERSIZE, big, {s: part.sizes[s] for s in big}, part.plan, part.reason)
+                else:
+                    kind = StepKind.DEFERRED if part.disposition == "deferred" else StepKind.REST
+                    yield ContentStep(kind, part.shas, {}, part.plan, part.reason)

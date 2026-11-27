@@ -151,7 +151,7 @@ def test_failed_fetch_leaves_previous_version_current_and_no_staging(tmp_path: P
     assert len(list(repo.list_tree(first))) > 0
 
 
-@pytest.mark.parametrize("window", ["after_rename", "pointer_tmp", "pointer_swapped_before_retire"])
+@pytest.mark.parametrize("window", ["after_rename", "pointer_tmp", "pointer_swapped"])
 def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_version(tmp_path: Path, source, monkeypatch, window):
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
@@ -170,28 +170,64 @@ def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_versio
         real = os.replace
         monkeypatch.setattr(gs.os, "replace", lambda a, b: (_ for _ in ()).throw(Crash()) if str(a).endswith(".tmp") else real(a, b))
     else:
-        monkeypatch.setattr(repo, "_retire", lambda k, keep: (_ for _ in ()).throw(Crash()))
+        real_swap = repo._swap_pointer
+
+        def swap_then_crash(k, n):
+            real_swap(k, n)
+            raise Crash
+
+        monkeypatch.setattr(repo, "_swap_pointer", swap_then_crash)
     with pytest.raises(Crash):
         run(repo.refresh(KEY, head2, stop=Stop()))
     monkeypatch.undo()
     current = repo.current(KEY)
-    assert current is not None and list(repo.list_tree(gs.ListingResult(current, git(src, "rev-parse", "HEAD") if window == "pointer_swapped_before_retire" else head, True, 0)))
+    assert current is not None and list(repo.list_tree(gs.ListingResult(current, git(src, "rev-parse", "HEAD") if window == "pointer_swapped" else head, True, 0)))
     after = run(repo.refresh(KEY, head2, stop=Stop()))
     assert (after.version_dir / SYNCED_REF).read_text().strip() == head2
     assert repo.current(KEY) == after.version_dir
 
 
-def test_only_two_versions_kept_after_many_refreshes(tmp_path: Path, source):
+def test_old_versions_are_left_to_the_sweeper_which_keeps_the_pointer_and_every_reader(tmp_path: Path, source):
+    """B-1: a refresh never removes a version (a concurrent reader may be using it); the sweeper does, honouring
+    the pointer and every reader's owner file."""
+    from app.connectors.core.base.content_cache import lifecycle
+    from app.connectors.core.base.content_cache.sweeper import Sweeper
+
     src, head = source
     repo = listing_repo(tmp_path, LocalRunner(src))
-    run(repo.refresh(KEY, head, stop=Stop()))
+    first = run(repo.refresh(KEY, head, stop=Stop()))
+    reader_file = lifecycle.claim_reader(first.version_dir)  # a reader of the first version, alive (this process)
     for i in range(3):
         (src / f"n{i}").write_text(str(i))
         git(src, "add", "-A")
         git(src, "commit", "-q", "-m", str(i))
         run(repo.refresh(KEY, git(src, "rev-parse", "HEAD"), stop=Stop()))
-    versions = [p for p in layout.listing_dir(tmp_path / "cache", KEY).iterdir() if p.name.startswith("v.")]
-    assert len(versions) == 2
+    base = layout.listing_dir(tmp_path / "cache", KEY)
+    assert len([p for p in base.iterdir() if p.name.startswith("v.")]) == 4  # nothing removed by refresh
+
+    async def live(_o, _c):
+        return "ACTIVE"
+
+    sweeper = Sweeper(tmp_path / "cache")
+    run(sweeper.run_once(10**12, live))
+    left = {p.name for p in base.iterdir() if p.name.startswith("v.")}
+    assert left == {first.version_dir.name, repo.current(KEY).name}  # the pointer's and the reader's
+    lifecycle.release_reader(reader_file)
+    run(sweeper.run_once(10**12, live))
+    assert {p.name for p in base.iterdir() if p.name.startswith("v.")} == {repo.current(KEY).name}
+
+
+def test_list_tree_claims_its_version_while_streaming_and_releases_it(tmp_path: Path, source):
+    from app.connectors.core.base.content_cache import owner
+
+    src, head = source
+    repo = listing_repo(tmp_path, LocalRunner(src))
+    listing = run(repo.refresh(KEY, head, stop=Stop()))
+    gen = repo.list_tree(listing)
+    next(gen)
+    assert owner.reader_owner_file(listing.version_dir, os.getpid()).exists()
+    gen.close()
+    assert not owner.reader_owner_file(listing.version_dir, os.getpid()).exists()
 
 
 def test_pointer_to_garbage_or_missing_dir_means_no_current(tmp_path: Path):
@@ -241,21 +277,25 @@ def test_list_tree_unreadable_repo_raises_and_early_close_kills(tmp_path: Path, 
 
 def test_fetch_argv_negotiation_tip_and_no_token_in_argv_or_url(tmp_path: Path):
     runner = GitFetchRunner("/usr/bin/git", "https://github.com/o/r.git", lambda: "ghp_SECRET123", tmp_path)
-    argv = runner.argv(tmp_path / "r", "a" * 40)
+    argv = runner.git_args(tmp_path / "r", "a" * 40)
     assert f"--negotiation-tip={SYNCED_REF}" in argv and "--no-write-fetch-head" in argv and "--filter=blob:none" in argv
     assert "--depth=1" in argv and "--no-tags" in argv
+    # one -c set for every fetch: the hardened pairs plus housekeeping off (the lifecycle's set)
+    from app.connectors.core.base.content_cache import lifecycle
+
+    lifecycle.require_housekeeping_off([tuple(a.split("=", 1)) for a in argv if "=" in a and not a.startswith("-")])
     assert not any("SECRET" in a for a in argv) and not any("@" in a for a in argv)
     env = runner.env()
-    assert "SECRET" not in "".join(argv) and env["GIT_CONFIG_KEY_0"] == "http.extraHeader"
+    assert "SECRET" not in "".join(argv) and env["GIT_CONFIG_KEY_0"] == "http.https://github.com/o/r.git.extraHeader"
+    assert env["GIT_NO_LAZY_FETCH"] == "1"
     assert "GIT_TRACE" not in env and "GIT_CURL_VERBOSE" not in env and "HTTPS_PROXY" not in env
     assert "GIT_CONFIG_KEY_0" not in GitFetchRunner("g", "https://x/y", lambda: None, tmp_path).env()
 
 
-def test_fetch_runner_stop_kills_the_child(tmp_path: Path, monkeypatch):
+def test_fetch_runner_stop_kills_the_child(tmp_path: Path):
     sleeper = tmp_path / "git"
     sleeper.write_text("#!/bin/sh\nsleep 60\n")
     sleeper.chmod(0o755)
-    monkeypatch.setattr(gs, "STOP_TICK_S", 0.05)
 
     class Stopper:
         def reason(self):
@@ -263,8 +303,12 @@ def test_fetch_runner_stop_kills_the_child(tmp_path: Path, monkeypatch):
 
     repo = tmp_path / "r"
     repo.mkdir()
-    res = run(GitFetchRunner(str(sleeper), "https://x/y", lambda: None, tmp_path)(repo, "a" * 40, stop=Stopper()))
+    spawned = []
+    runner = GitFetchRunner(str(sleeper), "https://x/y", lambda: None, tmp_path, tick_s=0.05,
+                            on_spawn=lambda d, pid: spawned.append((d, pid)))
+    res = run(runner(repo, "a" * 40, stop=Stopper()))
     assert res.failure == git_cli.GitFailure("stopped")
+    assert spawned and spawned[0][0] == repo  # the owner hook saw the spawn
 
 
 # --- names (TG-37) -------------------------------------------------------------------------------------------------

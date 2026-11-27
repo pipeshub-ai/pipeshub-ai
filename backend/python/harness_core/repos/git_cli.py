@@ -168,22 +168,52 @@ def _tree_entry(record: bytes) -> TreeEntry | None:
 
 
 def kill_group(pid: int) -> None:
-    """SIGKILL to the process group started with ``start_new_session=True``, and to any member of its session that
-    left the group (``setsid`` again)."""
+    """SIGKILL to the process group started with ``start_new_session=True``, to any member of its session that left
+    the group, and to every descendant of ``pid`` by the parent-pid tree, so a child that called ``setsid`` (a new
+    session and group, as git's detached gc does) is still reached. The tree is read before the signal: once the
+    leader is dead its children are reparented and the chain is lost."""
+    table = _process_table()
+    doomed = {m for m, (_ppid, _pgrp, session) in table.items() if session == pid}
+    doomed |= _descendants(table, pid)
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signal.SIGKILL)
-    for member in session_members(pid):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(member, signal.SIGKILL)
+    for member in doomed:
+        if member != os.getpid():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(member, signal.SIGKILL)
 
 
 def session_members(session: int) -> list[int]:
     """The processes whose session id is ``session`` (Linux ``/proc``; none elsewhere)."""
-    found: list[int] = []
+    return [m for m, (_ppid, _pgrp, sid) in _process_table().items() if sid == session and m != os.getpid()]
+
+
+def descendants(pid: int) -> list[int]:
+    """Every process below ``pid`` in the parent-pid tree."""
+    return sorted(_descendants(_process_table(), pid))
+
+
+def _descendants(table: dict[int, tuple[int, int, int]], pid: int) -> set[int]:
+    children: dict[int, list[int]] = {}
+    for member, (ppid, _pgrp, _sid) in table.items():
+        children.setdefault(ppid, []).append(member)
+    found: set[int] = set()
+    todo = [pid]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            if child not in found and child != os.getpid():
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def _process_table() -> dict[int, tuple[int, int, int]]:
+    """``{pid: (ppid, pgrp, session)}`` from one pass over ``/proc`` (empty where there is none)."""
+    table: dict[int, tuple[int, int, int]] = {}
     try:
         names = os.listdir("/proc")
     except OSError:
-        return found
+        return table
     for name in names:
         if not name.isdigit():
             continue
@@ -194,9 +224,12 @@ def session_members(session: int) -> list[int]:
             continue
         # ``pid (comm) state ppid pgrp session ...``: comm may hold spaces and parentheses, so split after the last one.
         fields = stat.rsplit(")", 1)[-1].split()
-        if len(fields) > 3 and fields[3] == str(session) and int(name) != os.getpid():
-            found.append(int(name))
-    return found
+        if len(fields) > 3:
+            try:
+                table[int(name)] = (int(fields[1]), int(fields[2]), int(fields[3]))
+            except ValueError:
+                continue
+    return table
 
 
 @dataclass(slots=True)
@@ -254,11 +287,13 @@ class GitFailure:
 _SIGXFSZ: Final = int(signal.SIGXFSZ)
 
 
-def classify_failure(stderr: str, returncode: int | None = None) -> GitFailure:
+def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_limit: bool = False) -> GitFailure:
     """The class of a failed git command from its stderr (and exit code): ``redirect``, ``ref_not_found``,
     ``not_our_ref``, ``auth``, ``not_found``, ``fsck(<msg-id>)``, ``tls``, ``disk``, ``memory``, ``http_status(<n>)``,
     ``stopped``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
-    are matched, not only numbers."""
+    are matched, not only numbers. ``hit_file_limit``: the caller saw a file stop growing exactly at the
+    ``ulimit -f`` it ran under; git reports the index-pack it lost to SIGXFSZ only as ``invalid index-pack output``
+    (exit 128), so that text with a file at the limit is a disk breach."""
     text = stderr.lower()
     if re.search(r"returned error: 30[0-9]|redirect", text):
         return GitFailure("redirect")
@@ -275,7 +310,9 @@ def classify_failure(stderr: str, returncode: int | None = None) -> GitFailure:
         return GitFailure("fsck", found[1] if found else None)
     if "ssl" in text or "certificate" in text or "tls" in text:
         return GitFailure("tls")
-    if returncode == -_SIGXFSZ or re.search(r"no space left|disk quota|file size limit", text):
+    if returncode == -_SIGXFSZ or re.search(r"no space left|disk quota|file size limit|died of signal 25", text):
+        return GitFailure("disk")
+    if hit_file_limit and "invalid index-pack output" in text:
         return GitFailure("disk")
     if re.search(r"out of memory|cannot allocate memory|unable to create thread", text):
         return GitFailure("memory")
@@ -304,6 +341,7 @@ __all__ = [
     "git_env",
     "git_version",
     "iter_ls_tree",
+    "descendants",
     "kill_group",
     "read_git_version",
     "remote_url_args",

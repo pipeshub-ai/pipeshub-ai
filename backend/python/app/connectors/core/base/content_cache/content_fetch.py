@@ -31,7 +31,6 @@ from app.connectors.core.base.content_cache.git_spawn import (
     RunResult,
     UnsafeRepository,
     assert_readable,
-    classify,
     fetch_config,
     fetch_env,
     fsck_args,
@@ -50,8 +49,9 @@ from app.connectors.core.base.content_cache.size_budget import (
     effective_cpus,
     halve,
 )
-from app.connectors.core.base.content_cache.types import Budget, RepoKey, StopReason
-from harness_core.repos.git_cli import GitFailure, git_env, kill_group
+from app.connectors.core.base.content_cache.lifecycle import StopSignal
+from app.connectors.core.base.content_cache.types import Budget, RepoKey
+from harness_core.repos.git_cli import GitFailure, classify_failure, git_env, kill_group
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -60,10 +60,6 @@ _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only 
 MEMBERS_SUFFIX: Final = ".members"
 # A refused want list: the host's limit on the request body.
 _REFUSED_WANTS: Final = frozenset({"400", "413"})
-
-
-class StopSignal(Protocol):
-    def reason(self) -> StopReason | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,10 +256,11 @@ class ContentCache:
             if run.stalled:
                 return _Once(ChunkResult(0, (), 0, GitFailure("stalled")))
             if run.returncode != 0:
-                failure = classify(run.stderr, run.returncode)
-                if failure.kind == "other" and plan.fsize_bytes and _reached_file_limit(staging, plan.fsize_bytes):
-                    # git reports the index-pack it lost to SIGXFSZ only as "invalid index-pack output".
-                    failure = GitFailure("disk")
+                failure = classify_failure(
+                    run.stderr,
+                    run.returncode,
+                    hit_file_limit=bool(plan.fsize_bytes) and _reached_file_limit(staging, plan.fsize_bytes),
+                )
                 return _Once(ChunkResult(0, (), 0, failure), not_our_ref_sha(run.stderr))
             return await self._admit_packs(key, staging, wanted, plan, members)
         finally:

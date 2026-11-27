@@ -355,7 +355,7 @@ def test_an_unreadable_store_is_not_zero(fail):
         run(OwedLedger(kv, org_id="o1", connector_id="cA").sum_for_account("acct", "o1", pending_of({"r1": 5})))
 
 
-def test_a_failed_graph_count_falls_back_to_the_snapshot_and_junk_is_ignored():
+def test_a_failed_graph_count_falls_back_to_the_snapshot_and_a_bad_key_is_ignored():
     kv = FakeKV()
     la = OwedLedger(kv, org_id="o1", connector_id="cA")
     run(la.write("acct", A, 40, persisted=True))
@@ -365,7 +365,8 @@ def test_a_failed_graph_count_falls_back_to_the_snapshot_and_junk_is_ignored():
     async def boom(key):
         raise RuntimeError("graph down")
 
-    assert run(la.sum_for_account("acct", "o1", boom)) == 40
+    # B's negative snapshot is malformed: one full window (merge note); the unparsable key is not a ledger key
+    assert run(la.sum_for_account("acct", "o1", boom, full_window=100)) == 40 + 100
 
 
 def test_hostile_segments_cannot_escape_the_key():
@@ -465,3 +466,16 @@ def test_outstanding_is_between_pending_floor_and_snapshot_sum(rows):
     assert total <= sum(s for s, _, _ in rows)
     assert total >= sum(min(s, p) for s, _, p in rows)
     assert total == sum(min(s, p) if per else s for s, per, p in rows)
+
+
+def test_a_malformed_ledger_value_counts_as_a_full_window():
+    """Merge note: a value that is not a snapshot is a whole window of owed calls, not 0 (conservative for REST)."""
+    kv = FakeKV()
+    run(OwedLedger(kv, org_id="o1", connector_id="cA").write("acct", A, 700, persisted=False))
+    bad = ledger_key("acct", RepoKey("o1", "cC", "r7"))
+    run(kv.set_config(bad, {"snapshot": "lots"}))
+    reader = OwedLedger(kv, org_id="o1", connector_id="cB")
+    assert run(reader.sum_for_account("acct", "o1", pending_of({}), full_window=1234)) == 700 + 1234
+    run(kv.set_config(bad, "not a dict"))
+    assert run(reader.sum_for_account("acct", "o1", pending_of({}), full_window=1234)) == 700 + 1234
+    assert run(reader.sum_for_account("acct", "o1", pending_of({}))) == 700 + 5000

@@ -81,5 +81,9 @@ class Tombstones:
                 continue
         return found
 
+    async def write_delete_marks(self, org_id: str, connector_id: str) -> None:
+        if not await asyncio.to_thread(self.write, org_id, connector_id):
+            raise OSError("tombstone not written")
+
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None:
         await asyncio.to_thread(self.remove, org_id, connector_id)

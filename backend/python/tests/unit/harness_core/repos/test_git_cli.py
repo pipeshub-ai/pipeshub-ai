@@ -21,6 +21,7 @@ from harness_core.repos.git_cli import (
     drain_stderr,
     git_env,
     iter_ls_tree,
+    descendants,
     kill_group,
     session_members,
     without_remote_lines,
@@ -95,6 +96,7 @@ def test_the_harness_listing_keeps_lossy_decoding() -> None:
         ("fatal: unable to access 'x': SSL certificate problem", 128, "tls", None),
         ("fatal: write error: No space left on device", 128, "disk", None),
         ("whatever", -25, "disk", None),
+        ("fatal: index-pack died of signal 25", 128, "disk", None),
         ("fatal: unable to create thread: Cannot allocate memory", 128, "memory", None),
         ("remote: refused\nfatal: unable to access 'x': The requested URL returned error: 429", 128, "http_status", "429"),
         ("", -9, "stopped", "9"),
@@ -151,6 +153,46 @@ async def test_kill_group_ends_the_group_and_a_member_that_left_it(tmp_path: Pat
         await asyncio.sleep(0.05)
     assert escaped not in session_members(process.pid)
     kill_group(process.pid)  # already gone: no error
+
+
+def _gone(pid: int) -> bool:
+    """Not running: no /proc entry, or a zombie waiting for its (dead or foreign) parent."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            return handle.read().decode().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
+async def test_kill_group_also_ends_a_child_that_called_setsid_and_its_own_children(tmp_path: Path) -> None:
+    """A child that called setsid leaves the group and the session (git's detached gc does): only the parent-pid
+    tree reaches it, and its grandchildren with it."""
+    pidfile = tmp_path / "pids"
+    grand = "import time\ntime.sleep(60)\n"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import os, subprocess, sys, time\n"
+        "os.setsid()\n"
+        f"g = subprocess.Popen([sys.executable, '-c', {grand!r}])\n"
+        f"open({str(pidfile)!r}, 'w').write(f'{{os.getpid()}} {{g.pid}}')\n"
+        "time.sleep(60)\n"
+    )
+    code = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\ntime.sleep(60)\n"
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", code, start_new_session=True)
+    for _ in range(100):
+        if pidfile.exists() and pidfile.read_text().count(" "):
+            break
+        await asyncio.sleep(0.05)
+    escaped, grandchild = (int(x) for x in pidfile.read_text().split())
+    assert escaped not in session_members(process.pid)  # the session scan alone cannot see it
+    assert {escaped, grandchild} <= set(descendants(process.pid))
+    kill_group(process.pid)
+    await asyncio.wait_for(process.wait(), 5)
+    for _ in range(100):
+        if all(_gone(p) for p in (escaped, grandchild)):
+            break
+        await asyncio.sleep(0.05)
+    assert _gone(escaped) and _gone(grandchild)
 
 
 async def test_stderr_is_drained_past_the_pipe_buffer_with_a_bounded_tail() -> None:
@@ -250,3 +292,11 @@ def config_cli_reads() -> list[str]:
 def test_the_no_url_config_check_is_false_without_a_config(tmp_path: Path) -> None:
     assert not config_names_a_remote(tmp_path)
     assert os.path.isdir(tmp_path)
+
+
+def test_a_file_limit_breach_git_reports_only_as_invalid_index_pack_output_is_a_disk_failure() -> None:
+    """Git reports an index-pack lost to SIGXFSZ as exit 128 "invalid index-pack output": with a file stopped at the
+    ulimit it is a disk breach; without that evidence it stays "other" (a corrupt pack is not a size problem)."""
+    text = "fatal: fetch-pack: invalid index-pack output"
+    assert classify_failure(text, 128, hit_file_limit=True) == GitFailure("disk")
+    assert classify_failure(text, 128) == GitFailure("other")

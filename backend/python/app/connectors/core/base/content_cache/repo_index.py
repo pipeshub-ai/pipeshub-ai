@@ -13,6 +13,7 @@ import sqlite3
 import stat
 from typing import TYPE_CHECKING, Final
 
+from app.connectors.core.base.content_cache import owner as owner_mod
 from app.connectors.core.base.content_cache.types import (
     Decision,
     HeldBlob,
@@ -54,6 +55,8 @@ class RepoIndex:
             raise PermissionError("index directory must not be readable by others")
         # O_EXCL: a name already there is never reused (a crashed run's index is an orphan, not input).
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        # Who owns this scratch file: the sweeper removes an index only when this owner is gone.
+        owner_mod.write_owner(owner_mod.index_owner_file(path), owner_mod.new_owner())
         db = sqlite3.connect(path, isolation_level=None, check_same_thread=True)
         try:
             db.execute("PRAGMA journal_mode=OFF")
@@ -225,6 +228,8 @@ class RepoIndex:
         self.close()
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            owner_mod.index_owner_file(self.path).unlink()
 
 
 def _stored(path: bytes, f: Sequence) -> StoredRow:

@@ -1,4 +1,4 @@
-"""The delete path's seam to a connector's cache: a delete that is reverted clears the marks it left."""
+"""The delete path's seam to a connector's cache: an accepted delete leaves a stop mark; a reverted one clears it."""
 
 import logging
 from collections.abc import Iterator
@@ -86,3 +86,35 @@ async def test_without_a_cache_the_revert_is_as_before() -> None:
     service = _service(None, delete_result=FAILED)
     assert await service._handle_delete("github", PAYLOAD) is False
     service.graph_provider.batch_upsert_nodes.assert_awaited()
+
+
+def _marks(**kw):
+    return MagicMock(write_delete_marks=AsyncMock(), clear_delete_marks=AsyncMock(), **kw)
+
+
+async def test_an_accepted_delete_writes_the_stop_mark_before_it_stops_anything() -> None:
+    marks = _marks()
+    ok = {"success": True, "virtual_record_ids": [], "deleted_records_count": 0}
+    service = _service(marks, delete_result=ok)
+    order: list[str] = []
+    marks.write_delete_marks.side_effect = lambda *_a: order.append("mark")
+    service.graph_provider.delete_connector_instance = AsyncMock(side_effect=lambda *_a, **_k: order.append("delete") or ok)
+    assert await service._handle_delete("github", PAYLOAD) is True
+    marks.write_delete_marks.assert_awaited_once_with("org1", "c1")
+    assert order[:2] == ["mark", "delete"]
+
+
+async def test_a_cache_that_cannot_write_its_mark_never_fails_the_delete() -> None:
+    marks = _marks()
+    marks.write_delete_marks.side_effect = OSError("read-only volume")
+    ok = {"success": True, "virtual_record_ids": [], "deleted_records_count": 0}
+    service = _service(marks, delete_result=ok)
+    assert await service._handle_delete("github", PAYLOAD) is True
+    service.logger.warning.assert_called()
+
+
+async def test_a_delete_refused_for_another_org_leaves_no_mark() -> None:
+    marks = _marks()
+    service = _service(marks, delete_result=FAILED, app={"_key": "c1", "orgId": "someone-else"})
+    assert await service._handle_delete("github", PAYLOAD) is False
+    marks.write_delete_marks.assert_not_awaited()

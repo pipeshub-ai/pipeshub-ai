@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from app.connectors.core.base.content_cache import content_fetch, git_spawn, size_budget
+from harness_core.repos.git_cli import classify_failure as classify
 from app.connectors.core.base.content_cache.git_spawn import (
     UnsafeRepository,
     assert_readable,
-    classify,
     fetch_config,
     fetch_env,
     fsck_args,
