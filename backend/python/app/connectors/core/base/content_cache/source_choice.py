@@ -1,0 +1,406 @@
+"""Which source serves the content of the held files: git (blob wants by sha) or the REST API.
+
+The rule is time plus price, with no fixed cap:
+
+* a REST call costs ``window / usable`` seconds of the account (``price``);
+* the API route finishes when the account has the calls: now if it has them, else after the reset and as
+  many further windows as the shortfall needs (calls already owed by other syncs come first);
+* the git route costs its active time (per chunk connect plus server build, plus the want-mode bytes over
+  the observed throughput) and one request per chunk, in the same currency;
+* git wins only when it finishes sooner **and** its active time plus requests is cheaper than the calls the
+  API route would spend.
+
+Everything here is pure except ``OwedLedger``, which keeps the account's outstanding calls in the shared
+key-value store. Unknown or unusable inputs never pick git (fail closed).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Literal, Protocol
+from urllib.parse import quote, unquote
+
+from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
+
+logger = logging.getLogger(__name__)
+
+Mode = Literal["auto", "git", "api"]
+INF = math.inf
+
+
+class Reason(Enum):
+    FORCED = "forced"
+    NO_WORK = "no_work"
+    UNPRICED = "unpriced"  # an input needed to price git is missing or not finite
+    CHEAPER = "cheaper"  # git is both sooner and cheaper
+    SLOWER = "slower"  # git would finish later than the API route
+    DEARER = "dearer"  # git is sooner but costs more account-seconds than the calls it saves
+
+
+@dataclass(frozen=True, slots=True)
+class AccountWindow:
+    """One account's REST pool as the last response reported it."""
+
+    limit: int
+    remaining: int
+    reset_in_s: float
+    window_s: float
+    reserve_percent: int = 0
+
+    @property
+    def reserve(self) -> int:
+        return math.ceil(self.limit * self.reserve_percent / 100)
+
+    @property
+    def usable_per_window(self) -> int:
+        return max(0, self.limit - self.reserve)
+
+    @property
+    def usable_now(self) -> int:
+        """Calls that may be spent before the reserve closes the pool (0 once the window has reset the pool is fresh)."""
+        if self.reset_in_s <= 0:
+            return self.usable_per_window
+        return max(0, self.remaining - self.reserve)
+
+    @property
+    def price(self) -> float:
+        """Seconds of the account one call costs."""
+        usable = self.usable_per_window
+        return self.window_s / usable if usable > 0 else INF
+
+
+@dataclass(frozen=True, slots=True)
+class GitRates:
+    """Observed git behaviour for this account. All values come from observations or a derived bootstrap."""
+
+    connect_s: float
+    build_s: float  # server build per fetch; no warm-server effect, so paid on every chunk
+    throughput_bps: float  # excluding the time to first byte
+    want_factor: float = 1.0  # bytes received / blob bytes in want mode (about 2.4 in Spike 1; 1 until observed)
+    requests_per_chunk: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class SourceInputs:
+    n_need: int  # records whose content is needed and not already owed
+    n_known: int  # of those, how many have a measured size
+    known_bytes: int
+    unknown_blob_bytes: float  # size to assume for each unmeasured blob (the chunk floor or the observed mean)
+    outstanding: int  # calls already owed on the account (``OwedLedger.sum_for_account``)
+    account: AccountWindow
+    git: GitRates
+    budget: Budget  # measured for one fetch
+    fetch_anon_bytes: int  # anonymous memory one chunk fetch needs
+    admit_wait_s: float = INF  # time until the budgets admit a chunk, used only when they do not now
+    api_call_s: float = 0.0  # observed service time of one call
+    oracle_calls: int = 0  # Trees API calls the size walk already cost in this decision
+
+    @property
+    def n_unknown(self) -> int:
+        return self.n_need - self.n_known
+
+
+@dataclass(frozen=True, slots=True)
+class SourceDecision:
+    source: ContentSource
+    reason: Reason
+    t_git_s: float
+    t_api_s: float
+    cost_git_s: float
+    cost_api_s: float
+    chunks: int
+    bytes_est: int
+
+
+def _finite_pos(x: float) -> bool:
+    return math.isfinite(x) and x > 0
+
+
+def _check(inp: SourceInputs) -> None:
+    if inp.n_need < 0 or not 0 <= inp.n_known <= inp.n_need or inp.known_bytes < 0 or inp.outstanding < 0:
+        raise ValueError("inconsistent counts")
+
+
+def chunk_capacity(budget: Budget, want_factor: float) -> int:
+    """Blob bytes one chunk may want so that its pack (blob bytes times the want factor) fits the disk budget."""
+    if budget.disk_bytes <= 0 or not _finite_pos(want_factor):
+        return 0
+    return int(budget.disk_bytes / max(want_factor, 1.0))
+
+
+def api_time(inp: SourceInputs) -> float:
+    """Seconds until the account has made the calls: the owed ones first, then this decision's."""
+    acct = inp.account
+    usable_window = acct.usable_per_window
+    if usable_window <= 0:
+        return INF
+    work = inp.n_need * max(inp.api_call_s, 0.0)
+    shortfall = max(0, inp.outstanding + inp.n_need - acct.usable_now)
+    if shortfall == 0:
+        return work
+    windows = math.ceil(shortfall / usable_window)
+    return work + max(acct.reset_in_s, 0.0) + (windows - 1) * acct.window_s
+
+
+def git_price(inp: SourceInputs) -> tuple[float, float, int, int] | None:
+    """``(active_s, wait_s, chunks, bytes_est)``, or None when git cannot be priced from what is known."""
+    g = inp.git
+    if not (_finite_pos(g.throughput_bps) and _finite_pos(g.want_factor)):
+        return None
+    if not (math.isfinite(g.connect_s) and g.connect_s >= 0 and math.isfinite(g.build_s) and g.build_s >= 0):
+        return None
+    if not (math.isfinite(inp.unknown_blob_bytes) and inp.unknown_blob_bytes >= 0):
+        return None
+    bytes_est = inp.known_bytes + math.ceil(inp.n_unknown * inp.unknown_blob_bytes)
+    cap = chunk_capacity(inp.budget, g.want_factor)
+    admitted = inp.budget.disk_bytes > 0 and inp.budget.mem_anon_bytes >= inp.fetch_anon_bytes
+    wait_s = 0.0 if admitted else inp.admit_wait_s
+    if not admitted and not math.isfinite(wait_s):
+        return None
+    # A blob larger than a chunk is its own chunk, so the count is at least the bytes over the capacity.
+    chunks = max(1, math.ceil(bytes_est / cap)) if cap > 0 else 1
+    per_chunk = g.connect_s + g.build_s
+    active = chunks * per_chunk + g.want_factor * bytes_est / g.throughput_bps
+    return active, wait_s, chunks, bytes_est
+
+
+def choose_source(inp: SourceInputs, mode: Mode = "auto") -> SourceDecision:
+    """Pick the content source. Git iff it finishes sooner and costs less account time than the calls it replaces."""
+    _check(inp)
+    t_api = api_time(inp)
+    price = inp.account.price
+    cost_api = inp.n_need * price if math.isfinite(price) else INF
+    priced = git_price(inp)
+    if priced is None:
+        t_git = cost_git = INF
+        chunks = 0
+        bytes_est = inp.known_bytes
+    else:
+        active, wait_s, chunks, bytes_est = priced
+        t_git = active + wait_s
+        requests = chunks * inp.git.requests_per_chunk + inp.oracle_calls
+        cost_git = active + (requests * price if math.isfinite(price) else INF)
+
+    def done(source: ContentSource, reason: Reason) -> SourceDecision:
+        return SourceDecision(source, reason, t_git, t_api, cost_git, cost_api, chunks, bytes_est)
+
+    if mode == "api":
+        return done(ContentSource.API, Reason.FORCED)
+    if mode == "git":
+        return done(ContentSource.GIT, Reason.FORCED)
+    if inp.n_need == 0:
+        return done(ContentSource.API, Reason.NO_WORK)
+    if priced is None:
+        return done(ContentSource.API, Reason.UNPRICED)
+    if not math.isfinite(cost_git):
+        # The account has no usable pool (price is infinite): the API route cannot run, git is the only way.
+        return done(ContentSource.GIT, Reason.CHEAPER) if math.isfinite(t_git) else done(ContentSource.API, Reason.UNPRICED)
+    if not t_git < t_api:
+        return done(ContentSource.API, Reason.SLOWER)
+    if not cost_git < cost_api:
+        return done(ContentSource.API, Reason.DEARER)
+    return done(ContentSource.GIT, Reason.CHEAPER)
+
+
+def wait_or_defer(t_wait_s: float, t_defer_s: float) -> Literal["wait", "defer"]:
+    """A wait during a sync is bounded by deferral: wait only while it is not longer than the time to the next sync plus its listing."""
+    if not math.isfinite(t_wait_s) or t_wait_s > t_defer_s:
+        return "defer"
+    return "wait"
+
+
+def use_size_walk(
+    walk_calls: int, price_s: float, oversize_bytes: int, rates: GitRates, chunks_saved: int = 0
+) -> bool:
+    """Run the Trees API walk for sizes iff its calls cost less than the download and chunks it avoids."""
+    if walk_calls <= 0 or not math.isfinite(price_s) or not _finite_pos(rates.throughput_bps):
+        return False
+    saved = rates.want_factor * max(oversize_bytes, 0) / rates.throughput_bps
+    saved += max(chunks_saved, 0) * (rates.connect_s + rates.build_s)
+    return walk_calls * price_s < saved
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaRates:
+    delta_per_path_s: float  # diff-tree plus reconcile per changed path
+    full_listing_s: float  # one tree-only listing
+    full_per_path_s: float  # classification per listed path
+
+
+def choose_delta(changed: int, total_paths: int, rates: DeltaRates) -> Literal["delta", "full_sync"]:
+    """A delta whose per-path work exceeds a fresh listing and classification of the whole tree becomes a full sync."""
+    if changed < 0 or total_paths < 0:
+        raise ValueError("negative count")
+    values = (rates.delta_per_path_s, rates.full_listing_s, rates.full_per_path_s)
+    if not all(math.isfinite(v) and v >= 0 for v in values):
+        return "full_sync"  # unknown cost of the delta path: the full sync is the one that is always correct
+    delta = changed * rates.delta_per_path_s
+    full = rates.full_listing_s + total_paths * rates.full_per_path_s
+    return "full_sync" if full < delta else "delta"
+
+
+class ObservedRates:
+    """Decaying percentiles of observed rates (throughput, TTFB, want factor), kept with the sync checkpoint.
+
+    Each new value ages the older ones by ``decay`` so one slow response never loosens an estimate for good,
+    and the estimate is a weighted percentile (the median by default) rather than a maximum.
+    """
+
+    def __init__(self, *, decay: float = 0.9, keep: int = 64) -> None:
+        if not 0 < decay < 1 or keep < 1:
+            raise ValueError("decay must be in (0, 1) and keep at least 1")
+        self._decay = decay
+        self._keep = keep
+        self._values: dict[str, list[float]] = {}
+
+    def observe(self, kind: str, value: float) -> None:
+        if not (math.isfinite(value) and value >= 0):
+            return
+        values = self._values.setdefault(kind, [])
+        values.append(float(value))
+        del values[: -self._keep]
+
+    def observe_want_factor(self, bytes_received: int, blob_bytes: int) -> None:
+        if bytes_received > 0 and blob_bytes > 0:
+            self.observe("want_factor", bytes_received / blob_bytes)
+
+    def estimate(self, kind: str, default: float, quantile: float = 0.5) -> float:
+        values = self._values.get(kind)
+        if not values:
+            return default
+        n = len(values)
+        pairs = sorted((v, self._decay ** (n - 1 - i)) for i, v in enumerate(values))
+        target = quantile * sum(w for _, w in pairs)
+        acc = 0.0
+        for value, weight in pairs:
+            acc += weight
+            if acc >= target:
+                return value
+        return pairs[-1][0]
+
+    def to_dict(self) -> dict[str, list[float]]:
+        return {k: list(v) for k, v in self._values.items()}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Sequence[float]] | None, **kwargs: float) -> ObservedRates:
+        rates = cls(**kwargs)  # type: ignore[arg-type]
+        for kind, values in (data or {}).items():
+            if isinstance(kind, str) and isinstance(values, (list, tuple)):
+                for v in values:
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        rates.observe(kind, float(v))
+        return rates
+
+
+# ---- owed-calls ledger -------------------------------------------------------------------------------------
+
+LEDGER_ROOT = "/services/connectors/github/owed"
+
+
+class LedgerUnavailable(RuntimeError):
+    """The shared store could not be read. The outstanding calls are unknown, so the caller must not assume zero."""
+
+
+class KeyValueConfig(Protocol):
+    """The slice of ``ConfigurationService`` the ledger uses."""
+
+    async def get_config(self, key: str, default: object = None, *, raise_on_error: bool = False, **kw: object) -> object: ...
+    async def set_config(self, key: str, value: object, **kw: object) -> bool: ...
+    async def delete_config(self, key: str) -> bool: ...
+    async def list_keys_in_directory(self, directory: str) -> list[str]: ...
+
+
+def _seg(value: str) -> str:
+    if not value:
+        raise ValueError("empty ledger key segment")
+    out = quote(value, safe="")
+    return out.replace(".", "%2E") if set(out) == {"."} else out
+
+
+def ledger_directory(account: str) -> str:
+    return f"{LEDGER_ROOT}/{_seg(account)}/"
+
+
+def ledger_key(account: str, key: RepoKey) -> str:
+    return f"{LEDGER_ROOT}/{_seg(account)}/{_seg(key.org_id)}/{_seg(key.connector_id)}/{_seg(key.repo_id)}"
+
+
+def _parse_key(account: str, full_key: str) -> RepoKey | None:
+    prefix = ledger_directory(account)
+    if not full_key.startswith(prefix):
+        return None
+    parts = full_key[len(prefix) :].split("/")
+    if len(parts) != 3 or not all(parts):
+        return None
+    return RepoKey(*(unquote(p) for p in parts))
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+class OwedLedger:
+    """Calls owed per repository, keyed by account, org, connector and repository.
+
+    The value is a snapshot of the calls the owner committed, plus ``persisted``: whether the owner has
+    written all the records that make those calls pending in the graph. Readers never delete. The outstanding
+    sum uses ``min(snapshot, pending_now)`` only for a persisted snapshot in the reader's own org (the graph
+    count is scoped to that org); everything else counts at the snapshot, the safe upper bound.
+    """
+
+    def __init__(self, kv: KeyValueConfig, *, org_id: str, connector_id: str) -> None:
+        self._kv = kv
+        self._org_id = org_id
+        self._connector_id = connector_id
+
+    def _owns(self, key: RepoKey) -> bool:
+        return key.org_id == self._org_id and key.connector_id == self._connector_id
+
+    async def write(self, account: str, key: RepoKey, snapshot: int, persisted: bool) -> None:
+        if not self._owns(key):
+            raise PermissionError("a ledger key is written only by its owning connector")
+        if _count(snapshot) is None:
+            raise ValueError("snapshot must be a non-negative integer")
+        stored = await self._kv.set_config(ledger_key(account, key), {"snapshot": snapshot, "persisted": bool(persisted)})
+        if not stored:
+            raise LedgerUnavailable("owed snapshot not stored")
+
+    async def delete(self, account: str, key: RepoKey) -> None:
+        """Only the owner removes its key (on drain, or when the repository leaves scope)."""
+        if not self._owns(key):
+            raise PermissionError("a ledger key is deleted only by its owning connector")
+        await self._kv.delete_config(ledger_key(account, key))
+
+    async def sum_for_account(
+        self, account: str, org_id: str, count_pending: Callable[[RepoKey], Awaitable[int]]
+    ) -> int:
+        try:
+            keys = await self._kv.list_keys_in_directory(ledger_directory(account))
+        except Exception as exc:
+            raise LedgerUnavailable("owed keys unreadable") from exc
+        total = 0
+        for full_key in keys:
+            key = _parse_key(account, full_key)
+            if key is None:
+                continue
+            try:
+                value = await self._kv.get_config(full_key, None, raise_on_error=True)
+            except Exception as exc:
+                raise LedgerUnavailable("owed snapshot unreadable") from exc
+            if value is None:
+                continue  # removed by its owner since the listing
+            snapshot = _count(value.get("snapshot")) if isinstance(value, dict) else None
+            if snapshot is None:
+                logger.warning("owed ledger: ignoring a malformed snapshot")
+                continue
+            if isinstance(value, dict) and value.get("persisted") is True and key.org_id == org_id:
+                try:
+                    snapshot = min(snapshot, max(0, int(await count_pending(key))))
+                except Exception:
+                    logger.warning("owed ledger: pending count failed, using the snapshot")
+            total += snapshot
+        return total
