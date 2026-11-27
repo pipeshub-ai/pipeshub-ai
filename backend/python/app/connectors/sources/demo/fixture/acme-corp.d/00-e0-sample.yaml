@@ -107,8 +107,10 @@ records:
     created: 2026-04-16T08:45:00Z
     updated: 2026-04-17T11:00:00Z
     body: |
-      Status: Closed. The nightly ledger export for Vandelay timed out twice;
-      rerun after the batch queue rollout completed in four minutes.
+      **Status:** Closed
+
+      The nightly ledger export for Vandelay timed out twice; rerun after the
+      batch queue rollout completed in four minutes.
 
   - id: kb-e0-export-faq
     container: kb-eng

@@ -1,16 +1,16 @@
 {
   "company": "Acme Corp",
-  "recordCount": 74,
+  "recordCount": 112,
   "tools": [
     {
       "name": "GitHub",
-      "places": 2,
-      "records": 15
+      "places": 3,
+      "records": 17
     },
     {
       "name": "Jira",
-      "places": 3,
-      "records": 9
+      "places": 6,
+      "records": 40
     },
     {
       "name": "Slack",
@@ -51,6 +51,11 @@
       "name": "Zendesk",
       "places": 1,
       "records": 1
+    },
+    {
+      "name": "Linear",
+      "places": 2,
+      "records": 5
     }
   ],
   "people": [
@@ -121,6 +126,48 @@
       "title": "Support engineer",
       "email": "chioma@acme-demo.example",
       "signIn": true
+    },
+    {
+      "name": "Lucas Moreau",
+      "title": "Support engineer, EMEA",
+      "signIn": false
+    },
+    {
+      "name": "Raj Mehta",
+      "title": "Engineering manager, Platform",
+      "email": "raj@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Priya Nair",
+      "title": "Senior site reliability engineer, Platform",
+      "signIn": false
+    },
+    {
+      "name": "Yusuf Demir",
+      "title": "Platform engineer",
+      "signIn": false
+    },
+    {
+      "name": "Grace Liu",
+      "title": "Platform engineer, observability; tech lead for Acme Flow",
+      "signIn": false
+    },
+    {
+      "name": "Tobias Weber",
+      "title": "Contract engineer, Platform (via Globus Partners)",
+      "email": "tobias@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Kenji Watanabe",
+      "title": "Senior engineer, Payments (owner of svc-invoicing)",
+      "signIn": false
+    },
+    {
+      "name": "Fatima Zahra Benali",
+      "title": "Engineer, Payments",
+      "signIn": false
     },
     {
       "name": "Victor Alvarez",

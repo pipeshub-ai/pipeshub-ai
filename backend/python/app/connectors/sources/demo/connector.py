@@ -2,9 +2,9 @@
 
 The fixture is a small synthetic company. Every record is emitted through the
 normal entity processor with a real record type (pull request, ticket, message,
-file, comment, page, mail, deal, case), the connector name of the system it
-imitates (GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence,
-Gmail, Salesforce, and knowledge-base uploads), relations between records, and
+file, comment, page, mail, deal, case, project, release, iteration), the connector name of the system
+it imitates (GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence,
+Gmail, Salesforce, Linear, and knowledge-base uploads), relations between records, and
 per-record group permissions — so search, citations, and permission filtering
 behave exactly as they would for real connectors, without any external service.
 
@@ -169,7 +169,8 @@ def _people_to_create(people: list[dict], absent: set[str]) -> list[dict]:
 # Bump when a change must reach records whose text didn't change: the entity
 # processor only rewrites a stored record when its revision differs.
 # v2: hide_weburl on every record. v3: people fields on every record.
-_REVISION_SALT = "v3"
+# v4: case, Zendesk ticket and GitHub issue state categories as their connectors derive them.
+_REVISION_SALT = "v4"
 
 
 def _revision_of(body: str) -> str:
@@ -212,7 +213,7 @@ class DemoApp(App):
     .with_supported_auth_types("NONE")
     .with_description(
         "Acme Corp, a small fictional company: pull requests, tickets, chat threads, "
-        "documents, mail, deals and support cases across ten systems, with people "
+        "documents, mail, deals, support cases and projects across eleven systems, with people "
         "who sign in and see different things. Nothing external is contacted."
     )
     .with_categories(["Demo"])

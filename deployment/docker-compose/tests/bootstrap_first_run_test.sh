@@ -422,12 +422,12 @@ else
   fail "persona path exit 0"
   cat "$out"
 fi
-if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "3" ]]; then
-  pass "three persona users created"
+if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "5" ]]; then
+  pass "five persona users created"
 else
-  fail "three persona users created"
+  fail "five persona users created"
 fi
-if grep -q 'Personas: alice@acme-demo.example, bob@acme-demo.example, chioma@acme-demo.example can sign in' "$out" \
+if grep -q 'Personas: alice@acme-demo.example, bob@acme-demo.example, chioma@acme-demo.example, raj@acme-demo.example, tobias@acme-demo.example can sign in' "$out" \
    && grep -q 'pricing strategy for 2026?" — only Bob' "$out"; then
   pass "closing hint names every persona and the restricted question"
 else

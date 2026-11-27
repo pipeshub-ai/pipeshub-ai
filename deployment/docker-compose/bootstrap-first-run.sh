@@ -461,6 +461,8 @@ DEMO_SIGN_IN=(
   "Alice Chen|alice@acme-demo.example"
   "Bob Okafor|bob@acme-demo.example"
   "Chioma Eze|chioma@acme-demo.example"
+  "Raj Mehta|raj@acme-demo.example"
+  "Tobias Weber|tobias@acme-demo.example"
 )
 if [[ "$DEMO_PERSONAS" == "1" ]]; then
   # The sample employees, created before the sync so the connector's group

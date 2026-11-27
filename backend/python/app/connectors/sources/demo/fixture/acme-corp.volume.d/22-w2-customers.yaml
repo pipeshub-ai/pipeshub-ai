@@ -1554,44 +1554,6 @@ records:
       mapping section of the SSO guide. Solved. Not related to Acme Flow, which
       Fabrikam does not use.
 
-  - id: jira-flow-351
-    container: jira-flow
-    type: TICKET
-    title: "FLOW-351: Show sync lag per connection in the admin console"
-    author: grace
-    reporter: lucas
-    assignee: grace
-    created: 2026-04-13T10:30:00Z
-    updated: 2026-04-27T14:00:00Z
-    web_url: https://jira.acme-demo.example/browse/FLOW-351
-    body: |
-      **Type:** Story · **Status:** In progress · **Priority:** Medium
-
-      During the 8 April delays, customers saw "running" while nothing was being
-      written. Support asked for the real lag to be visible.
-
-      Acceptance criteria:
-      - Each connection shows "behind by N minutes" when lag exceeds 5 minutes.
-      - The status turns amber at 15 minutes and red at 60.
-      - Same number is available from the `/v1/sync/connections` API.
-
-  - id: jira-flow-352
-    container: jira-flow
-    type: TICKET
-    title: "FLOW-352: Acme Flow component on the public status page"
-    author: grace
-    reporter: bob
-    assignee: yusuf
-    created: 2026-04-14T09:00:00Z
-    updated: 2026-04-24T16:10:00Z
-    web_url: https://jira.acme-demo.example/browse/FLOW-352
-    body: |
-      **Type:** Task · **Status:** In progress · **Priority:** Medium
-
-      Add an "Acme Flow" component to status.acme-demo.example, driven by the new lag
-      alert, so customers can see a platform-wide delay without opening a ticket.
-      Support wants it before the partner webinar on 14 May.
-
   # ===========================================================================
   # S8 — Northwind, Contoso, Fabrikam and the Kestrel prospect
   # ===========================================================================
