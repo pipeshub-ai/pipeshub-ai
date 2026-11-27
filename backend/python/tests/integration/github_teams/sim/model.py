@@ -297,6 +297,8 @@ class World:
         self.gaps: list[str] = []
         self.bytes_read: dict[str, int] = {}  # url -> body bytes the client actually read
         self.sync_token: Token | None = None
+        # When set, every commit is made in a real bare repository too and the commit id is the real one (see gitmirror.py).
+        self.git_mirror: Any = None
         self.issue_numbers_lag = False  # GraphQL lists no issue numbers yet (search index lag)
         # (resource, token value) -> [window reset epoch, used]
         self.rate: dict[tuple[str, str], list[int]] = {}
@@ -363,7 +365,10 @@ class World:
                 tree[path] = text.encode()
         self.tick(1)
         parent_sha = (head.sha if head else None) if parent == "head" else parent
-        sha = hashlib.sha1(f"{repo.id}:{parent_sha}:{sorted(tree.items())}:{self.clock.now()}:{message}".encode()).hexdigest()
+        if self.git_mirror is not None:
+            sha = self.git_mirror.commit(repo, tree, parent_sha, self.clock.now(), message)
+        else:
+            sha = hashlib.sha1(f"{repo.id}:{parent_sha}:{sorted(tree.items())}:{self.clock.now()}:{message}".encode()).hexdigest()
         c = Commit(sha, parent_sha, tree, self.clock.now(), message)
         repo.commits[sha] = c
         repo.branches[branch] = sha

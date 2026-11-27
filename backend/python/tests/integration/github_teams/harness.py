@@ -16,15 +16,21 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import shutil
+import ssl
+import tempfile
 import types
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import httpx
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -32,10 +38,12 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.github_teams.git_sync import GitSync
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.github_teams.sim import spec as gh_spec
+from tests.integration.github_teams.sim.gitmirror import GitMirror
 from tests.integration.github_teams.sim.model import (
     Behaviour,
     Issue,
@@ -50,6 +58,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.git_host import GitHttpHost, https_pki
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -217,10 +226,12 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     soft_delete: bool = False) -> "World":
+                     soft_delete: bool = False, git_mode: bool = False) -> "World":
         graph = await connect(backend, monkeypatch)
         world = cls(backend, graph, GitHub(behaviour))
         world.soft_delete = soft_delete
+        if git_mode:
+            await world._start_git_host(monkeypatch)
         await world.api.start()
         world._patch(monkeypatch)
         now = get_epoch_timestamp_in_ms()
@@ -234,6 +245,30 @@ class World:
               "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
         await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
         return world
+
+    async def _start_git_host(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        """Serve the simulator's repositories over smart HTTP (TLS, loopback) and make the connector's git mode read them: every
+        commit the simulator makes is also a real commit, and the connector's ``GitSync`` is pointed at this host."""
+        self.git_root = Path(tempfile.mkdtemp(prefix="s8a-sim-", dir=os.environ.get("TMPDIR") or None))
+        self.gh.git_mirror = GitMirror(self.git_root / "srv")
+        ca, cert, key = https_pki(["localhost"])
+        for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+            (self.git_root / f"{name}.pem").write_text(text)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(str(self.git_root / "cert.pem"), str(self.git_root / "key.pem"))
+        self.git_host = GitHttpHost(self.git_root / "srv")
+        await self.git_host.start("127.0.0.1", tls=tls)
+        # the host running the suite may have less than the default 10 % of its volume free: the sim does not test that
+        monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "0")
+
+    def _use_git_mode(self, connector: GitHubTeamsConnector) -> None:
+        repos = connector.repos
+        root = self.git_root
+        repos.git = GitSync(
+            repos, cache_root=root / "cache", scratch_root=root / "scratch", ca_file=str(root / "ca.pem"),
+            remote_for=lambda r: GitRemote(f"https://localhost:{self.git_host.port}/{r.full_name}.git", self.gh.sync_token.value),
+            environ={"GITHUB_FULL_SYNC_CONTENT_SOURCE": "git"},
+        )
 
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gh = self, self.gh
@@ -369,6 +404,8 @@ class World:
         connector = GitHubTeamsConnector(self.logger, self.processor, self.store, self.config_service,
                                          self.connector_id, "team", self.creator_id)
         assert await connector.init() is True, self.logs.text()[-2000:]
+        if getattr(self, "git_host", None) is not None:
+            self._use_git_mode(connector)
         self.connector = connector
         return connector
 
@@ -639,6 +676,9 @@ class World:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
         await self.api.stop()
+        if getattr(self, "git_host", None) is not None:
+            await self.git_host.stop()
+            shutil.rmtree(self.git_root, ignore_errors=True)
         try:
             await remove_owned(self.graph, self.org_id, self.connector_id)
         finally:

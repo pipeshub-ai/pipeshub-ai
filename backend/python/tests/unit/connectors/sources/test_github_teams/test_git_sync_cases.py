@@ -1,0 +1,303 @@
+"""The connector's git mode in-process against a local smart-HTTP host: the scenarios of the test plan that need several
+repositories, stored statuses, a rewritten history or a lost cache (S8a TG-4, TG-16, TG-18, TG-23, TG-33, TG-42, and the
+empty-listing prune guard).
+
+The rig is ``tests/support/git_sync_rig`` (``ReposSync`` with a real ``GitSync``, the real publish rule, a loopback git host).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import shutil
+import subprocess
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.connectors.core.base.content_cache import layout, size_budget
+from app.connectors.core.base.content_cache.types import RepoKey
+from app.connectors.sources.github_teams.git_source import map_diff
+from tests.support.git_host import git
+from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+
+
+def tree(n: int, prefix: str = "f") -> dict[str, bytes]:
+    return {f"d{i % 7}/s{i % 3}/{prefix}{i}.py": f"{prefix} {i}\n".encode() * (1 + i % 5) for i in range(n)}
+
+
+@pytest.fixture(autouse=True)
+def _no_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the host running the suite may have less than the default 10 % of its volume free: these tests are not about that
+    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "0")
+
+
+@pytest.fixture
+async def rig(tmp_path: Path) -> AsyncIterator[SyncRig]:
+    r = await make_rig(tmp_path, {1: tree(150)})
+    yield r
+    await r.host.stop()
+
+
+# -- TG-4 ------------------------------------------------------------------------------------------------------------------
+async def test_held_records_are_published_only_after_their_chunk_is_in_place_over_pre_seeded_statuses(rig: SyncRig) -> None:
+    """Seed 20261128: stored records in every status a sync meets, over an unchanged and a changed file. The ones the
+    processor would publish are saved, each only when its blob is already readable from content.git; the rest are left."""
+    src, repos = rig.source, rig.repos()[0]
+    repo = src.repo()
+    rng = random.Random(20261128)
+    seeded: dict[str, tuple[str, bool]] = {}  # path -> (status, content changed since)
+    head = src.head()
+    listing = {line.split("\t")[1]: line.split()[2] for line in git("ls-tree", "-r", head, cwd=src.seed).splitlines()}
+    for path, sha in listing.items():
+        status = rng.choice(["COMPLETED", "QUEUED", "AUTO_INDEX_OFF", "NOT_STARTED", None, None])
+        if status is None:
+            continue  # not stored at all
+        changed = rng.random() < 0.3
+        rec = repos._build_code_file_record(repo, path, "e" * 40 if changed else sha, True, False, commit_sha=head)
+        rec.indexing_status = status
+        rig.proc.records[rec.external_record_id] = rec
+        seeded[path] = (status, changed)
+    assert len({s for s, _ in seeded.values()}) == 4 and any(c for _, c in seeded.values()), "the seed covers the states"
+    # what the processor's rule gives, from the cases test_classify_with_dsep pins: unchanged + done or queued is left,
+    # unchanged + indexing off or never started is published again, a changed file is published again, an absent one is new
+    left = {p for p, (s, changed) in seeded.items() if not changed and s in {"COMPLETED", "QUEUED"}}
+    saved_before = len(rig.proc.log)
+    readable_at_persist: list[bool] = []
+
+    async def at_persist(record: Any) -> None:  # noqa: ANN401
+        readable_at_persist.append(await repos.git.read_blob(1, record.file_hash) is not None)
+
+    rig.proc.before_persist = at_persist
+    assert await repos._full_sync(repo, head) is True
+    saved = {ext.removeprefix("/1/blob/") for ext, _ in rig.proc.log[saved_before:] if "/blob/" in ext}
+    assert saved == set(listing) - left
+    assert len(readable_at_persist) == len(saved) and all(readable_at_persist), "a record was saved before its content was in place"
+    assert not rig.rest.await_count
+    stored = blobs_of(rig.proc, 1)
+    for path in left:
+        assert stored[path].file_hash == listing[path], "a record that needed nothing was rewritten"
+
+
+# -- TG-23 -----------------------------------------------------------------------------------------------------------------
+async def test_the_listing_is_fetched_before_any_content_and_the_counters_equal_the_sources_counts(rig: SyncRig) -> None:
+    repos = rig.repos()[0]
+    head = rig.source.head()
+    assert await repos._full_sync(rig.source.repo(), head) is True
+    bodies = rig.uploads()
+    kinds = [b"filter blob:none" in b for b in bodies]
+    assert kinds and kinds[0] is True, "the first fetch is the tree-only listing"
+    first_content = kinds.index(False)
+    assert all(kinds[:first_content]) and not any(kinds[first_content:]), "listing fetches and content fetches interleave"
+    files = git("ls-tree", "-r", head, cwd=rig.source.seed).splitlines()
+    stats = repos.git.stats
+    assert stats.source == "git" and stats.rest == 0 and stats.deferred == 0
+    assert stats.persisted == len(files) == len(blobs_of(rig.proc, 1))
+    assert stats.chunks == len([k for k in kinds if not k]) >= 1, "one chunk, one content request"
+    folders = [r for r in rig.proc.records.values() if r.external_record_id.startswith("/1/tree/")]
+    paths = [line.split("\t")[1] for line in files]
+    ancestors = {"/".join(p.split("/")[:i]) for p in paths for i in range(1, p.count("/") + 1)}
+    assert len(folders) == len(ancestors) == 7 * 3 + 7
+
+
+# -- TG-33 -----------------------------------------------------------------------------------------------------------------
+async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothing_left_held(tmp_path: Path) -> None:
+    rig = await make_rig(tmp_path, {n: tree(120, prefix=f"r{n}f") for n in range(1, 9)})
+    try:
+        repos = rig.repos()[0]
+        peak = [0]
+        admit = repos.git.ledger.admit
+
+        def watched_admit(expected: int, **kw: Any) -> str | None:  # noqa: ANN401
+            ticket = admit(expected, **kw)
+            peak[0] = max(peak[0], repos.git.ledger.committed())
+            return ticket
+
+        repos.git.ledger.admit = watched_admit  # type: ignore[method-assign]
+        results = await asyncio.gather(*(repos._full_sync(s.repo(), s.head()) for s in rig.sources.values()))
+        assert results == [True] * 8
+        assert not rig.rest.await_count
+        for n, src in rig.sources.items():
+            files = blobs_of(rig.proc, n)
+            assert len(files) == 120, f"repository {n}"
+            for path in list(files)[:5]:
+                want = (src.seed / path).read_bytes()
+                assert await repos.fetch_code_file_content(files[path]) == want, f"repository {n} served another's bytes"
+        assert not [k for k, v in rig.kv.data.items() if isinstance(v, dict) and v.get("persisted") is False], "an owed-calls key was left unpersisted"
+        assert repos.git.ledger.rows() == [] and repos.git.ledger.committed() == 0, "a memory admission was left held"
+        assert 0 < peak[0] <= size_budget.memory_limit(), "the ledger admitted more than the container's memory"
+        stats = repos.git.stats
+        assert stats.persisted == 8 * 120 and stats.rest == 0
+    finally:
+        await rig.host.stop()
+
+
+# -- TG-16 -----------------------------------------------------------------------------------------------------------------
+def _expected_delta(seed: Path, old: str, new: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Ground truth from ``git diff --raw`` on the working copy, parsed here: deletes, adds, modifies as {path: blob sha}."""
+    out = git("diff", "--raw", "--no-renames", "--no-abbrev", old, new, cwd=seed)
+    deletes: dict[str, str] = {}
+    adds: dict[str, str] = {}
+    modifies: dict[str, str] = {}
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        _om, _nm, osha, nsha, status = meta.lstrip(":").split(" ")
+        if status == "D":
+            deletes[path] = osha
+        elif status == "A":
+            adds[path] = nsha
+        else:
+            modifies[path] = nsha
+    return deletes, adds, modifies
+
+
+async def _synced(rig: SyncRig) -> tuple[Any, str]:
+    repos = rig.repos()[0]
+    head = rig.source.head()
+    assert await repos._full_sync(rig.source.repo(), head) is True
+    rig.proc.complete_all()
+    repos.git._last_paths[repos.git.key_of(1)] = 1_000_000  # the process has seen a large repository: D2 prices a delta cheaper
+    return repos, head
+
+
+async def test_a_force_pushed_history_gives_the_exact_delta_from_the_trees_not_from_the_commit_chain(rig: SyncRig) -> None:
+    repos, first = await _synced(rig)
+    seed = rig.source.seed
+    (seed / "d0/s0/f0.py").write_bytes(b"rewritten\n")
+    (seed / "d1/s1/f1.py").unlink()
+    (seed / "added.py").write_bytes(b"added\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "--amend", "-m", "rewritten history", cwd=seed)  # the first commit is replaced: no ancestor relation
+    new = rig.source.push()
+    assert new != first
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", first, new], cwd=seed, check=False).returncode == 1
+    posted = len(rig.host.bodies)
+    got = await repos.git.delta(rig.source.repo(), first, new)
+    assert got is not None
+    assert got == _expected_delta(seed, first, new)
+    assert set(got[1]) == {"added.py"} and set(got[0]) == {"d1/s1/f1.py"} and "d0/s0/f0.py" in got[2]
+    # the delta read trees only: every request since is a tree-only listing fetch, none asks for a blob
+    new_posts = [b for b in rig.host.bodies[posted:] if b"want " in b]
+    assert new_posts and all(b"filter blob:none" in b for b in new_posts)
+
+
+async def test_more_than_300_changed_files_and_250_commits_still_give_the_exact_delta(rig: SyncRig) -> None:
+    repos, first = await _synced(rig)
+    seed = rig.source.seed
+    for i in range(260):
+        git("commit", "-q", "--allow-empty", "-m", f"empty {i}", cwd=seed)
+    for i in range(320):
+        (seed / f"bulk/b{i}.txt").parent.mkdir(exist_ok=True)
+        (seed / f"bulk/b{i}.txt").write_bytes(f"bulk {i}\n".encode())
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "bulk", cwd=seed)
+    new = rig.source.push()
+    got = await repos.git.delta(rig.source.repo(), first, new)
+    assert got is not None and len(got[1]) == 320 and not got[0]
+    assert got == _expected_delta(seed, first, new)
+
+
+def test_the_diff_mapping_is_golden_for_gitlinks_mode_changes_symlinks_and_file_directory_swaps(tmp_path: Path) -> None:
+    """Every hostile change shape on a real repository, mapped through ``iter_diff_tree`` and ``map_diff``."""
+    from app.connectors.sources.github_teams.git_source import (
+        ListingRepo,
+        ListingResult,
+    )
+
+    repo = tmp_path / "r.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+
+    def g(*args: str, data: bytes | None = None) -> str:
+        return subprocess.run(["git", f"--git-dir={repo}", *args], input=data, capture_output=True, check=True).stdout.decode().strip()
+
+    b1, b2 = g("hash-object", "-w", "--stdin", data=b"one\n"), g("hash-object", "-w", "--stdin", data=b"two\n")
+    link = g("hash-object", "-w", "--stdin", data=b"one")
+    sub = "1" * 40
+
+    def commit(lines: list[str], parent: str | None = None) -> str:
+        stream = "commit refs/heads/main\ncommitter q <q@q> 0 +0000\ndata 1\nx\n" + (f"from {parent}\n" if parent else "") + "deleteall\n"
+        g("fast-import", "--quiet", "--force", data=(stream + "".join(f"{line}\n" for line in lines) + "\n").encode())
+        return g("rev-parse", "refs/heads/main")
+
+    old = commit([f"M 100644 {b1} modeonly", f"M 100644 {b1} tolink", f"M 120000 {link} tofile", f"M 160000 {sub} gl_removed",
+                  f"M 100644 {b1} file_to_gl", f"M 160000 {sub} gl_to_file", f"M 100644 {b1} f2d", f"M 100644 {b1} d2f/inner",
+                  f"M 100644 {b1} same", f"M 100644 {b1} edited"])
+    new = commit([f"M 100755 {b1} modeonly", f"M 120000 {b1} tolink", f"M 100644 {link} tofile", f"M 160000 {sub} gl_added",
+                  f"M 160000 {sub} file_to_gl", f"M 100644 {b2} gl_to_file", f"M 100644 {b1} f2d/child", f"M 100644 {b1} d2f",
+                  f"M 100644 {b1} same", f"M 100644 {b2} edited"], old)
+    lr = ListingRepo(tmp_path, None, git_bin="/usr/bin/git", home=tmp_path)  # type: ignore[arg-type]
+    deletes, adds, modifies = map_diff(lr.diff_tree(ListingResult(repo, new, False, 0), old))
+    assert set(deletes) == {"file_to_gl", "f2d", "d2f/inner"}, "a file turned gitlink or directory is a delete"
+    assert set(adds) == {"gl_to_file", "f2d/child", "d2f"}, "a gitlink turned file, a new path under a directory and a directory turned file are adds"
+    assert set(modifies) == {"tolink", "tofile", "edited"}, "symlink<->file is a modify even with the same blob"
+    assert not {"modeonly", "gl_added", "gl_removed", "same"} & (set(deletes) | set(adds) | set(modifies)), \
+        "a mode-only change, an added or removed gitlink and an unchanged file are no record changes"
+    assert modifies["edited"] == b2.strip() and adds["gl_to_file"] == b2
+
+
+# -- TG-18 -----------------------------------------------------------------------------------------------------------------
+async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_and_the_scratch_index_is_gone(rig: SyncRig) -> None:
+    repos = rig.repos()[0]
+    repo = rig.source.repo()
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    rig.proc.complete_all()
+    key = RepoKey("org1", "conn1", "1")
+    listing_dir = layout.listing_dir(repos.git.cache_root, key)
+    assert listing_dir.is_dir()
+    shutil.rmtree(listing_dir)
+    scratch = rig.tmp / "scratch"
+    assert not any(scratch.rglob("*.sqlite")), "a run's index is removed when the run ends"
+    before = len(rig.uploads(listing=True))
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    assert len(rig.uploads(listing=True)) - before == 1, "exactly one tree-only fetch rebuilt it"
+    assert repos.git._listing(repo).current(key) is not None
+    assert not rig.proc.deleted, "a lost cache is no reason to prune a record"
+
+
+# -- the empty-listing guard ------------------------------------------------------------------------------------------------
+async def test_a_listing_with_nothing_in_it_never_prunes_the_stored_records(rig: SyncRig) -> None:
+    repos = rig.repos()[0]
+    repo = rig.source.repo()
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    stored = dict(rig.proc.records)
+    seed = rig.source.seed
+    for child in seed.iterdir():
+        if child.name != ".git":
+            shutil.rmtree(child) if child.is_dir() else child.unlink()
+    new = rig.source.commit("everything removed")
+    assert not git("ls-tree", "-r", new, cwd=seed)
+    assert await repos._full_sync(repo, new) is True
+    assert rig.proc.deleted == [], "an empty listing pruned records"
+    assert set(rig.proc.records) == set(stored)
+
+
+# -- TG-42 -----------------------------------------------------------------------------------------------------------------
+@pytest.mark.xfail(
+    strict=True,
+    reason="TG-42 is not built: a renamed repository's redirect class falls back to the REST path (full_sync returns None); the "
+    "repository lookup is not refreshed and the fetch is not retried under the new name",
+)
+async def test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_new_name(rig: SyncRig) -> None:
+    repos, _ = rig.repos()
+    src = rig.source
+    old_name = src.full_name
+    new_name = "acme/renamed"
+    shutil.move(str(rig.tmp / "srv" / f"{old_name}.git"), str(rig.tmp / "srv" / f"{new_name}.git"))
+    rig.host.redirects[f"/{old_name}.git"] = f"https://localhost:{rig.host.port}/{new_name}.git/info/refs?service=git-upload-pack"
+    forgotten: list[int] = []
+
+    async def forget(repo_id: int) -> None:
+        forgotten.append(repo_id)
+        src.full_name = new_name  # the next lookup answers with the new name
+
+    repos.c.runtime.forget_repo_lookup = forget
+    repo = src.repo()
+    assert await repos._full_sync(repo, src.head()) is True
+    assert forgotten == [1], "the cached repository lookup was not refreshed"
+    assert len(blobs_of(rig.proc, 1)) == 150

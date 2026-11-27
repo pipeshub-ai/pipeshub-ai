@@ -18,6 +18,7 @@ on:
     # dependency manifests they install from.
     paths:
       - 'Dockerfile'
+      - 'scripts/check_image_git_floor.py'
       - 'deployment/sandbox/**'
       - 'backend/python/pyproject.toml'
       - 'backend/python/requirements/**'
@@ -85,6 +86,14 @@ jobs:
             --build-arg PYTHON_DEPS_IMAGE="${PYTHON_DEPS_IMAGE}" \
             --build-arg RUNTIME_BASE_IMAGE="${RUNTIME_BASE_IMAGE}" \
             -t "pipeshubai/pipeshub-ai:${CI_TAG}" .
+
+      # The GitHub connector's git mode needs the image's git and the libcurl it links at or above the versions it was
+      # measured on. The script reads both from the image's package database (it needs only the image's python3).
+      - name: Package floors of git and libcurl in the app image
+        run: |
+          docker run --rm --entrypoint python3 \
+            -v "${GITHUB_WORKSPACE}/scripts/check_image_git_floor.py:/check.py:ro" \
+            "pipeshubai/pipeshub-ai:${CI_TAG}" /check.py
 
       - name: Build the sandbox image
         run: docker build -t "pipeshubai/pipeshub-sandbox:${CI_TAG}" deployment/sandbox

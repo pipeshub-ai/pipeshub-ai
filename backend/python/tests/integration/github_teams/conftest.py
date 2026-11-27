@@ -21,6 +21,7 @@ os.environ.setdefault("SECRET_KEY", "07097f3587e6f0bfab231be974c129371ea4ceda317
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
+    config.addinivalue_line("markers", "git_mode: the connector reads code from a git smart-HTTP host serving the simulator's repositories")
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -38,7 +39,9 @@ async def world(
 ) -> AsyncIterator[World]:
     marker = request.node.get_closest_marker("behaviour")
     behaviour = Behaviour(**marker.kwargs) if marker else Behaviour()
-    w = await World.create(backend, monkeypatch, behaviour=behaviour, soft_delete=trash)
+    w = await World.create(
+        backend, monkeypatch, behaviour=behaviour, soft_delete=trash, git_mode=request.node.get_closest_marker("git_mode") is not None
+    )
     try:
         yield w
         gaps = list(dict.fromkeys(w.gh.gaps))
