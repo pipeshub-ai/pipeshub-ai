@@ -1,0 +1,46 @@
+# S3 simulator for the s3 suite (integration-tests/connectors/s3). An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.s3-sim.yml up -d
+#
+# The image is moto's server (motoserver/moto, pinned by digest), started by s3-sim/server.py: it loads the account
+# in s3-sim/seed.py (an IAM user with fixed keys, a role it may assume with an external ID, the shared test bucket,
+# the second bucket, a bucket the user is refused on and a corpus bucket in eu-west-1), turns IAM authentication on,
+# and only then reports healthy. Everything lives in the process's memory; nothing is downloaded and no secret is
+# needed. The test process reaches it on the published port; the values it needs are in
+# integration-tests/connectors/s3_sim.env.
+#
+# The S3 connector calls AWS's host names unless S3_CONNECTOR_ENDPOINT_URL is set, so this file sets it on
+# pipeshub-ai: every S3 and STS call of every S3 connector in this stack goes to the simulator, path-style, by service
+# name. No suite that needs the real AWS S3 (a manual real-AWS run of the s3 suite) can run on a stack started with
+# this file. MinIO and Cloudflare R2 build their own clients and are not affected.
+services:
+  s3-sim:
+    image: motoserver/moto:5.2.5@sha256:59a1965d845249b04def37a0e2565f9cc6c44543cb89b68e90f28f344b3b0d1a
+    restart: always
+    entrypoint: ["python", "/opt/s3-sim/server.py"]
+    environment:
+      # Path-style only: the connector is told to address buckets that way, and so is the test process.
+      S3_IGNORE_SUBDOMAIN_BUCKETNAME: "true"
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Files in the corpus bucket (s3-sim/seed.py). Raise it if TC-LIFE-004 finds the full sync already finished.
+      S3_SIM_CORPUS_OBJECTS: ${S3_SIM_CORPUS_OBJECTS:-120}
+    volumes:
+      - ./s3-sim:/opt/s3-sim:ro
+    # 8114, the simulator's own port: 8089-8098, 8101-8103, 8106-8110, 8112 and 8118 are the stack's other services'
+    # and simulators', 8113 the GCS simulator's.
+    ports:
+      - "127.0.0.1:8114:5000"
+    healthcheck:
+      # Ready only once the account is seeded and authentication is on.
+      test: ["CMD", "test", "-f", "/tmp/s3-sim-ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    mem_limit: 512m
+
+  pipeshub-ai:
+    environment:
+      - S3_CONNECTOR_ENDPOINT_URL=http://s3-sim:5000
+    depends_on:
+      s3-sim:
+        condition: service_healthy

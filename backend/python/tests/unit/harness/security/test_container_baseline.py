@@ -47,7 +47,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
 NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
                "docker-compose.integration.azure-blob-sim.yml",
                "docker-compose.integration.gcs-sim.yml",
-               "docker-compose.integration.r2-sim.yml")
+               "docker-compose.integration.r2-sim.yml",
+               "docker-compose.integration.s3-sim.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.
