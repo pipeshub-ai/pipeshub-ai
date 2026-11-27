@@ -1,0 +1,291 @@
+"""The per-host sweeper: removes what a crash, a delete or a swapped pointer left in the cache.
+
+It removes:
+- the whole dir of a connector that is gone or DELETING (once nothing alive uses it), and a stale tombstone;
+- listing versions the pointer does not name and no live reader (``owner.<pid>.json``) uses;
+- staging dirs and per-run RepoIndex files without a live owner, killing a dead local owner's git group first
+  (only when its start time matches);
+- dirs of another host whose heartbeat counter stopped;
+- ledger rows of dead pids.
+
+The status of a connector comes from ``live_app_status`` (a graph read with ``raise_on_error``): None means gone, an
+exception means unknown, and unknown connectors are skipped whole. ``EBUSY``/``ENOTEMPTY`` on removal is a retry on
+the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts).
+"""
+
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import shutil
+import socket
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final, Protocol
+from urllib.parse import unquote
+
+from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.lifecycle import APP_STATUS_DELETING
+from app.connectors.core.base.content_cache.owner import (
+    HeartbeatWatcher,
+    index_owner_file,
+    judge_dir,
+    kill_owned_group,
+    owner_gone_here,
+    read_owner,
+)
+from app.connectors.core.base.content_cache.rss_ledger import RssLedger
+from app.connectors.core.base.content_cache.tombstone import Tombstones
+
+logger = logging.getLogger(__name__)
+
+# Younger than this, a dir without an owner file may be one its creator has not marked yet.
+UNOWNED_GRACE_S: Final = 300.0
+STALE_TOMBSTONE_GRACE_S: Final = 300.0
+GONE_TOMBSTONE_TTL_S: Final = 7 * 86400.0
+# Part 3's owed-calls ledger: ``<root>/<account>/<org>/<connector>/<repo>``, each segment percent-encoded.
+OWED_ROOT: Final = "/services/connectors/github/owed"
+_RETRY: Final = {errno.EBUSY, errno.ENOTEMPTY, errno.EACCES, errno.ESTALE}
+
+
+@dataclass(slots=True)
+class SweepReport:
+    removed: list[str] = field(default_factory=list)  # names relative to the cache root
+    killed_groups: int = 0
+    retry_later: int = 0
+    skipped_unknown: int = 0
+    tombstones_removed: int = 0
+    ledger_rows_reaped: int = 0
+    owed_keys_removed: int = 0
+
+
+class OwedKeys(Protocol):
+    """The slice of ``ConfigurationService`` the owed-ledger sweep uses."""
+
+    async def delete_config(self, key: str) -> bool: ...
+    async def list_keys_in_directory(self, directory: str) -> list[str]: ...
+
+
+class Sweeper:
+    def __init__(
+        self,
+        cache: Path,
+        *,
+        scratch: Path | None = None,
+        ledger: RssLedger | None = None,
+        watcher: HeartbeatWatcher | None = None,
+        owed: OwedKeys | None = None,
+    ) -> None:
+        self.owed = owed
+        self.cache = cache
+        self.scratch = scratch
+        self.ledger = ledger
+        self.watcher = watcher or HeartbeatWatcher()
+        self.tombstones = Tombstones(cache)
+
+    async def run_once(
+        self, now: float, live_app_status: Callable[[str, str], Awaitable[str | None]]
+    ) -> SweepReport:
+        report = SweepReport()
+        connectors = self._connectors()
+        for org, connector, directory in connectors:
+            try:
+                status = await live_app_status(org, connector)
+            except Exception as exc:
+                logger.warning("sweeper.status_unreadable error_class=%s", type(exc).__name__)
+                report.skipped_unknown += 1
+                continue
+            if status is None or status == APP_STATUS_DELETING:
+                self._remove_connector(directory, report)
+            else:
+                self._sweep_live(directory, now, report)
+        await self._sweep_tombstones(now, live_app_status, report)
+        if self.owed is not None:
+            await self._sweep_owed(live_app_status, report)
+        if self.scratch is not None:
+            self._sweep_indexes(self.scratch, now, report)
+        if self.ledger is not None:
+            report.ledger_rows_reaped = self.ledger.reap()
+        return report
+
+    def _connectors(self) -> list[tuple[str, str, Path]]:
+        found: list[tuple[str, str, Path]] = []
+        for org in _children(self.cache):
+            if not org.is_dir() or org.name.startswith("."):
+                continue
+            found += [(org.name, c.name, c) for c in _children(org) if c.is_dir() and not c.name.startswith(".")]
+        return found
+
+    def _remove_connector(self, directory: Path, report: SweepReport) -> None:
+        # Every working dir of the connector, one level of repos down: a live owner means its watchdog is about to stop it.
+        if any(self._in_use(d, report) for d in _working_dirs(directory)):
+            report.retry_later += 1
+            return
+        self._rmtree(directory, report)
+
+    def _in_use(self, directory: Path, report: SweepReport) -> bool:
+        """True when a live owner uses ``directory``; kills the groups of dead local owners on the way."""
+        verdict = judge_dir(directory, self.watcher)
+        for owner in verdict.dead_local:
+            if kill_owned_group(owner):
+                report.killed_groups += 1
+        return verdict.live
+
+    def _sweep_live(self, connector_dir: Path, now: float, report: SweepReport) -> None:
+        for repo in _children(connector_dir):
+            if not repo.is_dir():
+                continue
+            self._sweep_staging(repo / "staging", now, report)
+            self._sweep_listing(repo / "listing", now, report)
+
+    def _sweep_staging(self, staging: Path, now: float, report: SweepReport) -> None:
+        for entry in _children(staging):
+            if entry.is_dir() and not self._in_use(entry, report) and self._unowned_ok(entry, now):
+                self._rmtree(entry, report)
+
+    def _sweep_listing(self, listing: Path, now: float, report: SweepReport) -> None:
+        current = _pointer_target(listing)
+        for entry in _children(listing):
+            if entry.name == layout.LISTING_POINTER:
+                continue
+            if not entry.is_dir():
+                # A pointer temp file left by a writer that died before its rename.
+                if entry.name.startswith(layout.LISTING_POINTER) and _older(entry, now, UNOWNED_GRACE_S):
+                    self._unlink(entry, report)
+                continue
+            if entry.name == current:
+                continue  # the pointer's version is never removed here; its readers are the owners of its dir
+            if not self._in_use(entry, report) and self._unowned_ok(entry, now):
+                self._rmtree(entry, report)
+
+    def _unowned_ok(self, directory: Path, now: float) -> bool:
+        """A dir with no owner file at all is removed only once it is old enough that its creator would have marked it."""
+        if judge_dir(directory, self.watcher).any_file:
+            return True
+        return _older(directory, now, UNOWNED_GRACE_S)
+
+    def _sweep_indexes(self, scratch: Path, now: float, report: SweepReport) -> None:
+        for entry in _children(scratch):
+            if not (entry.name.startswith("index.") and entry.name.endswith(".sqlite")):
+                continue
+            owner = read_owner(index_owner_file(entry))
+            if owner is None:
+                dead = _older(entry, now, UNOWNED_GRACE_S)
+            elif owner.hostname == socket.gethostname():
+                dead = owner_gone_here(owner)
+                if dead and kill_owned_group(owner):
+                    report.killed_groups += 1
+            else:
+                dead = False  # scratch is local; a foreign owner's file here is not ours to judge
+            if dead:
+                self._unlink(entry, report)
+                self._unlink(index_owner_file(entry), report, count=False)
+
+    async def _sweep_tombstones(
+        self, now: float, live_app_status: Callable[[str, str], Awaitable[str | None]], report: SweepReport
+    ) -> None:
+        for org, connector in self.tombstones.listed():
+            age = self.tombstones.age_s(org, connector, now)
+            if age is None:
+                continue
+            try:
+                status = await live_app_status(org, connector)
+            except Exception:
+                continue  # unknown: keep the mark
+            if status is None:
+                gone_dir = layout.connector_dir(self.cache, org, connector)
+                if not gone_dir.exists() and age > GONE_TOMBSTONE_TTL_S and self.tombstones.remove(org, connector):
+                    report.tombstones_removed += 1
+            elif status != APP_STATUS_DELETING and age > STALE_TOMBSTONE_GRACE_S:
+                if self.tombstones.remove(org, connector):
+                    report.tombstones_removed += 1
+
+    async def _sweep_owed(
+        self, live_app_status: Callable[[str, str], Awaitable[str | None]], report: SweepReport
+    ) -> None:
+        """Delete owed-ledger keys of connectors the graph says are gone. Only a successful read that finds no
+        connector counts: an unreadable graph, a connector that exists (any status) or a key that does not parse is
+        left alone. The keys' owners delete their own on drain; this is for owners that no longer exist."""
+        assert self.owed is not None
+        try:
+            keys = await self.owed.list_keys_in_directory(OWED_ROOT + "/")
+        except Exception as exc:
+            logger.warning("sweeper.owed_unreadable error_class=%s", type(exc).__name__)
+            return
+        verdict: dict[tuple[str, str], bool] = {}
+        for full in keys:
+            if not full.startswith(OWED_ROOT + "/"):
+                continue
+            parts = full[len(OWED_ROOT) + 1 :].split("/")
+            if len(parts) != 4 or not all(parts):
+                continue
+            org, connector = unquote(parts[1]), unquote(parts[2])
+            if (org, connector) not in verdict:
+                try:
+                    verdict[(org, connector)] = await live_app_status(org, connector) is None
+                except Exception:
+                    verdict[(org, connector)] = False
+            if verdict[(org, connector)]:
+                try:
+                    if await self.owed.delete_config(full):
+                        report.owed_keys_removed += 1
+                except Exception as exc:
+                    logger.warning("sweeper.owed_delete_failed error_class=%s", type(exc).__name__)
+
+    def _rmtree(self, path: Path, report: SweepReport) -> None:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            if exc.errno in _RETRY:
+                report.retry_later += 1
+                return
+            raise
+        report.removed.append(str(path.relative_to(self.cache)) if path.is_relative_to(self.cache) else str(path))
+
+    def _unlink(self, path: Path, report: SweepReport, *, count: bool = True) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno in _RETRY:
+                report.retry_later += 1
+                return
+            raise
+        if count:
+            report.removed.append(path.name)
+
+
+def _children(directory: Path) -> list[Path]:
+    try:
+        return sorted(Path(e.path) for e in os.scandir(directory))
+    except OSError:
+        return []
+
+
+def _working_dirs(connector_dir: Path) -> list[Path]:
+    dirs: list[Path] = []
+    for repo in _children(connector_dir):
+        dirs += [d for d in _children(repo / "staging") if d.is_dir()]
+        dirs += [d for d in _children(repo / "listing") if d.is_dir()]
+        dirs.append(repo)
+    return dirs
+
+
+def _pointer_target(listing: Path) -> str | None:
+    try:
+        text = (listing / layout.LISTING_POINTER).read_text("utf-8").strip()
+    except OSError:
+        return None
+    return f"v.{text}" if text and not text.startswith("v.") else (text or None)
+
+
+def _older(path: Path, now: float, seconds: float) -> bool:
+    try:
+        return now - path.stat().st_mtime > seconds
+    except OSError:
+        return False

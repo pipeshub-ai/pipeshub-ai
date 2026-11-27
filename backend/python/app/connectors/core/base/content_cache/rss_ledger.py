@@ -1,0 +1,143 @@
+"""The container-wide memory ledger for fetches, and the model that prices one.
+
+One file under container-local scratch, read and written under ``flock``. Rows are ``(pid, start_ticks, ticket,
+committed_bytes)``. Every process of the container that fetches admits through it: ``available - sum(live committed)
+>= expected + reserve``. Rows of dead pids, and of pids whose start time differs (recycled), are dropped on every
+update, so a crashed process never holds memory for good.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.connectors.core.base.content_cache.owner import start_ticks_of
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerRow:
+    pid: int
+    start_ticks: int
+    ticket: str
+    committed: int
+
+
+def _live(row: LedgerRow) -> bool:
+    return row.start_ticks != 0 and start_ticks_of(row.pid) == row.start_ticks
+
+
+class RssLedger:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def _locked(self) -> Iterator[list[LedgerRow]]:
+        """The live rows, with the file locked; whatever the caller leaves in the list is written back."""
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            raw = b""
+            while chunk := os.read(fd, 65536):
+                raw += chunk
+            try:
+                loaded = [LedgerRow(int(r[0]), int(r[1]), str(r[2]), int(r[3])) for r in json.loads(raw or b"[]")]
+            except (ValueError, TypeError, IndexError):
+                loaded = []  # an unreadable ledger holds nobody: fail open for admission, never wedge it
+            rows = [r for r in loaded if _live(r)]
+            yield rows
+            data = json.dumps([[r.pid, r.start_ticks, r.ticket, r.committed] for r in rows]).encode()
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, data)
+        finally:
+            os.close(fd)  # closing drops the lock
+
+    def rows(self) -> list[LedgerRow]:
+        with self._locked() as rows:
+            return list(rows)
+
+    def committed(self) -> int:
+        return sum(r.committed for r in self.rows())
+
+    def reap(self) -> int:
+        """Drop the rows of dead or recycled pids now; returns how many were dropped."""
+        try:
+            total = len(json.loads(self.path.read_bytes() or b"[]"))
+        except (OSError, ValueError):
+            total = 0
+        return max(0, total - len(self.rows()))
+
+    def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+        """Commit ``expected`` bytes for this process and return the ticket, or None when they do not fit now."""
+        with self._locked() as rows:
+            if available - sum(r.committed for r in rows) < expected + reserve:
+                return None
+            pid = os.getpid()
+            ticket = uuid.uuid4().hex
+            rows.append(LedgerRow(pid, start_ticks_of(pid) or 0, ticket, max(0, expected)))
+            return ticket
+
+    def release(self, ticket: str) -> None:
+        with self._locked() as rows:
+            rows[:] = [r for r in rows if r.ticket != ticket]
+
+
+@dataclass(frozen=True, slots=True)
+class RssModel:
+    """``expected = a + b * objects + c * largest_object`` (bytes of anonymous memory of a chunk's git group)."""
+
+    a: float
+    b: float
+    c: float
+
+    def expected(self, objects: int, largest: int) -> int:
+        return int(self.a + self.b * objects + self.c * largest)
+
+
+def fit_rss_model(samples: Sequence[tuple[int, int, int]], fallback: RssModel) -> RssModel:
+    """Least squares over ``(objects, largest, rss_anon_sum)`` samples. Fewer than 4 samples, a singular system or a
+    negative coefficient keeps the corresponding part of ``fallback``: the model never prices below what it was told."""
+    if len(samples) < 4:
+        return fallback
+    rows = [[1.0, float(o), float(lg)] for o, lg, _ in samples]
+    ys = [float(y) for _, _, y in samples]
+    n = 3
+    ata = [[sum(r[i] * r[j] for r in rows) for j in range(n)] for i in range(n)]
+    aty = [sum(r[i] * y for r, y in zip(rows, ys, strict=True)) for i in range(n)]
+    for i in range(n):  # a ridge so a constant column (all chunks one size) stays solvable
+        ata[i][i] += 1e-6 * (ata[i][i] or 1.0)
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(ata[r][col]))
+        if abs(ata[piv][col]) < 1e-12:
+            return fallback
+        ata[col], ata[piv] = ata[piv], ata[col]
+        aty[col], aty[piv] = aty[piv], aty[col]
+        for r in range(col + 1, n):
+            f = ata[r][col] / ata[col][col]
+            for c in range(col, n):
+                ata[r][c] -= f * ata[col][c]
+            aty[r] -= f * aty[col]
+    sol = [0.0] * n
+    for i in reversed(range(n)):
+        sol[i] = (aty[i] - sum(ata[i][j] * sol[j] for j in range(i + 1, n))) / ata[i][i]
+    a, b, c = (s if s >= 0 else f for s, f in zip(sol, (fallback.a, fallback.b, fallback.c), strict=True))
+    return RssModel(a, b, c)
+
+
+def rss_anon_of(pid: int) -> int:
+    """``RssAnon`` of one process in bytes (0 when it is gone); sum it over a group for the model's samples."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("RssAnon:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
