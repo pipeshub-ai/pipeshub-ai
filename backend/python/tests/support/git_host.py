@@ -90,11 +90,18 @@ class GitHttpHost:
     root: Path
     authorizations: list[str | None] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
+    # The (inflated) body of every POST, in order: what a fetch asked for (``want`` lines, ``filter``, ``deepen``).
+    bodies: list[bytes] = field(default_factory=list)
     port: int = 0
     # A path prefix -> where a request under it is redirected (302), as a hostile host would send git elsewhere.
     redirects: dict[str, str] = field(default_factory=dict[str, str])
     # Seconds each request waits before it is answered (a host that hangs).
     delay_s: float = 0.0
+    # A path prefix -> the status and body every request under it is answered with (a host that refuses: 401, 403, 404,
+    # 429, 500). ``fail_after`` lets that many requests under the prefix through first (a host that fails mid-run).
+    faults: dict[str, tuple[int, bytes]] = field(default_factory=dict[str, tuple[int, bytes]])
+    fail_after: int = 0
+    _fault_seen: int = 0
     _runner: web.AppRunner | None = None
 
     async def start(self, host: str = "127.0.0.1", *, tls: ssl.SSLContext | None = None) -> str:
@@ -117,10 +124,17 @@ class GitHttpHost:
         self.paths.append(request.path_qs)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
+        for prefix, (status, text) in self.faults.items():
+            if request.path.startswith(prefix):
+                self._fault_seen += 1
+                if self._fault_seen > self.fail_after:
+                    return web.Response(status=status, body=text)
         for prefix, location in self.redirects.items():
             if request.path.startswith(prefix):
                 return web.Response(status=302, headers={"Location": location})
         body = await request.read()
+        if request.method == "POST":
+            self.bodies.append(body)
         env = {
             "PATH": os.environ["PATH"],
             "GIT_PROJECT_ROOT": str(self.root),

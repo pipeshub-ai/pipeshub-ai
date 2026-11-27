@@ -154,6 +154,13 @@ on:
       - 'backend/python/app/connectors/sources/github/**'
       - 'backend/python/app/sources/external/github/**'
       - 'backend/python/app/sources/client/github/**'
+      # Its git mode (content_cache, the spawn chain, the stored-row read shared with the processor) and the stored-row equality
+      # test on every graph store (tests/integration/graph_db/test_stored_row_equality.py).
+      - 'backend/python/app/connectors/core/base/content_cache/**'
+      - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/app/connectors/sources/local_repo/store.py'
+      - 'backend/python/harness_core/repos/**'
       # The GitLab connector end to end against a simulated GitLab
       # (tests/integration/gitlab_simulated): any change to the connector or its clients.
       - 'backend/python/tests/integration/gitlab_simulated/**'
