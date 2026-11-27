@@ -242,7 +242,8 @@ def test_the_diff_mapping_is_golden_for_gitlinks_mode_changes_symlinks_and_file_
 
 
 # -- TG-18 -----------------------------------------------------------------------------------------------------------------
-async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_and_the_scratch_index_is_gone(rig: SyncRig) -> None:
+@pytest.mark.parametrize("loss", ["version_dir_only_pointer_dangles", "whole_listing_dir"])
+async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_and_the_scratch_index_is_gone(rig: SyncRig, loss: str) -> None:
     repos = rig.repos()[0]
     repo = rig.source.repo()
     assert await repos._full_sync(repo, rig.source.head()) is True
@@ -250,7 +251,13 @@ async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_an
     key = RepoKey("org1", "conn1", "1")
     listing_dir = layout.listing_dir(repos.git.cache_root, key)
     assert listing_dir.is_dir()
-    shutil.rmtree(listing_dir)
+    if loss == "whole_listing_dir":
+        shutil.rmtree(listing_dir)
+    else:
+        current = repos.git._listing(repo).current(key)
+        assert current is not None
+        shutil.rmtree(current)  # the pointer still names it
+        assert layout.listing_pointer(repos.git.cache_root, key).exists()
     scratch = rig.tmp / "scratch"
     assert not any(scratch.rglob("*.sqlite")), "a run's index is removed when the run ends"
     before = len(rig.uploads(listing=True))
