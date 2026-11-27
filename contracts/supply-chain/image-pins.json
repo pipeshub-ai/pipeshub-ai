@@ -81,6 +81,7 @@
       "ref": "pipeshub/connectors-simulator:it",
       "category": "first-party",
       "files": [
+        "deployment/docker-compose/docker-compose.integration.azure-files-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.bookstack-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",

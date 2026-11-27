@@ -46,6 +46,7 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
 # fixtures live in integration/ (INTEGRATION_FILES below).
 NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
                "docker-compose.integration.azure-blob-sim.yml",
+               "docker-compose.integration.azure-files-sim.yml",
                "docker-compose.integration.gcs-sim.yml",
                "docker-compose.integration.r2-sim.yml",
                "docker-compose.integration.s3-sim.yml")
