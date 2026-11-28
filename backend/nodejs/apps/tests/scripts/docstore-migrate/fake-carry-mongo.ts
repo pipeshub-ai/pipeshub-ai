@@ -1,7 +1,8 @@
 /** An in-memory `CarryMongo` for the carriers' tests: raw documents per collection, read through the carriers' own `sourceDoc`. */
 import { ObjectId } from 'mongodb';
 import { sourceDoc } from '../../../src/scripts/docstore-migrate/carry/plain';
-import type { CarryMongo, Doc, SourceDoc } from '../../../src/scripts/docstore-migrate/carry/types';
+import { filterQuery } from '../../../src/scripts/docstore-migrate/carry/run';
+import type { CarryFilter, CarryMongo, Doc, SourceDoc, SourceRead } from '../../../src/scripts/docstore-migrate/carry/types';
 
 const keyOf = (id: unknown): string => (id instanceof ObjectId ? `o:${id.toHexString()}` : `s:${String(id)}`);
 const idOf = (id: string, oid: boolean): ObjectId | string => (oid ? new ObjectId(id) : id);
@@ -41,8 +42,21 @@ export class FakeCarryMongo implements CarryMongo {
     return this.data.get(collection)?.get(keyOf(id));
   }
 
-  async *scan(collection: string, read: { pick?: readonly string[]; idPaths?: readonly string[]; order?: 'id' } = {}): AsyncIterable<SourceDoc> {
-    const docs = this.docs(collection);
+  async *scan(collection: string, read: SourceRead = {}): AsyncIterable<SourceDoc> {
+    yield* this.read(collection, this.docs(collection), read);
+  }
+
+  /** As MongoDB matches `{field: {$in: values}}` on scalar fields: equal to one of the values, every field. */
+  async *find(collection: string, filter: CarryFilter, read: SourceRead = {}): AsyncIterable<SourceDoc> {
+    const query = filterQuery(filter);
+    if (!query) return;
+    const docs = this.docs(collection).filter((raw) =>
+      Object.entries(query).every(([f, c]) => (c.$in as unknown[]).includes(raw[f])),
+    );
+    yield* this.read(collection, docs, read);
+  }
+
+  private *read(collection: string, docs: Doc[], read: SourceRead): Iterable<SourceDoc> {
     if (read.order === 'id') docs.sort((a, b) => (keyOf(a._id) < keyOf(b._id) ? -1 : keyOf(a._id) > keyOf(b._id) ? 1 : 0));
     for (const raw of docs) {
       const projected = read.pick

@@ -642,6 +642,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         mongo.del('sessionEvents', dangling._id);
         await applyCarried(
           pg,
+          mongo,
           'sessionEvents',
           [],
           [String(dangling._id)],

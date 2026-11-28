@@ -27,7 +27,11 @@ import type { MigrationRuntime } from './runtime';
 import type { JobState } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carrierOfCollection, carriersOfFields } from './carry';
-import { applyCarried, resyncCarried } from './carry/run';
+import {
+  accountsChangedCarried,
+  applyCarried,
+  resyncCarried,
+} from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
 import { dropRefusals } from './refusals';
 
@@ -391,6 +395,7 @@ export async function follow(
           // the fields a carrier keeps elsewhere (the coding-engine choices of a user, an org, a chat) follow their document
           await applyCarried(
             carryPg(rt),
+            carryMongo(rt),
             m.collection,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -401,6 +406,7 @@ export async function follow(
         for (const [coll, c] of carried) {
           await applyCarried(
             carryPg(rt),
+            carryMongo(rt),
             coll,
             [...c.upserts.values()] as never[],
             [...c.deletes],
@@ -417,6 +423,10 @@ export async function follow(
         ])
           accounts.add(id);
         await syncCredentialRows(rt, accounts, credentialDeleted);
+        await accountsChangedCarried(carryPg(rt), carryMongo(rt), [
+          ...(users?.upserts.keys() ?? []),
+          ...(users?.deletes ?? []),
+        ]);
         if (slackLinksChanged) await syncSlackLinkRows(rt, js);
         pending.clear();
         credentials.length = 0;

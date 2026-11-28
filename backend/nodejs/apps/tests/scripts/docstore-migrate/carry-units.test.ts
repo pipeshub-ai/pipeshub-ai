@@ -13,7 +13,10 @@ import { CODING_ENGINE_CHOICES } from '../../../src/scripts/docstore-migrate/car
 import { BUILT_IN_CARRIERS, CARRIERS, EDITION_CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import { EDITION_DOCSTORE_COVERAGE } from '../../../src/edition';
 import {
+  accountsChangedCarried,
   applyCarried,
+  filterQuery,
+  mongoCarry,
   releaseCarried,
   copyCarried,
   resyncCarried,
@@ -22,7 +25,7 @@ import {
   verifyCarried,
   type CarryPg,
 } from '../../../src/scripts/docstore-migrate/carry/run';
-import type { Carrier, Doc, SourceDoc } from '../../../src/scripts/docstore-migrate/carry/types';
+import type { Carrier, CarryFilter, CarryMongo, Doc, SourceDoc } from '../../../src/scripts/docstore-migrate/carry/types';
 import { FakeCarryMongo } from './fake-carry-mongo';
 import * as fx from './carry-fixtures';
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
@@ -218,7 +221,7 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       const c: Carrier = { ...fake(new Map(), calls), withDocument: true };
       const U1 = 'a'.repeat(24);
       const U2 = 'b'.repeat(24);
-      await writeWithDocuments({} as never, 'users', [{ _id: new ObjectId(U1), codingEngine: 'x' }, { _id: new ObjectId(U2) }], new Set([U2]), [c]);
+      await writeWithDocuments({} as never, new FakeCarryMongo(), 'users', [{ _id: new ObjectId(U1), codingEngine: 'x' }, { _id: new ObjectId(U2) }], new Set([U2]), [c]);
       // the skipped one's fields go (its rows are gone), the other's are written
       expect(calls).to.deep.equal([
         { op: 'remove', collection: 'users', ids: [U2] },
@@ -226,17 +229,17 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       ]);
       // nothing of the batch is written when one document cannot be read: the unit fails, the documents' rows with it
       let err: Error | undefined;
-      await writeWithDocuments({} as never, 'users', [{ _id: U1, bad: { ref: new ObjectId() } }], new Set(), [{ ...c, reads: { users: { pick: ['bad'] } } }]).catch((e: Error) => (err = e));
+      await writeWithDocuments({} as never, new FakeCarryMongo(), 'users', [{ _id: U1, bad: { ref: new ObjectId() } }], new Set(), [{ ...c, reads: { users: { pick: ['bad'] } } }]).catch((e: Error) => (err = e));
       expect(err?.message).to.contain('nothing of this batch was written');
       // a collection the carrier takes whole is not a field: writeWithDocuments never writes it
       calls.length = 0;
-      await writeWithDocuments({} as never, 'agentWorkspaceHeads', [{ _id: 'h' }], new Set(), [c]);
+      await writeWithDocuments({} as never, new FakeCarryMongo(), 'agentWorkspaceHeads', [{ _id: 'h' }], new Set(), [c]);
       expect(calls).to.deep.equal([]);
       const mongo = new FakeCarryMongo({ agentWorkspaceHeads: [{ _id: 'h', revision: 1 }], users: [{ _id: new ObjectId(U1), codingEngine: 'x' }, { _id: new ObjectId(U2), codingEngine: 'z' }] });
       await copyCarried(noPg, mongo, [c]);
       expect(calls.map((x) => x.collection), 'the carrier step copies only what is not written with the documents').to.deep.equal(['agentWorkspaceHeads']);
       calls.length = 0;
-      await applyCarried(noPg, 'users', [{ _id: new ObjectId(U1), codingEngine: 'y' }], [U2], [c]);
+      await applyCarried(noPg, new FakeCarryMongo(), 'users', [{ _id: new ObjectId(U1), codingEngine: 'y' }], [U2], [c]);
       expect(calls).to.deep.equal([{ op: 'remove', collection: 'users', ids: [U2] }]);
       calls.length = 0;
       // the copy refused U2 whole (and a member of U1, which is not U1): the resync writes U1's fields only
@@ -254,7 +257,7 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       const calls: Call[] = [];
       const c: Carrier = { ...fake(new Map(), calls), withDocument: true };
       const [U1, U2] = ['a'.repeat(24), 'b'.repeat(24)];
-      await writeWithDocuments({} as never, 'users', [{ _id: new ObjectId(U1), codingEngine: 'x' }, { _id: new ObjectId(U2) }], new Set([U2, `${U1}.members[0]`]), [c]);
+      await writeWithDocuments({} as never, new FakeCarryMongo(), 'users', [{ _id: new ObjectId(U1), codingEngine: 'x' }, { _id: new ObjectId(U2) }], new Set([U2, `${U1}.members[0]`]), [c]);
       expect(calls).to.deep.equal([
         { op: 'remove', collection: 'users', ids: [U2] },
         { op: 'write', collection: 'users', ids: [U1] },
@@ -346,20 +349,61 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
         pgCalls.push(write);
         return fn({} as never);
       };
-      await applyCarried(pg, 'agentWorkspaceHeads', [{ _id: 'a', revision: 2 }], ['b'], [fake(new Map(), calls)]);
+      await applyCarried(pg, new FakeCarryMongo(), 'agentWorkspaceHeads', [{ _id: 'a', revision: 2 }], ['b'], [fake(new Map(), calls)]);
       expect(calls).to.deep.equal([
         { op: 'remove', collection: 'agentWorkspaceHeads', ids: ['b'] },
         { op: 'write', collection: 'agentWorkspaceHeads', ids: ['a'] },
       ]);
       expect(pgCalls).to.deep.equal([true]);
-      await applyCarried(pg, 'agentRuns', [{ _id: 'r' }], [], [fake(new Map(), calls)]);
-      await applyCarried(pg, 'agentWorkspaceHeads', [], [], [fake(new Map(), calls)]);
+      await applyCarried(pg, new FakeCarryMongo(), 'agentRuns', [{ _id: 'r' }], [], [fake(new Map(), calls)]);
+      await applyCarried(pg, new FakeCarryMongo(), 'agentWorkspaceHeads', [], [], [fake(new Map(), calls)]);
       expect(calls).to.have.length(2);
       let err: Error | undefined;
-      await applyCarried(pg, 'agentWorkspaceHeads', [{ _id: 'a', ref: new ObjectId() }], [], [fake(new Map(), calls)]).catch((e: Error) => {
+      await applyCarried(pg, new FakeCarryMongo(), 'agentWorkspaceHeads', [{ _id: 'a', ref: new ObjectId() }], [], [fake(new Map(), calls)]).catch((e: Error) => {
         err = e;
       });
       expect(err?.message).to.contain('the follower stopped');
+    });
+
+    it('a carrier gets the MongoDB side with every write and remove, from the copy and the follower', async () => {
+      const seen: CarryMongo[] = [];
+      const c: Carrier = {
+        ...fake(new Map()),
+        async write(_k, _c, _d, m) {
+          seen.push(m);
+        },
+        async remove(_k, _c, _i, m) {
+          seen.push(m);
+        },
+      };
+      const mongo = new FakeCarryMongo({ agentWorkspaceHeads: [{ _id: 'a', revision: 1 }] });
+      await copyCarried(noPg, mongo, [c]);
+      await applyCarried(noPg, mongo, 'agentWorkspaceHeads', [{ _id: 'a', revision: 2 }], ['b'], [c]);
+      await writeWithDocuments({} as never, mongo, 'users', [{ _id: new ObjectId(fx.USER), codingEngine: 'x' }], new Set(), [{ ...c, withDocument: true, collections: [] }]);
+      expect(seen).to.have.length(4);
+      expect(seen.every((m) => m === mongo)).to.equal(true);
+    });
+
+    it('a carrier hears of the accounts a batch changed in its own write unit; no ids, no call; a carrier without the hook is left alone', async () => {
+      const heard: Array<{ ids: string[]; mongo: CarryMongo }> = [];
+      const pgCalls: boolean[] = [];
+      const pg: CarryPg = (fn, write) => {
+        pgCalls.push(write);
+        return fn({} as never);
+      };
+      const listening: Carrier = {
+        ...fake(new Map()),
+        async accountsChanged(_k, mongo, ids) {
+          heard.push({ ids, mongo });
+        },
+      };
+      const mongo = new FakeCarryMongo();
+      await accountsChangedCarried(pg, mongo, [], [listening, fake(new Map())]);
+      expect(heard).to.deep.equal([]);
+      await accountsChangedCarried(pg, mongo, ['u1', 'u2'], [listening, fake(new Map()), listening]);
+      expect(heard.map((h) => h.ids)).to.deep.equal([['u1', 'u2'], ['u1', 'u2']]);
+      expect(heard.every((h) => h.mongo === mongo)).to.equal(true);
+      expect(pgCalls).to.deep.equal([true, true]);
     });
 
     it('the rollback restores every collection a carrier reads', async () => {
@@ -367,6 +411,77 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       const out = await restoreCarried(noPg, new FakeCarryMongo(), [fake(new Map(), calls)]);
       expect(Object.keys(out)).to.deep.equal(['fake:agentWorkspaceHeads', 'fake:users']);
       expect(calls.map((c) => c.collection)).to.deep.equal(['agentWorkspaceHeads', 'users']);
+    });
+  });
+
+  describe('the filtered read (CarryMongo.find)', () => {
+    const docs = (): Doc[] => [
+      { _id: 'a', email: 'a@x.test', kind: 'p', n: 1 },
+      { _id: 'b', email: 'b@x.test', kind: 'p', n: 2 },
+      { _id: 'c', email: 'a@x.test', kind: 'q', n: 3 },
+    ];
+    const ids = async (it: AsyncIterable<SourceDoc>): Promise<string[]> => {
+      const out: string[] = [];
+      for await (const d of it) out.push(d.id);
+      return out.sort();
+    };
+
+    it('matches every field given, each to one of its values; a field with no values matches nothing', async () => {
+      const m = new FakeCarryMongo({ people: docs() });
+      expect(await ids(m.find('people', { email: { $in: ['a@x.test'] } }))).to.deep.equal(['a', 'c']);
+      expect(await ids(m.find('people', { email: { $in: ['a@x.test', 'b@x.test'] }, kind: { $in: ['p'] } }))).to.deep.equal(['a', 'b']);
+      expect(await ids(m.find('people', { n: { $in: [3] }, kind: { $in: ['p'] } }))).to.deep.equal([]);
+      expect(await ids(m.find('people', { email: { $in: [] } }))).to.deep.equal([]);
+      const [one] = await (async () => {
+        const out: SourceDoc[] = [];
+        for await (const d of m.find('people', { _id: { $in: ['b'] } }, { pick: ['kind'] })) out.push(d);
+        return out;
+      })();
+      expect(one?.doc).to.deep.equal({ kind: 'p' });
+    });
+
+    it('refuses anything but equality on top-level fields', () => {
+      for (const bad of [
+        { $where: { $in: ['1'] } },
+        { 'a.b': { $in: ['x'] } },
+        { '': { $in: ['x'] } },
+        { email: { $ne: 'x' } },
+        { email: { $in: ['x'], $nin: ['y'] } },
+        { email: { $in: [{ $gt: '' }] } },
+        { email: { $in: [null] } },
+        { email: 'x' },
+      ])
+        expect(() => filterQuery(bad as unknown as CarryFilter), JSON.stringify(bad)).to.throw('a carrier filter takes');
+      expect(filterQuery({ email: { $in: ['x'] }, n: { $in: [1, true] } })).to.deep.equal({ email: { $in: ['x'] }, n: { $in: [1, true] } });
+      expect(filterQuery({ email: { $in: ['x'] }, n: { $in: [] } })).to.equal(null);
+    });
+
+    it('on MongoDB: one query of the fields, with the projection and order a scan uses; none for a field with no values', async () => {
+      const calls: Array<{ query: unknown; opts: unknown; sort?: unknown }> = [];
+      const db = {
+        collection: () => ({
+          find(query: unknown, opts: unknown) {
+            const call: { query: unknown; opts: unknown; sort?: unknown } = { query, opts };
+            calls.push(call);
+            return {
+              sort(s: unknown) {
+                call.sort = s;
+              },
+              async *[Symbol.asyncIterator]() {
+                yield { _id: 'a', kind: 'p' };
+              },
+            };
+          },
+        }),
+      };
+      const m = mongoCarry(db as never);
+      expect(await ids(m.find('people', { email: { $in: ['a@x.test'] }, kind: { $in: ['p'] } }, { pick: ['kind'], order: 'id' }))).to.deep.equal(['a']);
+      expect(await ids(m.find('people', { email: { $in: [] } }))).to.deep.equal([]);
+      expect(await ids(m.scan('people', { pick: ['kind'], order: 'id' }))).to.deep.equal(['a']);
+      expect(calls).to.deep.equal([
+        { query: { email: { $in: ['a@x.test'] }, kind: { $in: ['p'] } }, opts: { projection: { kind: 1 } }, sort: { _id: 1 } },
+        { query: {}, opts: { projection: { kind: 1 } }, sort: { _id: 1 } },
+      ]);
     });
   });
 

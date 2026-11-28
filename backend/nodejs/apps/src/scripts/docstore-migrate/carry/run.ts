@@ -10,6 +10,7 @@ import { clearKeys } from './keymap';
 import { canonicalText, sourceDoc } from './plain';
 import type {
   Carrier,
+  CarryFilter,
   CarryMongo,
   Doc,
   Restored,
@@ -31,18 +32,61 @@ const readOf = (c: Carrier, collection: string): SourceRead =>
 const mongoId = (id: string, oid: boolean): ObjectId | string =>
   oid ? new ObjectId(id) : id;
 
-/** `CarryMongo` on a MongoDB database. */
-export function mongoCarry(db: Db): CarryMongo {
+const SCALAR = new Set(['string', 'number', 'boolean']);
+
+/**
+ * The MongoDB query of a `CarryFilter` (null: a field has no values, so nothing matches and no query is sent). Refuses a key that
+ * is not a plain top-level field name and any value that is not a scalar, so a filter can only ever be equality on fields.
+ */
+export function filterQuery(
+  filter: CarryFilter,
+): Record<string, { $in: Array<string | number | boolean> }> | null {
+  const out: Record<string, { $in: Array<string | number | boolean> }> = {};
+  // checked as untyped: a filter can be built from document values at run time
+  for (const [field, cond] of Object.entries(
+    filter as Record<string, unknown>,
+  )) {
+    if (!field || field.startsWith('$') || field.includes('.'))
+      throw new Error(
+        `a carrier filter takes top-level field names only: ${JSON.stringify(field)}`,
+      );
+    const keys = cond && typeof cond === 'object' ? Object.keys(cond) : [];
+    const vals = (cond as { $in?: unknown } | null)?.$in;
+    if (keys.length !== 1 || keys[0] !== '$in' || !Array.isArray(vals))
+      throw new Error(`a carrier filter takes {$in: [values]} only: ${field}`);
+    if (!vals.every((v) => SCALAR.has(typeof v)))
+      throw new Error(`a carrier filter takes plain values only: ${field}`);
+    if (!vals.length) return null;
+    out[field] = { $in: [...(vals as Array<string | number | boolean>)] };
+  }
+  return out;
+}
+
+/** `CarryMongo` on a MongoDB database (or one opened at its first read, so a step that reads nothing never opens it). */
+export function mongoCarry(source: Db | (() => Db)): CarryMongo {
+  const db = {
+    collection: (name: string) =>
+      (typeof source === 'function' ? source() : source).collection(name),
+  };
+  async function* read(
+    collection: string,
+    query: Record<string, unknown>,
+    r: SourceRead,
+  ): AsyncIterable<SourceDoc> {
+    const projection = r.pick
+      ? Object.fromEntries(r.pick.map((p) => [p, 1]))
+      : undefined;
+    const cursor = db
+      .collection(collection)
+      .find(query, projection ? { projection } : {});
+    if (r.order === 'id') cursor.sort({ _id: 1 });
+    for await (const raw of cursor) yield sourceDoc(raw, collection, r);
+  }
   return {
-    async *scan(collection, read = {}) {
-      const projection = read.pick
-        ? Object.fromEntries(read.pick.map((p) => [p, 1]))
-        : undefined;
-      const cursor = db
-        .collection(collection)
-        .find({}, projection ? { projection } : {});
-      if (read.order === 'id') cursor.sort({ _id: 1 });
-      for await (const raw of cursor) yield sourceDoc(raw, collection, read);
+    scan: (collection, r = {}) => read(collection, {}, r),
+    async *find(collection, filter, r = {}) {
+      const query = filterQuery(filter);
+      if (query) yield* read(collection, query, r);
     },
     async replace(collection, docs) {
       if (!docs.length) return;
@@ -117,6 +161,7 @@ const withDocument = (c: Carrier, collection: string): boolean =>
  */
 export async function writeWithDocuments(
   k: KernelTx,
+  mongo: CarryMongo,
   collection: string,
   raw: readonly Doc[],
   skipped: ReadonlySet<string> = new Set(),
@@ -146,14 +191,15 @@ export async function writeWithDocuments(
       throw new Error(
         `${bad.refused ?? ''}: nothing of this batch was written; correct the document, then run again`,
       );
-    if (gone.length) await c.remove(k, collection, gone);
-    if (docs.length) await c.write(k, collection, docs);
+    if (gone.length) await c.remove(k, collection, gone, mongo);
+    if (docs.length) await c.write(k, collection, docs, mongo);
   }
 }
 
 /** In the unit that removed these documents' rows: the fields `withDocument` carriers keep of them go too. */
 export async function removeWithDocuments(
   k: KernelTx,
+  mongo: CarryMongo,
   collection: string,
   ids: readonly string[],
   carriers: readonly Carrier[] = CARRIERS,
@@ -161,7 +207,7 @@ export async function removeWithDocuments(
   if (!ids.length) return;
   for (const c of carriers)
     if (withDocument(c, collection) && (c.fields[collection] ?? []).length)
-      await c.remove(k, collection, [...ids]);
+      await c.remove(k, collection, [...ids], mongo);
 }
 
 /** Carriers that read any of the collections named (all of them without a list). */
@@ -193,7 +239,7 @@ export async function copyCarried(
       const flush = async (): Promise<void> => {
         const docs = batch;
         batch = [];
-        if (docs.length) await pg((k) => c.write(k, coll, docs), true);
+        if (docs.length) await pg((k) => c.write(k, coll, docs, mongo), true);
       };
       for await (const d of mongo.scan(coll, readOf(c, coll))) {
         // before the read's own refusal: the copy took none of a refused document, so a field it cannot read stops nothing
@@ -216,6 +262,7 @@ export async function copyCarried(
 /** The follower's events for one collection: the documents written (raw, as the change stream gave them) and the ids removed. */
 export async function applyCarried(
   pg: CarryPg,
+  mongo: CarryMongo,
   collection: string,
   upserts: Doc[],
   deletes: string[],
@@ -233,9 +280,23 @@ export async function applyCarried(
         `${bad.refused ?? ''}: the follower stopped; correct the document, then run follow again`,
       );
     await pg(async (k) => {
-      if (deletes.length) await c.remove(k, collection, deletes);
-      if (docs.length) await c.write(k, collection, docs);
+      if (deletes.length) await c.remove(k, collection, deletes, mongo);
+      if (docs.length) await c.write(k, collection, docs, mongo);
     }, true);
+  }
+}
+
+/** The follower's accounts written or removed in one batch (`users` ids): each carrier with the hook follows them in its own unit. */
+export async function accountsChangedCarried(
+  pg: CarryPg,
+  mongo: CarryMongo,
+  userIds: string[],
+  carriers: readonly Carrier[] = CARRIERS,
+): Promise<void> {
+  if (!userIds.length) return;
+  for (const c of carriers) {
+    const hook = c.accountsChanged?.bind(c);
+    if (hook) await pg((k) => hook(k, mongo, userIds), true);
   }
 }
 
