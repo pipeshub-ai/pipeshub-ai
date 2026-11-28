@@ -1,4 +1,4 @@
-"""The reads of the property projection sweep (graph_0024): the records whose projected property values are out of date.
+"""The reads of the property projection sweep (graph_0028): the records whose projected property values are out of date.
 
 Both selections are vetted reads (the planner may use their indexes: row-level security keeps a plain statement from them). The org is the ambient
 one, never the argument; an argument the read refuses (a page over its bound) raises, so no page is silently cut short. The index is a revision's,
@@ -53,10 +53,10 @@ class PropertySweepMixin(PgBase):
         return [self._shape(_doc(r["doc"]), _RECORDS, None) for r in rows]
 
     async def ensure_record_change_index(self) -> None:
-        """The index is a revision's (graph_0024 builds ``nodes_record_change`` online, before the upgrade's transaction), never DDL at run time: this
+        """The index is a revision's (graph_0028 builds ``nodes_record_change`` online, before the upgrade's transaction), never DDL at run time: this
         only refuses to go on where the migration has not run."""
         if not await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.record_change_index_exists */ SELECT to_regclass($1) IS NOT NULL", CHANGE_INDEX), None):
-            raise RuntimeError("The record change index is missing: run the database migrations (graph_0024)")
+            raise RuntimeError("The record change index is missing: run the database migrations (graph_0028)")
 
     async def record_change_index_online(self) -> bool:
         """The index exists and is valid (an invalid one, left by a stopped build, is not used)."""

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -22,6 +24,14 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 ORG = "org-1"
+GRAPH_VERSIONS = Path(__file__).resolve().parents[5] / "db" / "versions" / "graph"
+
+
+def _revision_building(index: str) -> str:
+    """The revision of the one migration that builds ``index``, read from the files, so a renumbered migration fails the message check."""
+    found = [f for f in GRAPH_VERSIONS.glob("*.py") if f'"name": "{index}"' in f.read_text()]
+    assert len(found) == 1, found
+    return re.search(r'^revision = "([^"]+)"', found[0].read_text(), re.M).group(1)
 
 
 class Tx:
@@ -102,7 +112,7 @@ async def test_ensure_runs_no_ddl_and_refuses_where_the_migration_has_not_run() 
     present = Tx([], True)
     await provider(present).ensure_record_change_index()
     assert all("CREATE" not in sql.upper() for sql, _ in present.sent)
-    with pytest.raises(RuntimeError, match="graph_0024"):
+    with pytest.raises(RuntimeError, match=_revision_building("nodes_record_change")):
         await provider(Tx([], False)).ensure_record_change_index()
 
 
