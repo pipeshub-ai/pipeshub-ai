@@ -40,10 +40,17 @@ def _record() -> Record:
     )
 
 
+def _pushed_rev(content_rev: str) -> str:
+    """A push's ``externalRevisionId``: tag, digest, then the content revision it names."""
+    return f"pb1:{'a' * 64}:{content_rev}"
+
+
 def _sink(status: str = "NOT_STARTED", graph: Any = None) -> Any:  # noqa: ANN401
     graph = graph or AsyncMock()
     if isinstance(graph, AsyncMock):
-        graph.get_document = AsyncMock(return_value={"id": "rec-1", "indexingStatus": status, "contentRev": "0123456789abcdef"})
+        graph.get_document = AsyncMock(return_value={
+            "id": "rec-1", "indexingStatus": status, "contentRev": "0123456789abcdef", "externalRevisionId": _pushed_rev("0123456789abcdef"),
+        })
     graph.batch_update_nodes = AsyncMock(return_value=True)
     vectors = AsyncMock()
     vectors.apply = AsyncMock(return_value=True)
@@ -211,6 +218,20 @@ async def test_values_of_an_older_revision_are_not_projected_onto_the_newer_reco
     same = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef"}
     await _sink().index(TransformContext(record=_record(), settings=same))
     assert projected.await_args.kwargs["provided"] is values
+
+
+async def test_values_are_not_projected_once_a_later_push_names_another_revision(projected: AsyncMock) -> None:
+    """A push moves ``externalRevisionId`` and leaves ``contentRev`` as this run wrote it: the later push is seen there."""
+    values = _pushed_values()
+    run = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef"}
+    for named in (_pushed_rev("fedcba9876543210"), None, "not-a-push-revision"):
+        orch = _sink()
+        orch.graph_provider.get_document = AsyncMock(return_value={
+            "id": "rec-1", "indexingStatus": "NOT_STARTED", "contentRev": "0123456789abcdef", "externalRevisionId": named,
+        })
+        projected.reset_mock()
+        await orch.index(TransformContext(record=_record(), settings=dict(run)))
+        assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED, named
 
 
 async def test_pushed_values_reach_projection_and_none_pushed_is_none(projected: AsyncMock) -> None:

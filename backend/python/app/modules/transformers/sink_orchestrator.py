@@ -8,6 +8,7 @@ from app.config.constants.arangodb import (
     Connectors,
     ProgressStatus,
 )
+from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -413,10 +414,16 @@ class SinkOrchestrator(Transformer):
         return bound if isinstance(bound, str) and bound else (record_doc.get("contentRev") or None)
 
     def _values_for(self, ctx: TransformContext, record_doc: dict[str, Any]) -> object:
-        """The handed values, only while the record still names the revision they came from."""
+        """The handed values, only while the record still names the revision they came from.
+
+        A push names its revision in ``externalRevisionId`` and leaves ``contentRev`` as the run wrote it, so a
+        later push is seen only there (the same check as the processor's ``_pushed_properties``).
+        """
         bound = ctx.settings.get(DOWNLOADED_REV)
-        if isinstance(bound, str) and bound and record_doc.get("contentRev") != bound:
-            return NOT_PROVIDED  # projection counts the refusal (``values_unavailable``)
+        if isinstance(bound, str) and bound:
+            named = parse_revision_id(record_doc.get("externalRevisionId"))
+            if named is None or named[2] != bound:
+                return NOT_PROVIDED  # projection counts the refusal (``values_unavailable``)
         return ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
 
     async def _project_properties(self, ctx: TransformContext, record_doc: dict[str, Any]) -> None:
