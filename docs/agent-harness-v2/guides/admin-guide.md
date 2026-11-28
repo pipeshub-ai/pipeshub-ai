@@ -35,8 +35,13 @@ whether durable agent runs are on, and why not.
    must allow it (FLAGS.md).
 
 Coding engines need one more operator switch, `HARNESS_ENGINE_RUNS=true`, which is off by default. On Compose,
-set it in `.env` and restart the app container; the Helm chart does not set it. They also need `SANDBOX_MODE=broker`, the shipped default
-(`backend/python/app/utils/env_flags.py`).
+`./install.sh --enable-engines` turns them on, on a new install or an existing one: it installs gVisor on a Linux
+Docker Engine, moves code execution to the sandbox broker (`SANDBOX_MODE=broker`, the shipped default,
+`backend/python/app/utils/env_flags.py`), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
+`PIPESHUB_ENGINES=on` to `.env`, and restarts the broker and its proxies, then the app. It refuses an app image
+without the sandbox broker and an install with the harness off, and a second run changes nothing.
+`./install.sh --disable-engines` turns them off again and keeps gVisor and the images. The Helm chart does not set
+`HARNESS_ENGINE_RUNS`.
 
 ### Switches
 
@@ -64,7 +69,8 @@ release's behaviour on upgrade, true runs the hardened defaults; `install.sh` wr
 The release requires gVisor (`runsc`) for coding engines: `engineProfile.isolationMin` is `gvisor` in
 `contracts/harness/core/policy/release.json`. Without `runsc` an engine run is refused (`gvisor_unavailable`) and
 admins see "Coding engines need the gVisor sandbox runtime on this server". `run_code` and every other feature keep
-working. `./install.sh --install-gvisor` installs it ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
+working. `./install.sh --enable-engines` installs it with the rest of what engines need, and
+`./install.sh --install-gvisor` installs it alone ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 
 For development and tests only, `PIPESHUB_ENGINES_WITHOUT_GVISOR=true` (exactly `true`) runs engines on hardened
 runc, and admins see "Coding engines run without gVisor — weaker isolation". An agent whose engine profile asks

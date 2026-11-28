@@ -43,8 +43,11 @@ proxy's control port on its own container.
 Durable runs need a MongoDB replica set with a `majority` journal, the relay and the worker; Compose ships all
 three on. The full list, and how the app reports the first one missing, is in the admin guide's
 [Turning the harness on](admin-guide.md#turning-the-harness-on). Coding engines also need
-`HARNESS_ENGINE_RUNS=true` and, in production, gVisor (`./install.sh --install-gvisor`,
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
+`HARNESS_ENGINE_RUNS=true`, the sandbox broker, their images and, in production, gVisor:
+`./install.sh --enable-engines` sets all four up on Compose, at install or later, and restarts only the broker, its
+proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). On a curl install it downloads the
+engine build files of the release it runs (one GitHub tarball) into `.engines-src/`; building needs `python3` and
+access to github.com, pypi.org and registry.npmjs.org. `./install.sh --disable-engines` turns them off.
 
 Size the host with [sizing.md](sizing.md); for an install with no internet, follow
 [air-gapped-install.md](air-gapped-install.md).
@@ -127,8 +130,9 @@ engine run.
 
 **Engine versions** move with the release: `backend/python/harness_engines/allowlist.json` pins each engine's
 version and image, a conversation keeps the version it started on while that version stays listed, and new
-conversations start on the first one listed. Rebuild the engine images after an upgrade that changes them
-(`deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
+conversations start on the first one listed. Rebuild the engine images after an upgrade that changes them:
+`./install.sh --enable-engines` builds the ones missing for the running release (or
+`deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
 candidate gate: [Harness CVE response](runbooks.md#harness-cve-response). The upgrade pipeline (ADR-OPS-01 D7):
 a scheduled candidate job gates each engine's latest release every night and uploads a catalog entry and a
 draft allowlist change; a reviewed release adds the version beside the default, an org opts in by naming it in

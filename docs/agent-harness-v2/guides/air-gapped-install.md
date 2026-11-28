@@ -143,8 +143,11 @@ docker load -i pxh-engines.tar.gz
 ```
 
 Or push them to your mirror under the same names and set `HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000`.
-Coding engines are off until `.env` sets `HARNESS_ENGINE_RUNS=true` (and, in production, gVisor:
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
+Coding engines are off until `./install.sh --enable-engines` turns them on. With the images loaded it needs no
+network: it reads the images the app image's own allowlist names, finds them on the Docker host and builds nothing.
+gVisor's download needs a route out, so on an air-gapped host install it by hand first
+([GVISOR.md](../../../deployment/docker-compose/GVISOR.md), "By hand", with the files carried in); without it the
+installer says so and engine runs are refused.
 Without that setting a copy in your registry under another name is not used: pull it and `docker tag` it to the
 name above. An image
 the broker can neither find nor pull makes its engine unavailable (`broker.engine_image_unavailable`), and admins
