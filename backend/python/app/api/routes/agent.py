@@ -5422,14 +5422,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
                 if not perm:
                     raise AgentNotFoundError(agent_id)
-            # The agent record's own flag, never the request's.
+            agent = await agent_for_chat(
+                agent, graph_provider, org_key, agent_id, config_service, resolved=resolved is not None,
+            )
+            # The agent record's own flag, never the request's. Resolved on the definition the turn runs:
+            # the binding is versioned, so an unpublished draft's binding must not decide whose knowledge it reads.
             knowledge_user_id = (
                 await _service_agent_knowledge_user_id(agent, graph_provider, logger, org_key)
                 if agent.get("isServiceAccount", False)
                 else user_context["userId"]
-            )
-            agent = await agent_for_chat(
-                agent, graph_provider, org_key, agent_id, config_service, resolved=resolved is not None,
             )
             if stored_agent_gates(agent.get(AGENT_GATES_FIELD)) is not None:
                 # WP-31 D: only the agent harness holds a run to the agent's plan approval and checks; this loop

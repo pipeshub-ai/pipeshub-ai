@@ -412,6 +412,23 @@ class TestTheAgentsKnowledgeIdentityMustStillWork:
         assert call["user_info"]["email"] != "alice@acme.test"
         assert scope_users == ["u-alice"]
 
+    @pytest.mark.parametrize(
+        ("live", "published", "reads_as"),
+        [("bound-svc", None, "u-alice"), ("member-svc", "u-svc", "u-svc")],
+    )
+    def test_the_published_binding_decides_not_an_unpublished_draft(
+        self, graph, loop, monkeypatch, live, published, reads_as
+    ) -> None:
+        # The binding is part of the versioned definition: a draft that cleared or changed it does not run yet.
+        async def published_version(agent: dict, *_a: object, **_k: object) -> dict:
+            return {**agent, "serviceAccountUserId": published}
+
+        monkeypatch.setattr("app.api.routes.agent.agent_for_chat", published_version)
+        _attach_sources(graph, live)
+        assert _stream(_client(graph), live, "bob").status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"]["knowledgeUserId"] == reads_as
+
     def test_an_agent_that_cannot_be_placed_in_an_org_refuses(
         self, graph, loop
     ) -> None:
