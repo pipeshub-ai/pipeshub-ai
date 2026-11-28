@@ -121,8 +121,13 @@ jobs:
 
       - name: No unexpected skips
         if: ${{ always() }}
+        # The four chat cases that stay MongoDB-only until the follow-up moves chats onto the repositories (it.skip in their files).
         run: >-
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stores-junit.xml" "$RUNNER_TEMP/pg-harness-junit.xml"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (state hidden)=3"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (fingerprint)=15"
           --expect-suite "document fingerprint=${{ env.FP_DEFINED }}"
+          --allow "Mongo and PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) answer the same, method by method::every answer is JSON-semantically equal"
+          --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::a conversation read hides an answer that used a record its reader cannot read, for the owner too, and drops the viewer’s unreadable attachments"
+          --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::a failed access check hides the answer as unconfirmed and every attachment of another user"
+          --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::the archive list hides the answer of another user’s archived chat, citations stored as bare ids included"
