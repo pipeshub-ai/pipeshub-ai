@@ -236,3 +236,30 @@ async def test_a_tool_two_servers_of_one_agent_share(store: IGraphDBProvider, ot
         assert set(await seeded.present()) == ({other_key, s2, tool} if other_keeps_one else {other_key})
     finally:
         await seeded.remove()
+
+
+async def test_a_toolset_another_agent_links_keeps_its_tools(store: IGraphDBProvider) -> None:
+    """Two agents link one toolset with a tool; the first also has a toolset of its own. Deleting the first takes its own toolset
+    and tool; the shared toolset, its tool and the link between them stay for the second agent."""
+    seeded = Seeded(store)
+    run = uuid.uuid4().hex[:10]
+    agent_key, other_key = (seeded.key(f"{k}-ts-{run}", C.AGENT_INSTANCES.value) for k in ("agent", "other"))
+    shared, own = (seeded.key(f"{k}-ts-{run}", C.AGENT_TOOLSETS.value) for k in ("shared", "own"))
+    shared_tool, own_tool = (seeded.key(f"{k}-tool-ts-{run}", C.AGENT_TOOLS.value) for k in ("shared", "own"))
+    try:
+        await seeded.agents(agent_key, other_key)
+        now = get_epoch_timestamp_in_ms()
+        assert await store.batch_upsert_nodes([{"_key": k, "name": k, "displayName": k, "type": "app", "userId": "u", "createdBy": "u",
+                                                "createdAtTimestamp": now} for k in (shared, own)], C.AGENT_TOOLSETS.value)
+        await seeded.tools(shared_tool, own_tool)
+        assert await store.batch_create_edges([_edge(C.AGENT_INSTANCES.value, a, C.AGENT_TOOLSETS.value, t) for a, t in
+                                               ((agent_key, shared), (other_key, shared), (agent_key, own))], C.AGENT_HAS_TOOLSET.value)
+        assert await store.batch_create_edges([_edge(C.AGENT_TOOLSETS.value, t, C.AGENT_TOOLS.value, tool) for t, tool in
+                                               ((shared, shared_tool), (own, own_tool))], C.TOOLSET_HAS_TOOL.value)
+        result = await store.hard_delete_agent(agent_key)
+        assert (result["agents_deleted"], result["toolsets_deleted"], result["tools_deleted"]) == (1, 1, 1)
+        assert set(await seeded.present()) == {other_key, shared, shared_tool}
+        assert await store.get_edge(shared, C.AGENT_TOOLSETS.value, shared_tool, C.AGENT_TOOLS.value, C.TOOLSET_HAS_TOOL.value) is not None
+        assert await store.get_edge(other_key, C.AGENT_INSTANCES.value, shared, C.AGENT_TOOLSETS.value, C.AGENT_HAS_TOOLSET.value) is not None
+    finally:
+        await seeded.remove()

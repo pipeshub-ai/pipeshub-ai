@@ -29021,7 +29021,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         Deletion order:
         1. Collect knowledge IDs, delete agent->knowledge relationships
         2. Delete orphaned knowledge nodes (not referenced by other agents)
-        3. Collect toolset IDs and tool IDs, delete toolset->tool relationships
+        3. Collect toolset IDs and tool IDs, delete toolset->tool relationships of toolsets no other agent links
         4. Delete orphaned tool nodes (not referenced by other toolsets)
         5. Delete agent->toolset relationships
         6. Delete orphaned toolset nodes (not referenced by other agents)
@@ -29098,17 +29098,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             toolset_ids = result[0].get("toolset_ids", []) if result else []
 
             if toolset_ids:
-                # ── Step 4: Collect tool IDs, then delete toolset->tool edges ──
+                # ── Step 4: Collect tool IDs, then delete the tool edges of the toolsets no other agent links ──
                 result = await self.client.execute_query(
                     f"""
                     MATCH (toolset:{toolset_label})-[tr:{has_tool_rel}]->(tool:{tool_label})
                     WHERE toolset.id IN $toolset_ids
+                      AND NOT EXISTS {{ MATCH (toolset)<-[:{has_toolset_rel}]-(other:{agent_label}) WHERE other.id <> $agent_id }}
                     WITH collect(DISTINCT tool.id) as tid_list, collect(tr) as rels
                     UNWIND rels as tr
                     DELETE tr
                     RETURN tid_list, count(tr) as rel_count
                     """,
-                    parameters={"toolset_ids": toolset_ids},
+                    parameters={"toolset_ids": toolset_ids, "agent_id": agent_id},
                     txn_id=transaction
                 )
                 tool_ids = []

@@ -29460,7 +29460,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         This deletes (in order):
         1. Agent -> Knowledge edges (AGENT_HAS_KNOWLEDGE)
         2. Knowledge nodes (AGENT_KNOWLEDGE)
-        3. Toolset -> Tool edges (TOOLSET_HAS_TOOL)
+        3. Toolset -> Tool edges (TOOLSET_HAS_TOOL) of the toolsets no other agent links
         4. Tool nodes (AGENT_TOOLS)
         5. Agent -> Toolset edges (AGENT_HAS_TOOLSET)
         6. Toolset nodes (AGENT_TOOLSETS)
@@ -29542,9 +29542,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             )
 
             if toolset_ids:
-                # Step 4: Delete toolset -> tool edges and collect the _to IDs
+                # Step 4: Delete the tool edges of the toolsets no other agent links, and collect the _to IDs
                 delete_tool_edges_query = f"""
                 FOR tsid IN @toolset_ids
+                    FILTER LENGTH(
+                        FOR other IN {CollectionNames.AGENT_HAS_TOOLSET.value}
+                            FILTER other._to == tsid AND other._from != @agent_doc_id
+                            LIMIT 1 RETURN 1
+                    ) == 0
                     FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
                         FILTER edge._from == tsid
                         REMOVE edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
@@ -29553,7 +29558,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
                 tool_ids = await self.execute_query(
                     delete_tool_edges_query,
-                    bind_vars={"toolset_ids": toolset_ids},
+                    bind_vars={"toolset_ids": toolset_ids, "agent_doc_id": agent_doc_id},
                     transaction=transaction
                 )
 
