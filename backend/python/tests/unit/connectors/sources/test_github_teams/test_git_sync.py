@@ -407,7 +407,7 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c._github_login = "Octo-Cat"
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rates = repos.git.rates
-    for kind in ("connect_s", "want_factor", "chunk_s", "listing_s", "paths_total"):
+    for kind in ("connect_s", "want_factor", "chunk_s", "listing_s", "paths_total", "first_byte_per_unit_s", "listing_bytes_per_unit", "after_first_byte_s"):
         assert rates.to_dict().get(kind), f"{kind} was never observed"
     assert 0 < rates.estimate("want_factor", -1) < 3
     saved = [k for k in rig.kv.data if k.startswith("/services/connectors/github/learned/")]

@@ -559,11 +559,11 @@ def test_the_first_byte_wait_grows_with_the_size_of_the_work_and_never_with_anyt
 def test_the_data_deadline_is_the_expected_bytes_over_a_low_percentile_of_the_observed_rate() -> None:
     rates = ObservedRates()
     assert data_deadline_s(rates, 1_100_000_000, "run_bps") >= 2_000, "prior: the slowest gate measured (1.1 GB in about 1,000 s)"
-    for rate in (10e6, 8e6, 12e6, 9e6, 2e6, 11e6, 10e6, 9e6, 8e6, 10e6):
+    for rate in (10e6,) * 8 + (1e6, 1e6):  # a host that is usually fast and was twice slow, the latest runs
         rates.observe("run_bps", rate)
     fast = data_deadline_s(rates, 100e6, "run_bps")
     after = 2 * 12.5  # the prior for the fixed work after the first byte, twice
-    assert 2 * 100e6 / 12e6 + after < fast <= 2 * 100e6 / 8e6 + after + 1e-9, "a low percentile of the rates, not the median"
+    assert fast == pytest.approx(2 * 100e6 / 1e6 + after), "the low percentile (the slow runs), not the median (10 MB/s)"
     assert data_deadline_s(rates, 200e6, "run_bps") - after == pytest.approx(2 * (fast - after))
 
 
