@@ -15,6 +15,6 @@ SELECT kernel.apply_rls('identity.org_slugs', 'global', p_vetted_write => true);
 -- whose vetted_read policy sees every row and who may write this table, as the vetted functions are installed.
 GRANT pipeshub_vetted_identity TO pipeshub_owner WITH SET TRUE;
 SET LOCAL ROLE pipeshub_vetted_identity;
-INSERT INTO identity.org_slugs (org_id, slug) SELECT o.org_id, o.slug FROM identity.orgs o WHERE o.slug !~ '^org-[0-9]+$';
+INSERT INTO identity.org_slugs (org_id, slug) SELECT o.org_id, o.slug FROM identity.orgs o WHERE o.slug !~ '^org-[0-9]+$' AND o.slug <> '';
 SET LOCAL ROLE pipeshub_owner;
 REVOKE pipeshub_vetted_identity FROM pipeshub_owner;

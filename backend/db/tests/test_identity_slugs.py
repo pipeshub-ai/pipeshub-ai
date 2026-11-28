@@ -128,3 +128,9 @@ def test_the_upgrade_claims_the_slug_an_existing_organisation_chose(rdb):
 def test_the_upgrade_claims_no_counter_slug(rdb):
     cluster, name = rdb
     assert _org_slugs_after_upgrade(cluster, name, "org-42") == []
+
+
+def test_the_upgrade_claims_no_empty_slug(rdb):
+    """An organisation copied with an empty slug holds no claim (the copy and the repository leave '' to the store)."""
+    cluster, name = rdb
+    assert _org_slugs_after_upgrade(cluster, name, "") == []
