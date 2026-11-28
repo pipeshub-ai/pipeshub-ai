@@ -710,7 +710,7 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector: under row-level security the planner would sort the whole connector
 
-# ---- the property projection sweep (graph_0026) -------------------------------------------------------------------------------------------
+# ---- the property projection sweep (graph_0028) -------------------------------------------------------------------------------------------
 # The sweep reads, per connector, the live records whose projected property values are out of date for (set hash, generation): a record with a usable
 # stamp (its source's modified time, else the platform write time; a number above 0) that was projected for another set (propsSet), an older generation
 # (propsGen) or an older stamp (propsSrc); a control that is not a number counts as missing. The test is on jsonb values, with no cast (check 67), and
