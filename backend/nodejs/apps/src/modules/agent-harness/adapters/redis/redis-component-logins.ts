@@ -62,7 +62,7 @@ export const componentLoginRecordKey = (
   component: SandboxPlaneComponent,
   namespace: string,
 ): string =>
-  `${namespace ? `${namespace}:` : ''}harness:component-logins:${component}`;
+  `${namespace === '' ? '' : `${namespace}:`}harness:component-logins:${component}`;
 
 /** The full `ACL SETUSER` command for a component: the password only as its SHA-256, as Redis stores it. */
 export function componentAclCommand(
@@ -133,7 +133,7 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       this.provider.keyNamespace,
     );
     await client.call('SADD', record, current);
-    const members = (await client.call('SMEMBERS', record)) as unknown;
+    const members = await client.call('SMEMBERS', record);
     const shape = new RegExp(
       `^pipeshub-${COMPONENT_NAMES[component]}-[0-9a-f]{12}$`,
     );
