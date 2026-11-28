@@ -35,6 +35,7 @@ import { JobState, releaseHeld } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carriersFor, releaseCarried, restoreCarried } from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
+import { clearMarkers } from './follow';
 import type { Carrier } from './carry/types';
 import { refusedIds } from './refusals';
 
@@ -618,6 +619,37 @@ export async function resumeRelease(
   };
 }
 
+/**
+ * MongoDB is the store again, so the move is over: the carriers let go, and a job still running (an online move's, at `cutover_done`) ends
+ * as `rollback --online` ends its own: phase `rolled_back`, done once its carriers let go (a rollback run again ends it after them), no
+ * markers left. Until it ends, the import login's surface exemption stays open and `status` reports a move in progress.
+ */
+async function releaseAndEndMove(
+  rt: MigrationRuntime,
+  failAt?: string,
+): Promise<{ note: string; left?: true }> {
+  if (!(await JobState.current(rt)))
+    return releaseAfterHandOver(rt, { failAt });
+  const js = await JobState.attach(rt, { releasing: true });
+  const { note, open, unsaved } = await releaseAfterHandOver(rt, {
+    js,
+    failAt,
+    phase: 'rolled_back',
+  });
+  try {
+    js.progress.phase = 'rolled_back';
+    await js.checkpoint();
+    if (!open) await js.finish('done');
+    await clearMarkers(rt);
+    return { note };
+  } catch (e) {
+    return {
+      note: `${unsaved?.note ?? note} Job ${String(js.id)} could not be ended (${errText(e)}): end it and remove the follower's markers by hand before another move.`,
+      ...(unsaved?.left ? { left: true as const } : {}),
+    };
+  }
+}
+
 export async function rollback(
   rt: MigrationRuntime,
   o: { reverse: boolean; allowWriters: boolean; log: Log; failAt?: string },
@@ -682,9 +714,7 @@ async function rollbackLocked(
         throw new Error(`${h.why}.${note}`);
       }
       const cur = await JobState.latest(rt);
-      const { note: released, left } = await releaseAfterHandOver(rt, {
-        failAt: o.failAt,
-      });
+      const { note: released, left } = await releaseAndEndMove(rt, o.failAt);
       return {
         ok: !left,
         mode: 'no_pg_writes',
@@ -726,9 +756,7 @@ async function rollbackLocked(
       const note = await release();
       throw new Error(`${h.why}.${note}`);
     }
-    const { note: released, left } = await releaseAfterHandOver(rt, {
-      failAt: o.failAt,
-    });
+    const { note: released, left } = await releaseAndEndMove(rt, o.failAt);
     return {
       ok: !left,
       mode: 'reverse',

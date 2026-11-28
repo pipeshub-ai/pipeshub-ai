@@ -142,6 +142,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(await m.listCollections({ name: 'docstore_migrate_marker' }).toArray()).to.have.length(0);
     });
 
+    it('rollback after an online cut with no PostgreSQL writes ends the move: no job left running, status done', async () => {
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      const r = await cut();
+      expect(r.out.ok, JSON.stringify(r.out).slice(0, 600)).to.equal(true);
+      const back = await run(['rollback', '--reverse'], ONLINE);
+      expect(back.code, JSON.stringify(back.out).slice(0, 600)).to.equal(0);
+      expect(back.out.mode).to.equal('no_pg_writes');
+      expect(await fence()).to.equal('active');
+      // the move's job ended with it: the import login's surface exemption closes, and status reports no move in progress
+      expect((await run(['status'])).out.status).to.equal('done');
+      expect(await sql("SELECT id FROM platform.jobs WHERE status = 'running'")).to.deep.equal([]);
+      expect(await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).to.have.length(0);
+    });
+
     it('the reverse follower loses nothing when transactions commit in another order than their log rows were written (a lower log id commits later)', async () => {
       expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
       expect((await cut()).out.ok).to.equal(true);
