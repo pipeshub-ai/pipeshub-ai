@@ -307,9 +307,22 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     await history.clear()
     for message in messages:
         await history.add(message)
+    _note_results(placed)
     context.tool_state[_CARRIED_ON] = {"callIds": sorted(set().union(*(ids for _, _, ids in placed)))}
     names = raw.get("visibleTools")
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def _note_results(placed: list[tuple[tuple[int, int], list[Any], set[str]]]) -> None:
+    """Tells the request's label that the results put back are covered, as the history's own are: each part goes back
+    only where its copy is, in the row of the earlier run that stopped (the card's run, or the one that waits on its
+    approval), which this answer names as a parent. That row's label holds what those results came from; a copy the
+    history no longer carries is never put back. The history's copy holds no step for a silent tool's call (the stub of
+    a tool the asker hasn't connected, `retrieve_artifact_content`): its result would otherwise make the label
+    incomplete, and the answer after the card could not be shared."""
+    from app.modules.agents.privacy.ledger import note_history_results
+
+    note_history_results(m.tool_call_id for _, part, _ in placed for m in part if isinstance(m, ToolMessage) and m.tool_call_id)
 
 
 async def restore_question(context: "AgentContext", history: Optional["ContextManager"]) -> None:

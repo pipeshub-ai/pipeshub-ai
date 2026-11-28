@@ -228,3 +228,55 @@ async def test_a_turn_kept_under_the_old_conversation_key_still_carries_on() -> 
     assert await parked_turn.restore(_context(store, user_id="user-2"), history, call_id="q1") is None
     assert await parked_turn.restore(_context(store), history, call_id="q1") == ["mcp_atlassian_createConfluencePage"]
     assert any(isinstance(m, ToolMessage) and m.content == _PAGE for m in await history.messages())
+
+
+class _Recording:
+    """A request label that keeps which tool results it was told are covered by earlier rows."""
+
+    labels = True
+
+    def __init__(self) -> None:
+        self.covered: list[str] = []
+
+    def history_results(self, call_ids: Any) -> None:  # noqa: ANN401
+        self.covered.extend(call_ids)
+
+
+async def test_the_results_put_back_are_covered_as_the_historys_own_are() -> None:
+    """The run that asked called a silent tool on its way (`c0`, the stub of a tool the asker hasn't connected): it
+    shows in no step, so the history's copy of the turn holds none for it. Put back for the answer, that result is the
+    earlier run's, whose row the answer names as a parent: the label is told so, as it is of the history's own results,
+    so it stays complete."""
+    from app.modules.agents.privacy.ledger import bind_ledger
+
+    store = _Store()
+    stub = ToolCall(id="c0", name="slack__not_connected", arguments={})
+    run = [
+        UserMessage(content=_QUESTION),
+        AssistantMessage(content="", tool_calls=[stub]),
+        ToolMessage(content="Slack: not connected (the user can connect it).", tool_call_id="c0"),
+        *_as_the_model_had_it()[1:],
+    ]
+    await _keep_question(store, run)
+    history = await _history(*_as_the_history_has_it())
+    ledger = _Recording()
+
+    with bind_ledger(ledger):  # type: ignore[arg-type]
+        await parked_turn.restore_question(_context(store), history)
+
+    restored = [m.tool_call_id for m in await history.messages() if isinstance(m, ToolMessage)]
+    assert restored == ["c0", "c1", "q1"]
+    assert sorted(ledger.covered) == ["c0", "c1", "q1"]
+
+
+async def test_nothing_is_said_covered_when_nothing_is_put_back() -> None:
+    from app.modules.agents.privacy.ledger import bind_ledger
+
+    store = _Store()
+    await _keep_question(store)
+    ledger = _Recording()
+    # Someone else's answer: their turn is never put back, so none of its results are covered by this request.
+    history = await _history(*_as_the_history_has_it())
+    with bind_ledger(ledger):  # type: ignore[arg-type]
+        await parked_turn.restore_question(_context(store, user_id="someone-else"), history)
+    assert ledger.covered == []

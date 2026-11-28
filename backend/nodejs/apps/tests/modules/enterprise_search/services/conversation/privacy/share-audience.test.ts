@@ -356,3 +356,40 @@ describe('a chat with a summary shared into it, then a ticket asked for in a not
     expect(await widen(w, ticket)).to.deep.equal(NOT_WIDENABLE)
   })
 })
+
+describe('a chat with a ticket made after a question card, then an approval card', () => {
+  // Bob asks for the ticket. Each run read his own Jira; none was given a shared answer.
+  afterEach(() => {
+    resetVisibility()
+  })
+
+  const ticket = (parked: { complete: boolean }) => {
+    const earlier = answer('Projects you can use: OPS.', BOB, { pub: true })
+    // The run that asked who to assign (the question card), then the one that stopped on the approval card.
+    const asked = answer('Should I assign it to you?', BOB, { direct: { personal: [BOB] }, parents: [given(earlier)] })
+    const waits = answer('Waiting for your approval to run create_issue on Jira.', BOB, {
+      direct: { personal: [BOB] },
+      parents: [given(earlier), given(asked, 'full')],
+      complete: parked.complete,
+    })
+    const created = answer('Created OPS-5.', BOB, {
+      direct: { personal: [BOB] },
+      parents: [given(earlier), given(asked, 'full'), given(waits, 'full')],
+    })
+    return { created, rows: [earlier, asked, waits, created] }
+  }
+
+  it("with the parked row's label complete, OPS-5's answer gets the normal share checks: shared with everyone or by name", async () => {
+    const { created, rows } = ticket({ complete: true })
+    const w = world(rows)
+    expect(await widen(w, created)).to.deep.equal({ ok: true })
+    expect(await widen(w, created, { userIds: [PRIYA] })).to.deep.equal({ ok: true, cannotOpen: [PRIYA] })
+  })
+
+  it('a parked row whose label really is incomplete still stops the share, as what could not be checked', async () => {
+    const { created, rows } = ticket({ complete: false })
+    const w = world(rows)
+    expect(await widen(w, created)).to.deep.equal(NOT_WIDENABLE)
+    expect(await why(w, created)).to.deep.equal({ ok: false, code: 'SHARE_NOT_CHECKED' })
+  })
+})
