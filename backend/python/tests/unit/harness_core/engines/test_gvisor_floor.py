@@ -1,4 +1,4 @@
-"""GV-1..GV-5: coding engines need gVisor on a production install.
+"""GV-1..GV-8: coding engines need gVisor on a production install.
 
 The release profile's floor is gVisor. A production install (the override unset) whose broker offers only hardened
 runc refuses the run before any sandbox, with ``gvisor_unavailable`` and an admin's sentence naming the install guide.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,10 +23,15 @@ from harness_core.engines.isolation import (
     override_on,
     release_floor,
 )
-from harness_core.sandbox.errors import IsolationUnavailable
-from harness_core.sandbox.types import RuntimeMode
+from harness_core.sandbox.errors import BrokerUnavailable, IsolationUnavailable
+from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
+from harness_core.sandbox.types import BrokerHealth, RuntimeMode
+from harness_core.testing.ids import SeededIds
 from harness_engines.release import engines_without_gvisor, release_default_wire
-from tests.unit.harness_core.engines.test_controller import World, task
+from tests.unit.harness_core.engines.test_controller import RecordingBroker, World, task
+
+if TYPE_CHECKING:
+    from harness_core.sandbox.ports import SandboxBroker
 
 HARDENED = frozenset({RuntimeMode.DOCKER_HARDENED})
 BOTH = frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR})
@@ -93,25 +99,78 @@ def test_gv5_an_org_floor_above_gvisor_keeps_the_plain_reason() -> None:
     assert isolation_refusal(RuntimeMode.K8S).reason == GVISOR_UNAVAILABLE
 
 
+class CachingBroker(RecordingBroker):
+    """Holds its modes as the remote client does: learned once, replaced only by a ``health`` that answers."""
+
+    def __init__(self, *, cached: frozenset[RuntimeMode], answers: bool = True, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.cached = cached
+        self.answers = answers
+
+    def modes(self) -> frozenset[RuntimeMode]:
+        return self.cached
+
+    async def health(self) -> BrokerHealth:
+        if not self.answers:
+            raise BrokerUnavailable("broker unreachable: ClientConnectorError")
+        answer = await super().health()
+        self.cached = answer.modes
+        return answer
+
+
+def _caching(world: World, *, offers: frozenset[RuntimeMode], cached: frozenset[RuntimeMode], answers: bool = True) -> CachingBroker:
+    return CachingBroker(
+        cached=cached,
+        answers=answers,
+        clock=world.clock,
+        ids=SeededIds(),
+        modes=offers,
+        egress_proxy=world.proxy,
+        image_files=world.image_files,
+    )
+
+
+def _with_broker(world: World, broker: SandboxBroker) -> None:
+    world.broker = broker  # type: ignore[assignment]
+    world.controller = world.make_controller()
+
+
 async def test_gv6_gvisor_installed_after_the_worker_started_is_used_at_the_next_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The client still holds the modes it learned at open; the broker's answer this turn offers gVisor."""
-    world = World(modes=BOTH)
-    monkeypatch.setattr(world.broker, "modes", lambda: HARDENED)
+    """The client learned hardened runc at open; the host has gained runsc since."""
+    world = World()
+    broker = _caching(world, offers=BOTH, cached=HARDENED)
+    _with_broker(world, broker)
     run = _release_floor_run(world, monkeypatch, override=False)
     outcome = await world.controller.run_turn(run, task(0, "say ok"))
     assert outcome.reason == "completed"
-    [(spec, _)] = world.broker.acquired
+    [(spec, _)] = broker.acquired
     assert spec.mode is RuntimeMode.GVISOR
 
 
 async def test_gv7_gvisor_gone_from_the_host_is_refused_before_any_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The reverse: the client still holds gVisor, the broker no longer offers it."""
-    world = World(modes=HARDENED)
-    monkeypatch.setattr(world.broker, "modes", lambda: BOTH)
+    """The reverse: the client learned gVisor at open; the host no longer offers it."""
+    world = World()
+    broker = _caching(world, offers=HARDENED, cached=BOTH)
+    _with_broker(world, broker)
     run = _release_floor_run(world, monkeypatch, override=False)
     with pytest.raises(IsolationUnavailable) as refused:
         await world.controller.run_turn(run, task(0, "say ok"))
     assert refused.value.reason == GVISOR_UNAVAILABLE
-    assert world.broker.acquired == [] and world.host.mounted == 0
+    assert broker.acquired == [] and world.host.mounted == 0
+
+
+async def test_gv8_a_gvisor_provider_that_misses_health_is_still_tried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failover: the primary offers gVisor but misses this turn's health; the fallback answers with hardened runc
+    only. The run must not be refused for isolation: acquire still tries the primary, as before the health check."""
+    world = World()
+    primary = _caching(world, offers=BOTH, cached=BOTH, answers=False)
+    fallback = _caching(world, offers=HARDENED, cached=HARDENED)
+    _with_broker(world, FailoverSandboxBroker([SandboxProvider("primary", primary), SandboxProvider("fallback", fallback)]))
+    run = _release_floor_run(world, monkeypatch, override=False)
+    outcome = await world.controller.run_turn(run, task(0, "say ok"))
+    assert outcome.reason == "completed"
+    [(spec, _)] = primary.acquired
+    assert spec.mode is RuntimeMode.GVISOR
+    assert fallback.acquired == []
