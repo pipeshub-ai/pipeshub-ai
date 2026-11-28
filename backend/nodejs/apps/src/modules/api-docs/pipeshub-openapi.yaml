@@ -3340,6 +3340,13 @@ components:
       additionalProperties: false
       properties:
         text: { type: string, minLength: 1, maxLength: 160, description: At most 160 characters (code points) }
+    AgentHarnessTurnMemories:
+      type: object
+      required: [saved, waiting, settling]
+      properties:
+        saved: { type: integer, minimum: 0, description: Kept as memories }
+        waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
+        settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -85866,6 +85873,33 @@ paths:
         '403': { description: OAuth token lacks conversation:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
+  /conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getChatHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:read]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks conversation:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
     get:
       tags: [Conversations]
@@ -87217,6 +87251,34 @@ paths:
         '400': { description: Invalid waitMs }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
+  /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Agent Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getAgentHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:read]
+      parameters:
+        - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks conversation:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/interactions/authority:

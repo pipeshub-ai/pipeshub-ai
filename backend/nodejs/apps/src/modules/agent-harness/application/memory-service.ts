@@ -58,6 +58,13 @@ export interface MemoryViewer {
 }
 
 /** Whom an admission recalls for. */
+/** How many of a turn's proposals were kept, wait for review, or are not settled yet (ADR-MEM-03 D2). */
+export interface TurnMemories {
+  saved: number;
+  waiting: number;
+  settling: number;
+}
+
 export interface MemoryRecallRequest {
   orgId: string;
   actorId: string;
@@ -521,6 +528,26 @@ export class MemoryService {
    * scope. A run correcting its own proposal, not yet settled, withdraws that
    * proposal instead: it never became a memory, so there is nothing to keep.
    */
+  /**
+   * What `run`'s turn kept, for the chat's "Saved to your memories" (ADR-MEM-03 D2): from any source and any run of
+   * the turn (`remember`, `code_task`'s items, an engine child, ADR-MEM-02's pass). `settling` counts proposals the
+   * run's ending has not settled yet; discarded ones are deleted at settlement and never counted.
+   */
+  async savedInTurn(run: HarnessRun): Promise<TurnMemories> {
+    const turnRunId = await this.turnRunId(run);
+    const made = await this.store.list(run.orgId, {
+      runId: turnRunId,
+      limit: MAX_MEMORY_LIST,
+    });
+    const counted: TurnMemories = { saved: 0, waiting: 0, settling: 0 };
+    for (const entry of made) {
+      if (entry.status === 'accepted') counted.saved += 1;
+      else if (entry.status === 'proposed') counted.waiting += 1;
+      else counted.settling += 1;
+    }
+    return counted;
+  }
+
   /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
   /**
    * What the run's turn has proposed so far, from any of its runs (a hand-off's engine child included, which

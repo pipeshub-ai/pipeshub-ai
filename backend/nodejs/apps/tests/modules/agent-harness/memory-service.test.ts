@@ -442,6 +442,20 @@ describe('P7.3 memory service (SV)', () => {
       expect(await store.get(ORG, own.memoryId)).to.equal(null);
     });
 
+    it('ADR-MEM-03 D2: what a turn kept is counted from any of its runs, kept, waiting and not yet settled apart', async () => {
+      expect(await turns.savedInTurn(ROOT)).to.deep.equal({ saved: 0, waiting: 0, settling: 0 });
+      await turns.propose(ORG, CHILD.runId, { content: 'Is the CTO of PipesHub.', kind: 'fact', scope: 'user' });
+      await turns.propose(ORG, ROOT.runId, { content: 'Prefers tables.', kind: 'preference', scope: 'user' });
+      await turns.propose(ORG, ROOT.runId, { content: 'Keep replies brief.', kind: 'preference', scope: 'session' });
+      expect(await turns.savedInTurn(CHILD)).to.deep.equal({ saved: 0, waiting: 0, settling: 3 });
+      await turns.settleRun(ROOT, { ...cleanOf(), integrity: 'external' });
+      // Outside content reached the turn: the person's memories wait for review; a session note is kept.
+      const counted = await turns.savedInTurn(ROOT);
+      expect(counted.settling).to.equal(0);
+      expect(counted.saved + counted.waiting).to.equal(3);
+      expect(await turns.savedInTurn(GRAND)).to.deep.equal(counted);
+    });
+
     it('ADR-MEM-02: the turn\'s proposals, its engine child\'s included, are listed to any run of the turn', async () => {
       expect(await turns.proposedInTurn(ORG, ROOT.runId)).to.deep.equal([]);
       const fromEngine = await turns.propose(ORG, CHILD.runId, { content: 'Is the CTO of PipesHub.', kind: 'fact', scope: 'user' });

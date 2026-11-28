@@ -1104,6 +1104,13 @@ export interface ContextCompactedView {
   focus?: string;
 }
 
+/** `GET …/runs/:runId/memories` (ADR-MEM-03 D2): what the turn kept, waits for review, or is not settled yet. */
+export interface TurnMemories {
+  saved: number;
+  waiting: number;
+  settling: number;
+}
+
 export interface ActivityFollowup {
   text: string;
 }

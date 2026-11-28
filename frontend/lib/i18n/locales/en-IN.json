@@ -8269,6 +8269,7 @@
   },
   "memoryChip": {
     "saved": "Saved to your memories",
+    "waiting": "Waiting for your review",
     "review": "Review"
   },
   "activityPanel": {

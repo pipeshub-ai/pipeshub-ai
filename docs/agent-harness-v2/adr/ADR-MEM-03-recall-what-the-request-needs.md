@@ -127,6 +127,13 @@ before that is not in the given notes.
   first run passed 38 of 40: a possessive ("Meera's") and a plural ("RFCs") did not meet their memory, so terms fold
   possessives and plurals (Harman's S-stemmer, plain words only, so `Node.js` stays whole). Contract case AD-D1 runs
   the ranking through admission on every store (in-memory, Mongo, PostgreSQL).
+- **D2 (MEM-03b).** `MemoryService.savedInTurn` counts the turn's proposals from any of its runs as `saved`,
+  `waiting` (for review) and `settling` (not yet settled by the run's ending; discarded ones are deleted, so never
+  counted). `GET …/runs/:runId/memories` (chat and agent conversations, in the OpenAPI) answers them to the run's own
+  person only, 404 to anyone else. The latest answer reads them (`useTurnMemories`, again every 1.5 s while some are
+  settling, at most four reads); once read, the count decides the chip ("Saved to your memories", "Waiting for your
+  review", or nothing when all was discarded), and before that, or for an older answer, a completed `remember` step
+  still says saved. Older answers make no request, so a long conversation costs one read per turn, not per message.
 
 ## Deviations
 

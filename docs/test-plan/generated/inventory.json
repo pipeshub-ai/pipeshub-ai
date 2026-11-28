@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2057,
- "claimedTestFiles": 4038,
- "claimedTests": 43507,
+ "harnessTestFiles": 2058,
+ "claimedTestFiles": 4041,
+ "claimedTests": 43520,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3307
+  "unit": 3310
  },
  "components": [
   {
@@ -9556,17 +9556,17 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 17,
-   "tests": 157,
+   "files": 18,
+   "tests": 161,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 14
+    "unit": 15
    },
    "testsByLevel": {
     "contract": 12,
     "integration": 5,
-    "unit": 140
+    "unit": 144
    },
    "markers": {
     "memory_extraction": 1
@@ -9610,7 +9610,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 21
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -9641,6 +9641,12 @@
      "level": "contract",
      "markers": [],
      "tests": 12
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
@@ -22900,15 +22906,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 512,
-   "tests": 4638,
+   "files": 514,
+   "tests": 4647,
    "filesByLevel": {
     "e2e-browser": 77,
-    "unit": 435
+    "unit": 437
    },
    "testsByLevel": {
     "e2e-browser": 327,
-    "unit": 4311
+    "unit": 4320
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24199,6 +24205,12 @@
      "tests": 10
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/memory-chip.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.security.test.tsx",
      "level": "unit",
      "markers": [],
@@ -24647,6 +24659,12 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/chat/hooks/__tests__/use-turn-memories.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-web-search-configured.test.tsx",

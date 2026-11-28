@@ -1939,6 +1939,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/turn-memories-controller.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts",
         "backend/python/harness_core/memories/**",
@@ -1952,6 +1953,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",

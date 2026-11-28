@@ -8368,6 +8368,7 @@
   },
   "memoryChip": {
     "saved": "Guardado en tus recuerdos",
+    "waiting": "Pendiente de tu revisión",
     "review": "Revisar"
   },
   "activityPanel": {

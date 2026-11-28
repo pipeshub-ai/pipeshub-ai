@@ -8217,6 +8217,7 @@
   },
   "memoryChip": {
     "saved": "已儲存到你的記憶",
+    "waiting": "等待你審核",
     "review": "檢視"
   },
   "activityPanel": {
