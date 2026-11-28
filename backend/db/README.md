@@ -353,8 +353,12 @@ takes the same key exclusively in the transaction that changes the epoch. The lo
 Both runtimes reference the fence's output column in the prologue's outer `SELECT`, and read units are `READ ONLY`.
 
 **Shared sequences.** A sequence may feed an internal surrogate. A text column whose default calls `nextval()` shows the value, so it needs a
-reviewed `kernel.waive_sequence(...)` row from a migration (91, 92). A caller-supplied unique value (an org slug) is an exempted `public_by_design` key; its vetted write
-answers the same for a taken and a malformed value and has no `ON CONFLICT` (57).
+reviewed `kernel.waive_sequence(...)` row from a migration (91, 92). A caller-supplied unique value (an org slug) is an exempted `public_by_design` key; its vetted writes
+have no `ON CONFLICT` (57). The sign-up claim, `identity.org_slug_claim`, returns false and writes nothing for a malformed slug, the counter's
+`org-<digits>` shape, or a slug another organisation holds or another unit claimed first, so a refusal tells nothing about another
+organisation (a NULL slug, or one outside 1..200 characters, is an argument error, 22023). The document copy's claim,
+`identity.copied_org_slug_claim`, checks no shape: it returns false for a slug its own organisation already holds and raises
+`unique_violation` for one another organisation holds, so the copy's unit fails.
 
 ## Tests
 `cd backend/db && pytest`. Integration tests start throwaway clusters from `MIGRATE_TEST_PG_BINS` (comma-separated
