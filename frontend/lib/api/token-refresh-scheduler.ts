@@ -12,26 +12,26 @@
  * 1. Zustand subscription on `useAuthStore` — every time `accessToken`
  *    changes (login / setTokens / logout, including refreshes initiated
  *    here) the timer is recomputed from the new token.
- * 2. `storage` event — when another tab writes a new access token to
- *    `localStorage`, this tab adopts it (no extra refresh call) and
- *    reschedules.
+ * 2. `storage` event on the signed-in mark — another tab signed out (this
+ *    one follows), signed in as someone else (this one reloads), or signed
+ *    in while this one was signed out (this one restores from the session).
  * 3. `visibilitychange` — when the tab returns to foreground (e.g. after
  *    laptop sleep, where setTimeout firing is unreliable) the scheduler
  *    re-checks expiry and refreshes immediately if needed.
  */
 
-import {
-  ACCESS_TOKEN_STORAGE_KEY,
-  REFRESH_TOKEN_STORAGE_KEY,
-} from '@/lib/store/auth-store';
+import { restoreSession } from '@/lib/store/auth-store';
 import { useAuthStore } from '@/config';
+import { accountOfToken, SESSION_HINT_KEY } from '@/lib/auth/session-credential';
 import {
   refreshOrSignOut,
   isTokenExpired,
   getTokenExpirySeconds,
-  decodeJwtPayload,
   DEFAULT_EXPIRY_BUFFER_SECONDS,
 } from './token-refresh';
+import { createCooldownRetrier, setSessionReconnecting } from '@/lib/api/refresh-retry';
+// Registers the Reconnecting… notice the refresh retries show.
+import '@/lib/api/session-notice';
 /**
  * `setTimeout` accepts a 32-bit signed delay; values larger than this wrap
  * to a near-zero delay and would fire immediately. We clamp and chain.
@@ -52,18 +52,44 @@ function clearTimer(): void {
   scheduledForToken = null;
 }
 
+// After a refresh cycle gives up (server temporarily unable to check the
+// session), try again later a bounded number of times. Not a sign-out.
+const cooldownRetry = createCooldownRetrier(() => {
+  void refreshNow();
+});
+
 async function refreshNow(): Promise<void> {
   // Clear before awaiting so a second timer cannot stack on top of this one.
   // The post-success setTokens will re-arm the timer via the zustand subscription.
   timerId = null;
   scheduledForToken = null;
 
-  // On failure this logs the user out, unless the session already ended meanwhile; then the
-  // timer may already belong to the next person, so it is left alone.
-  if ((await refreshOrSignOut()) === 'signed-out') {
+  // A refusal logs the user out, unless the session already ended meanwhile; then the timer may
+  // already belong to the next person, so it is left alone.
+  const outcome = await refreshOrSignOut();
+  if (outcome === 'unreachable') {
+    // No answer for the whole retry cycle. Stay signed in; the "Reconnecting…" notice is
+    // already showing. Try again later, a bounded number of times; the next request's
+    // pre-send check, the tab becoming visible or the browser going online also try again.
+    cooldownRetry.arm();
+    return;
+  }
+  cooldownRetry.reset();
+  if (outcome === 'signed-out') {
     // Hard stop: clear any state that may have been re-armed concurrently by an inbound `storage` event.
     clearTimer();
   }
+}
+
+/**
+ * Every path that installs a token goes through the store (this timer, a request or a stream that
+ * refreshed, a new sign-in). A token that does not need refreshing yet means the session was
+ * checked: the Reconnecting… notice goes and the next outage gets the full retry schedule.
+ */
+function noteTokenInstalled(token: string | null): void {
+  if (!token || isTokenExpired(token)) return;
+  cooldownRetry.reset();
+  setSessionReconnecting(false);
 }
 
 /**
@@ -79,7 +105,12 @@ export function scheduleFromToken(token: string | null): void {
 
   clearTimer();
 
-  if (!token) return;
+  if (!token) {
+    // Signed out: nothing left to reconnect, and the notice must not outlive the session.
+    cooldownRetry.reset();
+    setSessionReconnecting(false);
+    return;
+  }
 
   const exp = getTokenExpirySeconds(token);
   if (exp === null) {
@@ -114,46 +145,40 @@ export function scheduleFromToken(token: string | null): void {
 /** Public alias matching the plan's contract. Cancels any pending timer. */
 export function cancel(): void {
   clearTimer();
+  cooldownRetry.reset();
 }
 
 function handleStorageEvent(event: StorageEvent): void {
-  if (event.key !== ACCESS_TOKEN_STORAGE_KEY) return;
-
+  if (event.key !== SESSION_HINT_KEY && event.key !== null) return;
+  if (event.oldValue === event.newValue) return;
   const current = useAuthStore.getState().accessToken;
-  // Same value as we already hold → skip; re-applying it would write
-  // localStorage again and fan out a redundant `storage` event in N tabs.
-  if (event.newValue === current) return;
 
-  // Another tab logged out → mirror that here.
+  // Another tab signed out (or cleared the site's storage) → mirror that here.
   if (event.newValue === null) {
-    useAuthStore.getState().logout();
+    if (current) useAuthStore.getState().logout();
     return;
   }
 
-  // Another tab refreshed the access token → adopt it locally so we don't
-  // re-issue a refresh of our own. The refresh-token key may also flip in
-  // the same write batch; pick up whichever one we have.
-  const refreshToken =
-    window.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY) ??
-    useAuthStore.getState().refreshToken;
-  if (refreshToken) {
-    useAuthStore.getState().setTokens(event.newValue, refreshToken);
-  } else {
-    useAuthStore.getState().setAccessToken(event.newValue);
+  // Another tab signed in while this one was signed out → sign in here too.
+  if (!current) {
+    void restoreSession();
+    return;
   }
+
   // Another tab signed in as someone else without this one signing out. Every
   // cache, store and the open chat here belong to the previous account, and a
   // page load is the one reset that leaves none of it on screen. Web only in
   // practice: the desktop app has a single window, so no other tab writes.
-  const before = accountOf(current);
-  if (before && before !== accountOf(event.newValue)) window.location.assign('/chat/');
-  // The zustand subscription will then call `scheduleFromToken`.
+  const before = accountOfToken(current);
+  if (before && before !== event.newValue) window.location.assign('/chat/');
 }
 
-/** The user and org a token is for, or null when it does not say. */
-function accountOf(token: string | null): string | null {
-  const payload = decodeJwtPayload(token);
-  return typeof payload?.userId === 'string' ? `${payload.userId}:${String(payload.orgId ?? '')}` : null;
+function handleOnline(): void {
+  const token = useAuthStore.getState().accessToken;
+  if (!token) return;
+  // Back on the network: a refresh that was waiting on it can go now.
+  cooldownRetry.reset();
+  if (isTokenExpired(token)) void refreshNow();
 }
 
 function handleVisibilityChange(): void {
@@ -163,6 +188,8 @@ function handleVisibilityChange(): void {
   const token = useAuthStore.getState().accessToken;
   if (!token) return;
   if (isTokenExpired(token)) {
+    // Back in front of the person: a refresh that was waiting out the outage can go now.
+    cooldownRetry.reset();
     void refreshNow();
   } else {
     // Re-arm in case the timer was throttled or never fired during sleep.
@@ -179,12 +206,14 @@ export function initTokenRefreshScheduler(): void {
   if (typeof window === 'undefined') return;
   initialized = true;
 
-  useAuthStore.subscribe((state) => {
+  useAuthStore.subscribe((state, previous) => {
+    if (state.accessToken !== previous.accessToken) noteTokenInstalled(state.accessToken);
     scheduleFromToken(state.accessToken);
   });
 
   window.addEventListener('storage', handleStorageEvent);
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('online', handleOnline);
 
   // Arm for whatever token the store has right now (post-hydration).
   scheduleFromToken(useAuthStore.getState().accessToken);

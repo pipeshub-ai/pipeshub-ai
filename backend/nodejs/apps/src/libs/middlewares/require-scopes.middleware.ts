@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import { ForbiddenError } from '../errors/http.errors';
 import { AuthenticatedUserRequest } from './types';
 import { OAuthScopeNames } from '../enums/oauth-scopes.enum';
+import { markScopeDenied } from './agent-call-recorder';
 
 /**
  * Middleware factory that enforces OAuth scope validation on a per-route basis.
@@ -20,12 +21,18 @@ import { OAuthScopeNames } from '../enums/oauth-scopes.enum';
  *   handler,
  * );
  */
-export function requireScopes(...requiredScopes: OAuthScopeNames[]) {
-  return (
+export function requireScopes(
+  ...requiredScopes: OAuthScopeNames[]
+): ((
+  req: AuthenticatedUserRequest,
+  res: Response,
+  next: NextFunction,
+) => void) & { requiredScopes: readonly string[] } {
+  const check = (
     req: AuthenticatedUserRequest,
     _res: Response,
     next: NextFunction,
-  ) => {
+  ): void => {
     try {
       const user = req.user;
 
@@ -44,6 +51,7 @@ export function requireScopes(...requiredScopes: OAuthScopeNames[]) {
       );
 
       if (!hasScope) {
+        markScopeDenied(req);
         throw new ForbiddenError(
           `Insufficient scope. Required: ${requiredScopes.join(' or ')}`,
         );
@@ -54,4 +62,8 @@ export function requireScopes(...requiredScopes: OAuthScopeNames[]) {
       next(error);
     }
   };
+  // Read by the route scan, which checks what each route asks of a token.
+  return Object.assign(check, {
+    requiredScopes: [...requiredScopes] as readonly string[],
+  });
 }

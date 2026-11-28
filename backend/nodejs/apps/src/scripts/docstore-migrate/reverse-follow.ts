@@ -10,6 +10,8 @@
  *    are taken, and never past a row that is not taken yet.
  *  - Collections that are not one document per row (credentials per address, slug counters, reset links, Slack links) and the
  *    organisations (written by a vetted function, not triggered) are written back by sweeps, at most once per `sweepMs`.
+ *  - The carriers' store groups (the harness's tables, which have no change log) are swept the same way: each sweep writes back only
+ *    the documents MongoDB does not already hold as PostgreSQL gives them, so the rollback's freeze writes only what changed since.
  *  - The outbox is not followed (the dispatcher settles rows all day); `rollbackOnline` copies it once, at the end.
  */
 import { Log } from './bulk';
@@ -34,9 +36,15 @@ import {
   handOver,
   notPostgresStore,
   releasePostgres,
+  releaseAfterHandOver,
+  resumeRelease,
   whileExclusive,
 } from './reverse';
 import { VerifyReport, verifyAll } from './verify';
+import { carriersFor, restoreCarried } from './carry/run';
+import { carryMongo, carryPg } from './carry/steps';
+import { FINALISED, lastMilestone } from './finalize';
+import { refusedIds } from './refusals';
 
 const ROOT = new Map<string, CollectionMapping>();
 for (const m of MAPPINGS)
@@ -50,6 +58,7 @@ const SWEPT: Record<string, string> = {
   'identity.slug_counters': 'counters',
   'identity.used_reset_links': 'usedPasswordResetLinks',
   'integrations.slack_threads': 'slack_conversations',
+  'integrations.slack_user_links': 'slack_user_links',
 };
 
 /**
@@ -67,6 +76,8 @@ export interface ReverseOptions {
   sweepMs?: number;
   /** Lag above which the alarm is raised (default `MIGRATE_LAG_ALARM_MS`, 60 s, as for the forward follower). */
   alarmMs?: number;
+  /** false: the carried groups are not swept (the rollback writes them once itself, inside its freeze). */
+  carried?: boolean;
 }
 
 export interface ReverseResult {
@@ -76,6 +87,9 @@ export interface ReverseResult {
   lagMs: number;
   /** Batches written back later than the alarm limit. */
   alarms: number;
+  /** Carried documents the sweeps wrote back (changed since the last sweep) and removed. */
+  carriedWritten: number;
+  carriedRemoved: number;
 }
 
 const ORG_MAPPING = MAPPINGS.find((m) => m.collection === 'org');
@@ -98,6 +112,29 @@ async function sweepOrgs(rt: MigrationRuntime): Promise<void> {
   for await (const d of col.find({}, { projection: { _id: 1 } }))
     if (!keep.includes(String(d._id).toLowerCase()))
       await col.deleteOne({ _id: d._id });
+}
+
+/**
+ * The carriers' store groups written back from PostgreSQL: only documents MongoDB does not hold as PostgreSQL gives them are written,
+ * and documents PostgreSQL no longer has are removed. The reverse follower runs it at every sweep; the rollback once more in its freeze.
+ */
+export async function writeBackCarried(
+  rt: MigrationRuntime,
+  log?: Log,
+): Promise<{ written: number; unchanged: number; removed: number }> {
+  const out = await restoreCarried(
+    carryPg(rt),
+    carryMongo(rt),
+    carriersFor(),
+    log,
+  );
+  const sum = { written: 0, unchanged: 0, removed: 0 };
+  for (const r of Object.values(out)) {
+    sum.written += r.written;
+    sum.unchanged += r.unchanged ?? 0;
+    sum.removed += r.removed;
+  }
+  return sum;
 }
 
 type LogRow = {
@@ -125,6 +162,14 @@ export async function reverseFollow(
     cursor: Number(prog.cursor),
     lagMs: 0,
     alarms: 0,
+    carriedWritten: 0,
+    carriedRemoved: 0,
+  };
+  const sweepCarried = async (): Promise<void> => {
+    const r = await writeBackCarried(rt);
+    res.carriedWritten += r.written;
+    res.carriedRemoved += r.removed;
+    res.sweeps += 1;
   };
   const alarmMs = o.alarmMs ?? rt.cfg.lagAlarmMs;
   let lastAlarm = 0;
@@ -170,7 +215,11 @@ export async function reverseFollow(
   // whichever way it ends (idle, aborted, or an error): the next run could not know it was owed.
   const flushDue = async (): Promise<void> => {
     for (const name of [...due]) {
-      await reverseSpecial(rt, name);
+      await reverseSpecial(
+        rt,
+        name,
+        await refusedIds(rt, name, js.progress.collections[name]?.skippedIds),
+      );
       res.sweeps += 1;
       due.delete(name);
     }
@@ -285,6 +334,7 @@ export async function reverseFollow(
         due.add('userCredentials');
         await flushDue();
         await sweepOrgs(rt);
+        if (o.carried !== false) await sweepCarried();
       }
       if (taken.length === 0) {
         if (o.untilIdleMs > 0 && Date.now() - idleSince >= o.untilIdleMs) break;
@@ -341,8 +391,12 @@ async function rollbackOnlineLocked(
     (previous
       ? "PostgreSQL is read-only again, as it was when this rollback started, and remains the store (if an earlier attempt froze it, reopen it with `UPDATE platform.store_epoch SET readonly = false WHERE backend = 'postgres'`)."
       : 'PostgreSQL is writable again and remains the store.');
+  const resumed = await resumeRelease(rt, o.failAt);
+  if (resumed) return { ...resumed, stage: 'released' };
   const notStore = await notPostgresStore(rt);
   if (notStore) return { ok: false, stage: 'fence', message: notStore };
+  if ((await lastMilestone(rt)) === 'finalised')
+    return { ok: false, stage: 'finalised', message: FINALISED };
   const fenceBefore = await readMongoFence(rt);
   if (fenceBefore.mode !== 'retired')
     return {
@@ -377,10 +431,15 @@ async function rollbackOnlineLocked(
       log: o.log,
       untilIdleMs: 1500,
       sweepMs: 0,
+      carried: false,
     });
     // what is swept rather than followed row by row is written once more inside the freeze, then the outbox
     for (const name of new Set(Object.values(SWEPT)))
-      await reverseSpecial(rt, name);
+      await reverseSpecial(
+        rt,
+        name,
+        await refusedIds(rt, name, js.progress.collections[name]?.skippedIds),
+      );
     await reverseSpecial(rt, 'outbox_events');
     // short-lived documents whose MongoDB form differs from the row until written back (codes come back as their hashes)
     for (const name of WRITE_WHOLE) {
@@ -391,11 +450,18 @@ async function rollbackOnlineLocked(
           rt,
           m,
           model,
-          Object.keys(js.progress.collections[name]?.skippedIds ?? {}).map(
-            (id) => idFilter(id),
-          ),
+          Object.keys(
+            await refusedIds(
+              rt,
+              name,
+              js.progress.collections[name]?.skippedIds,
+            ),
+          ).map((id) => idFilter(id)),
         );
     }
+    // the carriers' store groups have no change log: what changed since the reverse follower's last sweep is written inside the freeze,
+    // after the documents they hang on
+    await writeBackCarried(rt, o.log);
     const budget = async (): Promise<OnlineRollbackReport> => {
       const note = await unfreezePg();
       return {
@@ -435,6 +501,13 @@ async function rollbackOnlineLocked(
       stage = 'before';
       throw new Error(h.why);
     }
+    // MongoDB is the store: the carriers let go of what only the move held (before the job ends, while its login still works); one that
+    // does not keeps the job open, for a rollback run again
+    const { note: released, open } = await releaseAfterHandOver(rt, {
+      js,
+      failAt: o.failAt,
+      phase: 'rolled_back',
+    });
     // the move is over: end the job (the import login's exemption closes with it) and leave no markers behind
     try {
       if (
@@ -444,14 +517,14 @@ async function rollbackOnlineLocked(
         throw new Error('injected failure after the store row');
       js.progress.phase = 'rolled_back';
       await js.checkpoint();
-      await js.finish('done');
+      if (!open) await js.finish('done');
       await clearMarkers(rt);
     } catch (e) {
       return {
         ok: true,
         stage: 'done',
         freezeMs: Date.now() - t0,
-        message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): end the job and remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now`,
+        message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): ${open ? '' : 'end the job and '}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${h.note}${released}`,
       };
     }
     return {
@@ -460,8 +533,7 @@ async function rollbackOnlineLocked(
       verify: v,
       applied: r.applied,
       freezeMs: Date.now() - t0,
-      message:
-        'MongoDB is the store again at a new epoch and PostgreSQL is closed: roll the application back to DOC_STORE=mongo now',
+      message: `MongoDB is the store again at a new epoch and PostgreSQL is closed: roll the application back to DOC_STORE=mongo now.${h.note}${released}`,
     };
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);

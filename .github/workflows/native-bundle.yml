@@ -6,29 +6,42 @@ name: native-bundle
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:e2e label (CONTRIBUTING.md).
     paths:
       - deployment/native/**
       - .github/workflows/native-bundle.yml
+  schedule:
+    - cron: '40 8 * * 0'
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-bundle-${{ github.ref }}
+  group: native-bundle-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   linux-x64:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # glibc 2.28: the bundle runs on any Linux at least as new (RHEL 8, Debian 10, Ubuntu 18.10 and later)
     container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build tools
         run: |
           dnf install -y -q perl-IPC-Cmd perl-Time-Piece perl-Pod-Html zlib-devel flex bison
-          /opt/python/cp312-cp312/bin/pip install -q "uv==$(sed -n 's/^UV_VERSION=//p' deployment/native/versions.env)"
+          # uv from the hashed tools lock (SEC-SC-07); it pins the UV_VERSION of deployment/native/versions.env
+          PYTHON=/opt/python/cp312-cp312/bin/python sh backend/python/requirements/install.sh tools
+          grep -q "^uv==$(sed -n 's/^UV_VERSION=//p' deployment/native/versions.env) " backend/python/requirements/tools.lock
           ln -sf /opt/python/cp312-cp312/bin/uv /usr/local/bin/uv
           # PostgreSQL's initdb and server refuse to run as root
           useradd -m builder && chown -R builder "$GITHUB_WORKSPACE"
@@ -43,10 +56,17 @@ jobs:
           retention-days: 7
 
   macos-arm64:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: uv version
         id: uv
         run: echo "version=$(sed -n 's/^UV_VERSION=//p' deployment/native/versions.env)" >> "$GITHUB_OUTPUT"

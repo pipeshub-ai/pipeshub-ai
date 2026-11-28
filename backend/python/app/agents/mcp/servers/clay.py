@@ -1,6 +1,6 @@
 """Clay's hosted MCP server for prospecting and enrichment."""
 from app.agents.mcp.mcp_server_decorator import mcp_server
-from app.agents.mcp.models import MCPAuthMode, MCPServerTemplate, MCPTransport
+from app.agents.mcp.models import MCPAuthMode, MCPCategory, MCPServerTemplate, MCPTransport
 
 
 @mcp_server(
@@ -20,6 +20,11 @@ from app.agents.mcp.models import MCPAuthMode, MCPServerTemplate, MCPTransport
         supports_dcr=True,
         documentation_url="https://university.clay.com/docs/connect-to-clay-mcp",
         tags=["prospecting", "enrichment", "sales"],
+        category=MCPCategory.SALES,
+        capabilities=[
+            "Enrich company and contact data",
+            "List workspace enrichment functions",
+        ],
     )
 )
 class ClayMCPServer:
