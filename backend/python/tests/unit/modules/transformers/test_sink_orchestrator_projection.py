@@ -234,6 +234,31 @@ async def test_values_are_not_projected_once_a_later_push_names_another_revision
         assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED, named
 
 
+async def test_the_projection_write_is_fenced_on_the_push_the_values_were_accepted_under(projected: AsyncMock) -> None:
+    """The sink's read of the record is early in the run, so the id goes into the write's own condition too."""
+    values = _pushed_values()
+    accepted = _pushed_rev("0123456789abcdef")
+    run = {projection_module.PROVIDED_PROPERTIES: values, projection_module.DOWNLOADED_REV: "0123456789abcdef",
+           projection_module.PUSHED_REVISION_ID: accepted}
+    await _sink().index(TransformContext(record=_record(), settings=dict(run)))
+    assert projected.await_args.kwargs["provided"] is values and projected.await_args.kwargs["revision_id"] == accepted
+
+    # the same bytes pushed again under a new digest before the sink's read: not the push the values came from
+    orch = _sink()
+    orch.graph_provider.get_document = AsyncMock(return_value={
+        "id": "rec-1", "indexingStatus": "NOT_STARTED", "contentRev": "0123456789abcdef",
+        "externalRevisionId": f"pb1:{'b' * 64}:0123456789abcdef",
+    })
+    projected.reset_mock()
+    await orch.index(TransformContext(record=_record(), settings=dict(run)))
+    assert projected.await_args.kwargs["provided"] is projection_module.NOT_PROVIDED
+    assert projected.await_args.kwargs["revision_id"] is None
+
+    projected.reset_mock()   # a run that is not bound to a push has nothing to fence
+    await _sink().index(TransformContext(record=_record(), settings={projection_module.PROVIDED_PROPERTIES: values}))
+    assert projected.await_args.kwargs["revision_id"] is None
+
+
 async def test_pushed_values_reach_projection_and_none_pushed_is_none(projected: AsyncMock) -> None:
     from app.models.record_metadata import RecordMetadata
 

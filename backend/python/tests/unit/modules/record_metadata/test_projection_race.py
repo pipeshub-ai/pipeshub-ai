@@ -282,3 +282,28 @@ async def test_pushed_values_of_an_old_revision_lose_when_the_push_commits_after
     graph.before_write = None
     newer = await project(graph, reg, ScopeUnionCache(), doc["_key"], provided=_meta(team="new"))
     assert newer.status == WRITTEN and graph.props(doc["_key"]) == {"team": "new"}
+
+
+async def test_pushed_values_lose_to_a_push_that_moves_only_the_revision_id_during_the_run() -> None:
+    """A push changes ``externalRevisionId`` and leaves ``contentRev``, without the record lease. Values accepted under the
+    earlier push are written only while the record still names it, checked in the write itself, not on the run's early read.
+    Kills: no ``externalRevisionId`` condition (the write lands, since ``contentRev`` did not move)."""
+    reg, _ = registry()
+    await reg.register("org-1", "kb-1", defs(("team", PropertyType.STRING)))
+    graph = FakeGraph()
+    accepted = "pb1:" + "a" * 64 + ":" + "1" * 16
+    doc = kb_doc(contentRev="rev-1", externalRevisionId=accepted)
+    graph.records[doc["_key"]] = doc
+
+    async def push_commits(n: int) -> None:
+        graph.records[doc["_key"]]["externalRevisionId"] = "pb1:" + "b" * 64 + ":" + "2" * 16   # contentRev stays rev-1
+
+    graph.before_write = push_commits
+    result = await project(graph, reg, ScopeUnionCache(), doc["_key"], provided=_meta(team="old"), revision_id=accepted)
+
+    assert result.status == CONTENT_CHANGED and graph.writes == [] and graph.props(doc["_key"]) == {}
+
+    graph.before_write = None
+    graph.records[doc["_key"]]["externalRevisionId"] = accepted
+    same = await project(graph, reg, ScopeUnionCache(), doc["_key"], provided=_meta(team="old"), revision_id=accepted)
+    assert same.status == WRITTEN and graph.props(doc["_key"]) == {"team": "old"}

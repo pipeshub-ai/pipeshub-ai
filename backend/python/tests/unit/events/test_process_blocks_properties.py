@@ -27,6 +27,7 @@ from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
     NOT_PROVIDED,
     PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
 )
 from app.modules.record_metadata.push_properties import PUSH_SOURCE
 from app.modules.transformers import sink_orchestrator as sink_module
@@ -224,6 +225,22 @@ async def test_non_push_blocks_ignore_a_properties_key(refused: MagicMock) -> No
 
 
 # --- the values are the record's newest (T44) -------------------------------------------------------------
+
+
+async def test_the_run_carries_the_push_its_values_were_accepted_under() -> None:
+    """The sink's projection write holds only while the record still names this id."""
+    data = _pushed(_props())
+    row = _row(data)
+    pipeline = _Capture()
+    await _process(_processor(row, pipeline), data)
+    [ctx] = pipeline.applied
+    assert ctx.settings[PUSHED_REVISION_ID] == row["externalRevisionId"]
+
+    old, new = _pushed(_props({"status": "old"})), _pushed(_props({"status": "new"}), extra_member=1)
+    pipeline = _Capture()
+    await _process(_processor(_row(new), pipeline), old)   # refused as superseded: no values, so nothing to fence
+    [ctx] = pipeline.applied
+    assert PUSHED_REVISION_ID not in ctx.settings
 
 
 async def test_values_of_a_superseded_revision_are_refused(refused: MagicMock) -> None:

@@ -89,6 +89,7 @@ from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
     NOT_PROVIDED,
     PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
 )
 from app.modules.record_metadata.push_properties import push_properties
 from app.modules.transformers.pipeline import IndexingPipeline
@@ -202,6 +203,7 @@ class Processor:
         prev_virtual_record_id: Optional[str] = None,
         provided_properties: object = NOT_PROVIDED,
         downloaded_rev: str | None = None,
+        pushed_revision_id: str | None = None,
     ) -> TransformContext:
         """Create TransformContext with per-invocation reconciliation context.
 
@@ -216,6 +218,8 @@ class Processor:
             settings[PROVIDED_PROPERTIES] = provided_properties
         if downloaded_rev is not None:
             settings[DOWNLOADED_REV] = downloaded_rev
+        if isinstance(pushed_revision_id, str) and pushed_revision_id:
+            settings[PUSHED_REVISION_ID] = pushed_revision_id
         extra = {"settings": settings} if settings else {}
         return TransformContext(
             record=record,
@@ -930,6 +934,8 @@ class Processor:
             if content_is_push_origin(blocks_dict)
             else NOT_PROVIDED
         )
+        # The push the values were accepted under: the sink projects them only while the record still names it.
+        accepted_revision_id = record.get("externalRevisionId") if provided_properties is not NOT_PROVIDED else None
 
         # Convert to Record entity and attach blocks
         record = self._convert_record(record)
@@ -943,6 +949,7 @@ class Processor:
             prev_virtual_record_id,
             provided_properties=provided_properties,
             downloaded_rev=downloaded_rev if content_is_push_origin(blocks_dict) else None,
+            pushed_revision_id=accepted_revision_id,
         )
         pipeline = self._pipeline()
         await pipeline.apply(ctx)

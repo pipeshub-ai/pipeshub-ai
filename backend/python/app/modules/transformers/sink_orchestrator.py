@@ -36,6 +36,7 @@ from app.modules.record_metadata.projection import (
     NOT_PROVIDED,
     PROJECTION_TIMEOUT_SECONDS,
     PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
     default_union_cache,
     project_properties,
     projection_enabled,
@@ -414,17 +415,28 @@ class SinkOrchestrator(Transformer):
         return bound if isinstance(bound, str) and bound else (record_doc.get("contentRev") or None)
 
     def _values_for(self, ctx: TransformContext, record_doc: dict[str, Any]) -> object:
-        """The handed values, only while the record still names the revision they came from.
+        """The handed values, only while the record still names the push they came from.
 
         A push names its revision in ``externalRevisionId`` and leaves ``contentRev`` as the run wrote it, so a
-        later push is seen only there (the same check as the processor's ``_pushed_properties``).
+        later push is seen only there (the same check as the processor's ``_pushed_properties``). This read is
+        early in the run; the projection's write checks the same id again (``_values_revision_id``).
         """
         bound = ctx.settings.get(DOWNLOADED_REV)
         if isinstance(bound, str) and bound:
-            named = parse_revision_id(record_doc.get("externalRevisionId"))
-            if named is None or named[2] != bound:
+            named_id = record_doc.get("externalRevisionId")
+            named = parse_revision_id(named_id)
+            accepted = ctx.settings.get(PUSHED_REVISION_ID)
+            if named is None or named[2] != bound or (accepted is not None and named_id != accepted):
                 return NOT_PROVIDED  # projection counts the refusal (``values_unavailable``)
         return ctx.settings.get(PROVIDED_PROPERTIES, NOT_PROVIDED)
+
+    @staticmethod
+    def _values_revision_id(ctx: TransformContext, provided: object) -> str | None:
+        """The ``externalRevisionId`` the projection's write must still find, when it writes handed values of a bound run."""
+        if provided is NOT_PROVIDED or not ctx.settings.get(DOWNLOADED_REV):
+            return None
+        accepted = ctx.settings.get(PUSHED_REVISION_ID)
+        return accepted if isinstance(accepted, str) and accepted else None
 
     async def _project_properties(self, ctx: TransformContext, record_doc: dict[str, Any]) -> None:
         """Write the record's filterable property values onto the record (``RECORD_PROPERTY_PROJECTION``).
@@ -438,6 +450,7 @@ class SinkOrchestrator(Transformer):
             # This run's stored write lost: the run is not the newest, so it has no values to stamp as such.
             record_property_projection("superseded_run")
             return
+        provided = self._values_for(ctx, record_doc)
         try:
             async with asyncio.timeout(PROJECTION_TIMEOUT_SECONDS):
                 await project_properties(
@@ -446,7 +459,8 @@ class SinkOrchestrator(Transformer):
                     cache=default_union_cache(),
                     record=ctx.record,
                     record_doc=record_doc,
-                    provided=self._values_for(ctx, record_doc),
+                    provided=provided,
+                    revision_id=self._values_revision_id(ctx, provided),
                     logger=self.logger,
                 )
         except Exception as exc:
