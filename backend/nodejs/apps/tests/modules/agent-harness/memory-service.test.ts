@@ -311,6 +311,24 @@ describe('P7.3 memory service (SV)', () => {
       expect((await store.get(ORG, ownFix.memoryId))?.replaces).to.equal(null);
     });
 
+    it('a chain of corrections in one turn retires what the first one replaced', async () => {
+      const april = await seed({ ownerId: 'alice', sessionId: 'ses-taught', content: 'Our fiscal year starts in April.' });
+      pinning([april.memoryId]);
+      const july = await correct(april.memoryId);
+      const june = await service.propose(ORG, RUN.runId, {
+        content: 'Our fiscal year starts in June.',
+        kind: 'fact',
+        scope: 'user',
+        replaces: july.memoryId,
+      });
+      expect(await store.get(ORG, july.memoryId)).to.equal(null);
+      expect((await store.get(ORG, june.memoryId))?.replaces).to.equal(april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(june.memoryId);
+      const admitted = await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice' });
+      expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([june.memoryId]);
+    });
+
     it('once accepted, the old memory is kept for audit and erasure but never recalled or listed as current', async () => {
       const april = await seed({ ownerId: 'alice', sessionId: 'ses-taught', content: 'Our fiscal year starts in April.' });
       pinning([april.memoryId]);

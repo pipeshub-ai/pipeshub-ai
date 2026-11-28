@@ -576,7 +576,9 @@ export class MemoryService {
     }
     if (entry.runId === turnRunId && entry.status === 'pending') {
       await this.store.delete(run.orgId, entry.memoryId);
-      return null;
+      // The withdrawn proposal may itself have corrected a memory the run was given; the new one inherits that, or the
+      // old memory would stay recallable beside the latest correction.
+      return entry.replaces ?? null;
     }
     if (
       entry.status !== 'accepted' ||
