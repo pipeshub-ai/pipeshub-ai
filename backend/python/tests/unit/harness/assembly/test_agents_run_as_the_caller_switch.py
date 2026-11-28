@@ -5,9 +5,10 @@ the identified person asking. A build that leaves it off keeps a service-account
 from __future__ import annotations
 
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 import app.api.routes.agent  # noqa: F401 - mounted before the fixture sets the switch, which its routes read at import
 from app import edition
@@ -99,3 +100,67 @@ def test_with_the_switch_set_the_run_routes_refuse_the_slack_service_token() -> 
                           env={**__import__("os").environ, "PYTHONPATH": str(root)}, check=False)
     assert done.stdout.strip().splitlines()[-2:] == ["/{agent_id}/run-definition status 403", "/{agent_id}/chat/stream status 403"], \
         done.stderr[-2000:]
+
+
+async def _chat_stream(agent_org: str) -> bool:
+    """The legacy loop's chat stream for a service-account agent whose creator is in ``agent_org``: whether the loop ran
+    (a refusal raises)."""
+    import json
+    from contextlib import ExitStack
+
+    from app.api.routes.agent import chat_stream
+    from tests.support.bound_org import bind_test_org
+
+    ran: list[bool] = []
+
+    async def _loop(*_args: object, **_kwargs: object):  # noqa: ANN202
+        ran.append(True)
+        return
+        yield  # pragma: no cover - marks this an async generator
+
+    graph = AsyncMock()
+    graph.get_agent = AsyncMock(return_value={
+        "_key": "agent-1", "name": "agent", "knowledge": [], "toolsets": [], "models": [],
+        "createdBy": "creator-key", "isServiceAccount": True,
+    })
+    graph.get_document = AsyncMock(return_value={"_key": "creator-key", "orgId": agent_org, "userId": "creator"})
+    graph.check_agent_permission = AsyncMock(return_value=None)
+    services = {"graph_provider": graph, "retrieval_service": MagicMock(), "reranker_service": MagicMock(),
+                "config_service": AsyncMock(), "logger": logging.getLogger("as-the-caller")}
+    request = MagicMock()
+    request.body = AsyncMock(return_value=json.dumps({"query": "q"}).encode())
+    request.headers = {}
+    route_patches = [
+        ("get_services", {"new_callable": AsyncMock, "return_value": services}),
+        ("_get_user_context", {"return_value": {"userId": "user-alice", "orgId": ORG}}),
+        ("_get_user_document", {"new_callable": AsyncMock, "return_value": dict(PERSON)}),
+        ("_get_org_info", {"new_callable": AsyncMock, "return_value": {"orgId": ORG, "accountType": "enterprise"}}),
+        ("get_llm_for_chat", {"new_callable": AsyncMock, "return_value": (MagicMock(), {}, {})}),
+        ("load_entity_vector_store", {"new_callable": AsyncMock, "return_value": None}),
+        ("resolve_web_search", {"new_callable": AsyncMock, "return_value": None}),
+        ("run_agent_loop_stream", {"new": _loop}),
+    ]
+    with ExitStack() as stack:
+        for _ in bind_test_org(ORG):
+            for target, kwargs in route_patches:
+                stack.enter_context(patch(f"app.api.routes.agent.{target}", **kwargs))
+            for target in ("app.services.featureflag.platform_settings.is_actions_enabled",
+                           "app.services.featureflag.platform_settings.is_user_context_enabled",
+                           "app.agents.mcp.service.is_mcp_enabled"):
+                stack.enter_context(patch(target, new_callable=AsyncMock, return_value=False))
+            response = await chat_stream(request, "agent-1")
+            [chunk async for chunk in response.body_iterator]
+    return bool(ran)
+
+
+@pytest.mark.parametrize("as_the_caller", [False, True])
+async def test_the_chat_stream_refuses_a_service_account_agent_of_another_org(monkeypatch: pytest.MonkeyPatch,
+                                                                              as_the_caller: bool) -> None:
+    monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", as_the_caller)
+    with pytest.raises(HTTPException) as refused:
+        await _chat_stream("org-2")
+    assert refused.value.status_code == 404
+
+
+async def test_with_the_switch_the_chat_stream_runs_an_org_service_account_agent_as_the_caller() -> None:
+    assert await _chat_stream(ORG) is True

@@ -370,6 +370,50 @@ class TestRunDefinitionRoute:
         assert failed.value.status_code == 500
 
 
+class TestServiceAccountAgentInEitherMode:
+    """``edition.AGENTS_RUN_AS_THE_CALLER`` off and on: a service-account agent of another org is never run, and with the
+    switch on the definition is the caller's (their skills offered, MCP listed as them)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("as_the_caller", [False, True])
+    async def test_a_service_account_agent_of_another_org_is_not_found(self, monkeypatch: pytest.MonkeyPatch,
+                                                                       as_the_caller: bool) -> None:
+        from app import edition
+        from app.api.routes.agent import get_agent_run_definition
+
+        monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", as_the_caller)
+        services = _services(None, _service_account_agent())
+        services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-2"})
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
+            with pytest.raises(HTTPException) as refused:
+                await get_agent_run_definition(_request(), "agent-1")
+        assert refused.value.status_code == 404
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("as_the_caller", "viewers"), [(False, ()), (True, ("u1", "uk1"))])
+    async def test_whose_skills_a_service_account_agent_is_offered(self, monkeypatch: pytest.MonkeyPatch,
+                                                                   as_the_caller: bool, viewers: tuple[str, ...]) -> None:
+        from app import edition
+        from app.api.routes.agent import get_agent_run_definition
+
+        monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", as_the_caller)
+        services = _services(None, _service_account_agent())
+        services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
+        offered: list[tuple[str | None, ...]] = []
+
+        async def offer(definition: Any, _graph: Any, _org: str, who: tuple[str | None, ...], **_kw: Any) -> Any:  # noqa: ANN401
+            offered.append(who)
+            return definition
+        enrich, actions, mcp = _defining()
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
+             patch("app.agents.run_definition.with_offered_skills", new=offer), enrich, actions, mcp:
+            await get_agent_run_definition(_request(), "agent-1")
+        assert offered == [viewers]
+        services["graph_provider"].check_agent_permission.assert_not_awaited()      # the org's agent: its org was checked
+
+
 class TestEngineAgentDefinition:
     """AG1 RD: the run definition reads the engine settings the agents module stored."""
 

@@ -4163,13 +4163,19 @@ async def get_agent_run_definition(
         user_doc: dict[str, Any] = {}
         # Whose own skills the run is offered when the agent assigns none (FIX-SKILLS): a service account has none.
         viewers: tuple[str | None, ...] = ()
+        as_service = _runs_on_service_identity(agent)
         if agent.get("isServiceAccount", False):
+            # No share is checked for a service-account agent, whoever it runs as: its org is, in either mode.
             await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
+        if as_service:
+            pass
         elif is_service_token(getattr(request.state, "user", None)) or user_context["isServiceAccount"]:
             raise AgentNotFoundError(agent_id)
         else:
             user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
-            if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
+            if not agent.get("isServiceAccount", False) and not await graph_provider.check_agent_permission(
+                agent_id, user_doc["_key"], org_key
+            ):
                 raise AgentNotFoundError(agent_id)
             viewers = (user_context["userId"], user_doc.get("_key"))
 
@@ -4205,7 +4211,7 @@ async def get_agent_run_definition(
             failures: list[dict[str, Any]] = []
             live, answered = await _live_mcp_listing(
                 servers, config_service, user_context, user_doc, services["logger"],
-                agent_id=agent_id, is_service_account=bool(agent.get("isServiceAccount", False)),
+                agent_id=agent_id, is_service_account=as_service,
                 failures=failures,
             )
             return McpListing(live, answered, failures)
@@ -5672,9 +5678,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # Standard user path: look up the user document and verify permissions.
                 user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], logger)
                 enriched_user_info = await _enrich_user_info(user_context, user_doc)
+                if agent.get("isServiceAccount", False):
+                    # Run as the caller in this build: no share is checked, so its org is, as the service identity's
+                    # branch checks it (_enrich_user_info_for_service_account_agent_chat)
+                    await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
                 if (resolved is not None and resolved.access_run) or agent.get("isServiceAccount", False):
                     # Node's agent directory holds a current "may run" for this caller (CPD-10); a service-account agent
-                    # (run as the caller in this build) is the org's, as on the harness path (tool_environment)
+                    # is the org's, as on the harness path (tool_environment)
                     perm = {"can_edit": False, "can_share": False, "role": "viewer"}
                 else:
                     perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
