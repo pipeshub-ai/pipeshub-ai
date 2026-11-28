@@ -58,6 +58,7 @@ FSCK_TOLERATED: Final = (
 FSCK_FATAL: Final = frozenset({"hasDotgit", "hasDotdot", "hasDot", "fullPathname", "duplicateEntries", "treeNotSorted"})
 
 _SHA: Final = re.compile(r"[0-9a-f]{40}")
+_PERCENT: Final = re.compile(r"([A-Za-z][A-Za-z ]+?):\s+(\d{1,3})%")
 
 
 def is_sha(value: str) -> bool:
@@ -281,7 +282,19 @@ async def run_git(
         del signs[:-4096]
         seen["at"] = now
 
-    tail = drain_stderr(process.stderr, on_progress=alive)
+    percents: dict[str, str] = {}
+    data_mark = {"at": started}
+
+    def line(text: str) -> None:
+        """A progress line is a sign of life; one whose percentage moved (``Compressing objects: 45% (3/7)``) is also
+        progress of the work itself, which the host cannot fake with a byte every tenth of a second."""
+        alive(text)
+        found = _PERCENT.search(text)
+        if found and percents.get(found[1]) != found[2]:
+            percents[found[1]] = found[2]
+            data_mark["at"] = time.monotonic()
+
+    tail = drain_stderr(process.stderr, on_progress=line)
 
     pipe = process.stdin
 
@@ -326,7 +339,7 @@ async def run_git(
                 moment = time.monotonic()
                 if silence_s is not None and moment - seen["at"] > silence_s:
                     stalled = True
-                elif weak_life is not None and progress_of is not None and moment - data_at > weak_life:
+                elif weak_life is not None and progress_of is not None and moment - max(data_at, data_mark["at"]) > weak_life:
                     stalled = True  # alive by its own account, but nothing of the data has arrived for that long
             if sample_memory:
                 peak = max(peak, group_rss_anon(process.pid))

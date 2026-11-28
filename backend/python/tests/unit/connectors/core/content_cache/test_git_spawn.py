@@ -211,3 +211,30 @@ async def test_a_command_that_prints_nothing_and_writes_no_file_but_keeps_readin
     assert alive.returncode == 0 and not alive.stalled, "a command doing I/O was killed as silent"
     dead = await run_git(["x"], env=git_env(tmp_path), git_bin=str(hung), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0, weak_life_s=30.0)
     assert dead.stalled, "a command that does nothing is not killed"
+
+
+@needs_setpriv
+async def test_a_build_whose_percentage_moves_is_alive_and_one_that_repeats_itself_is_not(tmp_path) -> None:
+    """The server's ``Compressing objects: 45%`` lines are progress of the work (a build of a large pack sends nothing
+    else for minutes); the same line, or a line without a percentage, repeated for ever is not."""
+    from harness_core.repos.git_cli import git_env
+
+    def script(name: str, body: str) -> str:
+        path = tmp_path / name
+        path.write_text("#!/usr/bin/env python3\nimport sys, time\n" + body)
+        path.chmod(0o755)
+        return str(path)
+
+    moving = script(
+        "moving-git",
+        "for i in range(1, 31):\n    sys.stderr.write(f'remote: Compressing objects: {i:3d}% ({i}/30)\\r'); sys.stderr.flush(); time.sleep(0.1)\n",
+    )
+    stuck = script(
+        "stuck-git",
+        "for i in range(300):\n    sys.stderr.write('remote: Compressing objects:  45% (3/7)\\r'); sys.stderr.flush(); time.sleep(0.1)\n",
+    )
+    kw = {"env": git_env(tmp_path), "tick_s": 0.05, "silence_s": 5.0, "progress_of": lambda: 0, "weak_life_s": 1.0}
+    alive = await run_git(["x"], git_bin=moving, **kw)
+    assert alive.returncode == 0 and not alive.stalled, "a build whose percentage moved was killed"
+    dead = await run_git(["x"], git_bin=stuck, **kw)
+    assert dead.stalled, "a line repeating one percentage kept the fetch alive"
