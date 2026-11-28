@@ -385,7 +385,7 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
         return "blocks_by_name", (conn, name)
-    if collection == "codeFiles" and 0 < len(path) <= 4096 and 0 < len(conn) <= 200:     # graph_0024: within the connector, and the repo
+    if collection == "codeFiles" and 0 < len(path) <= 4096 and 0 < len(conn) <= 200:     # graph_0025: within the connector, and the repo
         return ("code_files_by_repo", (conn, group, path)) if 0 < len(group) <= 200 else ("code_files_by_scope", (conn, path))
     if collection == "codeFiles" and 0 < len(path) <= 4096:
         return "code_files_by_path", (path,)
