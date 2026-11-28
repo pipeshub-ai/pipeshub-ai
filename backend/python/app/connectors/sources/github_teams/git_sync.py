@@ -50,6 +50,7 @@ from app.connectors.core.base.content_cache.rss_ledger import (
 )
 from app.connectors.core.base.content_cache.size_budget import (
     BOOTSTRAP_P99,
+    MAX_WANTS,
     BootstrapRss,
     Need,
     TenantWatch,
@@ -70,6 +71,7 @@ from app.connectors.core.base.content_cache.source_choice import (
     choose_delta,
     choose_source,
     chunk_capacity,
+    chunk_liveness_s,
     git_rates,
     liveness_s,
     observe_fetch,
@@ -130,7 +132,21 @@ PRUNE_BATCH: Final = 2000
 # several recorded ticks, so the first sighting must outlive one sweep (a watcher per sweep never reached the second).
 _HEARTBEATS = HeartbeatWatcher()
 DELTA_BOOTSTRAP: Final = DeltaRates(delta_per_path_s=0.02, full_listing_s=10.0, full_per_path_s=0.0002)
+# The size assumed for a repository this account has never listed (replaced by the median of the ones it has).
 _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
+class _Redirected:
+    """A listing fetch was redirected: the repository may have been renamed."""
+
+
+class _Named:
+    """A repository under the name it was found renamed to; everything else is the repository's own."""
+
+    def __init__(self, repo: GhObject, full_name: str) -> None:
+        self._repo = repo
+        self.full_name = full_name
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._repo, name)
 
 
 class _LiveRss:
@@ -206,6 +222,10 @@ class GitSync:
         self._remote_for = remote_for
         raw_cap = env.get(MAX_BYTES_ENV, "").strip()
         self.cap_bytes = int(raw_cap) if raw_cap.isdigit() else None
+        if raw_cap and self.cap_bytes is None:
+            # An operator's cap that cannot be read ("10G") is not silently dropped: git mode stays off until it is fixed.
+            logger.error("github.git_mode.closed reason=bad_%s", MAX_BYTES_ENV.lower())
+            self.mode = "api"
         self.registry = lifecycle.FetchRegistry()
         self.tombstones = Tombstones(self.cache_root)
         self.rates = ObservedRates()
@@ -219,6 +239,8 @@ class GitSync:
         self._outstanding_cache = AmortisedOutstanding(self._read_outstanding)
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
+        self._deferrals: dict[RepoKey, int] = {}
+        self._names: dict[int | str, str] = {}  # repository id -> the name it was found renamed to
         self._owed_migrated = False
         self._full_window = 5000
         self._runs: dict[RepoKey, _Run] = {}
@@ -253,8 +275,10 @@ class GitSync:
 
     def _remote(self, repo: GhObject) -> GitRemote:
         if self._remote_for is not None:
-            return self._remote_for(repo)
-        return GitRemote(f"{self._web_base()}/{repo.full_name}.git", self.c.external_client.get_token())
+            name = self._names.get(repo.id)
+            return self._remote_for(_Named(repo, name) if name and name != repo.full_name else repo)
+        name = self._names.get(repo.id, repo.full_name)
+        return GitRemote(f"{self._web_base()}/{name}.git", self.c.external_client.get_token())
 
     def _web_base(self) -> str:
         base = None
@@ -278,7 +302,7 @@ class GitSync:
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
-                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_liveness,
+                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_liveness, server_timeout_s=self._read_timeout,
             )
         return self._content
 
@@ -298,7 +322,7 @@ class GitSync:
         kv = getattr(self.c, "config_service", None)
         if kv is None:
             return
-        rates, rss = await learned.load(kv, account, self._rss_bootstrap)
+        rates, rss = await learned.load(kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap)
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
         for kind, values in self.rates.to_dict().items():
             for value in values:
@@ -308,7 +332,7 @@ class GitSync:
     async def _save_learned(self) -> None:
         kv = getattr(self.c, "config_service", None)
         if kv is not None and self._learned_for is not None:
-            await learned.save(kv, self._learned_for, self.rates, self.rss)
+            await learned.save(kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss)
 
     def _observe(self, fetch: FetchObservation) -> None:
         observe_fetch(self.rates, fetch)
@@ -316,17 +340,48 @@ class GitSync:
             self.rates.observe("chunk_s", fetch.elapsed_s)
             if fetch.objects and fetch.blob_bytes:
                 self.rates.observe("blob_mean_bytes", fetch.blob_bytes / fetch.objects)
+            if fetch.blob_p99_bytes:
+                self.rates.observe("blob_p99_bytes", fetch.blob_p99_bytes)
             self.rss.observe(fetch.objects, fetch.largest, fetch.peak_anon_bytes)
+
+    def _blob_p99(self) -> int:
+        """What a blob of unknown size is priced at: the p99 of the sizes this account's fetches brought, the prior
+        (1 MiB) until one has been seen. Sizes are otherwise known from the Trees API walk or a fetched chunk."""
+        return max(1, int(self.rates.estimate("blob_p99_bytes", BOOTSTRAP_P99)))
+
+    def _blob_mean(self) -> int:
+        return max(1, int(self.rates.estimate("blob_mean_bytes", BOOTSTRAP_P99)))
+
+    def _chunk_wants(self, key: RepoKey) -> int:
+        """A chunk that had to be deferred is not planned again at the same size: each deferral halves the wants of
+        the next sync's chunks (never below one), so a refusal that persists ends in chunks that are admitted."""
+        return max(1, MAX_WANTS >> min(self._deferrals.get(key, 0), 20))
+
+    def _read_timeout(self) -> float:
+        """How long one read from ``content.git`` may take: the stall limit of a fetch of the largest indexable blob."""
+        return liveness_s(git_rates(self.rates), self._gap_p99(), CODE_FILE_MAX_SIZE_BYTES, self._first_byte_p99())
 
     def _gap_p99(self) -> float:
         return self.rates.estimate("gap_s", PRIOR_GAP_S, 0.99)
 
+    def _first_byte_p99(self) -> float:
+        return self.rates.estimate("connect_s", 0.0, 0.99)
+
     def _chunk_liveness(self, plan: ChunkPlan) -> float:
-        return liveness_s(git_rates(self.rates), self._gap_p99(), plan.est_bytes)
+        # The bytes a chunk is expected to bring: its known sizes plus its unknown members at the account's mean blob
+        # (the floor is the worst case for memory, not what to wait for).
+        return chunk_liveness_s(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
 
     def _listing_liveness(self) -> float:
-        # A tree-only fetch's bytes are not known beforehand: its stall limit is the gap a healthy fetch shows plus a refetch's fixed cost.
-        return liveness_s(git_rates(self.rates), self._gap_p99(), 0)
+        # A tree-only fetch's bytes are not known beforehand: its stall limit is the gap a healthy fetch shows (and the
+        # longest wait for a first sign seen) plus a refetch's fixed cost.
+        return liveness_s(git_rates(self.rates), self._gap_p99(), 0, self._first_byte_p99())
+
+    def _learn_from_stall(self, silence_s: float) -> None:
+        """A fetch killed for silence was killed too early for this host or this size, or the host is dead: the next
+        limit is twice that silence, so a slow-but-alive host is not killed again at the same point."""
+        self.rates.observe("gap_s", silence_s * 2)
+        self.rates.observe("connect_s", silence_s * 2)
 
     async def _refresh_own(self, key: RepoKey | None = None) -> None:
         """Measures (off the loop) this process's footprint in the cache and what the next listing refresh will need:
@@ -433,20 +488,34 @@ class GitSync:
             await self._content.close()
 
     # -- full sync ------------------------------------------------------------------------------------------------------
-    async def _refreshed(self, repo: GhObject) -> GhObject | None:
-        """The repository as GitHub names it now (the cached lookup is dropped first), or ``None`` when the name did not
-        change or the lookup failed."""
+    async def _note_rename(self, repo: GhObject) -> GhObject | None:
+        """The host redirected the repository's name. Drop the cached lookup and read the repository again: if GitHub
+        names it differently that is the new name, remembered for every later fetch of the repository (``_remote``), and
+        the repository as it is now is returned. ``None``: not a rename (git does not say where a refused redirect
+        pointed, and a host's redirect is never followed)."""
         runtime = self.c.runtime
+        current = self._names.get(repo.id, repo.full_name)
+        fresh: GhObject | None = None
         with contextlib.suppress(Exception):
             await runtime.forget_repo_lookup(repo.id)
             res = await runtime.get_repo_by_id(repo.id)
             fresh = getattr(res, "data", None) if getattr(res, "success", False) else None
-            if fresh is not None and getattr(fresh, "full_name", None) not in (None, repo.full_name):
-                return fresh
-        return None
+        new_name = getattr(fresh, "full_name", None)
+        if not new_name or new_name == current:
+            return None  # git does not say where a refused redirect pointed: only GitHub's own answer names a rename
+        self._names[repo.id] = new_name  # every fetch of this repository now goes to the new name (``_remote``)
+        return fresh if fresh is not None else repo
 
-    async def full_sync(self, repo: GhObject, head_sha: str, *, _renamed: bool = False) -> bool | None:
-        """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path."""
+    async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
+        """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
+        A redirect of the repository's name is retried once under the name GitHub now gives it."""
+        outcome = await self._full_sync_once(repo, head_sha)
+        if isinstance(outcome, _Redirected):
+            fresh = await self._note_rename(repo)
+            outcome = await self._full_sync_once(fresh, head_sha) if fresh is not None else None
+        return None if isinstance(outcome, _Redirected) else outcome
+
+    async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():
             return None
         key = self.key_of(repo.id)
@@ -459,12 +528,10 @@ class GitSync:
             return False
         except ListingError as err:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
-            if err.failure.kind == "redirect" and not _renamed:
-                # The host redirected the old name: the repository was renamed. Refresh the cached lookup and run once
-                # more under whatever name GitHub now answers with; if it is the same name, this is not a rename.
-                fresh = await self._refreshed(repo)
-                if fresh is not None:
-                    return await self.full_sync(fresh, head_sha, _renamed=True)
+            if err.failure.kind == "stalled":
+                self._learn_from_stall(self._listing_liveness())
+            if err.failure.kind == "redirect":
+                return _Redirected()
             return False if err.failure.kind == "stopped" else None
         except Exception as exc:  # fail closed: whatever git mode could not do, the per-file path still can
             logger.warning("github.git_sync.failed error_class=%s", type(exc).__name__, exc_info=True)
@@ -507,6 +574,7 @@ class GitSync:
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders
+            self.rates.observe("paths_total", counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
             logger.info(
                 "github.git_sync.listed folders=%d kept=%d excluded=%d gitlinks=%d",
@@ -643,8 +711,8 @@ class GitSync:
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
             blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
-            members_for=members_for, p99=BOOTSTRAP_P99, refresh=lambda: self._refresh_own(key),
-            admission_wait=self._admission_wait, model=self.rss,
+            members_for=members_for, p99=self._blob_p99(), refresh=lambda: self._refresh_own(key),
+            admission_wait=self._admission_wait, model=self.rss, max_wants=self._chunk_wants(key),
         )
         async with contextlib.aclosing(steps):
             async for step in steps:
@@ -654,9 +722,12 @@ class GitSync:
                 if step.kind is StepKind.DEFERRED:
                     self.stats.deferred += len(step.shas)
                     complete = False
+                    self._deferrals[key] = self._deferrals.get(key, 0) + 1  # the next sync plans smaller chunks
                     continue
                 if step.kind is StepKind.REST:
                     self.stats.rest += len(step.shas)
+                    if step.failure.startswith("stalled"):
+                        self._learn_from_stall(self._chunk_liveness(step.plan))
                 if step.sizes:
                     index.set_sizes(step.sizes.items())
                 if step.kind is StepKind.OVERSIZE:
@@ -676,6 +747,8 @@ class GitSync:
         self.rates.observe("sync_s", elapsed)
         if self.stats.persisted:
             self.rates.observe("oversize_per_blob_bytes", oversize_bytes / self.stats.persisted)
+        if complete:
+            self._deferrals.pop(key, None)
         return complete
 
     async def _price(self, n_need: int, n_known: int, known_bytes: int) -> SourceDecision:
@@ -685,9 +758,10 @@ class GitSync:
         window = self._account_window()
         outstanding = await self._outstanding(window)
         inputs = SourceInputs(
-            n_need=n_need, n_known=n_known, known_bytes=known_bytes, unknown_blob_bytes=BOOTSTRAP_P99,
+            n_need=n_need, n_known=n_known, known_bytes=known_bytes, unknown_blob_bytes=self._blob_mean(),
             outstanding=outstanding, account=window, git=git_rates(self.rates), budget=self._measure(),
-            fetch_anon_bytes=self.rss.expected(min(n_need, 50_000), BOOTSTRAP_P99),
+            # memory must admit at least the smallest chunk: one member of unknown size at the floor
+            fetch_anon_bytes=self.rss.expected(1, chunk_floor(None, all_measured=False)),
         )
         return choose_source(inputs, self._mode())
 
@@ -710,8 +784,8 @@ class GitSync:
             return False
         rates = git_rates(self.rates)
         cap = chunk_capacity(self._measure(), rates.want_factor)
-        mean = self.rates.estimate("blob_mean_bytes", BOOTSTRAP_P99)
-        saved = max(0, math.ceil(n_unknown * BOOTSTRAP_P99 / cap) - math.ceil(n_unknown * mean / cap)) if cap > 0 else 0
+        mean = self._blob_mean()
+        saved = max(0, math.ceil(n_unknown * self._blob_p99() / cap) - math.ceil(n_unknown * mean / cap)) if cap > 0 else 0
         oversize = int(self.rates.estimate("oversize_per_blob_bytes", 0.0) * n_unknown)
         walk = use_size_walk(max(1, top_folders), self._account_window().price, oversize, rates, saved)
         logger.info("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
@@ -840,7 +914,17 @@ class GitSync:
         self, repo: GhObject, from_sha: str, to_sha: str
     ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | None:
         """``(deletes, adds, modifies)`` from a shallow tree-only fetch of ``to_sha`` and ``git diff-tree`` against the
-        previously synced commit. ``None``: git cannot give it (or a full sync is cheaper); the Compare path runs."""
+        previously synced commit. ``None``: git cannot give it (or a full sync is cheaper); the Compare path runs.
+        A redirect of the repository's name is retried once under the name GitHub now gives it."""
+        outcome = await self._delta_once(repo, from_sha, to_sha)
+        if isinstance(outcome, _Redirected):
+            fresh = await self._note_rename(repo)
+            outcome = await self._delta_once(fresh, from_sha, to_sha) if fresh is not None else None
+        return None if isinstance(outcome, _Redirected) else outcome  # type: ignore[return-value]
+
+    async def _delta_once(
+        self, repo: GhObject, from_sha: str, to_sha: str
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | None | object:
         if not await self.enabled():
             return None
         key = self.key_of(repo.id)
@@ -861,7 +945,7 @@ class GitSync:
             changed = len(deletes) + len(adds) + len(modifies)
             if changed:
                 self.rates.observe("delta_per_path_s", (time.monotonic() - mapped_at) / changed)
-            total = self._last_paths.get(key, _TERMINAL_UNKNOWN_TOTAL)
+            total = self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL))
             if choose_delta(changed, total, self._delta_rates()) == "full_sync":
                 logger.info("github.git_sync.delta_too_large changed=%d total=%d", changed, total)
                 return None
@@ -870,7 +954,7 @@ class GitSync:
             return None
         except ListingError as err:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
-            return None
+            return _Redirected() if err.failure.kind == "redirect" else None
         finally:
             self._finish(run)
 

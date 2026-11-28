@@ -41,6 +41,7 @@ from app.connectors.core.base.content_cache.git_spawn import (
 from app.connectors.core.base.content_cache.git_spawn import tree_size as _tree_bytes
 from app.connectors.core.base.content_cache.size_budget import (
     BOOTSTRAP_P99,
+    MAX_WANTS,
     ChunkCursor,
     ChunkPlan,
     RssPricer,
@@ -163,7 +164,7 @@ class GitFetchRunner:
             "--no-auto-gc",
             # The commit the previous sync recorded is what the server is told we have; a first fetch has none.
             *([f"--negotiation-tip={SYNCED_REF}"] if (repo / SYNCED_REF).is_file() else []),
-            "--quiet",
+            "--progress",  # the server's build then sends lines: a sign of life (read, never kept or logged)
             "origin",
             sha,
         ]
@@ -175,12 +176,13 @@ class GitFetchRunner:
         before = await asyncio.to_thread(_tree_bytes, repo)
         fsize = self.fsize_bytes() if callable(self.fsize_bytes) else self.fsize_bytes
         silence = self.silence_s() if callable(self.silence_s) else self.silence_s
+        tick = self.tick_s if not silence else max(0.02, min(self.tick_s, silence / 4))  # a limit under the tick is real
         run = await run_git(
             self.git_args(repo, sha),
             env=self.env(),
             fsize_bytes=fsize,
             stop=lambda: stop.reason() is not None,
-            tick_s=self.tick_s,
+            tick_s=tick,
             silence_s=silence,
             progress_of=lambda: _tree_bytes(repo),
             on_spawn=(lambda pid, spawned=self.on_spawn: spawned(repo, pid)) if self.on_spawn else None,
@@ -702,6 +704,7 @@ async def content_steps(
     refresh: Callable[[], Awaitable[None]] | None = None,
     admission_wait: Callable[[float], float | None] | None = None,
     model: RssPricer | None = None,
+    max_wants: int = MAX_WANTS,
 ) -> AsyncGenerator[ContentStep, None]:
     """``blob_cap`` is the chunk floor, ``oversize_above`` the largest indexable blob, ``measure`` reads the budget
     again before each chunk (in a worker thread, with ``refresh`` awaited first) and ``members_for`` maps a chunk's
@@ -710,7 +713,7 @@ async def content_steps(
     ``admission_wait(waited_s)`` answers a memory-admission refusal: seconds to wait before the chunk is tried again,
     or ``None`` to defer it to the next sync (see ``wait_or_defer``). A refusal never sends blobs to per-file REST.
     ``silence_s=None`` leaves the stall limit to the cache's own liveness rule."""
-    cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model)
+    cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model, max_wants=max_wants)
 
     async def budget() -> Budget:
         if refresh is not None:
@@ -756,7 +759,7 @@ def _merge(plans: list[ChunkPlan]) -> ChunkPlan:
     first = plans[0]
     return ChunkPlan(
         first.index, shas, sum(p.est_bytes for p in plans), first.fsize_bytes, False,
-        sum(p.unknown for p in plans), known,
+        sum(p.unknown for p in plans), known, max(p.floor for p in plans),
     )
 
 

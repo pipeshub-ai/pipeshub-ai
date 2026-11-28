@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import shutil
 import stat
 from typing import TYPE_CHECKING
 
-import pytest
-
 from app.connectors.core.base.content_cache import probe
 from app.connectors.core.base.content_cache.probe import libcurl_version, probe_git_mode
+from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-needs_setpriv = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+    import pytest
+
 
 
 def fake_git(tmp: Path, script: str) -> str:

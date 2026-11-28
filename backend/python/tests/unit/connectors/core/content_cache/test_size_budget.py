@@ -168,7 +168,10 @@ def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -
     assert measure_budget(tmp_path, concurrent_fetches=1).disk_bytes == 0
 
 
-def test_the_container_ledger_takes_memory_off_every_process_budget(tmp_path) -> None:
+def test_committed_memory_is_counted_once_by_the_budget_and_the_ledger_together(tmp_path) -> None:
+    """R2-11: the ledger's ``admit`` takes the committed bytes off ``available`` itself, so the measured budget must
+    not take them off as well (every concurrent fetch saw less than was free)."""
+
     class Ledger:
         def __init__(self, held: int) -> None:
             self.held = held
@@ -183,8 +186,21 @@ def test_the_container_ledger_takes_memory_off_every_process_budget(tmp_path) ->
 
     free = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(0))
     held = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(free.mem_anon_bytes // 2))
-    assert held.mem_anon_bytes < free.mem_anon_bytes
-    assert measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(10**15)).mem_anon_bytes == 0
+    assert held.mem_anon_bytes == free.mem_anon_bytes
+
+
+def test_a_chunk_is_priced_the_same_by_the_cursor_and_by_the_admission() -> None:
+    """R2-1: one definition of a chunk's largest object (``ChunkPlan.largest``: the floor when a member's size is
+    unknown); the fetch used to price the whole chunk's byte estimate as one object and refuse what the cursor sized."""
+    model = BootstrapRss()
+    budget = Budget(8 * GIB, 400 * MIB, 0, 10**6)
+    held = [HeldBlob(f"f{i}".encode(), f"{i:040x}", None, None) for i in range(3000)]
+    plan = ChunkCursor(held, blob_cap=100 * MIB, model=model).next(budget)
+    assert plan is not None and not plan.below_floor and len(plan.shas) > 1
+    assert plan.largest == 100 * MIB
+    assert model.expected(len(plan.shas), plan.largest) <= budget.mem_anon_bytes
+    sized = ChunkPlan(0, ("a" * 40, "b" * 40), 0, known=(("a" * 40, 5), ("b" * 40, 9)))
+    assert sized.largest == 9
 
 
 def test_effective_cpus_is_at_least_one() -> None:

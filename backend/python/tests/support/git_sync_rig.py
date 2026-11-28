@@ -156,6 +156,12 @@ class SyncRig:
         self.environ: dict[str, str] = {"GITHUB_FULL_SYNC_CONTENT_SOURCE": "git"}
         self.renamed: dict[int, str] = {}  # repo id -> the name the host now serves it under
         self.repo_lookup = AsyncMock(side_effect=self._lookup)
+        self.syncs: list[GitSync] = []
+
+    async def close(self) -> None:
+        """Ends the cat-file servers the syncs started: one left running outlives the test's event loop."""
+        for sync in self.syncs:
+            await sync.close()
 
     @property
     def source(self) -> Source:
@@ -184,6 +190,7 @@ class SyncRig:
             repos, cache_root=self.tmp / "cache", scratch_root=self.tmp / "scratch", ca_file=self.ca,
             remote_for=lambda r: GitRemote(self.url_of(r), TOKEN), environ=self.environ,
         )
+        self.syncs.append(repos.git)
         return repos, c
 
     def uploads(self, *, listing: bool | None = None) -> list[bytes]:

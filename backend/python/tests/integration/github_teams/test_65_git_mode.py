@@ -10,6 +10,8 @@ What the git host proves is the client side only (what the connector asks for an
 Spike 1's.
 """
 
+import shutil
+
 import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.git_mode, pytest.mark.timeout(300)]
@@ -117,7 +119,12 @@ async def test_a_renamed_repository_is_fetched_again_under_its_new_name(world, o
     gh.commit(repo, code_files(10))
     await world.sync()
     new_name = "widgets-renamed"
-    world.git_host.redirects[f"/acme/{repo.name}.git"] = f"https://localhost:{world.git_host.port}/acme/{new_name}.git/info/refs?service=git-upload-pack"
+    old_name = repo.name
+    # GitHub renames the repository (its API answers with the new name, the old name redirects) and its git host moves with it
+    srv = world.git_root / "srv" / "acme"
+    shutil.move(str(srv / f"{old_name}.git"), str(srv / f"{new_name}.git"))
+    gh.rename_repo(repo, new_name)
+    world.git_host.redirects[f"/acme/{old_name}.git"] = f"https://localhost:{world.git_host.port}/acme/{new_name}.git/info/refs?service=git-upload-pack"
     gh.commit(repo, {"src/after.py": "after rename\n"})
     mark = len(gh.calls)
     await world.sync()

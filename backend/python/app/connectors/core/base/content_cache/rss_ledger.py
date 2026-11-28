@@ -198,3 +198,26 @@ class FittedRss:
 
     def to_list(self) -> list[list[int]]:
         return [list(row) for row in self._samples]
+
+
+def _io_of(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/io", encoding="ascii") as handle:
+            counters = dict(line.split(": ") for line in handle.read().splitlines() if ": " in line)
+        return int(counters.get("rchar", 0)) + int(counters.get("wchar", 0))
+    except (OSError, ValueError):
+        return 0
+
+
+def group_io_bytes(pid: int) -> int:
+    """Bytes read and written by ``pid`` and everything below it (``rchar`` plus ``wchar``): a command that is checking
+    objects it already received, or resolving them, moves this although it writes no file and prints nothing."""
+    total, seen, todo = 0, set(), [pid]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        total += _io_of(current)
+        todo.extend(_children_of(current))
+    return total

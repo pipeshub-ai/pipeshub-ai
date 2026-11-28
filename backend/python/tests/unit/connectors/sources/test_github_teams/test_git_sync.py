@@ -27,7 +27,7 @@ from tests.support.git_host import (
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
@@ -123,6 +123,7 @@ class Rig:
         # the runtime's cached repository lookup (an in-process cache read in production, not a request per file)
         self.repo_lookup = AsyncMock(return_value=SimpleNamespace(success=True, data=self.repo()))
         self.environ: dict[str, str] = {"GITHUB_FULL_SYNC_CONTENT_SOURCE": "git"}
+        self.syncs: list[GitSync] = []  # closed at teardown: a cat-file server left running outlives the test's loop
 
     def head(self) -> str:
         return git("rev-parse", "HEAD", cwd=self.seed)
@@ -146,6 +147,7 @@ class Rig:
             repos, cache_root=self.tmp / "cache", scratch_root=self.tmp / "scratch", ca_file=self.ca,
             remote_for=lambda _r: GitRemote(self.url, TOKEN), environ=self.environ,
         )
+        self.syncs.append(repos.git)
         return repos, c
 
     @staticmethod
@@ -177,7 +179,10 @@ async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
     host = GitHttpHost(tmp_path / "srv")
     await host.start("127.0.0.1", tls=tls)
-    yield Rig(tmp_path, host, str(tmp_path / "ca.pem"), seed, bare)
+    built = Rig(tmp_path, host, str(tmp_path / "ca.pem"), seed, bare)
+    yield built
+    for sync in built.syncs:
+        await sync.close()
     await host.stop()
 
 
@@ -401,7 +406,7 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c._github_login = "Octo-Cat"
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rates = repos.git.rates
-    for kind in ("connect_s", "throughput_bps", "want_factor", "gap_s", "chunk_s", "listing_s"):
+    for kind in ("connect_s", "want_factor", "gap_s", "chunk_s", "listing_s"):
         assert rates.to_dict().get(kind), f"{kind} was never observed"
     assert 0 < rates.estimate("want_factor", -1) < 3
     saved = [k for k in rig.kv.data if k.startswith("/services/connectors/github/learned/")]
@@ -411,9 +416,9 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c2._github_login = "octo-cat"  # the same account (a login is case-insensitive)
     await fresh.git._ensure_learned()
     assert fresh.git.rates.estimate("want_factor", -1) == rates.estimate("want_factor", -1)
-    plan = SimpleNamespace(est_bytes=10_000_000)
+    plan = SimpleNamespace(known=(("a" * 40, 10_000_000),), unknown=0)
     assert 0 < fresh.git._chunk_liveness(plan) < 120.0
-    assert fresh.git._chunk_liveness(SimpleNamespace(est_bytes=10**12)) > fresh.git._chunk_liveness(plan)
+    assert fresh.git._chunk_liveness(SimpleNamespace(known=(("a" * 40, 10**12),), unknown=0)) > fresh.git._chunk_liveness(plan)
 
 
 async def test_the_delta_path_prices_content_with_the_same_observations(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,11 +438,11 @@ async def test_the_delta_path_prices_content_with_the_same_observations(rig: Rig
 class _Ledger:
     """Admits only after ``refusals`` refusals (memory held by another process of the container)."""
 
-    def __init__(self, refusals: float) -> None:
-        self.refusals, self.asked = refusals, 0
+    def __init__(self, refusals: float, held: int = 1) -> None:
+        self.refusals, self.asked, self.held = refusals, 0, held
 
     def committed(self) -> int:
-        return 0
+        return self.held
 
     def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
         self.asked += 1
@@ -577,3 +582,84 @@ async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_it
     assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
     assert len(blobs(rig.proc)) == N_FILES and repos.git.stats.rest == 0
     assert all(f.size_in_bytes is not None for f in blobs(rig.proc).values())
+
+
+async def test_unknown_size_content_is_fetched_when_disk_exceeds_memory(rig: Rig) -> None:
+    """R2-1: a host with a lot of free disk and little free memory. The chunk the cursor sizes is the chunk the fetch is
+    admitted for (one pricing), so the files are stored, not deferred for ever."""
+    from app.connectors.core.base.content_cache.types import Budget
+
+    repos, _ = rig.repos()
+    measured = Budget(8 * 1024**3, 400 * 1024**2, 0, 10**6)
+    repos.git._measure = lambda *, sample=False: measured  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert len(blobs(rig.proc)) == N_FILES
+    assert repos.git.stats.deferred == 0 and repos.git.stats.rest == 0
+
+
+async def test_a_chunk_nothing_can_admit_is_split_and_then_goes_to_rest_never_deferred_for_ever(rig: Rig) -> None:
+    """An admission refused while nothing else holds memory is permanent for that size: halve, then REST for a single
+    member. (A refusal while others hold memory is the wait/defer case above.)"""
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=float("inf"), held=0)  # type: ignore[assignment]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git.stats.deferred == 0 and repos.git.stats.rest == N_FILES
+    assert len(blobs(rig.proc)) == N_FILES
+
+
+async def test_a_deferred_chunk_is_planned_smaller_at_the_next_sync(rig: Rig) -> None:
+    repos, _ = rig.repos()
+    key = repos.git.key_of(42)
+    assert repos.git._chunk_wants(key) == 50_000
+    repos.git._deferrals[key] = 3
+    assert repos.git._chunk_wants(key) == 50_000 >> 3
+    repos.git._deferrals[key] = 40
+    assert repos.git._chunk_wants(key) == 1
+
+
+async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_stall_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-6: the listing fetch gets the measured disk budget as its file-size limit and a derived stall limit, and each
+    chunk gets its derived limit; none of them is unbounded or a fixed 120 s."""
+    from app.connectors.core.base.content_cache import content_fetch
+    from app.connectors.sources.github_teams import git_source
+
+    seen: list[tuple[str, int | None, float | None]] = []
+
+    def spy(module: object, name: str) -> None:
+        real = module.run_git  # type: ignore[attr-defined]
+
+        async def run_git(args: Sequence[str], **kw: object) -> object:
+            if "fetch" in list(args):
+                seen.append((name, kw.get("fsize_bytes"), kw.get("silence_s")))
+            return await real(args, **kw)
+
+        monkeypatch.setattr(module, "run_git", run_git)
+
+    spy(git_source, "listing")
+    spy(content_fetch, "chunk")
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    listing = [s for s in seen if s[0] == "listing"]
+    chunks = [s for s in seen if s[0] == "chunk"]
+    assert listing and chunks
+    for _, fsize, silence in listing:
+        assert fsize is not None and fsize > 0, "the listing fetch has no disk bound"
+        assert silence is not None and 0 < silence < 120.0
+    for _, _fsize, silence in chunks:
+        assert silence is not None and 0 < silence != 120.0, "a chunk has no derived stall limit"
+
+
+async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_exists(rig: Rig) -> None:
+    """R2-7: the budget is sampled before the listing and again before each chunk, so the first chunk's reserve already
+    rests on the drain observed over the listing, not on a single reading of all the free space."""
+    repos, _ = rig.repos()
+    samples: list[int] = []
+    real = repos.git.watch.observe
+
+    def observe(**kw: float) -> None:
+        real(**kw)
+        samples.append(len(repos.git.watch._drops["disk"]))
+
+    repos.git.watch.observe = observe  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert len(samples) >= 2 and samples[-1] >= 1, "the first chunk was planned from a single reading"

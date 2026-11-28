@@ -214,7 +214,9 @@ def measure_budget(
     if cap_bytes is not None:
         disk = min(disk, max(0, cap_bytes - used_bytes))
     inodes = max(0, free_inodes - need.inodes - (watch.inodes if watch else 0))
-    anon_free = max(0, limit - anon_used - need.anon_bytes - (watch.anon if watch else 0) - committed)
+    # What the ledger holds committed is NOT taken off here: ``RssLedger.admit`` takes it off ``available`` itself, and a
+    # second subtraction here made every concurrent fetch see less than was free.
+    anon_free = max(0, limit - anon_used - need.anon_bytes - (watch.anon if watch else 0))
     anon_share = anon_free // share
     cache_headroom = max(0, limit - anon_used - anon_free) // share
     return Budget(disk // share, anon_share, cache_headroom, inodes // share)
@@ -233,6 +235,16 @@ class ChunkPlan:
     unknown: int = 0
     # The size known for each member (absent: unknown), for the caller's own decisions.
     known: tuple[tuple[str, int], ...] = ()
+    # The size a member of unknown size may have at most (the chunk floor the cursor planned with).
+    floor: int = 0
+
+    @property
+    def largest(self) -> int:
+        """The largest object this chunk may hold: its largest known member, or the floor when a member's size is
+        unknown. The one definition of it: the cursor sizes the chunk by it and the fetch is admitted by it."""
+        return max((s for _, s in self.known), default=0) if not self.unknown else max(
+            self.floor, max((s for _, s in self.known), default=0)
+        )
 
 
 class ChunkCursor:
@@ -329,6 +341,7 @@ class ChunkCursor:
             below_floor=rest_mode,
             unknown=unknown,
             known=tuple(known.items()),
+            floor=floor,
         )
 
 
@@ -364,6 +377,7 @@ def halve(plan: ChunkPlan) -> tuple[ChunkPlan, ChunkPlan] | None:
                 fsize_bytes=plan.fsize_bytes,
                 unknown=len(shas) - len(known),
                 known=known,
+                floor=plan.floor,
             )
         )
     return parts[0], parts[1]

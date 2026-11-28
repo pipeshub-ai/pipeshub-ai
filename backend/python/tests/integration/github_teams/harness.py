@@ -141,6 +141,7 @@ class ConfigService:
         self.config = config
         self.platform: dict[str, Any] = {}
         self.fail_reads = 0  # the next N reads of the connector config raise
+        self.store: dict[str, Any] = {}  # every other key (the learned rates, the owed-calls ledger)
 
     async def get_config(self, path: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
@@ -150,7 +151,17 @@ class ConfigService:
             return json.loads(json.dumps(self.config))
         if path == "/services/platform/settings":
             return self.platform or default
-        return default
+        return self.store.get(path, default)
+
+    async def set_config(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.store[path] = json.loads(json.dumps(value))
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.store.pop(path, None) is not None
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [key for key in self.store if key.startswith(directory)]
 
 
 class LogCapture(logging.Handler):

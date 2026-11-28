@@ -17,10 +17,11 @@ from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import Budget, RepoKey
 from app.connectors.sources.github_teams.git_source import GitFetchRunner, ListingRepo
 from harness_core.repos import git_cli
+from tests.support.setpriv import needs_setpriv
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("PIPESHUB_LIVE_GIT") != "1", reason="needs the network: set PIPESHUB_LIVE_GIT=1"),
-    pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image"),
+    needs_setpriv,
 ]
 
 URL = "https://github.com/octocat/Hello-World.git"

@@ -16,7 +16,10 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from app.connectors.core.base.content_cache.rss_ledger import group_rss_anon
+from app.connectors.core.base.content_cache.rss_ledger import (
+    group_io_bytes,
+    group_rss_anon,
+)
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
     config_args,
@@ -218,10 +221,18 @@ class FetchObservation:
     objects: int = 0
     largest: int = 0
     peak_anon_bytes: int = 0
+    # The measured sizes of the blobs this fetch brought: what the next chunk's unknown members are priced at.
+    blob_p99_bytes: int = 0
 
     @classmethod
-    def of(cls, kind: str, run: RunResult, *, received: int, blob_bytes: int = 0, objects: int = 0, largest: int = 0) -> FetchObservation:
-        return cls(kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, run.gap_p99_s, objects, largest, run.peak_anon_bytes)
+    def of(
+        cls, kind: str, run: RunResult, *, received: int, blob_bytes: int = 0, objects: int = 0, largest: int = 0,
+        blob_p99: int = 0,
+    ) -> FetchObservation:
+        return cls(
+            kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, run.gap_p99_s, objects, largest,
+            run.peak_anon_bytes, blob_p99,
+        )
 
 
 async def run_git(
@@ -287,7 +298,7 @@ async def run_git(
     out = asyncio.ensure_future(collect())
     waiter = asyncio.ensure_future(process.wait())
     stopped = stalled = False
-    last_progress = progress_of() if progress_of else 0
+    last_progress: object = (progress_of(), 0) if progress_of else 0
     try:
         while True:
             done, _ = await asyncio.wait({waiter}, timeout=tick_s)
@@ -297,7 +308,9 @@ async def run_git(
                 stopped = True
             else:
                 if progress_of is not None:
-                    now_progress = await asyncio.to_thread(progress_of)
+                    # A file growing, or the group reading and writing at all: the process group's own I/O is a sign of
+                    # life in the phases that print nothing (checking the connectivity of a received pack).
+                    now_progress = await asyncio.to_thread(lambda: (progress_of(), group_io_bytes(process.pid)))
                     if now_progress != last_progress:
                         last_progress = now_progress
                         alive()
@@ -323,6 +336,10 @@ async def run_git(
     text = tail.result().text() if tail in done else ""
     for task in (out, tail):
         task.cancel()
+    # A command that was killed can leave a pipe open (a straggler holding it): close the transport now, not in its
+    # destructor, which may run after the event loop is gone.
+    with contextlib.suppress(Exception):
+        process._transport.close()  # type: ignore[attr-defined]
     if stopped or stalled:
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
     if not first:  # it ended between two looks: the end is the first sign of life it gave

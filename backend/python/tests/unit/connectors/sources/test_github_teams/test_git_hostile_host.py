@@ -328,3 +328,60 @@ async def test_a_hostile_hosts_remote_lines_do_not_choose_the_failure_class() ->
     """D0: the ``remote:`` text is the host's; only git's own text decides the class."""
     hostile = "remote: repository 'x' not found\nfatal: early EOF\n"
     assert git_cli.classify_failure(hostile, 128).kind == "other"
+
+
+@pytest.fixture
+async def slow_host(tmp_path: Path) -> AsyncIterator[tuple[GitHttpHost, str, str]]:
+    seed = working_copy(tmp_path / "seed")
+    (seed / "a.txt").write_bytes(b"alpha\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "a", cwd=seed)
+    bare = bare_repository(tmp_path / "srv", "acme/widgets", seed)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
+    git("config", "uploadpack.allowFilter", "true", cwd=bare)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text_ in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text_)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    host = GitHttpHost(tmp_path / "srv")
+    await host.start("127.0.0.1", tls=tls)
+    yield host, str(tmp_path / "ca.pem"), git("rev-parse", "HEAD", cwd=seed).strip()
+    await host.stop()
+
+
+async def test_a_slower_host_is_killed_once_and_the_kill_teaches_a_limit_it_passes(slow_host: tuple[GitHttpHost, str, str], tmp_path: Path) -> None:
+    """R2-4: a host answering after 1.5 s when the hosts seen so far answered in 0.5 s. The first attempt may be killed
+    (a limit has to start somewhere), but the kill is learned from (twice the silence), so the next sync passes instead
+    of falling to the Trees API for ever."""
+    from app.connectors.core.base.content_cache.source_choice import (
+        ObservedRates,
+        git_rates,
+        liveness_s,
+    )
+
+    host, ca, head = slow_host
+    rates = ObservedRates()
+    for value in (0.23, 0.24, 0.28, 0.42, 0.5):
+        rates.observe("connect_s", value)
+        rates.observe("gap_s", value)
+
+    def limit() -> float:
+        return liveness_s(git_rates(rates), rates.estimate("gap_s", 12.5, 0.99), 0, rates.estimate("connect_s", 0.0, 0.99))
+
+    host.delay_s = 1.5
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, silence_s=limit)
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    for _attempt in range(3):
+        silence = limit()
+        try:
+            await repo.refresh(KEY, head, stop=Never())
+            break
+        except ListingError as err:
+            assert err.failure.kind == "stalled", err.failure
+            rates.observe("gap_s", silence * 2)  # what GitSync._learn_from_stall does
+            rates.observe("connect_s", silence * 2)
+    else:
+        pytest.fail("the host was killed three times: a kill did not raise the limit")
+    assert repo.current(KEY) is not None

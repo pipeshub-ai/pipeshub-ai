@@ -16,7 +16,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
-from app.connectors.core.base.content_cache.size_budget import ChunkPlan
+from app.connectors.core.base.content_cache.size_budget import BOOTSTRAP_P99, ChunkPlan
+from app.connectors.core.base.content_cache.source_choice import (
+    ObservedRates,
+    chunk_liveness_s,
+)
 from app.connectors.core.base.content_cache.types import Budget, RepoKey
 
 
@@ -66,11 +70,17 @@ async def main(url: str, ca: str, cache: str, shas_file: str, result_file: str) 
     async def remote(_key: RepoKey) -> GitRemote:
         return GitRemote(url, None)
 
-    content = ContentCache(Path(cache), remote, ca_file=ca, tick_s=0.2)
+    # the product's own stall rule from its priors (nothing learned yet), not a fixed number
+    observed: list[dict[str, float | None]] = []
+    content = ContentCache(
+        Path(cache), remote, ca_file=ca, tick_s=0.2,
+        observer=lambda o: observed.append({"first_progress_s": o.first_progress_s, "gap_p99_s": o.gap_p99_s, "elapsed_s": o.elapsed_s}),
+        liveness=lambda plan: chunk_liveness_s(ObservedRates(), plan.known, plan.unknown, BOOTSTRAP_P99),
+    )
     key = RepoKey("org", "conn", "repo")
     plan = ChunkPlan(0, tuple(shas), 0, 0, False, len(shas), ())
     try:
-        result = await content.fetch_chunk(key, plan, stop=Never(), budget=Budget(1 << 40, 1 << 40, 0, 10**7), silence_s=300.0)
+        result = await content.fetch_chunk(key, plan, stop=Never(), budget=Budget(1 << 40, 1 << 40, 0, 10**7), silence_s=None)
     finally:
         sampler.stop.set()
         sampler.join(2)
@@ -78,7 +88,7 @@ async def main(url: str, ca: str, cache: str, shas_file: str, result_file: str) 
     events = dict(row.split() for row in (cgroup / "memory.events").read_text().splitlines())
     Path(result_file).write_text(json.dumps({
         "fetched": result.fetched, "missing": len(result.missing), "failure": None if result.failure is None else result.failure.kind,
-        "received": result.bytes_received, "git_anon_peak_bytes": sampler.peak_kib * 1024,
+        "received": result.bytes_received, "observed": observed, "git_anon_peak_bytes": sampler.peak_kib * 1024,
         "events": {k: int(v) for k, v in events.items()}, "memory_max": (cgroup / "memory.max").read_text().strip(),
         "memory_peak": int((cgroup / "memory.peak").read_text()) if (cgroup / "memory.peak").exists() else None,
     }))

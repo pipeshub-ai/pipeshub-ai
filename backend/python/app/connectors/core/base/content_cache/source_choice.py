@@ -27,7 +27,7 @@ from urllib.parse import quote, unquote
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 
@@ -234,14 +234,29 @@ def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRa
     )
 
 
-def liveness_s(rates: GitRates, gap_p99_s: float, chunk_bytes: float) -> float:
+def liveness_s(rates: GitRates, gap_p99_s: float, chunk_bytes: float, first_byte_p99_s: float = 0.0) -> float:
     """How long a fetch may show no sign of life before it is killed and fetched again (D3 rule b): the p99 gap a
     healthy fetch shows, plus what a refetch would cost (the server's build and the chunk's bytes at the flowing rate).
     Waiting longer than a refetch costs is the worse trade; waiting less kills a fetch that was only slow."""
     refetch = rates.connect_s + rates.build_s
     if _finite_pos(rates.throughput_bps) and math.isfinite(chunk_bytes) and chunk_bytes > 0:
         refetch += rates.want_factor * chunk_bytes / rates.throughput_bps
-    return max(gap_p99_s, 0.0) + refetch
+    # Never below the longest wait for a first sign this account's hosts have shown (the server's build is silent
+    # without progress), and a kill that proved to be too early has been learned as a longer wait (``GitSync``).
+    # Twice the worst wait seen: a host (or a loaded machine) a little slower than anything observed is alive, and a
+    # limit set at the observed maximum would kill every second healthy fetch.
+    return 2.0 * max(gap_p99_s, first_byte_p99_s, 0.0) + refetch
+
+
+def chunk_liveness_s(observed: ObservedRates, known: Iterable[tuple[str, int]], unknown: int, prior_blob_bytes: int) -> float:
+    """The stall limit of a chunk from what ``observed`` knows: the bytes it is expected to bring (its known sizes plus its
+    unknown members at the observed mean blob, the prior until one has been seen) and the waits this account's hosts have
+    shown. The one rule for ``GitSync`` and for any harness that fetches a chunk."""
+    mean = int(observed.estimate("blob_mean_bytes", prior_blob_bytes))
+    expected = sum(size for _, size in known) + unknown * mean
+    return liveness_s(
+        git_rates(observed), observed.estimate("gap_s", PRIOR_GAP_S, 0.99), expected, observed.estimate("connect_s", 0.0, 0.99)
+    )
 
 
 def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
@@ -256,10 +271,12 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
         observed.observe("gap_s", fetch.gap_p99_s)
     if fetch.kind != "chunk" or fetch.bytes_received <= 0:
         return
-    flowing = fetch.elapsed_s - (fetch.first_progress_s or 0.0)
-    if flowing <= 0:  # it ended before it gave a sign: the whole run is the (conservative) time the bytes took
-        flowing = fetch.elapsed_s
-    if flowing > 0:
+    # Bandwidth is read only from a run in which the bytes took longer than the wait for them: a run that ended at or
+    # just after its first sign says how long the host takes to answer, not how fast it sends (dividing by a flowing
+    # time near zero gave 130 GB/s, a tiny chunk over a whole run gave 2 kB/s).
+    first = fetch.first_progress_s or 0.0
+    flowing = fetch.elapsed_s - first
+    if flowing > first and flowing > 0:
         observed.observe("throughput_bps", fetch.bytes_received / flowing)
     observed.observe_want_factor(fetch.bytes_received, fetch.blob_bytes)
 

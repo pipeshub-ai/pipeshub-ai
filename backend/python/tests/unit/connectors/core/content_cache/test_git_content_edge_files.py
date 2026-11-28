@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import shutil
 import ssl
 import subprocess
 import tarfile
@@ -29,12 +28,13 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
-pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+pytestmark = needs_setpriv
 
 KEY = RepoKey("org1", "conn1", "repo1")
 BUDGET = Budget(10 * 1024**3, 8 * 1024**3, 0, 10**6)

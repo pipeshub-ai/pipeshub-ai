@@ -539,8 +539,8 @@ def test_the_decision_changes_when_the_observed_want_factor_does() -> None:
 def test_liveness_is_the_gap_a_healthy_fetch_shows_plus_what_a_refetch_would_cost() -> None:
     rates = replace(BOOTSTRAP_GIT, connect_s=0.5, build_s=0.5, throughput_bps=10 * MB, want_factor=1.0)
     base = liveness_s(rates, 1.0, 0)
-    assert base == pytest.approx(2.0), "gap p99 plus connect and build"
-    assert liveness_s(rates, 1.0, 50 * MB) == pytest.approx(2.0 + 5.0), "a bigger chunk is worth waiting longer for"
+    assert base == pytest.approx(3.0), "twice the gap p99 plus connect and build"
+    assert liveness_s(rates, 1.0, 50 * MB) == pytest.approx(3.0 + 5.0), "a bigger chunk is worth waiting longer for"
     assert liveness_s(rates, 4.0, 0) > base, "a host with slower gaps gets more patience"
     assert math.isfinite(liveness_s(BOOTSTRAP_GIT, 0.0, 10**12)) and liveness_s(BOOTSTRAP_GIT, 0.0, 10**12) != 120.0
 
@@ -550,7 +550,7 @@ def test_liveness_is_the_gap_a_healthy_fetch_shows_plus_what_a_refetch_would_cos
 def test_liveness_is_monotone_and_always_finite(gap, nbytes, factor, rate) -> None:
     r = replace(BOOTSTRAP_GIT, want_factor=factor, throughput_bps=rate)
     base = liveness_s(r, gap, nbytes)
-    assert math.isfinite(base) and base >= gap
+    assert math.isfinite(base) and base >= 2 * gap
     assert liveness_s(r, gap + 1, nbytes) >= base and liveness_s(r, gap, nbytes * 2) >= base
 
 
@@ -573,11 +573,11 @@ async def test_what_an_account_learned_is_saved_and_loaded_and_an_unreadable_sto
     observe_fetch(rates, chunk_fetch())
     rss = FittedRss(RssModel(1, 1, 1))
     rss.observe(100, 1000, 10 * MB)
-    await learned.save(kv, "acct/1", rates, rss)
-    assert list(kv.data) == [learned.learned_key("acct/1")] and "acct/1" not in learned.learned_key("acct/1")
-    got_rates, got_rss = await learned.load(kv, "acct/1", RssModel(1, 1, 1))
+    await learned.save(kv, "org1", "acct/1", rates, rss)
+    assert list(kv.data) == [learned.learned_key("org1", "acct/1")] and "acct/1" not in learned.learned_key("org1", "acct/1")
+    got_rates, got_rss = await learned.load(kv, "org1", "acct/1", RssModel(1, 1, 1))
     assert got_rates.to_dict() == rates.to_dict() and got_rss.to_list() == rss.to_list()
-    fresh_rates, fresh_rss = await learned.load(FakeKV(fail="get"), "acct/1", RssModel(1, 1, 1))
+    fresh_rates, fresh_rss = await learned.load(FakeKV(fail="get"), "org1", "acct/1", RssModel(1, 1, 1))
     assert fresh_rates.to_dict() == {} and fresh_rss.to_list() == []
 
 
@@ -630,8 +630,34 @@ async def test_a_connectors_keys_under_other_accounts_are_removed_and_nobody_els
         await OwedLedger(FakeKV(fail="list"), org_id="o1", connector_id="c1").forget_other_accounts("x")
 
 
-def test_a_fetch_that_ended_before_it_gave_a_sign_still_teaches_a_conservative_rate() -> None:
+def test_a_fetch_that_ended_at_its_first_sign_teaches_latency_never_bandwidth() -> None:
+    """R2-5: dividing the bytes by a flowing time near zero gave 130 GB/s, a tiny chunk over a whole run 2 kB/s."""
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(elapsed_s=0.2, first_progress_s=0.2, bytes_received=1_000_000, blob_bytes=3_000_000))
-    got = git_rates(rates)
-    assert got.connect_s == pytest.approx(0.2) and got.throughput_bps == pytest.approx(5_000_000)
+    observe_fetch(rates, chunk_fetch(elapsed_s=0.2000001, first_progress_s=0.2, bytes_received=9_000_000, blob_bytes=9_000_000))
+    assert rates.estimate("connect_s", -1) == pytest.approx(0.2)
+    assert "throughput_bps" not in rates.to_dict()
+    assert git_rates(rates).throughput_bps == BOOTSTRAP_GIT.throughput_bps
+
+
+def test_throughput_is_read_only_from_runs_where_the_bytes_took_longer_than_the_wait() -> None:
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(elapsed_s=10.0, first_progress_s=1.0, bytes_received=90_000_000, blob_bytes=100_000_000))
+    assert rates.estimate("throughput_bps", -1) == pytest.approx(10_000_000)
+
+
+def test_liveness_is_never_below_the_longest_first_byte_wait_seen() -> None:
+    """R2-4: a host that answers after 1.5 s must not be killed by a limit learned from hosts that answered in 0.9 s."""
+    rates = replace(BOOTSTRAP_GIT, connect_s=0.1, build_s=0.0)
+    assert liveness_s(rates, gap_p99_s=0.2, chunk_bytes=0, first_byte_p99_s=1.5) >= 1.5
+
+
+def test_a_stall_kill_teaches_a_longer_limit() -> None:
+    from app.connectors.sources.github_teams.git_sync import GitSync
+
+    sync = GitSync.__new__(GitSync)
+    sync.rates = ObservedRates()
+    sync.rates.observe("gap_s", 0.9)
+    sync.rates.observe("connect_s", 0.9)
+    sync._learn_from_stall(0.92)
+    assert sync.rates.estimate("gap_s", 0, 0.99) >= 1.84 and sync._first_byte_p99() >= 1.84

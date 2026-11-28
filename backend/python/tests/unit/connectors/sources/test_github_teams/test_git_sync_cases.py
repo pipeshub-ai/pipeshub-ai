@@ -20,12 +20,13 @@ from app.connectors.core.base.content_cache.types import RepoKey
 from app.connectors.sources.github_teams.git_source import map_diff
 from tests.support.git_host import git
 from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
+from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
-pytestmark = pytest.mark.skipif(shutil.which("setpriv") is None, reason="setpriv is part of the product image")
+pytestmark = needs_setpriv
 
 
 def tree(n: int, prefix: str = "f") -> dict[str, bytes]:
@@ -34,14 +35,15 @@ def tree(n: int, prefix: str = "f") -> dict[str, bytes]:
 
 @pytest.fixture(autouse=True)
 def _no_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
-    # the host running the suite may have less than the default 10 % of its volume free: these tests are not about that
-    monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "0")
+    # (no reserve percentage exists any more: the budget is what is free; kept as the autouse hook of this module)
+    monkeypatch.delenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", raising=False)
 
 
 @pytest.fixture
 async def rig(tmp_path: Path) -> AsyncIterator[SyncRig]:
     r = await make_rig(tmp_path, {1: tree(150)})
     yield r
+    await r.close()
     await r.host.stop()
 
 
@@ -71,7 +73,7 @@ async def test_held_records_are_published_only_after_their_chunk_is_in_place_ove
     saved_before = len(rig.proc.log)
     readable_at_persist: list[bool] = []
 
-    async def at_persist(record: Any) -> None:  # noqa: ANN401
+    async def at_persist(record: object) -> None:
         readable_at_persist.append(await repos.git.read_blob(1, record.file_hash) is not None)
 
     rig.proc.before_persist = at_persist
@@ -114,7 +116,7 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
         peak = [0]
         admit = repos.git.ledger.admit
 
-        def watched_admit(expected: int, **kw: Any) -> str | None:  # noqa: ANN401
+        def watched_admit(expected: int, **kw: object) -> str | None:
             ticket = admit(expected, **kw)
             peak[0] = max(peak[0], repos.git.ledger.committed())
             return ticket
@@ -303,3 +305,41 @@ async def test_a_renamed_repository_refreshes_its_lookup_and_retries_under_the_n
     assert await repos._full_sync(repo, src.head()) is True
     assert forgotten == [1], "the cached repository lookup was not refreshed"
     assert len(blobs_of(rig.proc, 1)) == 150
+
+
+async def test_a_renamed_repository_is_retried_on_the_incremental_path_too(rig: SyncRig) -> None:
+    """R2-2: the delta path drops the cached lookup and retries under the new name, as the full sync does; later fetches of
+    that repository (the changed blobs) use the new name without another redirect."""
+    repos, _ = rig.repos()
+    src = rig.source
+    first = src.head()
+    assert await repos._full_sync(src.repo(), first) is True
+    old_name, new_name = src.full_name, "acme/renamed"
+    old_repo = src.repo()
+    src.commit("after")
+    shutil.move(str(rig.tmp / "srv" / f"{old_name}.git"), str(rig.tmp / "srv" / f"{new_name}.git"))
+    rig.host.redirects[f"/{old_name}.git"] = f"https://localhost:{rig.host.port}/{new_name}.git/info/refs?service=git-upload-pack"
+
+    async def forget(repo_id: int) -> None:
+        src.full_name = new_name
+
+    repos.c.runtime.forget_repo_lookup = forget
+    delta = await repos.git.delta(old_repo, first, src.head())
+    assert delta is not None, "the incremental path gave up on a redirect instead of retrying under the new name"
+
+
+async def test_a_listing_stall_is_learned_from(rig: SyncRig) -> None:
+    """R2-4: a listing killed for silence raises the next limit (twice the silence); the kill is not forgotten."""
+    from app.connectors.sources.github_teams.git_source import ListingError
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    sync = repos.git
+    before = sync._listing_liveness()
+
+    async def stall(*_a: object, **_k: object) -> None:
+        raise ListingError(git_cli.GitFailure("stalled"))
+
+    sync._full_sync = stall  # type: ignore[method-assign]
+    assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is None
+    assert sync._listing_liveness() >= 2 * before

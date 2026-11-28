@@ -33,7 +33,9 @@ GIT_ENV = {
 }
 
 
-def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = None, check: bool = True) -> str:
+def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = None, check: bool = True, timeout: float | None = None) -> str:
+    """One git command. No fixed time limit (pushing a 1.1 GB seed takes minutes on a loaded host): the test's own
+    timeout bounds it; ``timeout`` sets one for a call that wants it."""
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -41,7 +43,7 @@ def git(*args: str, cwd: Path | None = None, env: Mapping[str, str] | None = Non
         capture_output=True,
         text=True,
         check=False,
-        timeout=60,
+        timeout=timeout,
     )
     if check and result.returncode != 0:
         raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
@@ -155,19 +157,43 @@ class GitHttpHost:
         process = await asyncio.create_subprocess_exec(
             "git", "http-backend", env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
         )
-        out, _ = await process.communicate(body)
-        head, _, payload = out.partition(b"\r\n\r\n")
-        if not _ and b"\n\n" in out:
-            head, _, payload = out.partition(b"\n\n")
-        status = 200
-        headers: dict[str, str] = {}
-        for line in head.decode("latin-1").splitlines():
-            key, _, value = line.partition(":")
-            if key.lower() == "status":
-                status = int(value.strip().split(" ", 1)[0])
-            elif key:
-                headers[key.strip()] = value.strip()
-        return web.Response(status=status, body=payload, headers=headers)
+        try:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(body)
+            process.stdin.close()
+            # The CGI answer is streamed as http-backend produces it, like a real host: a client then sees the server's
+            # progress and the pack as they come, and not nothing for the whole build of a large pack.
+            buffered = b""
+            while b"\r\n\r\n" not in buffered and b"\n\n" not in buffered:
+                chunk = await process.stdout.read(65536)
+                if not chunk:
+                    break
+                buffered += chunk
+            sep = b"\r\n\r\n" if b"\r\n\r\n" in buffered else b"\n\n"
+            head, _, payload = buffered.partition(sep)
+            status = 200
+            headers: dict[str, str] = {}
+            for line in head.decode("latin-1").splitlines():
+                key, _, value = line.partition(":")
+                if key.lower() == "status":
+                    status = int(value.strip().split(" ", 1)[0])
+                elif key:
+                    headers[key.strip()] = value.strip()
+            response = web.StreamResponse(status=status, headers=headers)
+            await response.prepare(request)
+            if payload:
+                await response.write(payload)
+            while chunk := await process.stdout.read(1 << 20):
+                await response.write(chunk)
+            await process.wait()
+            await response.write_eof()
+            return response
+        finally:
+            # a client that went away (killed for silence, stopped) must not leave http-backend and its pipes behind
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+
 
 
 class _Process:

@@ -32,9 +32,12 @@ from tests.support.git_host import (
     working_copy,
 )
 
-pytestmark = [pytest.mark.slow, pytest.mark.timeout(1800)]
-
 PACK_MB = int(os.environ.get("PIPESHUB_TG58_PACK_MB", "1100"))
+# The limit grows with the pack (seeding, pushing and serving it all scale with its size; a loaded runner takes minutes
+# per 100 MB), and can be set outright.
+TIMEOUT_S = int(os.environ.get("PIPESHUB_TG58_TIMEOUT_S", str(600 + PACK_MB * 6)))
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(TIMEOUT_S)]
+
 MEMORY_MAX_MB = int(os.environ.get("PIPESHUB_TG58_MEMORY_MAX_MB", "300"))
 BLOB = 256 * 1024
 WORKER = Path(__file__).with_name("_git_fetch_worker.py")

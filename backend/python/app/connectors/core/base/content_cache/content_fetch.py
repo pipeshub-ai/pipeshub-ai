@@ -134,7 +134,7 @@ class ContentCache:
         observer: Callable[[FetchObservation], None] | None = None,
         liveness: Callable[[ChunkPlan], float | None] | None = None,
         tick_s: float = 0.25,
-        server_timeout_s: float = 30.0,
+        server_timeout_s: float | Callable[[], float] = 30.0,
     ) -> None:
         self.cache_dir = cache_dir
         self._remote_for = remote_for
@@ -147,9 +147,10 @@ class ContentCache:
         self._liveness = liveness
         self._threads = threads or effective_cpus()
         self._tick = tick_s
-        self._server_timeout = server_timeout_s
+        self._server_timeout = server_timeout_s  # seconds, or a callable giving the limit of the moment
         self._chunks: dict[tuple[RepoKey, int], list[str]] = {}
         self._servers: dict[RepoKey, _Server] = {}
+        self._closing: set[asyncio.Task[None]] = set()
         self._locks: dict[RepoKey, asyncio.Lock] = {}
         self.server_restarts = 0
         home = cache_dir / ".git-home"
@@ -209,10 +210,13 @@ class ContentCache:
         for attempt in (1, 2):
             ticket = None
             if self._ledger is not None:
-                expected = self._rss.expected(len(remaining), max((s for _, s in plan.known), default=plan.est_bytes))
+                expected = self._rss.expected(len(remaining), plan.largest)  # the cursor's own pricing of the chunk
                 ticket = self._ledger.admit(expected, available=budget.mem_anon_bytes)
                 if ticket is None:
-                    return ChunkResult(0, (), 0, GitFailure("admission"), not_our_ref=tuple(dropped))
+                    # "alone": nothing else holds memory, so the refusal is permanent for a chunk this size (it is split,
+                    # then sent to REST); "busy": others hold it, which passes (wait or defer).
+                    held = self._ledger.committed()
+                    return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
                 outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, silence_s)
             finally:
@@ -224,6 +228,7 @@ class ContentCache:
                         "chunk", outcome.run, received=outcome.result.bytes_received,
                         blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining),
                         largest=max(outcome.result.sizes.values(), default=0),
+                        blob_p99=_p99(list(outcome.result.sizes.values())),
                     )
                 )
             if outcome.failure is None or outcome.failure.kind != "not_our_ref":
@@ -260,6 +265,7 @@ class ContentCache:
                 "--stdin",
                 "--no-tags",
                 "--no-write-fetch-head",
+                "--progress",
                 "--recurse-submodules=no",
                 "origin",
             ]
@@ -381,10 +387,11 @@ class ContentCache:
             shas = tuple(s for s in part.shas if s not in gone)
             retry = ChunkPlan(
                 part.index, shas, part.est_bytes, part.fsize_bytes, False, part.unknown,
-                tuple((s, v) for s, v in part.known if s in set(shas)),
+                tuple((s, v) for s, v in part.known if s in set(shas)), part.floor,
             )
             refused = failure.kind == "http_status" and failure.detail in _REFUSED_WANTS
-            if failure.kind in {"disk", "memory"} or refused:
+            alone = failure.kind == "admission" and failure.detail == "alone"
+            if failure.kind in {"disk", "memory"} or refused or alone:
                 if refused:
                     ceiling = max(1, len(retry.shas) // 2)
                 halves = halve(retry)
@@ -457,7 +464,9 @@ class ContentCache:
             except (OSError, UnsafeRepository):
                 return None
             try:
-                return await asyncio.wait_for(server.read(sha, max_bytes), self._server_timeout)
+                return await asyncio.wait_for(
+                    server.read(sha, max_bytes), self._server_timeout() if callable(self._server_timeout) else self._server_timeout
+                )
             except BlobTooLarge:
                 raise
             except (TimeoutError, asyncio.IncompleteReadError, BrokenPipeError, ConnectionError, ValueError):
@@ -497,6 +506,9 @@ class ContentCache:
         server = self._servers.pop(key, None)
         if server is not None:
             kill_group(server.process.pid)
+            task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
 
     async def restart_server(self, key: RepoKey) -> None:
         server = self._servers.pop(key, None)
@@ -505,13 +517,14 @@ class ContentCache:
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
             kill_group(server.process.pid)
-            with contextlib.suppress(ProcessLookupError):
-                await server.process.wait()
+            await server.aclose()
         self.server_restarts += 1
 
     async def close(self) -> None:
         for key in list(self._servers):
             await self.restart_server(key)
+        if self._closing:
+            await asyncio.gather(*self._closing, return_exceptions=True)
 
 
 @dataclass(slots=True)
@@ -528,6 +541,17 @@ class _Once:
 class _Server:
     def __init__(self, process: asyncio.subprocess.Process) -> None:
         self.process = process
+
+    async def aclose(self) -> None:
+        """Waits for the process and closes its pipes: a transport whose stdin is left open is closed by its destructor,
+        which can run after the event loop is gone."""
+        with contextlib.suppress(ProcessLookupError):
+            await self.process.wait()
+        stdin = self.process.stdin
+        if stdin is not None:
+            with contextlib.suppress(OSError, RuntimeError):
+                stdin.close()
+                await stdin.wait_closed()
 
     async def read(self, sha: str, max_bytes: int | None = None) -> bytes | None:
         stdin, stdout = self.process.stdin, self.process.stdout
@@ -568,6 +592,13 @@ def _merged(once: _Once | ChunkResult, dropped: Sequence[str], deferred: Sequenc
         result.deferred or tuple(deferred),
         result.packs,
     )
+
+
+def _p99(values: list[int]) -> int:
+    if not values:
+        return 0
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(len(ordered) * 0.99))]
 
 
 def _write_json(path: Path, data: object) -> None:
