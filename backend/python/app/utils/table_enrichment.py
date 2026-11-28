@@ -80,6 +80,7 @@ from app.utils.table_row_memory import (
     best_stored_table,
     dict_row_digest,
     kept_texts,
+    paced_dict_row_digest,
     previous_row_texts,
     row_digest,
     with_row_digest,
@@ -759,12 +760,8 @@ async def stored_row_texts(
 ) -> tuple[list[str], list[Optional[str]]]:
     """For a table given as one dict per row (CSV, Excel): each row's digest, and the text the stored version gave each row
     (``None`` for a row it did not have, and for every row when this delivery offered none). Only the rows without a text
-    need describing. With ``pacer``, the event loop runs between rows while they are hashed."""
-    digests = []
-    for row in rows:
-        digests.append(dict_row_digest(row))
-        if pacer is not None and pacer.due(len(row) or 1):
-            await pacer.pause()
+    need describing. With ``pacer``, the event loop runs while they are hashed, inside a wide row too."""
+    digests = [dict_row_digest(row) if pacer is None else await paced_dict_row_digest(row, pacer) for row in rows]
     tables = await previous_row_texts()
     return digests, kept_texts(best_stored_table(tables, [digests]) if tables else None, digests)
 

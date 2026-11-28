@@ -317,3 +317,85 @@ def test_the_offload_thresholds_are_not_zero() -> None:
 
     assert loop_offload.HTML_CLEAN_THRESHOLD_BYTES >= 1024
     assert loop_offload.YAML_DECODE_THRESHOLD_BYTES >= 1024
+
+
+class UnitsPacer(RecordingPacer):
+    """Also records, per calling function, the units of work each ``due`` call reports."""
+
+    def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self.units: dict[str, list[int]] = {}
+
+    def due(self, units: int = 1) -> bool:
+        import sys
+
+        self.units.setdefault(sys._getframe(1).f_code.co_name, []).append(units)
+        return super().due(units)
+
+
+@pytest.mark.parametrize("width", [0, 1, 1023, 1024, 1025, 3000])
+async def test_a_row_is_hashed_in_slices_with_the_same_digest(width: int) -> None:
+    """A row wider than a slice pauses once per slice of its header and once per slice of its cells while it is hashed, and the
+    digest is the one-shot one (an off-by-one in the slicing drops or repeats a cell per slice and changes it)."""
+    from datetime import date
+
+    from app.utils.cooperative_yield import ROW_SLICE_CELLS
+    from app.utils.table_enrichment import stored_row_texts
+    from app.utils.table_row_memory import dict_row_digest
+
+    row = {(i if i % 5 == 0 else f"h{i}"): (None if i % 7 == 0 else (date(2024, 1, 1 + i % 28) if i % 3 == 0 else i)) for i in range(width)}
+    pacer = RecordingPacer(budget_seconds=0.0, check_every=1)
+
+    digests, _texts = await stored_row_texts([row], pacer)
+
+    assert digests == [dict_row_digest(row)]
+    assert pacer.pauses == max(1, 2 * -(-width // ROW_SLICE_CELLS))
+
+
+async def test_a_wide_rows_dict_is_built_in_slices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row dicts for the stored-text lookup are built a slice at a time: no ``due`` of the sheet loop reports a whole
+    3,000-column row as one step."""
+    from app.utils.cooperative_yield import ROW_SLICE_CELLS
+
+    patch_model_calls(monkeypatch, cheap=True)
+    pacer = UnitsPacer(budget_seconds=1e9, check_every=1)
+    grid = wide_grid(3_000, 4)
+
+    await _blocks(make_parser(grid, pacer=pacer))
+
+    sheet_units = pacer.units["process_sheet_with_summaries"]
+    data_rows = len(grid) - 1
+    assert sheet_units.count(ROW_SLICE_CELLS) >= 2 * data_rows  # two full slices of each 3,000-cell row
+    assert "stored_row_texts" not in pacer.units  # the row is paced while hashed, not once after
+
+
+async def test_the_passes_between_the_lookup_and_the_first_batch_take_a_yield_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the stored-text lookup, the pending rows are picked and the batches spawned with a pacing call per row and per
+    batch: on a tall table both were one stretch."""
+    patch_model_calls(monkeypatch, cheap=True)
+    rows = 300
+    pacer = RecordingPacer(budget_seconds=1e9, check_every=1)
+    parser = make_parser(tall_grid(rows), pacer=pacer)
+    marks: list[int] = []
+    lookup = excel_parser.stored_row_texts
+
+    async def recording_lookup(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        result = await lookup(*args, **kwargs)
+        marks.append(pacer.due_calls)
+        return result
+
+    rows_text = parser.get_rows_text
+
+    async def recording_rows_text(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if len(marks) == 1:
+            marks.append(pacer.due_calls)
+        return await rows_text(*args, **kwargs)
+
+    monkeypatch.setattr(excel_parser, "stored_row_texts", recording_lookup)
+    parser.get_rows_text = recording_rows_text  # type: ignore[method-assign]
+
+    await _blocks(parser)
+
+    data_rows = rows  # tall_grid adds the header row
+    batches = -(-data_rows // excel_parser.table_row_batch_size())
+    assert marks[1] - marks[0] >= data_rows + batches

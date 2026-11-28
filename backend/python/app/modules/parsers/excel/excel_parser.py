@@ -65,6 +65,7 @@ from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResu
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
+from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
 from app.utils.error_class import log_failure
@@ -96,8 +97,6 @@ MAX_HEADER_DETECTION_ROWS = 4  # Check first 4 rows for multi-row headers
 MIN_ROWS_FOR_HEADER_ANALYSIS = 1  # Minimum number of rows required for header analysis
 MAX_HEADER_COUNT_RETRIES = 2  # Maximum retries when LLM returns wrong header count
 EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT = max(50, env_int("EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT", 500))
-# Cells per slice when a row's dict is built between yields (see ``get_rows_text``).
-_ROW_SLICE_CELLS = 1024
 EXCEL_MAX_TABLE_ROWS_TO_INDEX = env_positive_int("EXCEL_MAX_TABLE_ROWS_TO_INDEX", 20000)
 
 # The load runs in a worker process that may grow by this much (see
@@ -1812,14 +1811,28 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
                 # On an update a row the stored version had keeps its text and is not sent.
                 table_rows = table["data"]
+                # Every pass over the rows below is paced (a wide row in slices): on a tall or wide table each is a long
+                # stretch of the event loop otherwise.
                 row_dicts = []
                 for row in table_rows:
-                    row_dicts.append({cell["header"]: cell["value"] for cell in row})
-                    if pacer.due(len(row) or 1):
-                        await pacer.pause()
+                    row_dict: dict[Any, Any] = {}
+                    for start in range(0, len(row), _ROW_SLICE_CELLS):
+                        piece = row[start : start + _ROW_SLICE_CELLS]
+                        row_dict.update((cell["header"], cell["value"]) for cell in piece)
+                        if pacer.due(len(piece)):
+                            await pacer.pause()
+                    row_dicts.append(row_dict)
                 digests, row_texts = await stored_row_texts(row_dicts, pacer)
-                self._output.charge_text(*(text for text in row_texts if text is not None))
-                pending = [i for i, text in enumerate(row_texts) if text is None]
+                del row_dicts  # only the digests and texts go on
+                kept, pending = [], []
+                for i, text in enumerate(row_texts):
+                    if text is None:
+                        pending.append(i)
+                    else:
+                        kept.append(text)
+                    if pacer.due():
+                        await pacer.pause()
+                self._output.charge_text(*kept)
                 batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
 
                 self.logger.info(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
@@ -1840,15 +1853,15 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     self._output.charge_text(*texts)
                     return texts
 
-                # Create throttled tasks for all batches
+                # Throttled tasks for all batches; wait for them all (max 10 running concurrently). A refusal by
+                # the output budget (or any failure) stops the batches still running, a cancel while spawning too.
                 batch_tasks = []
-                for batch in batches:
-                    task = spawn_in_request(limited_get_rows_text([table_rows[j] for j in batch]))
-                    batch_tasks.append((batch, task))
-
-                # Wait for all batches to complete (max 10 running concurrently). A refusal by the
-                # output budget (or any failure) stops the batches still running.
                 try:
+                    for batch in batches:
+                        task = spawn_in_request(limited_get_rows_text([table_rows[j] for j in batch]))
+                        batch_tasks.append((batch, task))
+                        if pacer.due(len(batch)):
+                            await pacer.pause()
                     task_results = await asyncio.gather(*[task for _, task in batch_tasks])
                 except BaseException:
                     for _, task in batch_tasks:

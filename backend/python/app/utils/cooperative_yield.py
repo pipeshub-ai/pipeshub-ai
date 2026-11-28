@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 # 32 units (a clock read is about 50 ns; a cell is about 5 us and a Block about 50 us, so the overshoot past the budget stays a few ms).
 DEFAULT_BUDGET_SECONDS = 0.010
 DEFAULT_CHECK_EVERY = 32
+# Cells of one row handled between two checks: a 16,000-column row is one step otherwise (about 15 ms, far more under tracing).
+ROW_SLICE_CELLS = 1024
 
 
 class CooperativeYield:
