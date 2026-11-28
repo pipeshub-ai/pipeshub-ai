@@ -1089,14 +1089,13 @@ async def test_a_trashed_grant_s_collaborator_loses_the_app_and_its_org_wide_rec
             await g.http_client.execute_aql("FOR e IN permission FILTER e._from == @o REMOVE e IN permission", {"o": f"organizations/{w.org}"})
 
 
+@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)      # ArangoDB has no transaction timeout: its horizon is always ARANGO_REAP_HORIZON_SECONDS
 async def test_on_neo4j_without_a_transaction_timeout_an_unjustified_membership_is_removed_after_the_grace(
         world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """With no transaction timeout configured the horizon is NEO4J_REAP_HORIZON_SECONDS, not never: a flagged membership no grant keeps (ext-own-gone,
     marked by the world's first pass) stays while its mark is younger than the grace and goes once it is older, so it stops opening the App's
     org-wide grants."""
     w, g = world, world.graph
-    if not hasattr(g, "client"):
-        pytest.skip("ArangoDB has no transaction timeout: its horizon is always ARANGO_REAP_HORIZON_SECONDS")
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     monkeypatch.setattr(type(g), "_reap_horizon_ms", _NEO4J_HORIZON)      # the real one, not the fixture's millisecond
     monkeypatch.setattr(g.client, "_transaction_timeout", 0)
@@ -1110,14 +1109,13 @@ async def test_on_neo4j_without_a_transaction_timeout_an_unjustified_membership_
     assert "ext-own-gone" not in await _edges_to_app(w)
 
 
+@pytest.mark.parametrize("world", ["Teams"], indirect=True)      # the team path
 async def test_a_team_member_reaches_the_team_s_records_of_an_app_only_through_its_app_membership(world: _World) -> None:
     """The connector gate (``_kh_gate_cypher`` and its PostgreSQL and ArangoDB twins) opens an App to a user only through an edge to it held by
     the user or a grantee (its groups, roles, teams, organization). A team without an edge to the App (Drive and the other collaborator
     connectors never write one) gives its members its grants on the App's records only while each member has its own membership of the App:
     so a team membership needs the member's flagged membership, and a team writer the reaper raced can leave it without one."""
     w, g = world, world.graph
-    if w.kind != "Teams":
-        pytest.skip("the team path")
     uid = f"uid-ext-own-live-{w.run}"
     assert await g.batch_upsert_nodes([{"id": w.sid("ext-own-live"), "userId": uid, "orgId": w.org, "email": "ext-own-live@example.com",
                                         "fullName": "Ext own live", "isActive": True}], collection="users")
