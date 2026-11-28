@@ -467,12 +467,12 @@ class TestHubOffSavedAgentPins:
         [server] = definition["mcpServers"]
         assert [(t["name"], t["descriptorDigest"]) for t in server["tools"]] == [("list_prs", _LIVE_DIGEST)]
         listing.assert_awaited_once()
-        assert listing.await_args.kwargs == {"agent_id": "agent-1", "failures": []}
+        assert listing.await_args.kwargs == {"agent_id": "agent-1", "is_service_account": False, "failures": []}
 
     @pytest.mark.asyncio
-    async def test_hub_off_a_service_account_agent_lists_as_any_other(self) -> None:
+    async def test_hub_off_a_service_account_agent_lists_with_the_agents_own_credentials(self) -> None:
         _, listing = await self._define(_service_account_agent(), hub=False)
-        assert listing.await_args.kwargs == {"agent_id": "agent-1", "failures": []}
+        assert listing.await_args.kwargs == {"agent_id": "agent-1", "is_service_account": True, "failures": []}
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("mcp_approvals_open")
@@ -484,15 +484,16 @@ class TestHubOffSavedAgentPins:
 
 class TestLiveListingCredentials:
     @pytest.mark.asyncio
-    async def test_every_agent_lists_with_the_persons_credential_record(self) -> None:
+    async def test_a_service_account_agent_lists_with_the_agents_credential_record(self) -> None:
         from app.api.routes.agent import _live_mcp_listing
 
         servers = [{"instanceId": "mcp-9", "name": "github"}]
         with patch("app.api.routes.agent._resolve_mcp_server_configs", new_callable=AsyncMock,
                    return_value=({}, [], [], [])) as resolve:
             assert await _live_mcp_listing(
-                servers, AsyncMock(), {"userId": "u1"}, {}, MagicMock(), agent_id="agent-1",
+                servers, AsyncMock(), {"userId": "u1"}, {}, MagicMock(), agent_id="agent-1", is_service_account=True,
             ) == ({}, frozenset())
-        assert resolve.await_args.kwargs["credential_lookup_id"] == "u1"
+        assert resolve.await_args.kwargs["credential_lookup_id"] == "agent-1"
         assert resolve.await_args.kwargs["executing_user_id"] == "u1"
         assert resolve.await_args.kwargs["agent_id"] == "agent-1"
+        assert resolve.await_args.kwargs["is_service_account"] is True

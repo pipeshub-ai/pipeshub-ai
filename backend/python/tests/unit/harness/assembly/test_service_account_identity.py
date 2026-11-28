@@ -1,5 +1,6 @@
-"""A durable run acts as the person it was admitted for, whatever kind of agent it runs: never as the agent's
-creator or bound account, and never for an actor who is not a live person."""
+"""A durable run acts as the person it was admitted for, whatever kind of agent it runs, and never for an actor who
+is not a live person. A service-account agent's actions use the connections stored on the agent, and its knowledge
+is read as its bound account, else its creator, as the agent route does."""
 
 from __future__ import annotations
 
@@ -143,19 +144,83 @@ async def test_a_service_agent_keeps_only_the_sources_shared_with_the_org(
     assert set(looked_up_as) <= {"user-1"}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("agent", [pytest.param({}, id="ordinary"), *SERVICE_AGENTS])
-async def test_every_agent_uses_the_persons_credentials(agent: dict[str, Any]) -> None:
-    services = w.Services(agent_doc(**agent))
+CREATOR_DOC = {"_key": "creator-key", "userId": "creator-1", "orgId": w.ORG, "email": "c@corp.example"}
+SVC_DOC = {"_key": "svc-key", "userId": "svc-1", "orgId": w.ORG, "kind": "service"}
+
+
+def _people(services: w.Services, *, creator: dict[str, Any] | None = CREATOR_DOC,
+            svc: dict[str, Any] | None = SVC_DOC) -> None:
+    """The world's graph also answers the agent's creator (by node key) and its bound account (by userId)."""
+    actor = {"_key": "ukey-1", "userId": w.ACTOR, "email": "user@corp.example", "fullName": "Uma"}
+    documents = services.graph.get_document.side_effect
+
+    async def by_user_id(user_id: str, *_a: object, **_k: object) -> dict[str, Any] | None:
+        return svc if user_id == "svc-1" else actor
+
+    def document(key: str, collection: str, *a: object, **k: object) -> dict[str, Any] | None:
+        return creator if (collection == "users" and key == "creator-key") else documents(key, collection, *a, **k)
+
+    services.graph.get_user_by_user_id = AsyncMock(side_effect=by_user_id)
+    services.graph.get_document = AsyncMock(side_effect=document)
+
+
+async def _built_state(services: w.Services) -> dict[str, Any]:
     port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
     with w.deployment(), patch("app.agents.agent_loop.context.AgentContext.from_chat_state", side_effect=_Built) as built:
         with pytest.raises(_Built):
             await PipesHubRuntimeAssembler(services, model_factory=w.model_factory(port)).build(
                 claim(pinned_spec(tool_ids=[f"jira@{w.JIRA}/search_issues"]))
             )
-    state = built.call_args.args[0]
-    assert state["credential_owner"] == w.ACTOR
-    assert state["toolset_configs"] == {w.JIRA: toolset_reference(w.JIRA, w.ACTOR)}
+    return built.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "owner", "reader"),
+    [
+        pytest.param({}, w.ACTOR, w.ACTOR, id="ordinary"),
+        pytest.param({"isServiceAccount": True, "createdBy": "creator-key"}, w.AGENT, "creator-1", id="unbound"),
+        pytest.param(
+            {"isServiceAccount": True, "createdBy": "creator-key", "serviceAccountUserId": "svc-1"},
+            w.AGENT, "svc-1", id="bound",
+        ),
+    ],
+)
+async def test_a_service_agent_uses_its_own_connections_and_knowledge_identity(
+    agent: dict[str, Any], owner: str, reader: str
+) -> None:
+    services = w.Services(agent_doc(**agent))
+    _people(services)
+    state = await _built_state(services)
+    # The run is the person's whatever the agent.
+    assert state["user_id"] == w.ACTOR
+    assert state["is_service_account"] is False
+    assert state["credential_owner"] == owner
+    assert state["toolset_configs"] == {w.JIRA: toolset_reference(w.JIRA, owner)}
+    assert state["knowledge_user_id"] == reader
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "people"),
+    [
+        pytest.param({"isServiceAccount": True, "createdBy": "creator-key"},
+                     {"creator": {**CREATOR_DOC, "isDisabled": True}}, id="creator-switched-off"),
+        pytest.param({"isServiceAccount": True, "createdBy": "creator-key", "serviceAccountUserId": "svc-1"},
+                     {"svc": {**SVC_DOC, "isActive": False}}, id="account-deleted"),
+    ],
+)
+async def test_a_knowledge_identity_that_stopped_working_refuses_the_run(
+    agent: dict[str, Any], people: dict[str, Any]
+) -> None:
+    services = w.Services(agent_doc(**agent))
+    _people(services, **people)
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+    with w.deployment(), pytest.raises(RunRefused) as refused:
+        await PipesHubRuntimeAssembler(services, model_factory=w.model_factory(port)).build(
+            claim(pinned_spec(tool_ids=[f"jira@{w.JIRA}/search_issues"]))
+        )
+    assert refused.value.error_type == "identity_unavailable"
 
 
 @pytest.mark.asyncio

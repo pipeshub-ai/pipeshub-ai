@@ -323,7 +323,9 @@ class ChatQuery(BaseModel):
     # groups, folders and records must lie in. Node builds it from the project and
     # never copies it from the client's request. It only narrows the turn: a body
     # that names other sources, or leaves it out, reaches no record beyond the
-    # identity the turn retrieves as, as in a chat outside any project: the caller.
+    # identity the turn retrieves as, as in a chat outside any project. That is the
+    # caller, except for a service-account agent, which retrieves as its bound
+    # account, else its creator.
     allowedFilters: dict[str, Any] | None = None
 
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
@@ -692,6 +694,90 @@ async def _checked_service_account_binding(
     return await _resolve_service_account_binding(
         asked, graph_provider, caller_org_id,
     )
+
+
+_AGENT_IDENTITY_GONE = {
+    "creator": (
+        "This agent's creator has been removed or switched off, so it can't search its knowledge. "
+        "An administrator needs to bind it to a service account."
+    ),
+    "switched off": (
+        "This agent is bound to a service account that has been switched off. Switch it back on, "
+        "or point the agent at another one."
+    ),
+    "deleted": (
+        "This agent is bound to a service account that has been deleted. An administrator needs "
+        "to point it at another one."
+    ),
+    "not service": (
+        "This agent is bound to something that is no longer a service account. An administrator "
+        "needs to point it at one again."
+    ),
+}
+
+
+async def _service_agent_knowledge_user_id(
+    agent: dict[str, Any],
+    graph_provider: IGraphDBProvider,
+    logger: Logger,
+    caller_org_id: str,
+) -> str:
+    """The ``userId`` a service-account agent's knowledge is searched and read as.
+
+    Its bound service account when it names one, whose reach is what an
+    administrator shared with it; otherwise its creator. Only knowledge: the
+    run itself (skills, run ownership, artifacts, audit) stays the person
+    asking, and the agent's actions use the connections stored on the agent.
+
+    Checked on every run, since an account can be moved, removed or switched
+    off after it was bound or after the agent was made: the identity must be a
+    live account of the caller's org, and a binding must still be a service
+    account. A binding that stopped working is refused rather than replaced by
+    the creator, which would widen the agent's reach.
+    """
+    binding_user_id = agent.get("serviceAccountUserId")
+    bound = bool(binding_user_id)
+    identity_key = binding_user_id or agent.get("createdBy")
+    if not identity_key:
+        raise HTTPException(
+            status_code=500,
+            detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
+        )
+    # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
+    identity_doc = (
+        await graph_provider.get_user_by_user_id(str(identity_key), raise_on_error=True)
+        if bound
+        else await graph_provider.get_document(
+            str(identity_key), CollectionNames.USERS.value, raise_on_error=True,
+        )
+    )
+    if not identity_doc:
+        logger.error("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["deleted" if bound else "creator"])
+    identity_org = str(identity_doc.get("orgId") or "").strip()
+    caller_org = str(caller_org_id or "").strip()
+    # Empty or mismatched org must never let a caller read as another org's identity.
+    if not identity_org or not caller_org or identity_org != caller_org:
+        raise AgentNotFoundError(str(agent.get("_key") or identity_key))
+    if bound and identity_doc.get("kind") != "service":
+        logger.error("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["not service"])
+    if not _is_live_identity(identity_doc):
+        # Deleted wins when both are set: soft-delete clears `isActive` and leaves `isDisabled` as it was.
+        switched_off = identity_doc.get("isDisabled") is True and identity_doc.get("isActive") is not False
+        logger.error(
+            "Agent %s: its %s %s has been %s", agent.get("_key"), "binding" if bound else "creator",
+            identity_key, "switched off" if switched_off else "deleted",
+        )
+        key = ("switched off" if switched_off else "deleted") if bound else "creator"
+        raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
+    identity_user_id = identity_doc.get("userId")
+    if not identity_user_id:
+        raise HTTPException(
+            status_code=500,
+            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
+        )
+    return str(identity_user_id)
 
 
 async def _assert_agent_belongs_to_caller_org(
@@ -1383,7 +1469,7 @@ def _has_control_chars(text: str) -> bool:
 
 
 async def _checked_api_toolset_tools(
-    raw: object, services: dict[str, Any], org_id: str,
+    raw: object, services: dict[str, Any], org_id: str, *, service_account: bool,
 ) -> list[str]:
     """The API toolset operations to store on an agent, each one checked to exist in the org."""
     if raw == []:
@@ -1391,7 +1477,7 @@ async def _checked_api_toolset_tools(
     config_service: ConfigurationService = services["config_service"]
     try:
         return await api_toolset_attachments.checked_attachments(
-            ApiToolsetStore(config_service), org_id, raw,
+            ApiToolsetStore(config_service), org_id, raw, service_account=service_account,
         )
     except ApiToolsetError as e:
         raise InvalidRequestError(str(e)) from e
@@ -1646,11 +1732,11 @@ def _mcp_attachments_unreadable() -> AgentError:
 
 
 def _assert_no_personal_mcp_servers(
-    instances: dict[str, dict[str, Any]], *, shared_with_org: bool,
+    instances: dict[str, dict[str, Any]], *, shared_with_org: bool, service_account: bool,
 ) -> None:
     """A personal MCP server holds one user's credentials and is visible to that user only;
     an agent other people run could never load it."""
-    if not shared_with_org:
+    if not (shared_with_org or service_account):
         return
     from app.agents.mcp.service import is_personal
 
@@ -1658,7 +1744,7 @@ def _assert_no_personal_mcp_servers(
     if personal:
         raise InvalidRequestError(
             f"Personal MCP servers ({', '.join(personal)}) can't be attached to an agent that is shared "
-            "with the organization."
+            "with the organization or runs as a service account."
         )
 
 
@@ -1712,11 +1798,11 @@ def _toolset_attachments_unreadable() -> AgentError:
 
 
 def _assert_no_personal_toolsets(
-    instances: dict[str, dict[str, Any]], *, shared_with_org: bool,
+    instances: dict[str, dict[str, Any]], *, shared_with_org: bool, service_account: bool,
 ) -> None:
     """A personal action holds one user's sign-in and is visible to that user only; an agent other
     people run could never use it."""
-    if not shared_with_org:
+    if not (shared_with_org or service_account):
         return
     from app.agents.toolset_store import is_personal
 
@@ -1724,7 +1810,7 @@ def _assert_no_personal_toolsets(
     if personal:
         raise InvalidRequestError(
             f"Personal actions ({', '.join(personal)}) can't be attached to an agent that is shared "
-            "with the organization."
+            "with the organization or runs as a service account."
         )
 
 
@@ -2890,16 +2976,16 @@ async def _create_agent(request: Request, planned: dict[str, Any] | None) -> dic
         else:
             share_with_org = bool(body.get("shareWithOrg", False))
         _assert_no_personal_mcp_servers(
-            attached_mcp_instances, shared_with_org=share_with_org,
+            attached_mcp_instances, shared_with_org=share_with_org, service_account=is_service_account,
         )
-        _assert_no_personal_toolsets(attached_toolsets, shared_with_org=share_with_org)
+        _assert_no_personal_toolsets(attached_toolsets, shared_with_org=share_with_org, service_account=is_service_account)
         if is_service_account:
             await _assert_service_account_knowledge(
                 knowledge_sources, services["graph_provider"], org_key, user_context["userId"],
                 bound=bool(service_account_binding),
             )
         api_toolset_tools = await _checked_api_toolset_tools(
-            body.get("apiToolsetTools", []), services, org_key,
+            body.get("apiToolsetTools", []), services, org_key, service_account=is_service_account,
         )
 
         # Create agent document
@@ -3877,7 +3963,8 @@ async def get_agent_run_definition(
             failures: list[dict[str, Any]] = []
             live, answered = await _live_mcp_listing(
                 servers, config_service, user_context, user_doc, services["logger"],
-                agent_id=agent_id, failures=failures,
+                agent_id=agent_id, is_service_account=bool(agent.get("isServiceAccount", False)),
+                failures=failures,
             )
             return McpListing(live, answered, failures)
 
@@ -3984,6 +4071,7 @@ async def _live_mcp_listing(
     logger: Logger,
     *,
     agent_id: str = ASSISTANT_AGENT_KEY,
+    is_service_account: bool = False,
     failures: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, str]], frozenset[str]]:
     """The assistant's MCP tools as a durable run's claim will discover them for this caller now, and the servers
@@ -3995,14 +4083,17 @@ async def _live_mcp_listing(
     from app.agents.mcp.failure import MCPFailureReason
 
     user_id = user_context["userId"]
+    # The chat route's credential owner: a service-account agent's own records, else the caller's.
+    owner = agent_id if is_service_account else user_id
     blocked: list[dict[str, Any]] = []
     configs, configured, _, _ = await _resolve_mcp_server_configs(
         config_service,
         servers,
         org_id=current_org_id(),
-        credential_lookup_id=user_id,
+        credential_lookup_id=owner,
         executing_user_id=user_id,
         agent_id=agent_id,
+        is_service_account=is_service_account,
         logger=logger,
         blocked=blocked,
     )
@@ -4023,7 +4114,7 @@ async def _live_mcp_listing(
         org_id=current_org_id(),
         user_id=user_id,
         user_email=user_doc.get("email") or "",
-        credential_owner=user_id,
+        credential_owner=owner,
         config_service=config_service,
         logger=logger,
         mcp_servers=configured,
@@ -4304,7 +4395,7 @@ async def _write_draft(
             mark_request_failure(request, unreadable, include_error_text=False)
             raise unreadable from e
     _assert_no_personal_mcp_servers(
-        attached_mcp_instances, shared_with_org=final_shared,
+        attached_mcp_instances, shared_with_org=final_shared, service_account=final_service_account,
     )
     if sharing_turned_on and "toolsets" not in body:
         existing_toolset_ids = {ts["instanceId"] for ts in agent.get("toolsets") or [] if ts.get("instanceId")}
@@ -4316,7 +4407,7 @@ async def _write_draft(
             unreadable = _toolset_attachments_unreadable()
             mark_request_failure(request, unreadable, include_error_text=False)
             raise unreadable from e
-    _assert_no_personal_toolsets(attached_toolsets, shared_with_org=final_shared)
+    _assert_no_personal_toolsets(attached_toolsets, shared_with_org=final_shared, service_account=final_service_account)
     if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
         await _assert_service_account_knowledge(
             _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
@@ -4326,9 +4417,11 @@ async def _write_draft(
             user_context["userId"],
             bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
         )
-    if "apiToolsetTools" in body:
+    if "apiToolsetTools" in body or (final_service_account and not agent.get("isServiceAccount")):
+        # Becoming a service account re-checks what is already attached.
         body["apiToolsetTools"] = await _checked_api_toolset_tools(
-            body.get("apiToolsetTools", agent.get("apiToolsetTools") or []), services, org_key,
+            body.get("apiToolsetTools", agent.get("apiToolsetTools") or []), services,
+            org_key, service_account=final_service_account,
         )
 
     # Handle shareWithOrg flag changes
@@ -4984,6 +5077,7 @@ async def _resolve_toolset_configs(
     executing_user_id: str,
     prefetched: dict[str, dict[str, Any]],
     agent_id: str,
+    is_service_account: bool,
     logger: Logger,
     bound: frozenset[str] = frozenset(),
 ) -> ToolsetConfigResolution:
@@ -5005,6 +5099,7 @@ async def _resolve_toolset_configs(
 
         Uses instanceId (admin-created instance) if available, otherwise falls
         back to the legacy toolset name for backward compatibility.
+        For service account agents, uses agentKey as the credential owner.
         """
         instance_id = toolset.get("instanceId")
         toolset_name = toolset.get("name", "")
@@ -5053,7 +5148,7 @@ async def _resolve_toolset_configs(
         elif config:
             # Config saved but authentication not completed (e.g. OAuth flow pending)
             unauthenticated_toolset_display_names.append(display_name)
-            cred_owner = f"user '{executing_user_id}'"
+            cred_owner = f"agent '{agent_id}'" if is_service_account else f"user '{executing_user_id}'"
             logger.warning(
                 f"Toolset '{toolset_name}' (instance='{instance_id}') is configured but not "
                 f"authenticated for {cred_owner}. Auth flow needs to be completed."
@@ -5061,7 +5156,7 @@ async def _resolve_toolset_configs(
         else:
             # No config found at all
             missing_toolset_display_names.append(display_name)
-            cred_owner = f"user '{executing_user_id}'"
+            cred_owner = f"agent '{agent_id}'" if is_service_account else f"user '{executing_user_id}'"
             logger.warning(
                 f"Toolset config not found for {cred_owner} / "
                 f"toolset '{toolset_name}' (instance='{instance_id}'). "
@@ -5084,6 +5179,7 @@ async def _resolve_mcp_server_configs(
     credential_lookup_id: str,
     executing_user_id: str,
     agent_id: str,
+    is_service_account: bool,
     logger: Logger,
     bound: frozenset[str] = frozenset(),
     prefetched: dict[str, dict[str, Any]] | None = None,
@@ -5113,8 +5209,9 @@ async def _resolve_mcp_server_configs(
             instance = prefetched_entry["instance"]
             return mcp_server, instance, {} if instance_id in bound else prefetched_entry["auth"]
         try:
+            # A service account's agent never reaches a user's personal server.
             instance = await get_instance_for_org(
-                instance_id, config_service, org_id, executing_user_id,
+                instance_id, config_service, org_id, None if is_service_account else executing_user_id,
             )
             if not instance:
                 return mcp_server, None, None
@@ -5164,7 +5261,7 @@ async def _resolve_mcp_server_configs(
                     "authMode": instance.get("authMode"),
                     "sharedCredential": mcp_service.uses_shared_credential(instance),
                 })
-            cred_owner = f"user '{executing_user_id}'"
+            cred_owner = f"agent '{agent_id}'" if is_service_account else f"user '{executing_user_id}'"
             logger.warning(
                 f"MCP server '{display_name}' (instance='{instance_id}') is not authenticated "
                 f"for {cred_owner}."
@@ -5297,6 +5394,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             enriched_user_info = await _enrich_user_info(user_context, user_doc)
             _apply_user_context_gate(enriched_user_info, enabled=user_context_enabled)
             perm = {"can_edit": False, "can_share": False, "role": "viewer"}
+            knowledge_user_id = user_context["userId"]
 
         else:
             actions_enabled = mcp_enabled = None
@@ -5308,11 +5406,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             )
             if not agent:
                 raise AgentNotFoundError(agent_id)
-            # Every agent runs as the person asking: their reads, their tools,
-            # their credentials, narrowed by the agent's own sources and tools.
-            # Nothing here depends on what the agent document or the request
-            # says the agent is, so there is no creator or agent identity to
-            # fall back on.
+            # Every agent runs as the person asking (skills, run ownership,
+            # artifacts, audit), whom the agent must be shared with. A
+            # service-account agent's actions use the connections stored on
+            # the agent, and its knowledge is read as its bound service
+            # account, else its creator: see `_service_agent_knowledge_user_id`.
             await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
             user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], logger)
             _require_live_person(user_doc)
@@ -5324,6 +5422,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
                 if not perm:
                     raise AgentNotFoundError(agent_id)
+            # The agent record's own flag, never the request's.
+            knowledge_user_id = (
+                await _service_agent_knowledge_user_id(agent, graph_provider, logger, org_key)
+                if agent.get("isServiceAccount", False)
+                else user_context["userId"]
+            )
             agent = await agent_for_chat(
                 agent, graph_provider, org_key, agent_id, config_service, resolved=resolved is not None,
             )
@@ -5461,22 +5565,28 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # ============================================================================
                 # LOAD TOOLSET CONFIGS (SECURITY-CRITICAL)
                 # ============================================================================
-                # Load toolset configs using the EXECUTING user's ID, for every agent.
+                # For normal agents: load toolset configs using the EXECUTING user's ID.
                 # This ensures that when a shared agent is executed, the credentials of the
-                # user making the request are used: never the agent creator's, and never
-                # a credential stored against the agent key.
+                # user making the request are used, never the agent creator's.
+                #
+                # For service account agents: load toolset configs using the AGENT KEY.
+                # The agent has its own credentials stored at /services/toolsets/{instanceId}/{agentKey},
+                # set by someone who can edit the agent, and shared by everyone who may use it.
                 #
                 # SECURITY MODEL:
                 # 1. Toolset nodes in graph DB contain ONLY: instanceId, name, displayName, tools
                 # 2. NO userId is stored in toolset nodes (prevents credential leakage)
                 # 3. User credentials: /services/toolsets/{instanceId}/{userId}
-                # 4. The lookup key comes from the authenticated request context only
+                # 4. Agent credentials: /services/toolsets/{instanceId}/{agentKey}
+                # 5. The lookup key comes from the authenticated request context or the agent record
                 # ============================================================================
 
+                # The agent record's own flag, never the request's.
+                service_agent = bool(agent.get("isServiceAccount", False))
                 executing_user_id = user_context["userId"]
-                credential_lookup_id = executing_user_id
+                credential_lookup_id = agent_id if service_agent else executing_user_id
                 toolset_configs: dict = {}  # SENSITIVE: Contains user/agent credentials
-                bound = bound_installations(resolved, credential_lookup_id, service_account=False)
+                bound = bound_installations(resolved, credential_lookup_id, service_account=service_agent)
 
                 # Filter to toolsets that actually have a name or instanceId before the concurrent fetch
                 named_toolsets = [t for t in agent_toolsets if t.get("instanceId") or t.get("name")]
@@ -5494,6 +5604,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         executing_user_id=executing_user_id,
                         prefetched=prefetched_toolset_auth,
                         agent_id=agent_id,
+                        is_service_account=service_agent,
                         logger=logger,
                         bound=bound,
                     )
@@ -5508,11 +5619,18 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             unauth_list = ", ".join(f"'{n}'" for n in unauthenticated_toolset_display_names)
                             problem_parts.append(f"not authenticated: {unauth_list}")
 
-                        error_message = (
-                            f"This agent requires the following actions to be set up — "
-                            f"{'; '.join(problem_parts)}. "
-                            "Please connect your actions in Workspace → Actions before using this agent."
-                        )
+                        if service_agent:
+                            error_message = (
+                                f"This service account agent requires the following actions to be configured — "
+                                f"{'; '.join(problem_parts)}. "
+                                "Please configure the agent's action credentials in Agent Builder (key icon next to each action)."
+                            )
+                        else:
+                            error_message = (
+                                f"This agent requires the following actions to be set up — "
+                                f"{'; '.join(problem_parts)}. "
+                                "Please connect your actions in Workspace → Actions before using this agent."
+                            )
                         log_turn_end(
                             logger, "error", error_class="bad_request", code="toolset_config_missing",
                             run_id=chat_query.runId, duration_ms=round(timer.total_ms),
@@ -5530,8 +5648,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # LOAD MCP SERVER CONFIGS (SECURITY-CRITICAL)
                 # ============================================================================
                 # Mirrors the toolset config loading immediately above: same
-                # `credential_lookup_id` (always the executing user), same
-                # hard-block-on-unauthenticated policy. Unlike toolset
+                # `credential_lookup_id` (agentKey for service accounts, executing user
+                # otherwise), same hard-block-on-unauthenticated policy. Unlike toolset
                 # configs, an MCP server also needs its org-level instance definition
                 # (transport/url/authMode) — never stored on the graph node
                 # (`_create_mcp_server_edges` avoids secrets there) — so each fetch is a
@@ -5555,6 +5673,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         credential_lookup_id=credential_lookup_id,
                         executing_user_id=executing_user_id,
                         agent_id=agent_id,
+                        is_service_account=service_agent,
                         logger=logger,
                         bound=bound,
                         prefetched=prefetched_mcp,
@@ -5570,11 +5689,18 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             unauth_list = ", ".join(f"'{n}'" for n in unauthenticated_mcp_server_display_names)
                             problem_parts.append(f"not authenticated: {unauth_list}")
 
-                        error_message = (
-                            f"This agent requires the following MCP servers to be set up — "
-                            f"{'; '.join(problem_parts)}. "
-                            "Please connect them in Workspace → MCP Servers before using this agent."
-                        )
+                        if service_agent:
+                            error_message = (
+                                f"This service account agent requires the following MCP servers to be configured — "
+                                f"{'; '.join(problem_parts)}. "
+                                "Please configure the agent's MCP server credentials in Agent Builder."
+                            )
+                        else:
+                            error_message = (
+                                f"This agent requires the following MCP servers to be set up — "
+                                f"{'; '.join(problem_parts)}. "
+                                "Please connect them in Workspace → MCP Servers before using this agent."
+                            )
                         log_turn_end(
                             logger, "error", error_class="bad_request", code="mcp_server_config_missing",
                             run_id=chat_query.runId, duration_ms=round(timer.total_ms),
@@ -5585,7 +5711,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                             protocol, error_message, code="mcp_server_config_missing",
                             details={
                                 "agentId": agent_id,
-                                "serviceAccount": False,
+                                "serviceAccount": service_agent,
                                 "servers": blocked_mcp_servers,
                             },
                         )
@@ -5596,15 +5722,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("mcp_cfg")
 
                 agent_knowledge = agent.get("knowledge", [])
-                # Anyone in the org may use a service agent, so it keeps only the sources shared with the
-                # org, and a collection (the caller's project collection included) only when it is bound.
-                # Both flags are the agent record's own, never the request's, and the lookup runs as the
-                # caller: this only removes sources.
-                service_agent = bool(agent.get("isServiceAccount", False))
+                # Anyone the agent is shared with may use a service agent, so it keeps only the sources
+                # shared with the org, and a collection (the caller's project collection included) only
+                # when it is bound. Both flags are the agent record's own, never the request's.
                 collections_allowed = not service_agent or bool(agent.get("serviceAccountUserId"))
                 if service_agent:
                     agent_knowledge = await service_account_knowledge(
-                        graph_provider, agent_knowledge, user_context["userId"], org_key, logger,
+                        graph_provider, agent_knowledge, knowledge_user_id, org_key, logger,
                         bound=collections_allowed,
                     )
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
@@ -5619,7 +5743,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         logger=logger,
                         project_sources=_project_sources(chat_query.allowedFilters),
                         connection_sources=connection_limit(getattr(request.state, "user", None)),
-                        retrieval_user_id=enriched_user_info.get("userId"),
+                        retrieval_user_id=knowledge_user_id,
                         searches_knowledge=caps.internal_search,
                         admit_project_collections=collections_allowed,
                     )
@@ -5658,7 +5782,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     # limit too large to check must not fail it.
                     agent_knowledge = await _knowledge_within_connection(
                         graph_provider,
-                        enriched_user_info.get("userId") or user_context.get("userId", ""),
+                        knowledge_user_id,
                         org_key,
                         agent_knowledge,
                         connection_limit(getattr(request.state, "user", None)) if caps.internal_search else None,
@@ -5799,9 +5923,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "harnessVirtualFileSystem": getattr(
                         request.state, "harness_virtual_filesystem", None
                     ),
+                    # Stays False for every agent: the run is the caller's (approval cards included).
                     "is_service_account": False,
-                    "service_agent_shared_databases_only": service_agent,
+                    "service_agent": service_agent,
                     "credentialOwner": credential_lookup_id,
+                    "knowledgeUserId": knowledge_user_id,
                     "artifact_owner_user_id": None,
                     "isPlaceholderAgent": is_placeholder,
                     "modelName": model_name,

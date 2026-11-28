@@ -397,20 +397,20 @@ class TestChatStreamKnowledge:
         c, _ = make_client(graph)
         _stream(c, "sa", "bob")
         (call,) = loop.calls
-        # The run is bob's own, and the narrowing looks the sources up as bob.
+        # The run is bob's own; the narrowing looks the sources up as the agent's knowledge identity, its creator.
         assert call["user_info"]["userId"] == "u-bob"
-        assert [a[1:3] for a, _ in graph.calls_to("get_user_connector_instances")] == [("u-bob", "org-1")]
+        assert [a[1:3] for a, _ in graph.calls_to("get_user_connector_instances")] == [("u-alice", "org-1")]
         assert self._knowledge(call) == {"pg-team", "drive-team"}
         assert sorted(call["query_info"]["filters"]["apps"]) == ["drive-team", "pg-team"]
         # The same bound limits every tool that reads a record by id (fetch_full_record and the rest).
         assert sorted(call["query_info"]["filters"]["allowedApps"]) == ["drive-team", "pg-team"]
-        assert call["query_info"]["service_agent_shared_databases_only"] is True
+        assert call["query_info"]["service_agent"] is True
         assert call["query_info"]["is_service_account"] is False
 
     @pytest.mark.parametrize("body", [
         {"query": "hi", "isServiceAccount": False},
         {"query": "hi", "isServiceAccount": False, "filters": {"apps": ["pg-alice", "pg-team", "drive-alice"]}},
-        {"query": "hi", "agentIsServiceAccount": False, "service_agent_shared_databases_only": False},
+        {"query": "hi", "agentIsServiceAccount": False, "service_agent": False},
         {"query": "hi", "serviceAccountUserId": "u-svc", "filters": {"kb": ["kb-1"]}},
         {"query": "hi", "agent": {"isServiceAccount": False, "knowledge": [{"connectorId": "pg-alice"}]}},
     ])
@@ -425,14 +425,14 @@ class TestChatStreamKnowledge:
         assert self._knowledge(call) <= {"pg-team", "drive-team"}
         assert set(call["query_info"]["filters"]["apps"]) <= {"pg-team", "drive-team"}
         assert "kb-1" not in call["query_info"]["filters"].get("kb", [])
-        assert call["query_info"]["service_agent_shared_databases_only"] is True
+        assert call["query_info"]["service_agent"] is True
 
     def test_an_org_shared_agent_that_is_not_a_service_agent_is_not_narrowed(self, graph, loop) -> None:
         self._sources(graph, "shared")
         c, _ = make_client(graph)
         _stream(c, "shared", "bob", {"query": "hi", "isServiceAccount": True})
         (call,) = loop.calls
-        assert call["query_info"]["service_agent_shared_databases_only"] is False
+        assert call["query_info"]["service_agent"] is False
         assert {"pg-team", "drive-team", "kb-1"} <= self._knowledge(call)
         assert not graph.calls_to("get_user_connector_instances")
 
@@ -440,7 +440,7 @@ class TestChatStreamKnowledge:
         self._sources(graph, "sa")
         c, _ = make_client(graph)
         c.post(
-            "/api/v1/agent/sa/chat/stream?isServiceAccount=false&service_agent_shared_databases_only=false",
+            "/api/v1/agent/sa/chat/stream?isServiceAccount=false&service_agent=false",
             headers=as_user("bob"), json={"query": "hi"},
         )
         (call,) = loop.calls
@@ -463,7 +463,7 @@ class TestChatStreamKnowledge:
         assert self._knowledge(call) == {"pg-team", "drive-team"}
         assert [a[1:3] for a, _ in graph.calls_to("get_user_connector_instances")] == [("u-alice", "org-1")]
 
-    def test_concurrent_callers_are_each_narrowed_as_themselves(self, graph, loop) -> None:
+    def test_concurrent_callers_each_run_as_themselves_and_read_as_the_agent(self, graph, loop) -> None:
         self._sources(graph, "sa")
         c, _ = make_client(graph)
         callers = ["bob", "carol", "alice"] * 5
@@ -474,8 +474,9 @@ class TestChatStreamKnowledge:
             t.join()
         assert sorted(call["user_info"]["userId"] for call in loop.calls) == sorted(f"u-{w}" for w in callers)
         assert all(self._knowledge(call) == {"pg-team", "drive-team"} for call in loop.calls)
-        looked_up = sorted(a[1] for a, _ in graph.calls_to("get_user_connector_instances"))
-        assert looked_up == sorted(f"u-{w}" for w in callers)
+        looked_up = [a[1] for a, _ in graph.calls_to("get_user_connector_instances")]
+        assert looked_up == ["u-alice"] * len(callers)
+        assert all(call["query_info"]["knowledgeUserId"] == "u-alice" for call in loop.calls)
 
     def test_a_service_account_agent_bound_to_a_service_account_keeps_its_collections(self, graph, loop) -> None:
         graph.add_node("users", {"_key": "k-svc", "userId": "u-svc", "orgId": "org-1", "email": "svc@acme.test",

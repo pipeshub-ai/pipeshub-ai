@@ -1,8 +1,10 @@
-"""An agent answers as the person asking, whatever kind of agent it is.
+"""A run is the person asking's, whatever kind of agent it is.
 
-The effective authority of a run is the person's own access, narrowed by the
-agent's configured sources and tools. It is never the identity of whoever made
-the agent, and never wider than the person. These drive the real chat routes
+The run's identity (skills, run ownership, artifacts, audit) is always the
+person, and only people the agent is shared with may run it. A service-account
+agent's actions use the connections stored on the agent, and its knowledge is
+read as its bound service account, else its creator; any other agent reads
+knowledge and uses connections as the person. These drive the real chat routes
 through a FastAPI app (`tests/support/agent_routes.py`); only the LLM factory
 and the agent loop are replaced, and the fake loop answers from a small access
 table keyed by the identity it is handed, so a wrong identity shows up as data.
@@ -50,6 +52,7 @@ ACCESS = {
     "u-alice": {"hr", "wiki", "alice-notes"},
     "u-carol": {"hr", "wiki", "carol-private"},
     "u-bob": {"wiki"},
+    "u-svc": {"hr"},
 }
 AGENT_SOURCES = {"hr", "wiki"}
 
@@ -99,7 +102,9 @@ class AnsweringLoop:
         return gen()
 
     def readable(self, call: dict[str, Any]) -> set[str]:
-        return ACCESS.get(call["user_info"]["userId"], set()) & AGENT_SOURCES
+        """What the run's knowledge reads reach: the identity the route hands the loop for them."""
+        reader = call["query_info"].get("knowledgeUserId") or call["user_info"]["userId"]
+        return ACCESS.get(reader, set()) & AGENT_SOURCES
 
 
 @pytest.fixture
@@ -204,11 +209,14 @@ def _chat(
 
 
 ALL_KINDS = ["member-svc", "bound-svc", "plain", "admin-svc"]
+# Whose grants each kind of agent reads knowledge under when bob asks: the creator of an unbound service
+# agent, the bound service account, or bob himself for an ordinary agent.
+KNOWLEDGE_AS = {"member-svc": "u-alice", "bound-svc": "u-svc", "plain": "u-bob", "admin-svc": "u-svc"}
 
 
-class TestColleagueGetsOnlyTheirOwnReach:
+class TestColleagueRunsAsThemselves:
     @pytest.mark.parametrize("agent", ALL_KINDS)
-    def test_the_run_and_its_source_scope_use_the_colleague(
+    def test_the_run_is_the_colleague_and_knowledge_is_the_agents(
         self, graph, loop, scope_users, agent
     ) -> None:
         _attach_sources(graph, agent)
@@ -218,9 +226,20 @@ class TestColleagueGetsOnlyTheirOwnReach:
         (call,) = loop.calls
         assert call["user_info"]["userId"] == "u-bob"
         assert call["user_info"]["email"] == "bob@acme.test"
-        assert scope_users == ["u-bob"]
-        # What the colleague can read within the agent's sources, and nothing of the owner's.
-        assert loop.readable(call) == {"wiki"}
+        assert call["query_info"]["knowledgeUserId"] == KNOWLEDGE_AS[agent]
+        assert scope_users == [KNOWLEDGE_AS[agent]]
+        assert loop.readable(call) == ACCESS[KNOWLEDGE_AS[agent]] & AGENT_SOURCES
+
+    @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
+    def test_a_service_agent_reaches_a_source_the_colleague_cannot_read(
+        self, graph, loop, agent
+    ) -> None:
+        _attach_sources(graph, agent)
+        assert _stream(_client(graph), agent, "bob").status_code == 200
+        (call,) = loop.calls
+        # bob cannot read "hr" himself; the agent's identity can.
+        assert "hr" not in ACCESS["u-bob"]
+        assert "hr" in loop.readable(call)
 
     def test_the_owner_keeps_their_own_wider_reach(
         self, graph, loop, scope_users
@@ -232,7 +251,7 @@ class TestColleagueGetsOnlyTheirOwnReach:
         assert scope_users == ["u-alice"]
         assert loop.readable(call) == {"hr", "wiki"}
 
-    def test_an_administrators_agent_answers_a_member_with_the_members_reach(
+    def test_a_bound_agent_answers_everyone_with_the_service_accounts_reach(
         self, graph, loop
     ) -> None:
         _attach_sources(graph, "admin-svc")
@@ -240,8 +259,8 @@ class TestColleagueGetsOnlyTheirOwnReach:
         assert _stream(client, "admin-svc", "bob").status_code == 200
         assert _stream(client, "admin-svc", "carol").status_code == 200
         member, admin = loop.calls
-        assert loop.readable(member) == {"wiki"}
-        assert loop.readable(admin) == {"hr", "wiki"}
+        assert (member["user_info"]["userId"], admin["user_info"]["userId"]) == ("u-bob", "u-carol")
+        assert loop.readable(member) == loop.readable(admin) == {"hr"}
         assert "carol-private" not in loop.readable(member)
 
     def test_non_streaming_chat_is_the_same_run(self, graph, loop) -> None:
@@ -256,11 +275,14 @@ class TestColleagueGetsOnlyTheirOwnReach:
         assert call["query_info"]["is_service_account"] is False
         assert call["query_info"]["artifact_owner_user_id"] is None
         assert call.get("cancellation_owner") is None
+        # Only knowledge and actions are the agent's.
+        assert call["query_info"]["service_agent"] is True
+        assert call["query_info"]["knowledgeUserId"] == "u-alice"
 
 
 class TestNothingInTheRequestOrTheAgentGrantsAuthority:
     @pytest.mark.parametrize("flag", [True, False])
-    def test_the_agents_own_service_flag_changes_nothing(
+    def test_the_agents_own_service_flag_never_changes_whose_run_it_is(
         self, graph, loop, flag
     ) -> None:
         graph.nodes[AGENTS]["plain"]["isServiceAccount"] = flag
@@ -268,6 +290,7 @@ class TestNothingInTheRequestOrTheAgentGrantsAuthority:
         (call,) = loop.calls
         assert call["user_info"]["userId"] == "u-bob"
         assert call["query_info"]["is_service_account"] is False
+        assert call["query_info"]["knowledgeUserId"] == ("u-alice" if flag else "u-bob")
 
     def test_identity_fields_in_the_body_grant_nothing(
         self, graph, loop, scope_users
@@ -331,38 +354,63 @@ class TestNothingPersonalIsLogged:
             assert not any(personal in m for m in messages), f"{personal!r} was logged"
 
 
-class TestCreatorStatusHasNoEffect:
+class TestTheAgentsKnowledgeIdentityMustStillWork:
     @pytest.mark.parametrize("change", [{"isActive": False}, {"isDisabled": True}])
-    @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
-    def test_a_removed_or_disabled_creator_changes_nothing_for_a_colleague(
-        self,
-        graph,
-        loop,
-        agent,
-        change,
+    def test_a_removed_or_disabled_creator_refuses_an_unbound_agent_plainly(
+        self, graph, loop, change
     ) -> None:
         graph.nodes["users"][user_key("alice")].update(change)
-        _attach_sources(graph, agent)
-        response = _stream(_client(graph), agent, "bob")
+        _attach_sources(graph, "member-svc")
+        response = _stream(_client(graph), "member-svc", "bob")
 
-        assert response.status_code == 200
+        assert response.status_code == 403
+        assert "creator has been removed or switched off" in response.json()["detail"]
+        assert not loop.calls
+
+    @pytest.mark.parametrize("change", [{"isActive": False}, {"isDisabled": True}])
+    def test_a_bound_agent_does_not_depend_on_its_creator(self, graph, loop, change) -> None:
+        graph.nodes["users"][user_key("alice")].update(change)
+        _attach_sources(graph, "bound-svc")
+        assert _stream(_client(graph), "bound-svc", "bob").status_code == 200
         (call,) = loop.calls
-        assert call["user_info"]["userId"] == "u-bob"
-        assert loop.readable(call) == {"wiki"}
+        assert loop.readable(call) == {"hr"}
 
-    def test_a_run_never_takes_the_creators_identity(
+    @pytest.mark.parametrize(
+        ("change", "said"),
+        [
+            ({"isDisabled": True}, "switched off"),
+            ({"isActive": False}, "deleted"),
+            ({"isActive": False, "isDisabled": True}, "deleted"),
+            ({"kind": "person"}, "no longer a service account"),
+        ],
+    )
+    def test_a_bound_account_that_stopped_working_refuses_and_never_falls_back_to_the_creator(
+        self, graph, loop, change, said
+    ) -> None:
+        graph.nodes["users"]["k-svc"].update(change)
+        _attach_sources(graph, "bound-svc")
+        response = _stream(_client(graph), "bound-svc", "bob")
+
+        assert response.status_code == 403
+        assert said in response.json()["detail"]
+        assert not loop.calls
+
+    def test_a_bound_account_of_another_org_reads_as_a_missing_agent(self, graph, loop) -> None:
+        graph.nodes["users"]["k-svc"]["orgId"] = "org-2"
+        response = _stream(_client(graph), "bound-svc", "bob")
+        assert response.status_code == 404
+        assert not loop.calls
+
+    def test_the_run_never_takes_the_creators_identity_only_its_knowledge_does(
         self, graph, loop, scope_users
     ) -> None:
         _attach_sources(graph, "member-svc")
         assert _stream(_client(graph), "member-svc", "bob").status_code == 200
         (call,) = loop.calls
-        # Neither the run, nor its source scope, nor its owner is the creator's.
+        # Neither the run nor its owner is the creator's; the knowledge scope is.
         assert call["user_info"]["userId"] == "u-bob"
         assert call["user_info"]["email"] != "alice@acme.test"
-        assert scope_users == ["u-bob"]
-        assert "u-alice" not in [
-            args[0] for args, _ in graph.calls_to("get_user_by_user_id")
-        ]
+        assert scope_users == ["u-alice"]
 
     def test_an_agent_that_cannot_be_placed_in_an_org_refuses(
         self, graph, loop
@@ -381,7 +429,7 @@ class TestCreatorStatusHasNoEffect:
         assert not loop.calls
 
 
-class TestCredentialsAreTheCallersOwn:
+class TestWhoseConnectionsTheActionsUse:
     @staticmethod
     def _with_toolset(graph: InMemoryGraph, agent: str) -> None:
         graph.add_node(
@@ -403,74 +451,81 @@ class TestCredentialsAreTheCallersOwn:
             "toolsetHasTool", {"_from": "agentToolsets/ts", "_to": "agentTools/t1"}
         )
 
+    @pytest.mark.parametrize("caller", ["bob", "carol"])
     @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
-    def test_the_callers_own_connection_is_used(self, graph, loop, agent) -> None:
-        self._with_toolset(graph, agent)
-        config = FakeConfigService(
-            {
-                "/services/toolsets/inst-1/u-alice": {
-                    "isAuthenticated": True,
-                    "who": "owner",
-                },
-                f"/services/toolsets/inst-1/{agent}": {
-                    "isAuthenticated": True,
-                    "who": "agent",
-                },
-                "/services/toolsets/inst-1/u-bob": {
-                    "isAuthenticated": True,
-                    "who": "bob",
-                },
-            }
-        )
-        assert _stream(_client(graph, config), agent, "bob").status_code == 200
-        (call,) = loop.calls
-        assert call["query_info"]["toolsetConfigs"] == {
-            "inst-1": toolset_reference("inst-1", "u-bob")
-        }
-        assert call["query_info"]["credentialOwner"] == "u-bob"
-
-    @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
-    def test_without_their_own_connection_the_run_stops_and_borrows_nobody_elses(
-        self,
-        graph,
-        loop,
-        agent,
+    def test_a_service_agent_uses_its_own_connection_for_everyone_it_is_shared_with(
+        self, graph, loop, agent, caller
     ) -> None:
         self._with_toolset(graph, agent)
         config = FakeConfigService(
             {
-                "/services/toolsets/inst-1/u-alice": {
-                    "isAuthenticated": True,
-                    "who": "owner",
-                },
-                f"/services/toolsets/inst-1/{agent}": {
-                    "isAuthenticated": True,
-                    "who": "agent",
-                },
+                "/services/toolsets/inst-1/u-alice": {"isAuthenticated": True, "who": "owner"},
+                f"/services/toolsets/inst-1/{agent}": {"isAuthenticated": True, "who": "agent"},
+                f"/services/toolsets/inst-1/u-{caller}": {"isAuthenticated": True, "who": caller},
+            }
+        )
+        assert _stream(_client(graph, config), agent, caller).status_code == 200
+        (call,) = loop.calls
+        assert call["user_info"]["userId"] == f"u-{caller}"
+        assert call["query_info"]["toolsetConfigs"] == {"inst-1": toolset_reference("inst-1", agent)}
+        assert call["query_info"]["credentialOwner"] == agent
+
+    @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
+    def test_a_person_with_no_connection_of_their_own_gets_an_answer(self, graph, loop, agent) -> None:
+        self._with_toolset(graph, agent)
+        config = FakeConfigService(
+            {f"/services/toolsets/inst-1/{agent}": {"isAuthenticated": True, "who": "agent"}}
+        )
+        response = _stream(_client(graph, config), agent, "bob")
+        assert response.status_code == 200
+        assert "RUN_ERROR" not in response.text and "Workspace" not in response.text
+        (call,) = loop.calls
+        assert call["query_info"]["credentialOwner"] == agent
+
+    @pytest.mark.parametrize("agent", ["member-svc", "bound-svc"])
+    def test_without_the_agents_connection_the_run_stops_and_borrows_nobody_elses(
+        self, graph, loop, agent
+    ) -> None:
+        self._with_toolset(graph, agent)
+        config = FakeConfigService(
+            {
+                "/services/toolsets/inst-1/u-alice": {"isAuthenticated": True, "who": "owner"},
+                "/services/toolsets/inst-1/u-bob": {"isAuthenticated": True, "who": "bob"},
             }
         )
         response = _stream(_client(graph, config), agent, "bob")
 
         assert "RUN_ERROR" in response.text
         assert "not configured: 'Jira'" in response.text
-        assert "Workspace" in response.text
+        assert "Agent Builder" in response.text
         assert not loop.calls
 
-    def test_the_owner_uses_their_own_connection_as_before(self, graph, loop) -> None:
-        self._with_toolset(graph, "member-svc")
+    def test_an_ordinary_agent_uses_the_callers_own_connection(self, graph, loop) -> None:
+        self._with_toolset(graph, "plain")
         config = FakeConfigService(
             {
-                "/services/toolsets/inst-1/u-alice": {
-                    "isAuthenticated": True,
-                    "who": "owner",
-                }
+                "/services/toolsets/inst-1/u-alice": {"isAuthenticated": True, "who": "owner"},
+                "/services/toolsets/inst-1/plain": {"isAuthenticated": True, "who": "agent"},
+                "/services/toolsets/inst-1/u-bob": {"isAuthenticated": True, "who": "bob"},
             }
         )
-        assert _stream(_client(graph, config), "member-svc", "alice").status_code == 200
+        assert _stream(_client(graph, config), "plain", "bob").status_code == 200
         (call,) = loop.calls
-        assert call["query_info"]["toolsetConfigs"] == {
-            "inst-1": toolset_reference("inst-1", "u-alice")
-        }
+        assert call["query_info"]["toolsetConfigs"] == {"inst-1": toolset_reference("inst-1", "u-bob")}
+        assert call["query_info"]["credentialOwner"] == "u-bob"
+
+    def test_an_ordinary_agent_without_the_callers_connection_borrows_nobody_elses(self, graph, loop) -> None:
+        self._with_toolset(graph, "plain")
+        config = FakeConfigService(
+            {
+                "/services/toolsets/inst-1/u-alice": {"isAuthenticated": True, "who": "owner"},
+                "/services/toolsets/inst-1/plain": {"isAuthenticated": True, "who": "agent"},
+            }
+        )
+        response = _stream(_client(graph, config), "plain", "bob")
+        assert "not configured: 'Jira'" in response.text
+        assert "Workspace" in response.text
+        assert not loop.calls
 
     @staticmethod
     def _mcp_config(**records: dict) -> FakeConfigService:
@@ -511,34 +566,45 @@ class TestCredentialsAreTheCallersOwn:
             {"_from": f"{AGENTS}/{agent}", "_to": "agentMcpServers/ms"},
         )
 
-    def test_an_mcp_connection_made_by_someone_else_is_not_borrowed(
+    def test_a_personal_mcp_connection_is_never_borrowed_by_a_service_agent(
         self, graph, loop
     ) -> None:
         self._attach_mcp(graph, "member-svc")
         config = self._mcp_config(
             **{
-                get_mcp_credentials_path("inst-m", "u-alice"): {
-                    "isAuthenticated": True
-                },
-                get_mcp_credentials_path("inst-m", "member-svc"): {
-                    "isAuthenticated": True
-                },
+                get_mcp_credentials_path("inst-m", "u-alice"): {"isAuthenticated": True},
+                get_mcp_credentials_path("inst-m", "u-bob"): {"isAuthenticated": True},
             }
         )
         response = _stream(_client(graph, config), "member-svc", "bob")
 
         assert "mcp_server_config_missing" in response.text
-        assert '"serviceAccount": false' in response.text
+        assert '"serviceAccount": true' in response.text
         assert not loop.calls
 
-    def test_an_mcp_connection_of_the_caller_is_the_one_used(self, graph, loop) -> None:
+    @pytest.mark.parametrize("caller", ["bob", "carol"])
+    def test_a_service_agents_own_mcp_connection_is_the_one_used(self, graph, loop, caller) -> None:
         self._attach_mcp(graph, "member-svc")
         config = self._mcp_config(
             **{
-                get_mcp_credentials_path("inst-m", "u-bob"): {"isAuthenticated": True},
+                get_mcp_credentials_path("inst-m", "member-svc"): {"isAuthenticated": True},
+                get_mcp_credentials_path("inst-m", "u-alice"): {"isAuthenticated": True},
             }
         )
-        assert _stream(_client(graph, config), "member-svc", "bob").status_code == 200
+        assert _stream(_client(graph, config), "member-svc", caller).status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"]["mcpServerConfigs"]["inst-m"]["ownerId"] == "member-svc"
+        assert call["query_info"]["credentialOwner"] == "member-svc"
+
+    def test_an_ordinary_agent_uses_the_callers_mcp_connection(self, graph, loop) -> None:
+        self._attach_mcp(graph, "plain")
+        config = self._mcp_config(
+            **{
+                get_mcp_credentials_path("inst-m", "u-bob"): {"isAuthenticated": True},
+                get_mcp_credentials_path("inst-m", "plain"): {"isAuthenticated": True},
+            }
+        )
+        assert _stream(_client(graph, config), "plain", "bob").status_code == 200
         (call,) = loop.calls
         assert call["query_info"]["mcpServerConfigs"]["inst-m"]["ownerId"] == "u-bob"
 
@@ -670,9 +736,9 @@ class TestAnotherOrgIsRefused:
 
 
 class TestSourcesTheCallerCannotReadStayOut:
-    """A source the agent lists but the person cannot read is not searched for them."""
+    """A source the agent lists but its knowledge identity cannot read is not searched."""
 
-    def test_the_scope_is_resolved_for_the_person_for_every_kind_of_agent(
+    def test_the_scope_is_resolved_for_the_identity_knowledge_is_read_as(
         self, graph, loop, scope_users
     ) -> None:
         for agent in ALL_KINDS:
@@ -680,8 +746,8 @@ class TestSourcesTheCallerCannotReadStayOut:
         client = _client(graph)
         for agent in ALL_KINDS:
             assert _stream(client, agent, "bob").status_code == 200
-        assert scope_users == ["u-bob"] * len(ALL_KINDS)
-        assert all(loop.readable(call) == {"wiki"} for call in loop.calls)
+        assert scope_users == [KNOWLEDGE_AS[a] for a in ALL_KINDS]
+        assert loop.readable(loop.calls[ALL_KINDS.index("plain")]) == {"wiki"}
 
 
 def _token(**claims: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -763,7 +829,7 @@ class TestRealTokenShapes:
         assert response.status_code == 200
         (call,) = loop.calls
         assert call["user_info"]["userId"] == "u-bob"
-        assert loop.readable(call) == {"wiki"}
+        assert loop.readable(call) == ACCESS["u-alice"] & AGENT_SOURCES
 
     def test_a_personal_access_token_is_a_person(self, graph, loop) -> None:
         user = _token(userId="u-bob", scope="agent:execute")

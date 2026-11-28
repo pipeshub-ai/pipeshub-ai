@@ -9,7 +9,7 @@ decide. So the run asks; an admin's Block still refuses.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -59,7 +59,12 @@ def _decide(runtime: AssembledRuntime, name: str) -> str:
 
 
 def _service_agent(rule: str) -> w.Services:
-    services = w.Services(w.agent_doc(isServiceAccount=True))
+    services = w.Services(w.agent_doc(isServiceAccount=True, createdBy="creator-key"))
+    documents = services.graph.get_document.side_effect
+    creator = {"_key": "creator-key", "userId": "creator-1", "orgId": w.ORG}
+    services.graph.get_document = AsyncMock(
+        side_effect=lambda key, coll, *a, **k: creator if coll == "users" else documents(key, coll, *a, **k)
+    )
     services.config.put(get_toolset_tool_rules_path(w.JIRA), {"tools": {"create_issue": rule}})
     return services
 

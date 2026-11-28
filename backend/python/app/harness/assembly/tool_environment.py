@@ -411,12 +411,35 @@ async def _identity(
     return enriched
 
 
+async def _knowledge_identity(run: RunContext, agent: dict[str, Any], graph: Any, logger: Any) -> str:  # noqa: ANN401
+    """The ``userId`` a service-account agent's knowledge is read as (its bound account, else its creator), as the
+    agent route decides it; an identity that can no longer be used refuses the run."""
+    from fastapi import HTTPException
+
+    from app.api.routes.agent import (
+        AgentNotFoundError,
+        _service_agent_knowledge_user_id,
+    )
+
+    try:
+        return await _service_agent_knowledge_user_id(agent, graph, logger, run.org_id)
+    except AgentNotFoundError as exc:
+        raise RunRefused("agent_not_found", str(exc)) from exc
+    except HTTPException as exc:
+        # A failed read (5xx) is not a refusal: it fails this attempt, so the run is assembled again.
+        if exc.status_code >= 500:
+            raise
+        raise _refused("identity_unavailable", exc) from exc
+
+
 async def _turn_scope(
     run: RunContext,
     agent: dict[str, Any] | None,
     user_info: dict[str, Any],
     graph: Any,  # noqa: ANN401
     logger: Any,  # noqa: ANN401
+    *,
+    knowledge_user_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """This attempt's filters and knowledge, as main's agent route builds them (``_resolve_turn_filters``) from the
     pin: the agent's live sources bounded by the pinned limits, the selection resolved again as the identity that
@@ -442,11 +465,12 @@ async def _turn_scope(
     knowledge = list((agent or {}).get("knowledge") or [])
     if not universal:
         knowledge = await bounded_agent_knowledge(knowledge, run.knowledge.source_limits, graph, run.org_id)
+    reader = knowledge_user_id or user_info.get("userId")
     if agent is not None and agent.get("isServiceAccount", False):
-        # Anyone in the org may use a service agent, so it keeps only the sources shared with the org, and a
-        # collection only when it is bound, as main's agent route does. Looked up as the person asking.
+        # Anyone the agent is shared with may use a service agent, so it keeps only the sources shared with the
+        # org, and a collection only when it is bound, as main's agent route does.
         knowledge = await service_account_knowledge(
-            graph, knowledge, run.actor_id, run.org_id, logger, bound=bool(agent.get("serviceAccountUserId")),
+            graph, knowledge, str(reader or ""), run.org_id, logger, bound=bool(agent.get("serviceAccountUserId")),
         )
     requested = requested_filters(run.knowledge)
     try:
@@ -459,7 +483,7 @@ async def _turn_scope(
             org_id=run.org_id,
             logger=logger,
             project_sources=None,
-            retrieval_user_id=user_info.get("userId"),
+            retrieval_user_id=reader,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -546,8 +570,16 @@ async def _agent_environment(
     mcp_servers = _narrow_mcp(
         list((agent or {}).get("mcpServers") or []), granted_mcp, frozenset(run.mcp_at_first_use)
     )
-    # Every run, whatever kind of agent, uses the credentials of the person it was admitted for.
+    # The run is the person's it was admitted for; a service-account agent's actions use the connections stored
+    # on the agent, and its knowledge is read as its bound account, else its creator (the agent route's rule).
+    service_agent = bool(
+        run.agent is not None and not system_assistant and agent and agent.get("isServiceAccount", False)
+    )
+    knowledge_user_id = run.actor_id
     credential_owner = run.actor_id
+    if service_agent and agent is not None and run.agent is not None:
+        knowledge_user_id = await _knowledge_identity(run, agent, graph, logger)
+        credential_owner = run.agent.agent_key
     # An installation whose record is its pinned binding's (CPD-10) is leased when its item loads: its old
     # record is neither read nor required here.
     bound = bound_installations(pinned_items(run))
@@ -563,6 +595,7 @@ async def _agent_environment(
             executing_user_id=run.actor_id,
             prefetched={},
             agent_id=agent_label,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
@@ -584,6 +617,7 @@ async def _agent_environment(
             credential_lookup_id=credential_owner,
             executing_user_id=run.actor_id,
             agent_id=agent_label,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
@@ -593,7 +627,9 @@ async def _agent_environment(
             unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, _masked_tools(server)))
         mcp_servers = ready
 
-    filters, agent_knowledge = await _turn_scope(run, agent, user_info, graph, logger)
+    filters, agent_knowledge = await _turn_scope(
+        run, agent, user_info, graph, logger, knowledge_user_id=knowledge_user_id,
+    )
     attachments, previous_conversations = await keep_accessible_attachments(
         graph,
         org_id=run.org_id,
@@ -636,8 +672,11 @@ async def _agent_environment(
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,
+        # Stays False for every agent: the run is the person's (approval cards included).
         "is_service_account": False,
+        "service_agent": service_agent,
         "credentialOwner": credential_owner,
+        "knowledgeUserId": knowledge_user_id,
         "isPlaceholderAgent": agent is None or system_assistant,
         "modelName": run.model.model_name,
         "modelKey": run.model.model_key,

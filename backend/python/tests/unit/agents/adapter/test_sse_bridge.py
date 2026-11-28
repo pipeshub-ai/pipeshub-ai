@@ -14,14 +14,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.agent_loop_lib.events.base import AgentEvent, EventType, RunContext, ToolCallStatus
+from app.agent_loop_lib.events.base import (
+    AgentEvent,
+    EventType,
+    RunContext,
+    ToolCallStatus,
+)
 from app.agents.agent_loop.error_classification import _USER_MESSAGES
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
 from app.agents.agent_loop.stream_bridge import (
     QueueEventSink,
+    _heartbeat,
     run_agent_loop_stream,
     sse_queue_maxsize,
-    _heartbeat
 )
 from tests.support.settle import settle
 
@@ -771,7 +776,7 @@ class TestRunAgentLoopStream:
         ({"is_service_account": False}, {"pg-mine", "pg-team"}),
         # Anyone in the org may use a service agent.
         ({"is_service_account": True}, {"pg-team"}),
-        ({"is_service_account": False, "service_agent_shared_databases_only": True}, {"pg-team"}),
+        ({"is_service_account": False, "service_agent": True}, {"pg-team"}),
     ])
     async def test_a_service_account_agent_queries_only_the_orgs_databases(self, flags, expected) -> None:
         captured: dict[str, Any] = {}
@@ -926,7 +931,9 @@ class TestRunAgentLoopStream:
         `_produce()` must call `emit_pre_run_clarification()` instead of
         `agent.stream()`/`AnswerFinalizer.run()` — see `clarification.py`."""
         from app.agent_loop_lib.core.types import Goal
-        from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
+        from app.agents.actions.internal_tools.intrim_tools import (
+            AskUserQuestionItemInput,
+        )
 
         question = AskUserQuestionItemInput(
             question="Which project should this apply to?",

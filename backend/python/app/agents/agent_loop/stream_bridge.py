@@ -688,7 +688,7 @@ async def run_agent_loop_stream(
             graph_provider, user_info["userId"], user_info["orgId"], log,
         )
         sql_instances = connector_instances
-        if query_info.get("is_service_account") or query_info.get("service_agent_shared_databases_only"):
+        if query_info.get("is_service_account") or query_info.get("service_agent"):
             # A service agent (the agent record's flag, set by the route) may be used by anyone in the
             # org, so it runs on the org's databases only.
             sql_instances = [c for c in connector_instances if c.get("scope") == ConnectorScope.TEAM.value]

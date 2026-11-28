@@ -52,7 +52,7 @@ def _services(
     graph.get_selection_nodes = AsyncMock(return_value=selection_nodes or {"groups": [], "records": []})
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
 
-    async def _get_document(key: str, collection: str) -> dict | None:
+    async def _get_document(key: str, collection: str, *_a: object, **_k: object) -> dict | None:
         if collection == "users":
             return {"_key": "creator-key", "userId": "creator", "orgId": ORG, "email": "c@x.com"}
         return None
@@ -252,8 +252,9 @@ class TestSourceLimitedToSomeNodes:
         assert filters["strictScope"] is True and filters["selectionApps"] == ["jira-1"]
         # The source stays enabled for the tools that work per app.
         assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
-        # Resolved as the person asking, whatever kind of agent it is.
-        assert graphs[0].check_access.await_args.args[0] == "caller-key"
+        # Resolved as the identity knowledge is read as: a service agent's bound account, else the person.
+        searcher = "svc-key" if service_account else "caller-key"
+        assert graphs[0].check_access.await_args.args[0] == searcher
 
     async def test_a_callers_selection_is_bounded_by_the_agent_and_by_the_project(self, service_account) -> None:
         query_info = await _run(

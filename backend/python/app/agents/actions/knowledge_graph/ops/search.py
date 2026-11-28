@@ -120,6 +120,7 @@ from app.utils.pattern_match import (
     run_pattern_match_with_llm_grep,
     split_hint_entries,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
@@ -710,7 +711,7 @@ async def _execute_search(
             return json.dumps({"status": "error", "message": "Retrieval services not available"})
 
         org_id = state.get("org_id", "")
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
         is_placeholder_agent = bool(state.get("is_placeholder_agent", False))
 
         source_ids_norm = normalize_source_ids(source_ids)

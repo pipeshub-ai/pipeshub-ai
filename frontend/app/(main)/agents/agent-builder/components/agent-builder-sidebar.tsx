@@ -550,11 +550,12 @@ export function AgentBuilderSidebar(props: {
                     refreshToolsets={refreshToolsets}
                     activeToolsetTypeKeys={activeToolsetTypeKeys}
                     toolsetMergeCheckNodes={toolsetMergeCheckNodes}
-                    isServiceAccount={false}
+                    isServiceAccount={isServiceAccount}
                     agentKey={agentKey}
+                    onManageAgentToolsetCredentials={onManageAgentToolsetCredentials}
                     onNotify={onNotify}
                     structureLocked={paletteStructureLocked}
-                    orgCredentialUiLocked={false}
+                    orgCredentialUiLocked={toolsetsOrgCredentialLocked}
                     onPaletteStructureDragBlocked={onPaletteDragBlocked}
                     webSearchAttached={webSearchAttached}
                     grantable={grantable}
@@ -582,7 +583,7 @@ export function AgentBuilderSidebar(props: {
                     loading={loading}
                     refreshMcpServers={refreshMcpServers}
                     mcpMergeCheckNodes={mcpMergeCheckNodes}
-                    isServiceAccount={false}
+                    isServiceAccount={isServiceAccount}
                     agentShared={isServiceAccount || shareWithOrg}
                     isAdmin={Boolean(isAdmin)}
                     agentKey={agentKey}
