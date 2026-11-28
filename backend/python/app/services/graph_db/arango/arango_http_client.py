@@ -314,6 +314,8 @@ class ArangoHTTPClient:
         self.record_guard: RecordSchemaGuard | None = None
         # The same for the apps schema, applied at start and by the poll only (an apps write refused meanwhile is not sent again).
         self.apps_guard: RecordSchemaGuard | None = None
+        # The same for the record groups schema.
+        self.record_group_guard: RecordSchemaGuard | None = None
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """
@@ -1397,8 +1399,9 @@ class ArangoHTTPClient:
                 already holds duplicates, so callers must tolerate a False return.
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
-            in_background: Build without holding writes to the collection. The
-                index is usable only once built (``get_indexes`` says ``isBuilding``).
+            in_background: Build without the collection's exclusive lock, so writes go
+                on during the build; queries use the index once it is built
+                (``get_indexes`` says ``isBuilding`` until then).
 
         Returns:
             bool: True if index exists or was created

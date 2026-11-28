@@ -8,6 +8,7 @@ name: Integration Tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Heavy: on a pull request its jobs run only with the ci:full, ci:e2e, it-all, it-arango, it-neo4j, it-both or it-parallel label (CONTRIBUTING.md).
     branches:
       - 'main'
   # Daily at 00:00 IST (Asia/Kolkata); Actions cron is UTC → 18:30 UTC.
@@ -126,7 +127,7 @@ permissions:
 # burn a runner alongside the labeled run. Non-PR events get a unique group per run so
 # a manual dispatch never cancels the nightly cron.
 concurrency:
-  group: integration-tests-${{ github.event.pull_request.number || github.run_id }}
+  group: integration-tests-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'it-all') || contains(github.event.pull_request.labels.*.name, 'it-arango') || contains(github.event.pull_request.labels.*.name, 'it-neo4j') || contains(github.event.pull_request.labels.*.name, 'it-both') || contains(github.event.pull_request.labels.*.name, 'it-parallel')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -188,7 +189,10 @@ jobs:
     # request whose changes no shard tests runs none, and asks for no approval.
     if: >-
       github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel"]'), github.event.label.name)) ||
+        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'it-all') || contains(github.event.pull_request.labels.*.name, 'it-arango') || contains(github.event.pull_request.labels.*.name, 'it-neo4j') || contains(github.event.pull_request.labels.*.name, 'it-both') || contains(github.event.pull_request.labels.*.name, 'it-parallel')) &&
+         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name)))) &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
        !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
        (needs.changes.outputs.integration_shards != '[]' ||
         contains(github.event.pull_request.labels.*.name, 'it-all')))
@@ -391,9 +395,10 @@ jobs:
       # simulator" step adds that file to every compose call through SHAREPOINT_SIM_COMPOSE, so no suite on that
       # shard may reach the real Microsoft 365: the live sharepoint suite (shard 1) and outlook (shard 2) stay off it.
       # Its own pin and image: CONNSIM_SHAREPOINT_REF is connectors-simulator's main with the SharePoint
-      # simulator (#7), while CONNSIM_REF is still the integration/notion-gmail branch, which has Confluence
-      # changes main lacks. One pin will do once that branch is on main.
-      CONNSIM_SHAREPOINT_REF: 7feca7cd6291a7a305073c08cf5d480cc6920c21
+      # simulator (#7) plus $count on GET /users (#116), which the connector's user listing sends, while
+      # CONNSIM_REF is still the integration/notion-gmail branch, which has Confluence changes main lacks.
+      # One pin will do once that branch is on main.
+      CONNSIM_SHAREPOINT_REF: 895a5db91181fed9f02b040e85e664ddf6f953c0
       SHAREPOINT_SIM_IMAGE: pipeshub/connectors-simulator:sharepoint-it
       NEEDS_SHAREPOINT_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'sharepoint_sim')) && 'true' || 'false' }}
       # The local_fs_sim suite runs the desktop app's real Local FS code headless, on shard 1 next to local_fs:
@@ -1668,7 +1673,8 @@ jobs:
   # The full stack needs the self-hosted runner and model credentials, so this
   # runs the helper unit tests, which use mocks only. A pull request from this
   # repository that runs no shard but changes integration-tests runs them here
-  # too, since the shards are where they run otherwise.
+  # too, since the shards are where they run otherwise; so does one whose shards
+  # wait for a ci: label (the gate on the integration-tests job, negated here).
   it-fork:
     name: Integration helper tests (no stack, no secrets)
     needs: changes
@@ -1676,9 +1682,12 @@ jobs:
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
       (github.event.pull_request.head.repo.full_name != github.repository ||
-       (needs.changes.outputs.integration_shards == '[]' &&
-        needs.changes.outputs.integration_helpers == 'true' &&
-        !contains(github.event.pull_request.labels.*.name, 'it-all')))
+       (needs.changes.outputs.integration_helpers == 'true' &&
+        ((needs.changes.outputs.integration_shards == '[]' &&
+          !contains(github.event.pull_request.labels.*.name, 'it-all')) ||
+         !((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel"]'), github.event.label.name)) ||
+           (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'it-all') || contains(github.event.pull_request.labels.*.name, 'it-arango') || contains(github.event.pull_request.labels.*.name, 'it-neo4j') || contains(github.event.pull_request.labels.*.name, 'it-both') || contains(github.event.pull_request.labels.*.name, 'it-parallel')) &&
+            (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name)))))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
