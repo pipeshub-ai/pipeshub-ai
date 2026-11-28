@@ -273,3 +273,27 @@ async def test_a_lease_lost_while_waiting_for_the_unwind_is_handed_back_as_held(
     with pytest.raises(RecordHeld):
         await asyncio.wait_for(run, 5)
     assert order.index("unwound") < order.index("release")   # even then the cleanup is waited for before the leases go
+
+
+@pytest.mark.parametrize("ends", ["hand_back", "error", "complete"])
+async def test_without_a_worker_loop_the_leases_are_released_when_the_handler_ends(ends: str) -> None:
+    """A stage consumer runs its handler on the claim loop. Its end must count as unwound at once, or the leases are kept to expire
+    and the next claim of the record is refused as held."""
+    from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+
+    async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
+        if ends == "hand_back":
+            raise RequeueWithoutAttempt("dependency paused", delay_s=0.05)
+        if ends == "error":
+            raise RuntimeError("boom")
+        yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
+
+    c = _consumer(None, handler)
+    if ends == "complete":
+        await c._drive_indexing(_parsed(), "message:1")
+    else:
+        with pytest.raises((RequeueWithoutAttempt, RuntimeError)):
+            await c._drive_indexing(_parsed(), "message:1")
+    leases = c.concurrency_manager
+    assert leases.acquired and sorted(leases.released) == sorted(leases.acquired)  # type: ignore[attr-defined]
+    assert not c._leases

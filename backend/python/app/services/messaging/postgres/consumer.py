@@ -1009,8 +1009,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                         await gen.aclose()
                     finally:
                         end_progress()
-                        with contextlib.suppress(RuntimeError):  # the claim loop closed: nothing waits for it
-                            claim_loop.call_soon_threadsafe(drained.set)
+                        if asyncio.get_running_loop() is claim_loop:
+                            # No worker loop: the caller's finally runs before a posted callback would, and would keep the leases.
+                            drained.set()
+                        else:
+                            with contextlib.suppress(RuntimeError):  # the claim loop closed: nothing waits for it
+                                claim_loop.call_soon_threadsafe(drained.set)
                 return complete
 
             unwind_until: list[float] = []  # the one deadline for every wait on the unwind, however many cancels interrupt it
