@@ -1,0 +1,104 @@
+/**
+ * The release after a hand-over (`releaseAfterHandOver`) with the online rollback's job, without a database: when the job cannot
+ * save which carriers are left, every carrier still runs, every name stays pending, the job stays open, and the caller's later save
+ * writes the list. carry-released.itest.ts runs the offline rollback on a real MongoDB and PostgreSQL.
+ */
+import 'reflect-metadata';
+import { expect } from 'chai';
+import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
+import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
+import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
+import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
+import type {
+  JobState,
+  Progress,
+} from '../../../src/scripts/docstore-migrate/state';
+
+describe('docstore-migrate: the online rollback lets the carriers go when its job cannot save the release', () => {
+  const ran: string[] = [];
+  const carrier = (name: string, fail = false): Carrier => ({
+    name,
+    reason: 'test: records when it is released',
+    collections: [],
+    fields: {},
+    tables: [],
+    write: async () => undefined,
+    remove: async () => undefined,
+    expected: () => [],
+    actual: async () => new Map(),
+    restore: async () => ({ written: 0, removed: 0 }),
+    clear: async () => undefined,
+    async released() {
+      ran.push(name);
+      if (fail) throw new Error('not this time');
+    },
+  });
+  const all = CARRIERS as Carrier[];
+  let kept: Carrier[] = [];
+  beforeEach(() => {
+    ran.length = 0;
+    kept = all.splice(0);
+  });
+  afterEach(() => {
+    all.splice(0, all.length, ...kept);
+  });
+
+  /** A job whose first `failing` saves fail; the saves that succeed are recorded. */
+  const job = (
+    failing: number,
+  ): { js: JobState; saved: Progress[]; ended: string[] } => {
+    const saved: Progress[] = [];
+    const ended: string[] = [];
+    let left = failing;
+    const js = {
+      id: 7,
+      progress: { phase: 'handed' } as Progress,
+      async checkpoint() {
+        if (left > 0) {
+          left -= 1;
+          throw new Error('injected: the save failed');
+        }
+        saved.push(JSON.parse(JSON.stringify(this.progress)) as Progress);
+      },
+      async finish(status: string) {
+        ended.push(status);
+      },
+    };
+    return { js: js as unknown as JobState, saved, ended };
+  };
+  const rt = {
+    jobs: (fn: (tx: unknown, k: unknown) => Promise<unknown>) => fn({}, {}),
+  } as unknown as MigrationRuntime;
+
+  it('when no save succeeds: every carrier runs once, every name stays pending, the job stays open, and a later save writes the list', async () => {
+    all.push(carrier('qa-a'), carrier('qa-b', true));
+    const { js, saved, ended } = job(2);
+    const r = await releaseAfterHandOver(rt, { js, phase: 'rolled_back' });
+    expect(ran).to.deep.equal(['qa-a', 'qa-b']);
+    expect(r.open, r.note).to.equal(true);
+    expect(r.left).to.equal(undefined);
+    expect(r.note).to.contain('stays open for qa-a, qa-b');
+    expect(js.progress.release).to.deep.equal({
+      pending: ['qa-a', 'qa-b'],
+      end: true,
+    });
+    expect(saved, 'nothing saved yet').to.deep.equal([]);
+    expect(ended, 'the job is not ended').to.deep.equal([]);
+    await js.checkpoint(); // the online rollback's own save after the release
+    expect(saved.map((p) => p.release)).to.deep.equal([
+      { pending: ['qa-a', 'qa-b'], end: true },
+    ]);
+  });
+
+  it('when only the first save fails: the shrunk list is saved after the carriers ran, and only the one that did not let go stays', async () => {
+    all.push(carrier('qa-a'), carrier('qa-b', true));
+    const { js, saved, ended } = job(1);
+    const r = await releaseAfterHandOver(rt, { js, phase: 'rolled_back' });
+    expect(ran).to.deep.equal(['qa-a', 'qa-b']);
+    expect(r.open, r.note).to.equal(true);
+    expect(saved.map((p) => p.release)).to.deep.equal([
+      { pending: ['qa-b'], end: true },
+    ]);
+    expect(ended).to.deep.equal([]);
+  });
+});

@@ -315,13 +315,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         failNext = true;
         const undo = failSaveOnce((p) => p.release !== undefined);
         const r = await back().finally(undo);
-        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r, r.message).to.include({ ok: false, mode: 'no_pg_writes' });
         expect(released).to.deep.equal(['active']);
         expect(other).to.deep.equal(['ok']);
         expect(r.message)
           .to.contain('could not be recorded')
           .and.contain('qa-released: not this time')
-          .and.contain('remove what they hold by hand');
+          .and.contain('reset --yes');
       });
 
       it('a retry that only ends the job does not save the progress first', async () => {
