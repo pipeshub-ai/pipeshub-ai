@@ -1599,7 +1599,8 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
-          "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm", "nodes_record_change")
+          "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm",
+          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app")      # graph_0026, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
@@ -1616,6 +1617,8 @@ def _populate(c, n: int = 3000) -> str:
               "'nameFolded', 'n' || i) FROM generate_series(1, %s) i", (A, A, n))
     c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || i || '.py') "
               "FROM generate_series(1, %s) i", (A, A, n))
+    c.execute("INSERT INTO graph.nodes SELECT %s, 'sourceAccounts', 'sa' || i, jsonb_build_object('orgId', %s::text, 'email', 'u' || i || '@example.com', "
+              "'connectorId', 'c1') FROM generate_series(1, %s) i", (A, A, n))
     c.execute("RESET ROLE")
     return c.execute("SELECT DISTINCT tableoid::regclass::text FROM graph.nodes WHERE org_id = %s", (A,)).fetchone()[0]
 
