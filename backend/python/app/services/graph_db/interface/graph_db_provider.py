@@ -722,8 +722,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None=None) -> dict | None:
-        """Get a template by ID with user permissions"""
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None=None, *, raise_on_error: bool = False) -> dict | None:
+        """The template with the user's access, or None (not there, deleted, no grant). A failed read answers the same unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -732,8 +732,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None=None) -> list[dict]:
-        """The live templates the user reaches by their own grant or a team's, with their access."""
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict]:
+        """The live templates the user reaches by their own grant or a team's, with their access. A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -749,8 +749,8 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def get_all_agents(self, user_id: str, org_id: str, page: int | None=None, limit: int | None=None, search: str | None=None,
                              sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,  # noqa: FBT001, FBT002 - positional, as the stores take it
-                             transaction: str | None=None) -> list[dict] | dict[str, Any]:
-        """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``)."""
+                             transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict] | dict[str, Any]:
+        """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``). A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
 
     @abstractmethod
@@ -7806,7 +7806,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def get_agent(
-        self, agent_id: str, org_id: str | None = None, transaction: str | None = None
+        self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         """
         Fetch the complete agent document with linked graph data.
@@ -7823,6 +7823,8 @@ class IGraphDBProvider(ABC):
                          agent, ensuring the flag is never incorrectly ``False``
                          when the caller does not carry an org scope token.
             transaction: Optional transaction ID.
+            raise_on_error: Raise the store's error when the read fails, instead
+                         of answering ``None`` (pass it when ``None`` becomes a 404).
 
         Returns:
             Dict containing the agent document merged with ``toolsets``,
@@ -7833,7 +7835,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def check_agent_permission(
-        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None
+        self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False
     ) -> dict | None:
         """
         Lightweight permission check: returns the caller's access rights on an
@@ -7852,6 +7854,8 @@ class IGraphDBProvider(ABC):
             org_id:   The organisation key.
             transaction: Optional transaction ID; a check before a write in a
                          transaction reads the grants as that transaction sees them.
+            raise_on_error: Raise the store's error when the read fails, instead
+                         of answering ``None`` ("no access").
 
         Returns:
             Dict with keys ``{user_role, can_edit, can_delete, can_share,
