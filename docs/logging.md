@@ -239,6 +239,9 @@ the auth middleware bound.
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
   `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error`, `auth_config` (500). A refusal is INFO because an expired
   session is routine; `org_mismatch` (a service token naming another org) is WARNING. Alert on `reason`, not on the level.
+  A store or service the check needs that could not answer (`error_class.retry_later`) is not a refusal: the gate answers the
+  user-lookup 503 (`Retry-After: 5`, no `reason`, class `unavailable` or `timeout`, no `error_message`); a secret that
+  cannot be read for another reason is `auth_config` (500).
 - Code that turns a failure into a response itself (the auth middleware's 401, a route that answers a 200 after a dependency
   failed) hands it over with `mark_request_failure(request, exc=None, /, *, error_class=None, reason=None,
   include_error_text=True)`. The line then logs it as a failure whatever the status: a 2xx or 3xx and a 5xx at the class's

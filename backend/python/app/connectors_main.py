@@ -1418,7 +1418,7 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         authenticated_request = await authMiddleware(request)
     except HTTPException as exc:
         mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
 

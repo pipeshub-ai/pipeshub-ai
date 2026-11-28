@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from app.api.middlewares import auth as auth_module
@@ -24,6 +25,7 @@ from app.api.middlewares.auth import (
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import TokenScopes
 from app.utils import logging_fields
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 JWT_SECRET = "session-secret-for-reason-tests"
 SCOPED_SECRET = "scoped-secret-for-reason-tests"
@@ -131,10 +133,41 @@ async def test_missing_secrets_are_a_500_raised_from_the_configuration_error() -
     assert isinstance(exc.__context__, ValueError)
 
 
+async def test_a_secret_read_that_fails_for_another_reason_than_an_outage_is_auth_config() -> None:
+    cause = RuntimeError("cannot read")
+    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys=cause)
+
+    _same_as_main(exc, 500, "Authentication configuration error", None, "auth_config")
+    assert isinstance(exc.__cause__, ValueError) and exc.__cause__.__cause__ is cause
+
+
 async def test_an_unexpected_validation_error_is_auth_error() -> None:
-    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys=RuntimeError("store down"))
+    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys="not-a-mapping")
 
     _same_as_main(exc, 401, "Could not validate credentials", BEARER, "auth_error")
+
+
+@pytest.mark.parametrize("outage", [ConnectionError("kv down"), TimeoutError("kv slow")], ids=["refused", "timeout"])
+async def test_a_store_outage_on_the_secret_read_is_the_user_lookup_503(outage) -> None:
+    with pytest.raises(HTTPException) as caught:
+        await authMiddleware(_request(f"Bearer {_token(USER_CLAIMS)}", keys=outage))
+
+    _assert_database_unreachable(caught.value, outage)
+
+
+@pytest.mark.parametrize("outage", [ConnectionError("node down"), TimeoutError("node slow")], ids=["refused", "timeout"])
+async def test_an_outage_raised_by_the_role_lookup_is_the_user_lookup_503(outage) -> None:
+    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=outage):
+        with pytest.raises(HTTPException) as caught:
+            await authMiddleware(_request(f"Bearer {_token(USER_CLAIMS)}"))
+
+    _assert_database_unreachable(caught.value, outage)
+
+
+def _assert_database_unreachable(exc: HTTPException, outage: Exception) -> None:
+    assert not isinstance(exc, AuthRejected)
+    assert (exc.status_code, exc.detail, exc.headers) == (503, DATABASE_UNREACHABLE, {"Retry-After": "5"})
+    assert exc.__cause__ is outage
 
 
 async def test_an_unexpected_middleware_error_is_auth_error() -> None:

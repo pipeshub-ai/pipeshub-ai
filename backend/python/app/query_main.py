@@ -673,7 +673,7 @@ class AuthenticateRequests:
             await authMiddleware(request)
         except HTTPException as exc:
             mark_request_failure(request, exc)
-            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send)
+            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
