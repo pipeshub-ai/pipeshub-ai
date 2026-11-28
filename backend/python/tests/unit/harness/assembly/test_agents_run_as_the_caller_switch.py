@@ -50,8 +50,22 @@ async def test_a_service_account_agent_runs_as_the_person_asking() -> None:
     graph.check_agent_permission.assert_not_awaited()  # the org's agent: the run-definition route checked its org
 
 
-def test_with_the_switch_set_the_run_definition_route_refuses_the_slack_service_token() -> None:
-    """The route reads the switch when it is mounted, so it is checked in a process of its own."""
+def test_a_service_account_agent_on_the_chat_stream_acts_as_the_caller() -> None:
+    """The legacy loop's chat stream (the harness off, or admission's legacy route) reads the switch as the harness does."""
+    from app.api.routes.agent import _runs_on_service_identity
+    assert _runs_on_service_identity({"isServiceAccount": True}) is False
+    assert _runs_on_service_identity({"isServiceAccount": False}) is False
+
+
+def test_without_the_switch_a_service_account_agent_keeps_its_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes.agent import _runs_on_service_identity
+    monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", False)
+    assert _runs_on_service_identity({"isServiceAccount": True}) is True
+
+
+def test_with_the_switch_set_the_run_routes_refuse_the_slack_service_token() -> None:
+    """The run definition and the legacy chat stream read the switch when they are mounted, so they are checked in a
+    process of their own."""
     import subprocess
     import sys
     import textwrap
@@ -65,21 +79,23 @@ def test_with_the_switch_set_the_run_definition_route_refuses_the_slack_service_
         from fastapi import HTTPException
         from app.api.middlewares.auth import AUTH_POLICY_ATTR
         from app.api.routes.agent import router
-        [route] = [r for r in router.routes if getattr(r, "path", "") == "/{agent_id}/run-definition"]
         user = {"orgId": "org-1", "userId": "5f0c0ffee0ddba11ab5e0001", "token_type": "scoped",
                 "scopes": ["conversation:create"], "isServiceAccount": True}
-        async def check():
+        async def check(route):
             for dependency in route.dependant.dependencies:
                 if getattr(dependency.call, AUTH_POLICY_ATTR, None) is not None:
                     await dependency.call(SimpleNamespace(state=SimpleNamespace(user=user)))
-        try:
-            asyncio.run(check())
-        except HTTPException as exc:
-            print("status", exc.status_code)
-        else:
-            print("admitted")
+        for path in ("/{agent_id}/run-definition", "/{agent_id}/chat/stream"):
+            [route] = [r for r in router.routes if getattr(r, "path", "") == path]
+            try:
+                asyncio.run(check(route))
+            except HTTPException as exc:
+                print(path, "status", exc.status_code)
+            else:
+                print(path, "admitted")
     """)
     root = Path(__file__).resolve().parents[4]
     done = subprocess.run([sys.executable, "-c", script], cwd=root, capture_output=True, text=True, timeout=300,
                           env={**__import__("os").environ, "PYTHONPATH": str(root)}, check=False)
-    assert done.stdout.strip().splitlines()[-1:] == ["status 403"], done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-2:] == ["/{agent_id}/run-definition status 403", "/{agent_id}/chat/stream status 403"], \
+        done.stderr[-2000:]
