@@ -19,7 +19,7 @@ from collections import deque
 from importlib import resources
 from typing import TYPE_CHECKING, override
 
-from harness_core.engines.controller import engine_mode
+from harness_core.engines.controller import engine_mode, modes_for_floor
 from harness_core.sandbox.egress.sealed import new_placeholder
 from harness_core.sandbox.egress.trust import trust_env
 from harness_core.sandbox.egress.types import EGRESS_PROXY_HOST, EGRESS_PROXY_PORT
@@ -225,7 +225,7 @@ class SandboxMCPRunner(RunnerTable):
         spec = runner_sandbox_spec(
             request.spec,
             request,
-            modes=self._broker.modes(),
+            modes=await modes_for_floor(self._broker, request.spec.isolation_floor),
             runner_id=runner_id,
             labels={**self.config.labels, LIFETIME_LABEL: lifetime, **self._pool_labels()},
             egress=runner_egress_policy(request.spec, routes),
