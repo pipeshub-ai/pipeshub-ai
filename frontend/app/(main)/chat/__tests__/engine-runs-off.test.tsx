@@ -15,7 +15,7 @@ import type { CodingEngineOption } from '@/app/(main)/workspace/ai-accounts/type
 
 const LOCALES = ['en-US', 'en-IN', 'de-DE', 'es-ES', 'hi-IN', 'ko-KR', 'zh-CN', 'zh-SG', 'zh-TW', 'cs-CZ'];
 const ADMIN_FIX =
-  'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true (Docker Compose: ./install.sh --enable-engines) and restart.';
+  'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app.';
 const ASK_ADMIN = "Coding engines aren't set up on this server yet. Ask your admin.";
 
 beforeAll(async () => {

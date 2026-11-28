@@ -17,7 +17,11 @@ import {
 } from '../../../src/modules/agent-harness/application/coding-engine-service';
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
-import { engineRef, isAcpKind, RELEASE_ENGINE_PROFILES } from '../../../src/modules/agent-harness/domain/engine-profiles';
+import {
+  engineRef,
+  isAcpKind,
+  RELEASE_ENGINE_PROFILES,
+} from '../../../src/modules/agent-harness/domain/engine-profiles';
 import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
 import type { EngineAvailability } from '../../../src/modules/agent-harness/ports/engine-availability';
 import { ERROR_CODES } from '../../../src/modules/agent-harness/contracts/generated/ext/pipeshub/errors';
@@ -40,23 +44,39 @@ const release = (kind: string) => {
   if (profile === undefined) throw new Error(`no release profile for ${kind}`);
   return profile.engine;
 };
-const NATIVE = [...new Set(RELEASE_ENGINE_PROFILES.map((p) => p.engine.kind))].filter((kind) => !isAcpKind(kind));
+const NATIVE = [
+  ...new Set(RELEASE_ENGINE_PROFILES.map((p) => p.engine.kind)),
+].filter((kind) => !isAcpKind(kind));
 
-const broker = (state: { sandboxMissing?: boolean; missing?: string[]; down?: boolean }): EngineAvailability => ({
+const broker = (state: {
+  sandboxMissing?: boolean;
+  missing?: string[];
+  down?: boolean;
+}): EngineAvailability => ({
   unavailable: async () => {
-    if (state.down === true) throw new Error('getaddrinfo ENOTFOUND sandbox-broker');
-    return new Set((state.missing ?? []).map((kind) => engineRef(release(kind))));
+    if (state.down === true)
+      throw new Error('getaddrinfo ENOTFOUND sandbox-broker');
+    return new Set(
+      (state.missing ?? []).map((kind) => engineRef(release(kind))),
+    );
   },
   sandboxMissing: async () => {
-    if (state.down === true) throw new Error('getaddrinfo ENOTFOUND sandbox-broker');
+    if (state.down === true)
+      throw new Error('getaddrinfo ENOTFOUND sandbox-broker');
     return state.sandboxMissing === true;
   },
 });
 
-const picker = (availability: EngineAvailability, live: ReadonlySet<string>): CodingEngineService =>
+const picker = (
+  availability: EngineAvailability,
+  live: ReadonlySet<string>,
+): CodingEngineService =>
   new CodingEngineService({
     ceilings: new FakeEngineCeilings(),
-    access: { engineRefusals: async () => new Map(), signInsCarried: async () => true },
+    access: {
+      engineRefusals: async () => new Map(),
+      signInsCarried: async () => true,
+    },
     preferences: new InMemoryCodingEnginePreferences(),
     transaction: testControlPlane(),
     availability,
@@ -84,10 +104,16 @@ async function withheldReason(
     store: new InMemoryExecutionStore({ now: () => 1_000 }),
     rollout: {
       decide: async () => V2,
-      decideForOrg: async () => ({ ...V2, harnessOn: true, resumeInFlightRuns: true }),
+      decideForOrg: async () => ({
+        ...V2,
+        harnessOn: true,
+        resumeInFlightRuns: true,
+      }),
     },
     clock: { now: () => 1_000 },
-    agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey, engineProfile: { engines: [engine] } })),
+    agentAccess: grantingAccess((agentKey) =>
+      agentDefinition({ agentKey, engineProfile: { engines: [engine] } }),
+    ),
     logger,
     engineProfiles: new FakeEngineCeilings(),
     modelAccess: testModelAccess(),
@@ -100,7 +126,13 @@ async function withheldReason(
     authorization: 'Bearer t',
     idempotencyKey: `k-${turn}`,
     deadlineMs: 60_000,
-    input: { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+    input: {
+      query: 'q',
+      recordIds: [],
+      filters: {},
+      attachments: [],
+      model: { chatMode: 'auto' },
+    },
   });
   if (outcome.route !== 'durable') return expect.fail('expected a durable run');
   const line = lines.find((entry) => entry[0] === 'run.code_task_withheld');
@@ -122,14 +154,20 @@ describe('engine runs off is told apart from a missing engine sandbox', () => {
     const view = await service.view('org-1', 'user-1');
     expect(view.engines.length).to.be.greaterThan(0);
     for (const engine of view.engines) {
-      expect(engine).to.deep.equal({ kind: engine.kind, available: false, reason: { code: 'ENGINE_RUNS_OFF' } });
+      expect(engine).to.deep.equal({
+        kind: engine.kind,
+        available: false,
+        reason: { code: 'ENGINE_RUNS_OFF' },
+      });
     }
-    const refused = await service.setChoice('org-1', 'user-1', 'opencode').catch((error: unknown) => error);
+    const refused = await service
+      .setChoice('org-1', 'user-1', 'opencode')
+      .catch((error: unknown) => error);
     expect(refused).to.be.instanceOf(HarnessConflictError);
     expect((refused as HarnessConflictError).code).to.equal('ENGINE_RUNS_OFF');
     expect((refused as Error).message).to.equal(ENGINE_RUNS_OFF_MESSAGE);
     expect(ENGINE_RUNS_OFF_MESSAGE).to.equal(
-      'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true (Docker Compose: ./install.sh --enable-engines) and restart',
+      'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app',
     );
   });
 
@@ -141,7 +179,9 @@ describe('engine runs off is told apart from a missing engine sandbox', () => {
       text: "Coding engines aren't set up on this server yet. Ask your admin.",
     });
     expect(entry.meaning).to.include('HARNESS_ENGINE_RUNS');
-    expect(ERROR_CODES.ENGINE_SANDBOX_MISSING.meaning).to.include('ENGINE_RUNS_OFF');
+    expect(ERROR_CODES.ENGINE_SANDBOX_MISSING.meaning).to.include(
+      'ENGINE_RUNS_OFF',
+    );
   });
 
   it('RO-3: a broker reporting no engine sandbox stays ENGINE_SANDBOX_MISSING, also when no worker runs engines', async () => {
@@ -149,18 +189,38 @@ describe('engine runs off is told apart from a missing engine sandbox', () => {
       const service = picker(broker({ sandboxMissing: true }), live);
       const view = await service.view('org-1', 'user-1');
       for (const engine of view.engines) {
-        expect(engine.reason).to.deep.equal({ code: 'ENGINE_SANDBOX_MISSING' }, [...live].join(','));
+        expect(engine.reason).to.deep.equal(
+          { code: 'ENGINE_SANDBOX_MISSING' },
+          [...live].join(','),
+        );
       }
-      const refused = await service.setChoice('org-1', 'user-1', 'opencode').catch((error: unknown) => error);
-      expect((refused as Error).message).to.equal(ENGINE_SANDBOX_MISSING_MESSAGE);
-      expect(await withheldReason('opencode', broker({ sandboxMissing: true }), live)).to.equal('engine_sandbox_missing');
+      const refused = await service
+        .setChoice('org-1', 'user-1', 'opencode')
+        .catch((error: unknown) => error);
+      expect((refused as Error).message).to.equal(
+        ENGINE_SANDBOX_MISSING_MESSAGE,
+      );
+      expect(
+        await withheldReason(
+          'opencode',
+          broker({ sandboxMissing: true }),
+          live,
+        ),
+      ).to.equal('engine_sandbox_missing');
     }
   });
 
   it('RO-4: an unreachable broker with workers that run no engines is engine runs off, not a missing sandbox', async () => {
-    const view = await picker(broker({ down: true }), LOOP_ONLY).view('org-1', 'user-1');
-    expect(view.engines.every((engine) => engine.reason?.code === 'ENGINE_RUNS_OFF')).to.equal(true);
-    expect(await withheldReason('opencode', broker({ down: true }), LOOP_ONLY)).to.equal('engine_runs_off');
+    const view = await picker(broker({ down: true }), LOOP_ONLY).view(
+      'org-1',
+      'user-1',
+    );
+    expect(
+      view.engines.every((engine) => engine.reason?.code === 'ENGINE_RUNS_OFF'),
+    ).to.equal(true);
+    expect(
+      await withheldReason('opencode', broker({ down: true }), LOOP_ONLY),
+    ).to.equal('engine_runs_off');
   });
 });
 
@@ -168,7 +228,10 @@ describe('a Claude Code that is not installed names the version to build', () =>
   const { version } = release('claude_code');
 
   it('CC-1: the picker carries the release version of an engine not installed, and only of that one', async () => {
-    const view = await picker(broker({ missing: ['claude_code'] }), WITH_ENGINES).view('org-1', 'user-1');
+    const view = await picker(
+      broker({ missing: ['claude_code'] }),
+      WITH_ENGINES,
+    ).view('org-1', 'user-1');
     const claude = view.engines.find((engine) => engine.kind === 'claude_code');
     expect(claude).to.deep.equal({
       kind: 'claude_code',
@@ -182,13 +245,22 @@ describe('a Claude Code that is not installed names the version to build', () =>
   });
 
   it('CC-2: a save names the version and the build script; other engines keep the generic words', async () => {
-    const service = picker(broker({ missing: ['claude_code', 'codex'] }), WITH_ENGINES);
-    const claude = await service.setChoice('org-1', 'user-1', 'claude_code').catch((error: unknown) => error);
-    expect((claude as HarnessConflictError).code).to.equal('ENGINE_UNAVAILABLE');
+    const service = picker(
+      broker({ missing: ['claude_code', 'codex'] }),
+      WITH_ENGINES,
+    );
+    const claude = await service
+      .setChoice('org-1', 'user-1', 'claude_code')
+      .catch((error: unknown) => error);
+    expect((claude as HarnessConflictError).code).to.equal(
+      'ENGINE_UNAVAILABLE',
+    );
     expect((claude as Error).message).to.equal(
       `This coding engine isn't installed on this server. Needs Claude Code ${version}, built from your own claude binary — see deployment/sandbox-images/claude-code/build.sh`,
     );
-    const codex = await service.setChoice('org-1', 'user-1', 'codex').catch((error: unknown) => error);
+    const codex = await service
+      .setChoice('org-1', 'user-1', 'codex')
+      .catch((error: unknown) => error);
     expect((codex as Error).message).to.equal(ENGINE_NOT_INSTALLED_MESSAGE);
   });
 });
@@ -203,7 +275,10 @@ describe('plan 0.2: the picker and admission give one answer for the same broker
   };
   // Before any worker is seen admission waits for one (no_live_engine_worker) while the picker greys nothing
   // (ADR-CAP-01 D2): that is about workers starting, not the broker, so it is not a state compared here.
-  const WORKERS: Record<string, ReadonlySet<string>> = { 'engine workers': WITH_ENGINES, 'loop workers only': LOOP_ONLY };
+  const WORKERS: Record<string, ReadonlySet<string>> = {
+    'engine workers': WITH_ENGINES,
+    'loop workers only': LOOP_ONLY,
+  };
 
   for (const [brokerName, availability] of Object.entries(BROKERS)) {
     for (const [workersName, live] of Object.entries(WORKERS)) {
@@ -214,7 +289,9 @@ describe('plan 0.2: the picker and admission give one answer for the same broker
           expect(shown, kind).to.not.equal(undefined);
           const withheld = await withheldReason(kind, availability, live);
           if (shown?.available === true) {
-            expect(Object.values(ADMISSION_REASON), kind).to.not.include(withheld);
+            expect(Object.values(ADMISSION_REASON), kind).to.not.include(
+              withheld,
+            );
             if (kind === 'opencode') expect(withheld, kind).to.equal(null);
           } else {
             const code = shown?.reason?.code ?? '';

@@ -7786,7 +7786,7 @@
       },
       "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
       "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
-      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。設定 HARNESS_ENGINE_RUNS=true（Docker Compose：./install.sh --enable-engines）並重新啟動。",
+      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
       "runsOffMember": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
