@@ -652,12 +652,79 @@ def test_liveness_is_never_below_the_longest_first_byte_wait_seen() -> None:
     assert liveness_s(rates, gap_p99_s=0.2, chunk_bytes=0, first_byte_p99_s=1.5) >= 1.5
 
 
-def test_a_stall_kill_teaches_a_longer_limit() -> None:
+def _bare_sync() -> object:
+    from app.connectors.core.base.content_cache.rss_ledger import FittedRss
+    from app.connectors.core.base.content_cache.size_budget import BootstrapRss
     from app.connectors.sources.github_teams.git_sync import GitSync
 
     sync = GitSync.__new__(GitSync)
     sync.rates = ObservedRates()
-    sync.rates.observe("gap_s", 0.9)
-    sync.rates.observe("connect_s", 0.9)
-    sync._learn_from_stall(0.92)
-    assert sync.rates.estimate("gap_s", 0, 0.99) >= 1.84 and sync._first_byte_p99() >= 1.84
+    sync.rss = FittedRss(BootstrapRss())
+    sync._stall_factor = {}
+    for value in (0.3, 0.35, 0.4, 0.3, 0.5, 0.45, 0.3, 0.4):  # a healthy account: first sign and gaps under a second
+        sync.rates.observe("connect_s", value)
+        sync.rates.observe("gap_s", value)
+    return sync
+
+
+def test_a_stall_kill_doubles_the_next_limit_of_its_kind_and_is_not_fed_to_the_rates() -> None:
+    sync = _bare_sync()
+    before = sync._listing_liveness()
+    seen = dict(sync.rates.to_dict())
+    sync._learn_listing_stall()
+    assert sync._listing_liveness() == pytest.approx(2 * before)
+    assert sync.rates.to_dict() == seen, "a kill is not a finished fetch: it is not evidence of how long a host takes"
+
+
+def test_a_host_that_stalls_every_time_does_not_grow_the_listing_limit_without_bound() -> None:
+    """R3-2: 8 kills in a row used to give limits of 1.9, 8.5, 35, 140 ... 36,000 s (4x per kill)."""
+    sync = _bare_sync()
+    limits = []
+    for _ in range(8):
+        limits.append(sync._listing_liveness())
+        sync._learn_listing_stall()
+    cap = 4 * liveness_s(BOOTSTRAP_GIT, 12.5, 0, 12.5)
+    assert max(limits) <= cap + 1e-6 and limits[-1] == pytest.approx(limits[-2]), limits
+
+
+def test_a_stalled_chunk_does_not_stretch_the_listing_limit_nor_the_other_way() -> None:
+    from app.connectors.core.base.content_cache.size_budget import ChunkPlan
+
+    sync = _bare_sync()
+    listing_before = sync._listing_liveness()
+    big = ChunkPlan(0, tuple(f"{i:040x}" for i in range(2000)), 0, 0, False, 0, tuple((f"{i:040x}", 1 << 20) for i in range(2000)), 0)
+    chunk_before = sync._chunk_liveness(big)
+    sync._learn_chunk_stall(big)
+    assert sync._listing_liveness() == listing_before
+    chunk_after = sync._chunk_liveness(big)
+    assert chunk_after > chunk_before
+    sync._learn_listing_stall()
+    assert sync._chunk_liveness(big) == chunk_after
+
+
+def test_a_finished_fetch_eases_the_factor_back() -> None:
+    sync = _bare_sync()
+    sync._learn_listing_stall()
+    sync._learn_listing_stall()
+    assert sync._stall_factor["listing"] == 4.0
+    sync._relearn_after_success("listing")
+    assert sync._stall_factor["listing"] == 2.0
+
+
+def test_a_chunks_unknown_members_are_priced_at_the_observed_mean_not_at_the_floor() -> None:
+    """L3: waiting for 1,000 members of unknown size as if each were 100 MiB would hold a stalled fetch for hours."""
+    from app.connectors.core.base.content_cache.source_choice import chunk_liveness_s
+
+    rates = ObservedRates()
+    for _ in range(5):
+        rates.observe("blob_mean_bytes", 20_000.0)
+        rates.observe("throughput_bps", 5_000_000.0)
+    limit = chunk_liveness_s(rates, [], 1000, 1 << 20)
+    assert limit < 60.0, limit
+    assert chunk_liveness_s(rates, [], 1000, 1 << 20) < chunk_liveness_s(ObservedRates(), [], 1000, 1 << 20)
+
+
+def test_what_two_orgs_learned_about_one_account_is_kept_apart() -> None:
+    """LK1: the learned key carries the org (an org-bound store binds it from the key)."""
+    assert learned.learned_key("org-1", "acct") != learned.learned_key("org-2", "acct")
+    assert learned.learned_key("org-1", "acct").split("/")[-2:] == ["org-1", "acct"]

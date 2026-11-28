@@ -214,12 +214,15 @@ def measure_budget(
     if cap_bytes is not None:
         disk = min(disk, max(0, cap_bytes - used_bytes))
     inodes = max(0, free_inodes - need.inodes - (watch.inodes if watch else 0))
-    # What the ledger holds committed is NOT taken off here: ``RssLedger.admit`` takes it off ``available`` itself, and a
-    # second subtraction here made every concurrent fetch see less than was free.
-    anon_free = max(0, limit - anon_used - need.anon_bytes - (watch.anon if watch else 0))
+    # One figure of free memory: ``gross`` before the ledger's commitments, ``anon_free`` after them. The budget carries
+    # the commitments it took off (``mem_committed``) and admission asks the ledger about ``gross`` again
+    # (``mem_anon_bytes + mem_committed``), the ledger taking the live ones off itself: the cursor sizes a chunk to what
+    # is really free beside the other fetches and the ledger refuses only what no longer fits, neither subtracting twice.
+    gross = max(0, limit - anon_used - need.anon_bytes - (watch.anon if watch else 0))
+    anon_free = max(0, gross - committed)
     anon_share = anon_free // share
-    cache_headroom = max(0, limit - anon_used - anon_free) // share
-    return Budget(disk // share, anon_share, cache_headroom, inodes // share)
+    cache_headroom = max(0, limit - anon_used - gross) // share
+    return Budget(disk // share, anon_share, cache_headroom, inodes // share, committed // share)
 
 
 @dataclass(frozen=True, slots=True)

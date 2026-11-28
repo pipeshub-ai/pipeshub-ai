@@ -8,6 +8,7 @@ is the host's own ``git``): enough for the proxy and the git rule, not an isolat
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -186,6 +187,8 @@ class GitHttpHost:
             while chunk := await process.stdout.read(1 << 20):
                 await response.write(chunk)
             await process.wait()
+            with contextlib.suppress(Exception):
+                process._transport.close()  # type: ignore[attr-defined]  # the pipes of a killed http-backend close now, not in a destructor
             await response.write_eof()
             return response
         finally:

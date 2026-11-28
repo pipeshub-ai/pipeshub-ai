@@ -26,17 +26,12 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
-pytestmark = needs_setpriv
+# a subprocess transport that outlives its loop is a failure here, not a warning (R2-10)
+pytestmark = [needs_setpriv, pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")]
 
 
 def tree(n: int, prefix: str = "f") -> dict[str, bytes]:
     return {f"d{i % 7}/s{i % 3}/{prefix}{i}.py": f"{prefix} {i}\n".encode() * (1 + i % 5) for i in range(n)}
-
-
-@pytest.fixture(autouse=True)
-def _no_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
-    # (no reserve percentage exists any more: the budget is what is free; kept as the autouse hook of this module)
-    monkeypatch.delenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", raising=False)
 
 
 @pytest.fixture
@@ -326,10 +321,33 @@ async def test_a_renamed_repository_is_retried_on_the_incremental_path_too(rig: 
     repos.c.runtime.forget_repo_lookup = forget
     delta = await repos.git.delta(old_repo, first, src.head())
     assert delta is not None, "the incremental path gave up on a redirect instead of retrying under the new name"
+    assert repos.git._names[old_repo.id] == new_name, "the new name was not remembered for the later fetches of this repository"
 
 
-async def test_a_listing_stall_is_learned_from(rig: SyncRig) -> None:
-    """R2-4: a listing killed for silence raises the next limit (twice the silence); the kill is not forgotten."""
+async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_kill_taught(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R3-4: a listing killed for silence does not send the sync to REST: git is tried once more with the raised limit."""
+    from app.connectors.sources.github_teams import git_source
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    real = git_source.GitFetchRunner.__call__
+    calls: list[float | None] = []
+
+    async def stall_first(self: object, repo: object, sha: str, *, stop: object) -> object:
+        silence = self.silence_s() if callable(self.silence_s) else self.silence_s  # type: ignore[attr-defined]
+        calls.append(silence)
+        if len(calls) == 1:
+            return git_source.FetchResult(0, git_cli.GitFailure("stalled"))
+        return await real(self, repo, sha, stop=stop)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(git_source.GitFetchRunner, "__call__", stall_first)
+    assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is True
+    assert len(calls) == 2 and calls[1] == pytest.approx(2 * calls[0]), calls
+    assert not rig.rest.await_count, "the sync fell back to REST"
+
+
+async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_too(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.github_teams import git_source
     from app.connectors.sources.github_teams.git_source import ListingError
     from harness_core.repos import git_cli
 
@@ -340,6 +358,31 @@ async def test_a_listing_stall_is_learned_from(rig: SyncRig) -> None:
     async def stall(*_a: object, **_k: object) -> None:
         raise ListingError(git_cli.GitFailure("stalled"))
 
-    sync._full_sync = stall  # type: ignore[method-assign]
-    assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is None
-    assert sync._listing_liveness() >= 2 * before
+    monkeypatch.setattr(sync, "_full_sync", stall)
+    assert await sync.full_sync(rig.source.repo(), rig.source.head()) is None
+    assert sync._listing_liveness() == pytest.approx(4 * before), "one doubling per kill, two kills in the sync"
+    monkeypatch.undo()
+    fresh, _ = rig.repos()  # the delta path on its own: its listing fetch stalls twice too
+    base = fresh.git._listing_liveness()
+    monkeypatch.setattr(git_source.ListingRepo, "refresh", lambda self, key, sha, *, stop: stall())
+    assert await fresh.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is None
+    assert fresh.git._listing_liveness() == pytest.approx(4 * base), "the delta path does not learn from a stall"
+
+
+async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """K3: a chunk that stalled raises the limit of the next chunk (not the listing's)."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+
+    async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
+    await repos._full_sync(rig.source.repo(), rig.source.head())
+    assert repos.git._stall_factor.get("chunk", 1.0) >= 2.0
+    assert repos.git._stall_factor.get("listing", 1.0) == 1.0, "a chunk's stall raised the listing's limit"

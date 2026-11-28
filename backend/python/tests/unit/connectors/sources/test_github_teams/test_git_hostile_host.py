@@ -12,10 +12,12 @@ import os
 import shutil
 import ssl
 import subprocess
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from aiohttp import web
 
 from app.connectors.core.base.content_cache import git_spawn
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
@@ -252,7 +254,13 @@ async def test_the_listing_fetch_is_held_to_the_disk_budget(two_hosts, tmp_path:
 async def test_a_stalled_listing_fetch_is_killed_by_the_liveness_rule(tmp_path: Path) -> None:
     """A host that accepts the connection and then says nothing: the fetch ends as ``stalled`` (it would otherwise hold
     the sync and its lease for ever)."""
-    server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    async def hold(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await asyncio.sleep(60)  # says nothing; the connection is closed here when the test ends
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
         (tmp_path / "home").mkdir()
@@ -265,6 +273,7 @@ async def test_a_stalled_listing_fetch_is_killed_by_the_liveness_rule(tmp_path: 
         assert err.value.failure.kind == "stalled", err.value.failure
     finally:
         server.close()
+        await asyncio.sleep(0)
 
 
 async def test_the_protocol_layer_alone_stops_a_read_from_reaching_a_host(two_hosts, tmp_path: Path) -> None:
@@ -351,9 +360,9 @@ async def slow_host(tmp_path: Path) -> AsyncIterator[tuple[GitHttpHost, str, str
 
 
 async def test_a_slower_host_is_killed_once_and_the_kill_teaches_a_limit_it_passes(slow_host: tuple[GitHttpHost, str, str], tmp_path: Path) -> None:
-    """R2-4: a host answering after 1.5 s when the hosts seen so far answered in 0.5 s. The first attempt may be killed
-    (a limit has to start somewhere), but the kill is learned from (twice the silence), so the next sync passes instead
-    of falling to the Trees API for ever."""
+    """R2-4: a host answering after 1.5 s when the hosts seen so far answered in 0.5 s. The first attempt may be killed (a
+    limit has to start somewhere); each kill doubles the next limit (``GitSync._learn_listing_stall``), bounded, so the
+    host is passed on a later attempt instead of falling to the Trees API for ever."""
     from app.connectors.core.base.content_cache.source_choice import (
         ObservedRates,
         git_rates,
@@ -365,23 +374,89 @@ async def test_a_slower_host_is_killed_once_and_the_kill_teaches_a_limit_it_pass
     for value in (0.23, 0.24, 0.28, 0.42, 0.5):
         rates.observe("connect_s", value)
         rates.observe("gap_s", value)
+    factor = {"v": 1.0}
 
     def limit() -> float:
-        return liveness_s(git_rates(rates), rates.estimate("gap_s", 12.5, 0.99), 0, rates.estimate("connect_s", 0.0, 0.99))
+        base = liveness_s(git_rates(rates), rates.estimate("gap_s", 12.5, 0.99), 0, rates.estimate("connect_s", 0.0, 0.99))
+        return base * factor["v"]
 
     host.delay_s = 1.5
     (tmp_path / "home").mkdir()
     runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, silence_s=limit)
     repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
-    for _attempt in range(3):
-        silence = limit()
+    for _attempt in range(4):
         try:
             await repo.refresh(KEY, head, stop=Never())
             break
         except ListingError as err:
             assert err.failure.kind == "stalled", err.failure
-            rates.observe("gap_s", silence * 2)  # what GitSync._learn_from_stall does
-            rates.observe("connect_s", silence * 2)
+            factor["v"] *= 2
     else:
-        pytest.fail("the host was killed three times: a kill did not raise the limit")
+        pytest.fail("the host was killed four times: a kill did not raise the limit")
     assert repo.current(KEY) is not None
+
+
+class TrickleHost(GitHttpHost):
+    """Answers a fetch with a ``packfile`` section and then one progress byte every 0.1 s, for ever."""
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        body = await request.read()
+        if request.method == "POST" and request.path.endswith("git-upload-pack") and b"command=fetch" in body:
+            response = web.StreamResponse(status=200, headers={"Content-Type": "application/x-git-upload-pack-result"})
+            await response.prepare(request)
+            await response.write(b"000dpackfile\n")
+            while True:
+                await response.write(b"0007\x02.\n")
+                await asyncio.sleep(0.1)
+        return await super()._handle(request)
+
+
+async def test_a_host_that_trickles_progress_cannot_hold_a_listing_for_ever(tmp_path: Path) -> None:
+    """R3-3: every host is hostile. A progress byte every 0.1 s and never a pack is a sign of life by every weak sign (stderr
+    lines, the group's I/O); only data that arrives extends the stall limit beyond a few times its length."""
+    seed = working_copy(tmp_path / "seed")
+    (seed / "a.txt").write_bytes(b"alpha\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "a", cwd=seed)
+    bare = bare_repository(tmp_path / "srv", "acme/widgets", seed)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
+    git("config", "uploadpack.allowFilter", "true", cwd=bare)
+    ca, cert, key = https_pki(["localhost"])
+    for name, text_ in (("ca", ca), ("cert", cert), ("key", key)):
+        (tmp_path / f"{name}.pem").write_text(text_)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    host = TrickleHost(tmp_path / "srv")
+    await host.start("127.0.0.1", tls=tls)
+    try:
+        (tmp_path / "home").mkdir()
+        runner = GitFetchRunner(
+            "/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home",
+            ca_file=str(tmp_path / "ca.pem"), silence_s=0.5, tick_s=0.05,
+        )
+        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+        started = time.monotonic()
+        with pytest.raises(ListingError) as err:
+            await asyncio.wait_for(repo.refresh(KEY, git("rev-parse", "HEAD", cwd=seed).strip(), stop=Never()), 40)
+        assert err.value.failure.kind == "stalled", err.value.failure
+        assert time.monotonic() - started < 20
+    finally:
+        await host.stop()
+
+
+async def test_a_stall_limit_shorter_than_the_tick_is_honoured_not_rounded_up_to_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-12 (TK1): with a 0.3 s limit and a 1 s tick the runner looks at least four times within the limit."""
+    from app.connectors.core.base.content_cache.git_spawn import RunResult
+    from app.connectors.sources.github_teams import git_source
+
+    seen: dict[str, float | None] = {}
+
+    async def fake(args: object, **kw: float | None) -> RunResult:
+        seen.update(tick=kw.get("tick_s"), silence=kw.get("silence_s"))
+        return RunResult(0, b"", "")
+
+    monkeypatch.setattr(git_source, "run_git", fake)
+    runner = GitFetchRunner("/usr/bin/git", "https://localhost:1/x.git", lambda: None, tmp_path, tick_s=1.0, silence_s=0.3)
+    (tmp_path / "repo").mkdir()
+    await runner(tmp_path / "repo", "a" * 40, stop=Never())
+    assert seen["silence"] == 0.3 and seen["tick"] is not None and seen["tick"] <= 0.3 / 4 + 1e-9, seen

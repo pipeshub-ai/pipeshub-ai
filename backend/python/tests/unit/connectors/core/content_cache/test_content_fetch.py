@@ -462,3 +462,57 @@ async def test_a_blob_over_the_readers_limit_is_refused_from_its_header_and_the_
         assert await cache.read_blob(KEY, rig.sha["d.bin"]) == rig.blobs["d.bin"], "no limit, the whole blob"
     finally:
         await cache.close()
+
+
+async def test_admission_admits_the_chunk_the_cursor_sized_for_the_same_memory(tmp_path: Path) -> None:
+    """R2-1 / P1: the cursor sizes a chunk of unknown-size blobs against the memory budget, pricing its largest object at the
+    floor; the fetch must price the same chunk the same way, else a chunk sized to fit is refused (and the splitting that
+    rescues it hides the defect from an end-to-end test)."""
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
+    from app.connectors.core.base.content_cache.size_budget import (
+        PLATFORM_MAX_BLOB,
+        BootstrapRss,
+        ChunkCursor,
+    )
+    from app.connectors.core.base.content_cache.types import HeldBlob
+
+    budget = Budget(8 * 1024**3, 1024**3, 0, 10**6)
+    held = [HeldBlob(f"f{i}".encode(), f"{i:040x}", None, None) for i in range(3000)]
+    plan = ChunkCursor(held, blob_cap=PLATFORM_MAX_BLOB, model=BootstrapRss()).next(budget)
+    assert plan is not None and not plan.below_floor and len(plan.shas) > 1
+    assert BootstrapRss().expected(len(plan.shas), PLATFORM_MAX_BLOB) <= budget.mem_anon_bytes
+
+    async def remote(_k: RepoKey) -> GitRemote:
+        return GitRemote("https://127.0.0.1:9/none.git", None)
+
+    cache = ContentCache(tmp_path / "cache", remote, ledger=RssLedger(tmp_path / "ledger"), rss=BootstrapRss())
+    try:
+        result = await cache.fetch_chunk(KEY, plan, stop=Never(), budget=budget)
+    finally:
+        await cache.close()
+    assert result.failure is None or result.failure.kind != "admission", (
+        f"a {len(plan.shas)}-blob chunk the cursor sized under {budget.mem_anon_bytes} B was refused admission"
+    )
+
+
+async def test_admission_asks_the_ledger_about_the_memory_before_its_commitments(tmp_path: Path) -> None:
+    """R3-6 / C2: the budget (``mem_anon_bytes``) is net of the commitments it saw (``mem_committed``); the ledger takes the
+    live ones off itself, so it is asked about the gross figure. Asked about the net one, a chunk that fits beside a running
+    fetch is refused (the commitments counted twice)."""
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
+    from app.connectors.core.base.content_cache.size_budget import BootstrapRss
+
+    ledger = RssLedger(tmp_path / "ledger")
+    assert ledger.admit(600 * 1024**2, available=10**15) is not None  # another fetch holds 600 MiB
+    budget = Budget(8 * 1024**3, 500 * 1024**2, 0, 10**6, 600 * 1024**2)  # 1.1 GiB before it, 500 MiB after
+
+    async def remote(_k: RepoKey) -> GitRemote:
+        return GitRemote("https://127.0.0.1:9/none.git", None)
+
+    cache = ContentCache(tmp_path / "cache", remote, ledger=ledger, rss=BootstrapRss())
+    sha = "ab" * 20
+    try:
+        result = await cache.fetch_chunk(KEY, ChunkPlan(0, (sha,), 10, 0, False, 0, ((sha, 10),)), stop=Never(), budget=budget)
+    finally:
+        await cache.close()
+    assert result.failure is None or result.failure.kind != "admission", result.failure

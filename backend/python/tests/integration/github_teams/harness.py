@@ -269,8 +269,6 @@ class World:
         tls.load_cert_chain(str(self.git_root / "cert.pem"), str(self.git_root / "key.pem"))
         self.git_host = GitHttpHost(self.git_root / "srv")
         await self.git_host.start("127.0.0.1", tls=tls)
-        # the host running the suite may have less than the default 10 % of its volume free: the sim does not test that
-        monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "0")
 
     def _use_git_mode(self, connector: GitHubTeamsConnector) -> None:
         repos = connector.repos
@@ -417,6 +415,10 @@ class World:
         assert await connector.init() is True, self.logs.text()[-2000:]
         if getattr(self, "git_host", None) is not None:
             self._use_git_mode(connector)
+        else:
+            # Without a git host of its own the connector's git mode must stay off: it would fetch from the real github.com
+            # (with the simulator's token) and the outcome would depend on the internet. Per-file REST is the simulator's.
+            connector.repos.git.mode = "api"
         self.connector = connector
         return connector
 

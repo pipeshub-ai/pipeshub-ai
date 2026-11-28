@@ -134,6 +134,10 @@ _HEARTBEATS = HeartbeatWatcher()
 DELTA_BOOTSTRAP: Final = DeltaRates(delta_per_path_s=0.02, full_listing_s=10.0, full_per_path_s=0.0002)
 # The size assumed for a repository this account has never listed (replaced by the median of the ones it has).
 _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
+class _Stalled:
+    """A listing fetch was killed for silence; the limit has been raised: the same sync tries git once more."""
+
+
 class _Redirected:
     """A listing fetch was redirected: the repository may have been renamed."""
 
@@ -240,6 +244,7 @@ class GitSync:
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
         self._deferrals: dict[RepoKey, int] = {}
+        self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
         self._names: dict[int | str, str] = {}  # repository id -> the name it was found renamed to
         self._owed_migrated = False
         self._full_window = 5000
@@ -336,6 +341,7 @@ class GitSync:
 
     def _observe(self, fetch: FetchObservation) -> None:
         observe_fetch(self.rates, fetch)
+        self._relearn_after_success(fetch.kind)
         if fetch.kind == "chunk":
             self.rates.observe("chunk_s", fetch.elapsed_s)
             if fetch.objects and fetch.blob_bytes:
@@ -367,21 +373,42 @@ class GitSync:
     def _first_byte_p99(self) -> float:
         return self.rates.estimate("connect_s", 0.0, 0.99)
 
-    def _chunk_liveness(self, plan: ChunkPlan) -> float:
+    def _chunk_base(self, plan: ChunkPlan) -> float:
         # The bytes a chunk is expected to bring: its known sizes plus its unknown members at the account's mean blob
         # (the floor is the worst case for memory, not what to wait for).
         return chunk_liveness_s(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
 
-    def _listing_liveness(self) -> float:
+    def _listing_base(self) -> float:
         # A tree-only fetch's bytes are not known beforehand: its stall limit is the gap a healthy fetch shows (and the
         # longest wait for a first sign seen) plus a refetch's fixed cost.
         return liveness_s(git_rates(self.rates), self._gap_p99(), 0, self._first_byte_p99())
 
-    def _learn_from_stall(self, silence_s: float) -> None:
-        """A fetch killed for silence was killed too early for this host or this size, or the host is dead: the next
-        limit is twice that silence, so a slow-but-alive host is not killed again at the same point."""
-        self.rates.observe("gap_s", silence_s * 2)
-        self.rates.observe("connect_s", silence_s * 2)
+    def _chunk_liveness(self, plan: ChunkPlan) -> float:
+        return self._chunk_base(plan) * self._stall_factor.get("chunk", 1.0)
+
+    def _listing_liveness(self) -> float:
+        return self._listing_base() * self._stall_factor.get("listing", 1.0)
+
+    def _learn_from_stall(self, kind: str, base_s: float, cap_s: float) -> None:
+        """A fetch of ``kind`` was killed for silence: too early for a slow host, or the host is dead. The next limit of that
+        kind is twice the last (a slow-but-alive host is not killed at the same point again) but never more than ``cap_s``,
+        four times what the same fetch would be given from the priors alone (two doublings past them): a host that hangs
+        every time is held for no more than that, not for four times as long after each stall. A kill is not fed to the rates (only fetches that finished are
+        evidence of how long a host takes), so one stalled chunk cannot stretch the listing's limit, and the other way."""
+        factor = self._stall_factor.get(kind, 1.0)
+        self._stall_factor[kind] = min(2.0 * factor, max(factor, 4.0 * cap_s / max(base_s, 1e-9)))
+
+    def _relearn_after_success(self, kind: str) -> None:
+        """A fetch of ``kind`` finished: its observed times are now in the rates, so the stall factor eases back."""
+        if kind in self._stall_factor:
+            self._stall_factor[kind] = max(1.0, self._stall_factor[kind] / 2.0)
+
+    def _learn_listing_stall(self) -> None:
+        self._learn_from_stall("listing", self._listing_base(), liveness_s(BOOTSTRAP_GIT, PRIOR_GAP_S, 0, PRIOR_GAP_S))
+
+    def _learn_chunk_stall(self, plan: ChunkPlan) -> None:
+        expected = sum(size for _, size in plan.known) + plan.unknown * self._blob_mean()
+        self._learn_from_stall("chunk", self._chunk_base(plan), liveness_s(BOOTSTRAP_GIT, PRIOR_GAP_S, expected, PRIOR_GAP_S))
 
     async def _refresh_own(self, key: RepoKey | None = None) -> None:
         """Measures (off the loop) this process's footprint in the cache and what the next listing refresh will need:
@@ -510,10 +537,12 @@ class GitSync:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
         outcome = await self._full_sync_once(repo, head_sha)
+        if isinstance(outcome, _Stalled):
+            outcome = await self._full_sync_once(repo, head_sha)  # once more with the limit the kill taught
         if isinstance(outcome, _Redirected):
             fresh = await self._note_rename(repo)
             outcome = await self._full_sync_once(fresh, head_sha) if fresh is not None else None
-        return None if isinstance(outcome, _Redirected) else outcome
+        return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
 
     async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():
@@ -529,7 +558,8 @@ class GitSync:
         except ListingError as err:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
-                self._learn_from_stall(self._listing_liveness())
+                self._learn_listing_stall()
+                return _Stalled()
             if err.failure.kind == "redirect":
                 return _Redirected()
             return False if err.failure.kind == "stopped" else None
@@ -708,6 +738,7 @@ class GitSync:
 
         started = time.monotonic()
         oversize_bytes = 0
+        deferred_any = False
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
             blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
@@ -722,12 +753,12 @@ class GitSync:
                 if step.kind is StepKind.DEFERRED:
                     self.stats.deferred += len(step.shas)
                     complete = False
-                    self._deferrals[key] = self._deferrals.get(key, 0) + 1  # the next sync plans smaller chunks
+                    deferred_any = True
                     continue
                 if step.kind is StepKind.REST:
                     self.stats.rest += len(step.shas)
                     if step.failure.startswith("stalled"):
-                        self._learn_from_stall(self._chunk_liveness(step.plan))
+                        self._learn_chunk_stall(step.plan)
                 if step.sizes:
                     index.set_sizes(step.sizes.items())
                 if step.kind is StepKind.OVERSIZE:
@@ -749,6 +780,10 @@ class GitSync:
             self.rates.observe("oversize_per_blob_bytes", oversize_bytes / self.stats.persisted)
         if complete:
             self._deferrals.pop(key, None)
+        elif deferred_any:
+            # One count per sync that had to defer (not per deferred chunk: a busy sync defers hundreds): the next sync
+            # plans chunks half the size, a sync that completes restores them.
+            self._deferrals[key] = self._deferrals.get(key, 0) + 1
         return complete
 
     async def _price(self, n_need: int, n_known: int, known_bytes: int) -> SourceDecision:
@@ -917,10 +952,12 @@ class GitSync:
         previously synced commit. ``None``: git cannot give it (or a full sync is cheaper); the Compare path runs.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
         outcome = await self._delta_once(repo, from_sha, to_sha)
+        if isinstance(outcome, _Stalled):
+            outcome = await self._delta_once(repo, from_sha, to_sha)
         if isinstance(outcome, _Redirected):
             fresh = await self._note_rename(repo)
             outcome = await self._delta_once(fresh, from_sha, to_sha) if fresh is not None else None
-        return None if isinstance(outcome, _Redirected) else outcome  # type: ignore[return-value]
+        return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome  # type: ignore[return-value]
 
     async def _delta_once(
         self, repo: GhObject, from_sha: str, to_sha: str
@@ -954,6 +991,9 @@ class GitSync:
             return None
         except ListingError as err:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
+            if err.failure.kind == "stalled":
+                self._learn_listing_stall()
+                return _Stalled()
             return _Redirected() if err.failure.kind == "redirect" else None
         finally:
             self._finish(run)

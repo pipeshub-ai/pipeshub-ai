@@ -249,6 +249,7 @@ async def run_git(
     on_spawn: Callable[[int], None] | None = None,
     git_bin: str = "git",
     sample_memory: bool = False,
+    weak_life_s: float | None = None,
 ) -> RunResult:
     """Runs one git command in its own session, draining stderr into a bounded tail. ``stop`` is asked every tick and
     kills the whole group; ``silence_s`` kills it when neither stderr nor ``progress_of()`` (a size, for a growing
@@ -298,7 +299,12 @@ async def run_git(
     out = asyncio.ensure_future(collect())
     waiter = asyncio.ensure_future(process.wait())
     stopped = stalled = False
-    last_progress: object = (progress_of(), 0) if progress_of else 0
+    last_data: object = progress_of() if progress_of else 0
+    last_io = 0
+    data_at = started  # when the received data (a growing file) last moved
+    # Lines on stderr and I/O of the group are weak signs of life (a host can send them for ever without sending the
+    # pack): they extend the stall limit only while the data moves, or for ``weak_life_s`` since it last did.
+    weak_life = weak_life_s if weak_life_s is not None else (silence_s * 4 if silence_s is not None else None)
     try:
         while True:
             done, _ = await asyncio.wait({waiter}, timeout=tick_s)
@@ -310,12 +316,18 @@ async def run_git(
                 if progress_of is not None:
                     # A file growing, or the group reading and writing at all: the process group's own I/O is a sign of
                     # life in the phases that print nothing (checking the connectivity of a received pack).
-                    now_progress = await asyncio.to_thread(lambda: (progress_of(), group_io_bytes(process.pid)))
-                    if now_progress != last_progress:
-                        last_progress = now_progress
+                    data_now, io_now = await asyncio.to_thread(lambda: (progress_of(), group_io_bytes(process.pid)))
+                    if data_now != last_data:
+                        last_data, data_at = data_now, time.monotonic()
                         alive()
-                if silence_s is not None and time.monotonic() - seen["at"] > silence_s:
+                    elif io_now != last_io:
+                        alive()
+                    last_io = io_now
+                moment = time.monotonic()
+                if silence_s is not None and moment - seen["at"] > silence_s:
                     stalled = True
+                elif weak_life is not None and progress_of is not None and moment - data_at > weak_life:
+                    stalled = True  # alive by its own account, but nothing of the data has arrived for that long
             if sample_memory:
                 peak = max(peak, group_rss_anon(process.pid))
             if stopped or stalled:

@@ -116,6 +116,10 @@ class Budget:
     mem_anon_bytes: int
     mem_cache_bytes: int
     inodes: int
+    # What the ledger held committed when ``mem_anon_bytes`` was measured (already taken off it). Admission asks the ledger
+    # about ``mem_anon_bytes + mem_committed`` so that the ledger, which takes the live commitments off itself, and the
+    # budget agree on one figure of free memory.
+    mem_committed: int = 0
 
 
 class StopReason(Enum):

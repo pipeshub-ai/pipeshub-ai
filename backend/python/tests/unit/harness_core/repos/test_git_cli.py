@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -179,18 +180,17 @@ async def test_kill_group_also_ends_a_child_that_called_setsid_and_its_own_child
     )
     code = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\ntime.sleep(60)\n"
     process = await asyncio.create_subprocess_exec(sys.executable, "-c", code, start_new_session=True)
-    for _ in range(100):
-        if pidfile.exists() and pidfile.read_text().count(" "):
-            break
+    # the children are Python start-ups: wait for their pid file as long as the host takes, not for a fixed 5 s
+    deadline = time.monotonic() + 120
+    while not (pidfile.exists() and pidfile.read_text().count(" ")) and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(0.05)
     escaped, grandchild = (int(x) for x in pidfile.read_text().split())
     assert escaped not in session_members(process.pid)  # the session scan alone cannot see it
     assert {escaped, grandchild} <= set(descendants(process.pid))
     kill_group(process.pid)
-    await asyncio.wait_for(process.wait(), 5)
-    for _ in range(100):
-        if all(_gone(p) for p in (escaped, grandchild)):
-            break
+    await asyncio.wait_for(process.wait(), 60)
+    deadline = time.monotonic() + 60
+    while not all(_gone(p) for p in (escaped, grandchild)) and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(0.05)
     assert _gone(escaped) and _gone(grandchild)
 

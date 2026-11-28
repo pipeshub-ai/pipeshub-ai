@@ -13,6 +13,7 @@ import pytest
 
 from tests.integration.github_teams.harness import World, acme
 from tests.integration.github_teams.sim.model import Behaviour
+from tests.support.no_outbound import refuse_public
 
 logging.getLogger("neo4j").setLevel(logging.ERROR)
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
@@ -31,6 +32,12 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         both = getattr(metafunc.module, "BOTH_TRASH_MODES", False)
         metafunc.parametrize("trash", [False, True] if both else [False],
                              ids=["trash-off", "trash-on"] if both else ["trash-off"])
+
+
+@pytest.fixture(autouse=True)
+def _no_public_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stack tests reach the simulator and loopback servers only (R3-7)."""
+    refuse_public(monkeypatch)
 
 
 @pytest.fixture

@@ -211,7 +211,7 @@ class ContentCache:
             ticket = None
             if self._ledger is not None:
                 expected = self._rss.expected(len(remaining), plan.largest)  # the cursor's own pricing of the chunk
-                ticket = self._ledger.admit(expected, available=budget.mem_anon_bytes)
+                ticket = self._ledger.admit(expected, available=budget.mem_anon_bytes + budget.mem_committed)
                 if ticket is None:
                     # "alone": nothing else holds memory, so the refusal is permanent for a chunk this size (it is split,
                     # then sent to REST); "busy": others hold it, which passes (wait or defer).

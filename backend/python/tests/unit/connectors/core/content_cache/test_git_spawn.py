@@ -207,7 +207,7 @@ async def test_a_command_that_prints_nothing_and_writes_no_file_but_keeps_readin
     hung = tmp_path / "hung-git"
     hung.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
     hung.chmod(0o755)
-    alive = await run_git(["x"], env=git_env(tmp_path), git_bin=str(busy), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0)
+    alive = await run_git(["x"], env=git_env(tmp_path), git_bin=str(busy), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0, weak_life_s=30.0)
     assert alive.returncode == 0 and not alive.stalled, "a command doing I/O was killed as silent"
-    dead = await run_git(["x"], env=git_env(tmp_path), git_bin=str(hung), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0)
+    dead = await run_git(["x"], env=git_env(tmp_path), git_bin=str(hung), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0, weak_life_s=30.0)
     assert dead.stalled, "a command that does nothing is not killed"

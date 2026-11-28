@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 
-pytestmark = needs_setpriv
+# a subprocess transport that outlives its loop is a failure here, not a warning (R2-10)
+pytestmark = [needs_setpriv, pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")]
 
 N_FILES = 2000
 TOKEN = "ghp_NotARealToken0123456789"
@@ -406,7 +407,7 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c._github_login = "Octo-Cat"
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rates = repos.git.rates
-    for kind in ("connect_s", "want_factor", "gap_s", "chunk_s", "listing_s"):
+    for kind in ("connect_s", "want_factor", "gap_s", "chunk_s", "listing_s", "paths_total"):
         assert rates.to_dict().get(kind), f"{kind} was never observed"
     assert 0 < rates.estimate("want_factor", -1) < 3
     saved = [k for k in rig.kv.data if k.startswith("/services/connectors/github/learned/")]
@@ -624,6 +625,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
     from app.connectors.sources.github_teams import git_source
 
     seen: list[tuple[str, int | None, float | None]] = []
+    progress: dict[str, bool] = {}
 
     def spy(module: object, name: str) -> None:
         real = module.run_git  # type: ignore[attr-defined]
@@ -631,6 +633,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
         async def run_git(args: Sequence[str], **kw: object) -> object:
             if "fetch" in list(args):
                 seen.append((name, kw.get("fsize_bytes"), kw.get("silence_s")))
+                progress[name] = "--progress" in args  # the server's build lines are a sign of life: both fetches ask for them
             return await real(args, **kw)
 
         monkeypatch.setattr(module, "run_git", run_git)
@@ -642,6 +645,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
     listing = [s for s in seen if s[0] == "listing"]
     chunks = [s for s in seen if s[0] == "chunk"]
     assert listing and chunks
+    assert progress == {"listing": True, "chunk": True}, progress
     for _, fsize, silence in listing:
         assert fsize is not None and fsize > 0, "the listing fetch has no disk bound"
         assert silence is not None and 0 < silence < 120.0
@@ -663,3 +667,106 @@ async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_ex
     repos.git.watch.observe = observe  # type: ignore[method-assign]
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     assert len(samples) >= 2 and samples[-1] >= 1, "the first chunk was planned from a single reading"
+
+
+async def test_one_busy_sync_halves_the_next_syncs_chunks_once_not_once_per_deferred_chunk(rig: Rig) -> None:
+    """R3-1: a sync that had to defer is counted once, however many chunks it deferred; a second busy sync is the second
+    count. (Counted per chunk, a 2,000-file sync took the next one to a single want per chunk: 631 s instead of 1.5 s.)"""
+    repos, _ = rig.repos()
+    key = repos.git.key_of(42)
+    repos.git._ledger = _Ledger(refusals=float("inf"))  # type: ignore[assignment]  # busy: someone else holds the memory
+    repos.git.rates.observe("chunk_s", 0.01)
+    repos.git.rates.observe("sync_s", 0.05)
+    repos.git.rates.observe("listing_s", 0.05)
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    assert repos.git.stats.deferred == N_FILES
+    assert repos.git._deferrals[key] == 1, "counted per deferred chunk, not per sync"
+    assert repos.git._chunk_wants(key) == 25_000
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    assert repos.git._deferrals[key] == 2 and repos.git._chunk_wants(key) == 12_500
+
+
+async def test_a_sync_that_fetched_everything_restores_the_chunk_size_and_costs_one_chunk(rig: Rig) -> None:
+    repos, _ = rig.repos()
+    key = repos.git.key_of(42)
+    repos.git._deferrals[key] = 3  # earlier busy syncs
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert key not in repos.git._deferrals and repos.git._chunk_wants(key) == 50_000
+    assert repos.git.stats.chunks <= 2, "one chunk for the whole 2,000-file repository"
+
+
+async def test_the_derived_read_timeout_follows_the_rates_and_a_bad_cap_closes_git_mode(rig: Rig) -> None:
+    """R2-12: the read timeout is the callable the cache is given (not a constant) and moves with what was observed; an
+    unreadable ``PIPESHUB_CONNECTOR_CACHE_MAX_BYTES`` ("10G") closes git mode and says so, it is not dropped."""
+    repos, _ = rig.repos()
+    timeout = repos.git.content._server_timeout
+    assert callable(timeout)
+    before = timeout()
+    repos.git.rates.observe("connect_s", 50.0)
+    assert timeout() > before
+    rig.environ["PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"] = "10G"
+    bad, _ = rig.repos()
+    assert bad.git.mode == "api" and await bad.git.enabled() is False
+    rig.environ["PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"] = "10000000000"
+    fine, _ = rig.repos()
+    assert fine.git.cap_bytes == 10_000_000_000 and fine.git.mode == "git"
+
+
+async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later_fetch(rig: Rig) -> None:
+    """R3-11: the new name is remembered, and the remote of any later fetch (the changed blobs, a delta) is built from it."""
+    repos, _ = rig.repos()
+    asked: list[str] = []
+    repos.git._remote_for = lambda r: (asked.append(r.full_name), GitRemote(rig.url, TOKEN))[1]  # type: ignore[assignment]
+    repo = rig.repo()
+    repos.git._remote(repo)
+    repos.git._names[repo.id] = "acme/renamed"
+    repos.git._remote(repo)
+    assert asked == ["acme/widgets", "acme/renamed"]
+    plain = SimpleNamespace(
+        c=SimpleNamespace(external_client=SimpleNamespace(get_token=lambda: "t", client=SimpleNamespace(get_base_url=lambda: "https://api.github.com"))),
+        _remote_for=None, _names={42: "acme/renamed"}, _web_base=lambda: "https://github.com",
+    )
+    from app.connectors.sources.github_teams.git_sync import GitSync
+
+    assert GitSync._remote(plain, repo).url == "https://github.com/acme/renamed.git"  # type: ignore[arg-type]
+
+
+async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_closes_its_pipes(rig: Rig) -> None:
+    """R2-10 (CL1/TR1): the runner closes the transport of a killed command itself, and the cat-file server's restart closes
+    its stdin pipe: both are counted here (a destructor that runs after the event loop is gone is what these prevent)."""
+    from app.connectors.core.base.content_cache import git_spawn
+    from harness_core.repos.git_cli import git_env
+
+    closes: list[str] = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*argv: str, **kw: object) -> object:
+        process = await real(*argv, **kw)
+        transport = process._transport  # type: ignore[attr-defined]
+        original = transport.close
+        transport.close = lambda: (closes.append("transport"), original())[1]
+        return process
+
+    hung = rig.tmp / "hung-git"
+    hung.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n")
+    hung.chmod(0o755)
+    original_exec = git_spawn.asyncio.create_subprocess_exec
+    git_spawn.asyncio.create_subprocess_exec = spy  # type: ignore[assignment]
+    try:
+        result = await git_spawn.run_git(["x"], env=git_env(rig.tmp), git_bin=str(hung), tick_s=0.05, silence_s=0.5)
+    finally:
+        git_spawn.asyncio.create_subprocess_exec = original_exec  # type: ignore[assignment]
+    assert result.stalled and "transport" in closes, "the killed command's transport was left to its destructor"
+
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    key = repos.git.key_of(42)
+    sha = next(iter(blobs(rig.proc).values())).file_hash
+    assert await repos.git.read_blob(42, sha) is not None
+    server = repos.git.content._servers[key]
+    stdin = server.process.stdin
+    pipe_closes: list[int] = []
+    real_close = stdin.close
+    stdin.close = lambda: (pipe_closes.append(1), real_close())[1]  # type: ignore[method-assign]
+    await repos.git.content.restart_server(key)
+    assert pipe_closes, "the server's stdin pipe was left open"

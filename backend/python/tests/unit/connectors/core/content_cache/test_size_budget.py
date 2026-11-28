@@ -168,25 +168,25 @@ def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -
     assert measure_budget(tmp_path, concurrent_fetches=1).disk_bytes == 0
 
 
-def test_committed_memory_is_counted_once_by_the_budget_and_the_ledger_together(tmp_path) -> None:
-    """R2-11: the ledger's ``admit`` takes the committed bytes off ``available`` itself, so the measured budget must
-    not take them off as well (every concurrent fetch saw less than was free)."""
+def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(tmp_path) -> None:
+    """R3-6: the cursor sizes a chunk to what is free after the other fetches' commitments (``mem_anon_bytes``) and the
+    ledger is asked about the same memory before them (``mem_anon_bytes + mem_committed``), taking the live commitments off
+    itself: a chunk sized beside a committed fetch is admitted, one that no longer fits is refused, nothing is subtracted
+    twice."""
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
-    class Ledger:
-        def __init__(self, held: int) -> None:
-            self.held = held
-
-        def committed(self) -> int:
-            return self.held
-
-        def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
-            return None
-
-        def release(self, ticket: str) -> None: ...
-
-    free = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(0))
-    held = measure_budget(tmp_path, concurrent_fetches=1, ledger=Ledger(free.mem_anon_bytes // 2))
-    assert held.mem_anon_bytes == free.mem_anon_bytes
+    ledger = RssLedger(tmp_path / "ledger")
+    held = ledger.admit(256 * MIB, available=10**15)
+    assert held is not None
+    free = measure_budget(tmp_path, concurrent_fetches=1)
+    beside = measure_budget(tmp_path, concurrent_fetches=1, ledger=ledger)
+    assert beside.mem_committed == 256 * MIB and beside.mem_anon_bytes == max(0, free.mem_anon_bytes - 256 * MIB)
+    gross = beside.mem_anon_bytes + beside.mem_committed
+    want = beside.mem_anon_bytes // 2
+    assert want > 0
+    ticket = ledger.admit(want, available=gross)
+    assert ticket is not None, "a chunk sized to what is free beside the running fetch was refused"
+    assert ledger.admit(beside.mem_anon_bytes, available=gross) is None, "the live commitments are still the ledger's to subtract"
 
 
 def test_a_chunk_is_priced_the_same_by_the_cursor_and_by_the_admission() -> None:
