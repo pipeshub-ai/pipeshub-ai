@@ -14,7 +14,7 @@ const bsonType = (v: unknown): string | undefined =>
     : undefined;
 
 /** Sets `k` as an own data property: an assignment would take a `__proto__` key as the prototype accessor and drop the field. */
-const setOwn = (o: object, k: string | number, value: unknown): void => {
+export const setOwn = (o: object, k: string | number, value: unknown): void => {
   Object.defineProperty(o, k, {
     value,
     enumerable: true,
