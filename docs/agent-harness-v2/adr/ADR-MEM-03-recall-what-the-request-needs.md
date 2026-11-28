@@ -1,0 +1,144 @@
+# ADR-MEM-03: Recall what the request needs, look up the rest, and forget for good
+
+- Builds on: P7.3 governed memory (the run's pin, `remember`, settlement at the run's end), ADR-MEM-01 (settlement
+  reads integrity), ADR-MEM-02 (lasting facts said in passing), FIX-R2 C2 (`replaces`).
+- Evidence: a five-track literature and product review (loading and recall, writing and consolidation, forgetting
+  and controls, safety, evaluation; 2025–2026 sources), summarised under Context.
+
+## Context
+
+The owner asked whether memory follows community practice, loads lazily or on demand, and supports update and
+invalidation. Measured against the code:
+
+- **Recall is by recency alone.** Admission lists the actor's accepted, current memories newest first, keeps the
+  newest 50 as candidates (`MAX_RECALL_CANDIDATES`), and pins the newest 20 (`MAX_RECALLED_MEMORIES`) whatever the
+  request. A person's 21st memory is in no run, however relevant: an old standing preference is crowded out by newer
+  trivia, and a fact older than the 50 newest is never even ranked.
+- **Nothing is on demand.** The model cannot look a memory up mid-task. `memory_search` exists only in the standalone
+  agent library, which harness runs do not use.
+- **Correction exists, forgetting does not.** `replaces` retires a memory without erasing it (kept for audit, never
+  recalled). The Memories page edits and deletes. In a chat, "forget that" has no tool behind it, and a deleted fact
+  is saved again the next time it is said in passing (ADR-MEM-02's pass, or `remember`).
+- **A save can go unseen.** The "Saved to your memories" chip reads a completed `remember` call from the message's
+  parts; a fact ADR-MEM-02's after-turn pass proposes shows nothing in the chat.
+
+What the review found, and what it changes:
+
+1. **Production assistants pin a small layer and retrieve the rest** (Letta core blocks versus archival search;
+   LangMem profile versus collection; ChatGPT reportedly about 33 saved facts plus a recent-chat summary; Anthropic's
+   context-engineering guidance: a small up-front file plus just-in-time tools). No vendor publishes an item or token
+   budget. A CHI 2026 study found stored memory profiles raised agreement sycophancy by 16–45% on three models, which
+   argues against pinning more than the request needs.
+2. **Lexical retrieval is a strong baseline.** On MemoryAgentBench (ICLR 2026, independent) BM25 RAG scored 41.5
+   overall against 21.1 for Mem0 and 24.0 for Zep; Letta reports 74% on LoCoMo for an agent with only file and grep
+   tools. Vendor scores are contested and independent re-runs come in 20–45 points under them; LoCoMo has a reported
+   6.4% wrong answer key. So no vendor number justifies an embedding pipeline here, and our own suite has to decide.
+3. **Destructive consolidation lost.** Mem0, the reference for LLM-judged ADD/UPDATE/DELETE/NOOP, made add-only its
+   default in April 2026, saying the reconcile step was slow and "where context got destroyed". Zep keeps every fact
+   with validity times and closes a superseded one rather than deleting it. Our `replaces` already supersedes.
+4. **Forget must stay forgotten.** In every major product "forget" stops use; deleting a chat leaves what was learned
+   from it; Copilot reportedly re-derives deleted memories when history personalisation is turned back on. The
+   lesson: a deletion needs a tombstone the writers respect.
+5. **Poisoning is real and only structural controls hold** (SpAIware, the Gemini delayed-trigger write, Claude Code's
+   MemoryTrap, MINJA's cross-user poisoning). We already settle writes against the turn's integrity label
+   (ADR-MEM-01), send every agent-scope memory to review, keep personal memories out of shared conversations, and
+   render memory as quoted data in a user-role message in the uncached tail, never as instructions.
+6. **Knowledge updates and abstention are where every system is weakest** (LongMemEval, MemoryAgentBench, BEAM).
+   They must be tested on our own cases, not assumed.
+
+## Decision
+
+Four changes, each its own PR, in this order. The first two change what a run is given and what a person sees;
+the last two add the model's own lookup and forgetting.
+
+### D1. Recall ranks by the request, with a small standing layer (MEM-03a)
+
+Admission ranks the actor's eligible memories against the run's query (`input.query`) before the label check and
+the pin's slice, in Node, over the memory store's own list (no new store, no index, every document store alike):
+
+- **Standing layer:** current `preference` memories, newest first, up to `MAX_STANDING_MEMORIES = 8`. A preference
+  ("answer in British English", "keep it short") applies to requests that never mention it, so it is not ranked.
+- **Relevant facts:** the rest are scored with BM25 (k1 1.2, b 0.75; Unicode word tokens, case-folded, a short
+  stop-word list, possessives folded, Harman's S-stemmer for plurals and nothing more) against the query. Matches come first by score, ties by recency; then the rest by
+  recency, so the pin is full and never worse than today's when nothing matches.
+- **Candidate pool:** every listed eligible memory (`MAX_MEMORY_LIST`, 200), not the newest 50.
+- **Unchanged:** the pin's size (20) and the renderer's bound (4,000 characters) and placement; a person with 20 or
+  fewer eligible memories is given exactly the same set as today, only ordered differently. The pin stays fixed for
+  the run (journal replay and every attempt see the same text).
+
+ADR-MEM-02's pass benefits at no cost: its "known" list is the run's recalled set, so a candidate is checked against
+the memories most like the message, not the newest 20.
+
+**Pre-registered evidence** (`backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json`, deterministic, in CI): at least 40 cases, each a
+person's memory set (25–200 entries) and a request with the memories it needs; a case passes when every needed
+memory is in the 20 pinned. Ship only if relevance ranking passes at least 95% of cases and recency, measured on
+the same file, is reported beside it. Cases include paraphrase that shares no word with the memory (expected
+misses, counted, not hidden). Those cases measure the limit of a lexical ranker, not its rate in use, since how many
+there are is the suite's choice. D3 is the answer to them: the model can look a memory up in its own words. An
+embedding ranker is the next ADR, not a tweak, if real requests show the gap: the `memory.recall_decided` line counts
+how many pinned memories the request matched, so the rate in use is measured, not guessed.
+
+### D2. Every save is visible where it happens (MEM-03b)
+
+The chip that says "Saved to your memories · Review" covers proposals from any source in the turn (`remember`,
+`code_task`'s `remember` items, the engine's `remember`, ADR-MEM-02's pass), read from what Node recorded for the
+turn rather than from tool-call parts. "Saved" and "waiting for your review" are told apart.
+
+### D3. The model can look a memory up (MEM-03c)
+
+A `recall_memories` tool, in the memory toolset next to `remember`, executor-neutral (the loop and every engine
+through the Tool Gateway). It searches the actor's own memories with D1's ranker over everything the run's pin
+would allow, not only the 20 given, and returns at most 10, rendered as the same quoted data as recall. The same
+gates as recall apply: off when memory is off for the org or the person, no personal memories in a shared
+conversation, the label check on every result, the actor's own credential. It reads live, so a memory deleted
+mid-run is not returned. The tool's description says when to use it: when the person refers to something they said
+before that is not in the given notes.
+
+### D4. Forgetting is governed and stays forgotten (MEM-03d)
+
+- **`forget`:** a `forget(memory_id)` tool for memories the run was given or found with D3. It settles at the turn's
+  end like a proposal: in a clean turn the person's own memory is deleted; in a turn that read outside content
+  (ADR-MEM-01's label) it is held on the Memories page as "Forget this?" for the person to confirm, so a web page
+  cannot erase what someone keeps. Agent-scope memories cannot be forgotten from a chat.
+- **Tombstones:** deleting a user memory (the Memories page, `forget`, or rejecting one) leaves a tombstone: the
+  owner, the scope and a SHA-256 of ADR-MEM-02's normalised key, never the text. A later proposal with the same key
+  is discarded at settlement, whatever wrote it. Tombstones go with the person's and the org's erasure, and a
+  person can clear them by turning memory off and on (the Memories page says so).
+
+### Not doing, and when to revisit
+
+- **Embeddings for memories:** only if D1's pre-registered paraphrase miss rate is exceeded. It would need all four
+  vector stores, erasure across each, and re-embedding when an org changes its embedding model.
+- **LLM-judged merging** (ADD/UPDATE/DELETE/NOOP): the reference system abandoned it; `replaces` plus review covers
+  corrections without silent rewrites.
+- **Decay or TTL:** no controlled evidence it helps; products prune by retention policy, which is an admin control.
+- **Admin controls** (retention, purge on disable, audit of memory reads, admin visibility of member memory): EE
+  only; OSS keeps today's defaults.
+- **Bi-temporal fields:** a superseded memory's validity ends at its correction's `createdAt`; nothing yet queries
+  "as of", so no schema change.
+
+## As built
+
+- **D1 (MEM-03a).** `domain/memory-ranking.ts` (`memoryTerms`, `relevanceScores`, `rankForRequest`, pure);
+  `recallCandidates` takes the query and ranks every eligible memory before the 50-candidate bound; admission passes
+  `input.query` (a regenerated `/review`'s fresh expansion when there is one); `memory.recall_decided` logs `matched`.
+  The suite (45 cases, 25–200 memories each, the needed memory always older than the 20 newest): relevance pins
+  what 40 of 40 lexical requests need, recency 5 of 40; the 5 paraphrase cases miss under both, as expected. The
+  first run passed 38 of 40: a possessive ("Meera's") and a plural ("RFCs") did not meet their memory, so terms fold
+  possessives and plurals (Harman's S-stemmer, plain words only, so `Node.js` stays whole). Contract case AD-D1 runs
+  the ranking through admission on every store (in-memory, Mongo, PostgreSQL).
+
+## Deviations
+
+None yet.
+
+## Owner amendments
+
+- 2026-11-28: owner asked for deep research with recent trusted sources, assumptions validated and rethought, a
+  plan first, then delivery. The review dropped two parts of the first proposal: a vector index (D1 ranks
+  lexically, with a pre-registered threshold for revisiting) and LLM-judged merging (abandoned by its reference
+  system).
+
+## Status
+
+**Accepted** (2026-11-28) for delivery in four PRs, MEM-03a to MEM-03d, after ADR-MEM-02 (PR #6776) merges.

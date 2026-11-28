@@ -12,6 +12,7 @@ import {
   isMemoryScope,
   MAX_MEMORY_LIST,
   MAX_PROPOSALS_PER_RUN,
+  MAX_RECALLED_MEMORIES,
   MEMORY_OFF,
   MemoryAdmission,
   MemoryEntry,
@@ -29,6 +30,7 @@ import {
   settlement,
   writeScopes,
 } from '../domain/memory';
+import { relevanceScores } from '../domain/memory-ranking';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
@@ -62,6 +64,8 @@ export interface MemoryRecallRequest {
   agentKey?: string;
   sessionId?: string;
   authorization?: string;
+  /** The person's request, which recall is ranked against (ADR-MEM-03 D1); absent ranks by recency. */
+  query?: string;
   /**
    * A run nobody is watching (a schedule's or a trigger's firing, P8a): it is
    * given its actor's memories, read with the actor's credential the firing
@@ -273,7 +277,12 @@ export class MemoryService {
               limit: MAX_MEMORY_LIST,
             })
           : [];
-      candidates = recallCandidates([...own, ...agent], subject, policy);
+      candidates = recallCandidates(
+        [...own, ...agent],
+        subject,
+        policy,
+        request.query ?? '',
+      );
     } catch (error) {
       this.logger.warn(
         'memory.recall_failed',
@@ -296,9 +305,16 @@ export class MemoryService {
       candidates,
       request.sessionId,
     );
-    const recalled = candidates
-      .filter((entry) => passed.has(entry.memoryId))
-      .map((entry) => ({ memoryId: entry.memoryId, scope: entry.scope }));
+    const given = candidates.filter((entry) => passed.has(entry.memoryId));
+    const recalled = given.map((entry) => ({
+      memoryId: entry.memoryId,
+      scope: entry.scope,
+    }));
+    // ADR-MEM-03: how often a request shares a word with what it is given, the measure an embedding ranker waits on.
+    const matched = relevanceScores(
+      given.slice(0, MAX_RECALLED_MEMORIES),
+      request.query ?? '',
+    ).size;
     const admission: MemoryAdmission = {
       recalled,
       writeScopes:
@@ -314,6 +330,7 @@ export class MemoryService {
         mode: policy.mode,
         candidates: candidates.length,
         recalled: recalled.length,
+        matched,
         writeScopes: admission.writeScopes,
         unattended: request.unattended === true,
         ms: elapsedMs(started),

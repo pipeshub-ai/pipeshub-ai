@@ -10,6 +10,7 @@
  */
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
+import { rankForRequest } from './memory-ranking';
 import type { TurnLabel } from './turn-labels';
 
 export const MEMORY_SCOPES = ['user', 'session', 'agent'] as const;
@@ -39,7 +40,7 @@ export const GOVERNED_MEMORY_FEATURE = 'governed_memory';
 export const MAX_MEMORY_CHARS = RELEASE_DEFAULTS.memory.maxChars;
 /** Memories one admission pins; the renderer bounds the text again. */
 export const MAX_RECALLED_MEMORIES = 20;
-/** Candidates one admission checks, newest first; older ones are not recalled. */
+/** Candidates one admission checks, in recall order (ADR-MEM-03 D1); the rest are not recalled. */
 export const MAX_RECALL_CANDIDATES = 50;
 /** Proposals one run may make; more are refused. */
 export const MAX_PROPOSALS_PER_RUN = 10;
@@ -203,15 +204,17 @@ export interface RecallSubject {
 /**
  * The memories a run may be given, before the label check: accepted, complete
  * label, not superseded by a correction, and the actor's own (user; session in this conversation) or this
- * agent's when the policy allows agent memory. Newest first, bounded.
+ * agent's when the policy allows agent memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
+ * what `query` matches, then newest first) over every eligible memory, then bounded.
  */
 export function recallCandidates(
   entries: readonly MemoryEntry[],
   subject: RecallSubject,
   policy: MemoryPolicy,
+  query = '',
 ): MemoryEntry[] {
   if (policy.mode === 'off') return [];
-  return entries
+  const eligible = entries
     .filter(
       (entry) =>
         entry.status === 'accepted' &&
@@ -219,8 +222,8 @@ export function recallCandidates(
         isCurrent(entry) &&
         recallableFor(entry, subject, policy),
     )
-    .sort(newestFirst)
-    .slice(0, MAX_RECALL_CANDIDATES);
+    .sort(newestFirst);
+  return rankForRequest(eligible, query).slice(0, MAX_RECALL_CANDIDATES);
 }
 
 /** Whether `entry` belongs to what `subject`'s run may be given (owner and scope only). */
