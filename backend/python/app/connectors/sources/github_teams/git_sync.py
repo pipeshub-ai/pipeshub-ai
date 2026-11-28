@@ -113,7 +113,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
     from app.connectors.core.base.content_cache.size_budget import ChunkPlan
@@ -536,16 +536,29 @@ class GitSync:
         self._names[repo.id] = new_name  # every fetch of this repository now goes to the new name (``_remote``)
         return fresh if fresh is not None else repo
 
+    async def _with_retries(self, run: Callable[[GhObject], Awaitable[Any]], repo: GhObject) -> Any:  # noqa: ANN401
+        """Runs one attempt and applies the two retries a listing fetch is owed, each at most once whatever the order they
+        come in: a fetch killed for time is run again with the limits the kill taught (D3 rule b), and one the host redirected
+        is run again under the name GitHub now gives the repository. Anything else ends it."""
+        stalls = renames = 0
+        while True:
+            outcome = await run(repo)
+            if isinstance(outcome, _Stalled) and stalls < 1:
+                stalls += 1
+                continue
+            if isinstance(outcome, _Redirected) and renames < 1:
+                renames += 1
+                fresh = await self._note_rename(repo)
+                if fresh is None:
+                    return None
+                repo = fresh
+                continue
+            return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+
     async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
-        outcome = await self._full_sync_once(repo, head_sha)
-        if isinstance(outcome, _Stalled):
-            outcome = await self._full_sync_once(repo, head_sha)  # once more with the limit the kill taught
-        if isinstance(outcome, _Redirected):
-            fresh = await self._note_rename(repo)
-            outcome = await self._full_sync_once(fresh, head_sha) if fresh is not None else None
-        return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+        return await self._with_retries(lambda current: self._full_sync_once(current, head_sha), repo)
 
     async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():
@@ -560,7 +573,7 @@ class GitSync:
             return False
         except ListingError as err:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
-            if err.failure.kind == "stalled" and err.failure.detail == "first_byte":
+            if err.failure.kind == "stalled":
                 self._learn_listing_stall()
                 return _Stalled()
             if err.failure.kind == "redirect":
@@ -952,13 +965,7 @@ class GitSync:
         """``(deletes, adds, modifies)`` from a shallow tree-only fetch of ``to_sha`` and ``git diff-tree`` against the
         previously synced commit. ``None``: git cannot give it (or a full sync is cheaper); the Compare path runs.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
-        outcome = await self._delta_once(repo, from_sha, to_sha)
-        if isinstance(outcome, _Stalled):
-            outcome = await self._delta_once(repo, from_sha, to_sha)
-        if isinstance(outcome, _Redirected):
-            fresh = await self._note_rename(repo)
-            outcome = await self._delta_once(fresh, from_sha, to_sha) if fresh is not None else None
-        return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome  # type: ignore[return-value]
+        return await self._with_retries(lambda current: self._delta_once(current, from_sha, to_sha), repo)  # type: ignore[return-value]
 
     async def _delta_once(
         self, repo: GhObject, from_sha: str, to_sha: str
@@ -992,7 +999,7 @@ class GitSync:
             return None
         except ListingError as err:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
-            if err.failure.kind == "stalled" and err.failure.detail == "first_byte":
+            if err.failure.kind == "stalled":
                 self._learn_listing_stall()
                 return _Stalled()
             return _Redirected() if err.failure.kind == "redirect" else None

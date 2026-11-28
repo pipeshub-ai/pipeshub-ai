@@ -11,12 +11,14 @@ import asyncio
 import random
 import shutil
 import subprocess
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.connectors.core.base.content_cache import layout, size_budget
 from app.connectors.core.base.content_cache.types import RepoKey
+from app.connectors.sources.github_teams import git_sync
 from app.connectors.sources.github_teams.git_source import map_diff
 from tests.support.git_host import git
 from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
@@ -395,3 +397,25 @@ async def test_a_finished_fetch_eases_a_raised_limit_back_through_the_observer(r
     assert repos.git._stall_factor["listing"] == 4.0, "a chunk's success eased the listing's limit"
     repos.git._observe(FetchObservation("listing", 10, 0, 1.0, 0.1, units=10))
     assert repos.git._stall_factor["listing"] == 2.0
+
+
+async def test_a_redirect_then_a_stall_then_success_is_one_sync_not_a_fallback(rig: SyncRig) -> None:
+    """The rename flake, root-caused (seen at load ~100): the first attempt is redirected, the retry under the new name was
+    killed at a first-byte limit learned on an idle host, and the stall retry was only owed before the redirect, so the sync
+    gave up. Each retry is owed once, in whatever order they come."""
+    repos, _ = rig.repos()
+    outcomes: list[object] = [git_sync._Redirected(), git_sync._Stalled(), True]
+    seen: list[object] = []
+
+    async def once(repo: object) -> object:
+        seen.append(repo)
+        return outcomes.pop(0)
+
+    async def renamed(repo: object) -> object:
+        return SimpleNamespace(id=1, full_name="acme/renamed")
+
+    repos.git._note_rename = renamed  # type: ignore[method-assign]
+    assert await repos.git._with_retries(once, rig.source.repo()) is True
+    assert len(seen) == 3 and seen[1] is seen[2], "the stall retry must run under the new name"
+    outcomes[:] = [git_sync._Stalled(), git_sync._Stalled()]
+    assert await repos.git._with_retries(once, rig.source.repo()) is None, "one stall retry only: then the REST path"

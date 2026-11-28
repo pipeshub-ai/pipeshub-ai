@@ -247,8 +247,9 @@ def first_byte_limit_s(observed: ObservedRates, units: int) -> float:
     """How long a fetch may take to show its first received byte. The server enumerates before it sends, so the wait grows
     with the work (``units``: tree entries of a listing, wants of a chunk): the account's p99 of the first-byte times plus
     the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
-    base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 0.99)
-    per_unit = observed.estimate("first_byte_per_unit_s", 0.0, 0.99)
+    # the worst first byte seen (not a percentile of a few samples: a loaded host shows up as an outlier, not as a tail)
+    base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 1.0)
+    per_unit = observed.estimate("first_byte_per_unit_s", 0.0, 1.0)
     return SLACK * (base + max(units, 0) * per_unit)
 
 
@@ -267,12 +268,18 @@ def fetch_limits(
     """``(first_byte_s, deadline_s)`` of one fetch. ``factor`` is what earlier first-byte kills taught (doubling per kill). The
     first-byte limit it scales never exceeds the data deadline of the same fetch (a host that needs longer to say its first
     byte than the whole pack is allowed is dead), except that a retry always gets at least one doubling of the account's own
-    limit (on a slow account that limit is already above the data deadline). The whole fetch never exceeds first byte plus data
-    deadline: that is the most a hostile host can cost, in time, of this fetch."""
+    limit (on a slow account that limit is already above the data deadline). The data deadline doubles with each kill, up to
+    the slowest honest case measured for these bytes: that, with the first-byte wait, is the most a hostile host can cost, in
+    time, of this fetch."""
     base = first_byte_limit_s(observed, units)
     data = data_deadline_s(observed, expected_bytes, key)
-    first = min(base * max(factor, 1.0), max(2.0 * base, data))
-    return first, first + data
+    f = max(factor, 1.0)
+    first = min(base * f, max(2.0 * base, data))
+    # The data phase grows with the factor too (a fetch killed at its deadline is refetched once with a longer one), but never
+    # past what the slowest honest case measured (the prior rate and the prior fixed work) allows for these bytes: that is
+    # the most any one fetch may cost, however many kills an account has had.
+    worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
+    return first, first + min(data * f, max(data, worst))
 
 
 def chunk_expected_bytes(observed: ObservedRates, known: Iterable[tuple[str, int]], unknown: int, prior_blob_bytes: int) -> float:

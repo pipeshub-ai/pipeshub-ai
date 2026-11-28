@@ -772,3 +772,19 @@ def test_what_two_orgs_learned_about_one_account_is_kept_apart() -> None:
     """LK1: the learned key carries the org (an org-bound store binds it from the key)."""
     assert learned.learned_key("org-1", "acct") != learned.learned_key("org-2", "acct")
     assert learned.learned_key("org-1", "acct").split("/")[-2:] == ["org-1", "acct"]
+
+
+def test_a_deadline_kill_gives_the_retry_a_longer_deadline_but_never_past_the_slowest_honest_case() -> None:
+    """Under load a fetch of a tiny chunk can take far longer than the account's p99 of idle runs: the retry's deadline
+    doubles with the factor, bounded by what the prior rate and fixed work allow for these bytes."""
+    rates = _seen()
+    for _ in range(5):
+        rates.observe("run_bps", 20e6)
+        rates.observe("after_first_byte_s", 0.2)
+    first, total = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps")
+    first2, total2 = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=2)
+    assert total2 - first2 > total - first, "the data phase got no longer"
+    worst = 2 * (2e5 / 1e6 + 12.5)
+    for factor in (2, 8, 2**20):
+        f, t = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=factor)
+        assert t - f <= max(total - first, worst) + 1e-9
