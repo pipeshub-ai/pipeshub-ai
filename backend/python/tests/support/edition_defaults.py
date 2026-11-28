@@ -90,6 +90,14 @@ async def create_skill_edges(
     return await _create_skill_edges(agent_key, skill_names, user_key, graph_provider, logger)  # type: ignore[arg-type]
 
 
+def neo4j_audited_writers_extra() -> frozenset[str]:
+    """Cypher writers this build's Neo4j provider adds, each read for what it writes and checked against the schemas
+    (``_AUDITED_CYPHER_WRITERS`` in ``tests/unit/schema/test_writer_payload_audit.py``, whose checks still hold the set
+    closed: a writer of the provider missing from it, or a listed one the provider lacks, fails). A writer
+    :func:`neo4j_untouched_writers_extra` names is one of these. Here none."""
+    return frozenset()
+
+
 def neo4j_untouched_writers_extra() -> dict[str, str]:
     """Cypher writers of this build's Neo4j provider that cannot change a hierarchy edge's children order stamps, and
     why (``UNTOUCHED`` in ``tests/unit/services/graph_db/test_neo4j_children_order_writers.py``). Here none."""

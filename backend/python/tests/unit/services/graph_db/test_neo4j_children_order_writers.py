@@ -133,6 +133,12 @@ def test_no_writer_is_listed_as_untouched_once_it_keeps_the_stamps_or_is_gone() 
     assert sorted(set(UNTOUCHED) - set(_AUDITED_CYPHER_WRITERS)) == []
 
 
+def test_a_writer_this_build_lists_as_untouched_is_one_it_audited() -> None:
+    """An edition's writers enter the audited set through ``edition_defaults.neo4j_audited_writers_extra``; one it lists as
+    untouched must be among them, as an OSS one must be in the audited literal."""
+    assert sorted(set(edition_defaults.neo4j_untouched_writers_extra()) - edition_defaults.neo4j_audited_writers_extra()) == []
+
+
 def test_a_writer_that_stamps_apart_does_so_on_every_way_out() -> None:
     """A return before the stamp statement leaves what the writer moved unstamped on that path (a migration that found nothing left to move
     after an earlier run moved the edges and stopped before its stamp)."""
