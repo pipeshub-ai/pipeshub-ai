@@ -718,6 +718,8 @@ config:
   # `dockerHost`. Kept for upgrades. The chart refuses a Docker socket mounted
   # into the application container through `extraVolumeMounts`.
   # "e2b": off-cluster microVMs (needs E2B_API_KEY).
+  # "boxd": off-cluster VMs, one isolated machine per sandbox (needs
+  # BOXD_API_KEY and the boxd Python SDK in the image).
   # "local": model-generated code runs as a subprocess of the query service —
   # no isolation; single-tenant development clusters only, and refused unless
   # `sandboxAllowLocal` is also true.
@@ -755,7 +757,7 @@ config:
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
   # Where allowlisted package installs go in docker and broker modes
   # (SANDBOX_PIP_INDEX_URL, SANDBOX_NPM_REGISTRY), e.g. a mirror inside the
-  # cluster's network; e2b ignores both. Empty leaves the app's defaults,
+  # cluster's network; e2b and boxd ignore both. Empty leaves the app's defaults,
   # https://pypi.org/simple and https://registry.npmjs.org. A URL with a login
   # in it is a secret: pass it through extraEnvFrom instead. Without a
   # reachable index, a run that asks for a package not in the sandbox image

@@ -1120,14 +1120,14 @@ than the chart's own.
 
 `config.sandboxMode` picks where `run_code` executes: `broker` (the default with `hardened=true`), `docker` (the default
 otherwise),
-`e2b` (off-cluster), `local` (no isolation, development only, needs
+`e2b` or `boxd` (off-cluster), `local` (no isolation, development only, needs
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
-in your network), else to PyPI and npm. `e2b` ignores both settings and
-installs from its own default sources. `docker` needs a daemon, and the chart refuses to install without one:
+in your network), else to PyPI and npm. `e2b` and `boxd` ignore both settings
+and install from their own default sources. `docker` needs a daemon, and the chart refuses to install without one:
 
 - `sandbox.dind.enabled=true` (the `values-eks.yaml` default) adds two sidecars.
   `dind` is a **privileged** Docker daemon that listens only on a unix socket
