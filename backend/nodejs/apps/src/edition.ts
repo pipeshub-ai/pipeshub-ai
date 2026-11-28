@@ -56,6 +56,18 @@ export function kvKeyBindsOrg(_key: string): boolean {
 }
 
 /**
+ * Runs once per request after `AuthMiddleware.authenticate` accepts its token and before the request runs (before its org
+ * is bound): an error to answer the request with, or null to let it go on. Typed `unknown` so this file stays
+ * import-free; the middleware passes the request and its logger. This build refuses none.
+ */
+export function admitRequest(
+  _req: unknown,
+  _logger: unknown,
+): Promise<Error | null> {
+  return Promise.resolve(null);
+}
+
+/**
  * Keys inside an AI model's `configuration`, besides the built-in public ones,
  * that hold settings rather than secrets, so reads return them as stored.
  */

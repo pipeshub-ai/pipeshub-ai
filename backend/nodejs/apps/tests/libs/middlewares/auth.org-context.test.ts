@@ -10,6 +10,7 @@ import { Users } from '../../../src/modules/user_management/schema/users.schema'
 import { OrgContext, currentOrgContext, orgContextStorage } from '../../../src/libs/context/orgContext'
 import { runWithRequestContext } from '../../../src/libs/context/request-context'
 import * as seam from '../../../src/libs/services/structured-logging'
+import * as edition from '../../../src/edition'
 
 const query = (v: unknown) => {
   const q: any = { select: sinon.stub(), sort: sinon.stub(), lean: sinon.stub(), exec: sinon.stub().resolves(v) }
@@ -52,6 +53,25 @@ describe('AuthMiddleware binds the OrgContext', () => {
       expect(c).to.include({ orgId: 'org_a', userId: 'u1', kind: 'user', source: 'jwt' })
     }
     expect(() => currentOrgContext()).to.throw() // not leaked outside the request
+  })
+
+  it('a request the build refuses after its token is accepted never runs, nor with its org bound', async () => {
+    sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org_a' })
+    sinon.stub(Users, 'findOne').returns(query({ _id: 'u1', orgId: 'org_a', isDeleted: false }))
+    sinon.stub(UserActivities, 'findOne').returns(query(null))
+    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000) } as any)
+    const refused = new Error('refused')
+    const admit = sinon.stub(edition, 'admitRequest').resolves(refused)
+    const req: any = { headers: { authorization: 'Bearer t' }, get: sinon.stub() }
+    const seen = await run((next) => mw.authenticate(req, {} as any, next as any))
+    expect(seen.err).to.equal(refused)
+    expect(seen.before).to.equal(undefined)
+    expect(admit.calledOnceWith(req)).to.equal(true)
+    expect(req.user).to.include({ orgId: 'org_a' }) // asked after the token was accepted
+  })
+
+  it('this build admits every request with an accepted token', async () => {
+    expect(await edition.admitRequest({}, undefined)).to.equal(null)
   })
 
   it('a scoped token binds the token org as a service context', async () => {
