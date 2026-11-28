@@ -1,6 +1,7 @@
 import type { EndpointsSource } from './sandbox-broker-endpoint';
 import { z } from 'zod/v3';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
+import { DecryptionError } from '../../../../libs/errors/encryption.errors';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import {
   SecretCipher,
@@ -58,6 +59,12 @@ export class EncryptedConfigDocumentStore<T> implements ConfigDocumentStore<T> {
     private readonly cipher: SecretCipher,
     private readonly path: string,
     private readonly schema: z.ZodType<T>,
+    /**
+     * Read a value this cipher cannot open as absent (`unreadable`), so the next write replaces it. Only for a
+     * document Node derives whole from other state, which loses nothing when overwritten: a component document
+     * after its key was rotated. A store that cannot be read still throws.
+     */
+    private readonly replaceUndecryptable = false,
   ) {}
 
   async read(): Promise<ConfigDocument<T>> {
@@ -65,10 +72,17 @@ export class EncryptedConfigDocumentStore<T> implements ConfigDocumentStore<T> {
     if (typeof stored !== 'string' || stored.length === 0) {
       return { value: null, revision: null };
     }
+    let plaintext: string;
+    try {
+      plaintext = this.cipher.decrypt(storedCiphertext(stored));
+    } catch (error) {
+      if (this.replaceUndecryptable && error instanceof DecryptionError) {
+        return { value: null, revision: stored, unreadable: 'undecryptable' };
+      }
+      throw error;
+    }
     return {
-      value: this.schema.parse(
-        JSON.parse(this.cipher.decrypt(storedCiphertext(stored))),
-      ),
+      value: this.schema.parse(JSON.parse(plaintext)),
       revision: stored,
     };
   }
@@ -194,6 +208,8 @@ export function createComponentDocumentStores(
       ),
       componentDocumentPath(component),
       componentDocumentSchema,
+      // A rotated component key leaves the old document sealed under the old key (ADR-KEY-02 D2).
+      true,
     );
   }
   return stores;

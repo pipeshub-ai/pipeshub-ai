@@ -12,7 +12,10 @@ import {
   SANDBOX_PLANE_COMPONENTS,
   SandboxPlaneComponent,
 } from '../domain/credential-roles';
-import { ConfigDocumentStore } from '../ports/config-document-store';
+import {
+  ConfigDocument,
+  ConfigDocumentStore,
+} from '../ports/config-document-store';
 import { updateConfigDocument } from './config-documents';
 import { HarnessAuthority } from './harness-authority';
 import { HarnessLogger, silentHarnessLogger } from './harness-log';
@@ -43,7 +46,8 @@ export interface ComponentCredentialPublisherOptions {
  * its own role credential, digests of the credentials it admits (SEC-C-10), and, for the egress proxy, the egress
  * sealing keys derived from the ring, and the sandbox-plane addresses it calls (R38IDENT-FU-10), so a writer of the
  * plain endpoints document cannot redirect it. Run after every provisioning and rotation, and on a timer so a store restart
- * (a Redis that lost its ACL users) heals on its own. Idempotent: an unchanged document is not rewritten.
+ * (a Redis that lost its ACL users) heals on its own. Idempotent: an unchanged document is not rewritten. A document
+ * the component's current key cannot open (its key was rotated) is overwritten; a store that cannot be read fails.
  */
 export class ComponentCredentialPublisher {
   private readonly logger: HarnessLogger;
@@ -63,11 +67,27 @@ export class ComponentCredentialPublisher {
       try {
         const document = await this.document(component);
         if (document === null) continue;
-        await updateConfigDocument(store, (current) =>
+        let replaced: ConfigDocument<ComponentDocument>['unreadable'];
+        const observed: ConfigDocumentStore<ComponentDocument> = {
+          read: async () => {
+            const current = await store.read();
+            replaced = current.unreadable;
+            return current;
+          },
+          replace: (expected, value) => store.replace(expected, value),
+        };
+        await updateConfigDocument(observed, (current) =>
           current !== null && isDeepStrictEqual(current, document)
             ? null
             : document,
         );
+        if (replaced !== undefined) {
+          // The component key changed: what the old key sealed is Node's own output, regenerated above.
+          this.logger.warn('agent_harness.component_document_replaced', {
+            component,
+            reason: replaced,
+          });
+        }
         await this.options.logins?.apply(component);
         published.push(component);
       } catch (error) {

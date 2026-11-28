@@ -42,7 +42,16 @@ every publish (`ACL SETUSER … reset on #<sha256>`), so a Redis restart heals w
 - subscribe to the configuration-change channel.
 
 Every other key and every other command is refused (`NOPERM`). The component gets no Redis password in its
-environment. `contracts/secret-key/component-acl.json` holds both languages to the same rules and derivations.
+environment.
+
+**Rotating a component key (amendment 2026-11-28).** Node replaces a component document its current key cannot open
+(an AES-GCM refusal only; a store that cannot be read still fails the publish), since the document is Node's own
+output and is regenerated whole, and logs `agent_harness.component_document_replaced`. After setting the current
+user, Node deletes the users it applied for that component under earlier keys, which it records in the set
+`harness:component-logins:<component>` under the install's key namespace: user names carry only the key's
+fingerprint, so name alone cannot tell this install's old user from another install's on the same Redis. The old
+user goes at once, not after a grace: a component still running with the old key cannot open the new document
+either, and a leaked key must lose its store access. Procedure: runbooks.md, "Rotating a component key". `contracts/secret-key/component-acl.json` holds both languages to the same rules and derivations.
 
 **D4. `SECRET_KEY` must be random.** Both rings refuse, at start, a key that:
 

@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 import type { IRedisConnectionProvider } from '../../../../libs/services/redis/connectionProvider.interface';
 import { componentDocumentPath } from '../configuration/encrypted-config-document-store';
 import type { ComponentStoreLogins } from '../../application/component-credential-publisher';
-import { componentRedisLogin } from '../../domain/component-keys';
+import {
+  COMPONENT_NAMES,
+  componentRedisLogin,
+} from '../../domain/component-keys';
+import {
+  HarnessLogger,
+  silentHarnessLogger,
+} from '../../application/harness-log';
 import type { SandboxPlaneComponent } from '../../domain/credential-roles';
 
 const READ_COMMANDS = [
@@ -46,6 +53,17 @@ export class ComponentLoginMissing extends Error {
   }
 }
 
+/**
+ * The set of user names Node has applied for a component on this install. User names carry only a fingerprint of
+ * the key, so another install sharing the Redis (lanes on one host) has users of the same shape; this set, under the
+ * install's namespace and in its database, is what says which old users are this install's.
+ */
+export const componentLoginRecordKey = (
+  component: SandboxPlaneComponent,
+  namespace: string,
+): string =>
+  `${namespace ? `${namespace}:` : ''}harness:component-logins:${component}`;
+
 /** The full `ACL SETUSER` command for a component: the password only as its SHA-256, as Redis stores it. */
 export function componentAclCommand(
   component: SandboxPlaneComponent,
@@ -79,6 +97,7 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     private readonly provider: IRedisConnectionProvider,
     private readonly key: (component: SandboxPlaneComponent) => string | null,
     private readonly kvPrefix: string,
+    private readonly logger: HarnessLogger = silentHarnessLogger,
   ) {}
 
   async apply(component: SandboxPlaneComponent): Promise<void> {
@@ -90,14 +109,47 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       this.provider.keyNamespace,
       this.kvPrefix,
     ) as [string, ...string[]];
+    const { username, password } = componentRedisLogin(component, key);
     try {
       await this.provider.getClient().call(command, ...args);
-      return;
     } catch (refused) {
-      const { username, password } = componentRedisLogin(component, key);
+      // The operator manages the users on such a store (R38IDENT-FU-12): Node deletes none of them.
       if (await this.logsIn(username, password)) return;
       throw Object.assign(new ComponentLoginMissing(component, username), {
         cause: refused,
+      });
+    }
+    await this.retireOlderUsers(component, username);
+  }
+
+  /** Deletes the users this install applied for `component` under an earlier key, and records the current one. */
+  private async retireOlderUsers(
+    component: SandboxPlaneComponent,
+    current: string,
+  ): Promise<void> {
+    const client = this.provider.getClient();
+    const record = componentLoginRecordKey(
+      component,
+      this.provider.keyNamespace,
+    );
+    await client.call('SADD', record, current);
+    const members = (await client.call('SMEMBERS', record)) as unknown;
+    const shape = new RegExp(
+      `^pipeshub-${COMPONENT_NAMES[component]}-[0-9a-f]{12}$`,
+    );
+    let retired = 0;
+    for (const member of Array.isArray(members) ? members : []) {
+      if (typeof member !== 'string' || member === current) continue;
+      if (shape.test(member)) {
+        await client.call('ACL', 'DELUSER', member);
+        retired += 1;
+      }
+      await client.call('SREM', record, member);
+    }
+    if (retired > 0) {
+      this.logger.info('agent_harness.component_login_retired', {
+        component,
+        retired,
       });
     }
   }

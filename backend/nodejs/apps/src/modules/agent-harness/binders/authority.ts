@@ -153,6 +153,7 @@ export const bindAuthority: HarnessBinder = ({
                 (component) => componentKey(component),
                 loadConfigurationManagerConfig().redisConfig.keyPrefix ??
                   'pipeshub:kv:',
+                logger,
               ),
               ...(kvLogins !== undefined ? [kvLogins] : []),
             ]),

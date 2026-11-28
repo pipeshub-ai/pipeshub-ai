@@ -246,6 +246,7 @@ them too); dependencies are in the hashed locks ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.
 | An org's model provider key | AI models settings | Rotate at the provider, then save the new key in Workspace → **AI models** |
 | Personal access tokens | users' settings | The user revokes the token and makes a new one |
 | `SECRET_KEY` (the platform cipher of every configuration secret and OAuth client secret, the root of the key-encryption key, the egress proxy's sealed state, run-key digests) | `.env` / the chart's secret | Two restarts and one command, below: [Rotating `SECRET_KEY`](#rotating-secret_key) (ADR-KEY-01) |
+| `EGRESS_PROXY_COMPONENT_KEY`, `SANDBOX_BROKER_COMPONENT_KEY` (the egress proxy's and the sandbox broker's own keys: they open the component's sealed document and derive its Redis login, ADR-KEY-02) | `.env` / the chart's secret (`sandbox-broker-component-key`) | Write the new key, restart Node, then that component, below: [Rotating a component key](#rotating-a-component-key) |
 | The release signing key | the owner's | Re-sign `vendor_rules.json` and `vendor_hosts.json` with `scripts/engines/sign_vendor_rules.py`, then rebuild the release (the release build signs `acp_agents.json` with `--acp-out`, ADR-SEC-01 D7) (owner item OB-1 in the project tracker) |
 
 **Act.**
@@ -258,6 +259,31 @@ them too); dependencies are in the hashed locks ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.
   has already applied changes nothing, so a rotation never repeats by accident.
 - After rotating, `authority.refused` in Node's log names callers still holding the old credential once the 15
   minutes have passed; restart them.
+
+### Rotating a component key
+
+The egress proxy and the sandbox broker each hold their own key, and Node holds both (ADR-KEY-02). Rotate one key
+at a time.
+
+1. Make a new key with `openssl rand -hex 32` (64 hex characters) and write it in place of the old one:
+   - Compose: `EGRESS_PROXY_COMPONENT_KEY` or `SANDBOX_BROKER_COMPONENT_KEY` in `.env`.
+   - Helm: `sandboxBrokerComponentKey` (or your existing or external secret's `sandbox-broker-component-key`).
+2. Recreate the app container (Node) first: `docker compose up -d --force-recreate pipeshub-ai`, or roll the app
+   pods. On start Node seals the component's document under the new key, replacing the one the old key sealed
+   (`agent_harness.component_document_replaced`, `reason: undecryptable`), sets the component's Redis user for the
+   new key and deletes the user it set for the old one (`agent_harness.component_login_retired`).
+3. Recreate that component: `docker compose up -d --force-recreate egress-proxy` or `sandbox-broker`, or roll its
+   pods. Between steps 2 and 3 the component still running with the old key has no Redis login and cannot open
+   its document, so sandbox egress (the proxy) or new sandboxes (the broker) pause for that window.
+
+Nothing else is needed. `agent_harness.component_publish_failed` in Node's log means the publish did not complete;
+Node retries every five minutes. Two exceptions:
+
+- A store that refuses `ACL SETUSER` (some managed Redis offerings): create the new user with the lines
+  `node dist/scripts/component-acl.js` prints, and delete the old user yourself (`ACL DELUSER`); Node manages no user there.
+- Node deletes only the users it recorded applying (`harness:component-logins:<component>`, under the install's
+  key namespace). A user left by a rotation on a release before this record existed stays until you delete it:
+  `ACL LIST` shows the `pipeshub-<component>-<fingerprint>` users; keep the one `component-acl.js` prints.
 
 ### Rotating `SECRET_KEY`
 
