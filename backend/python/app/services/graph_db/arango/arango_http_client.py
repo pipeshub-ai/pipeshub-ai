@@ -1400,7 +1400,8 @@ class ArangoHTTPClient:
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
             in_background: Build without the collection's exclusive lock, so writes go
-                on during the build; queries use the index once it is built.
+                on during the build; queries use the index once it is built
+                (``get_indexes`` says ``isBuilding`` until then).
 
         Returns:
             bool: True if index exists or was created
