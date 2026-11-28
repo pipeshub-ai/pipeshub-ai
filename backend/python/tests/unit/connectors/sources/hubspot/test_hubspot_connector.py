@@ -402,6 +402,13 @@ async def test_streamed_text_names_the_linked_contacts_and_companies(hubspot: Fa
     assert deal.external_revision_id == content_revision(text)
 
 
+def test_revision_ignores_a_rename_but_not_a_content_edit() -> None:
+    from app.connectors.sources.hubspot.mapping import content_revision
+    base = content_revision("# Fleet rollout\n\n**Amount:** 100\n")
+    assert content_revision("# Fleet rollout v2\n\n**Amount:** 100\n") == base
+    assert content_revision("# Fleet rollout\n\n**Amount:** 200\n") != base
+
+
 async def test_stream_of_a_deleted_object_is_404(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
     connector = _connector(hubspot, monkeypatch)
     await connector.run_sync()

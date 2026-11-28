@@ -317,7 +317,7 @@ def render_markdown(
     linked: Mapping[str, list[Mapping[str, object]]],
     directory: Directory,
 ) -> str:
-    """The text indexed for one object. Its hash is the record's revision, so keep it free of volatile fields."""
+    """The text indexed for one object. Its hash (title line excluded) is the record's revision, so keep it free of volatile fields."""
     props = obj.get("properties") or {}
     lines = [f"# {record_title(spec, obj)}", "", f"**Type:** HubSpot {spec.label.lower()}"]
     pipeline = props.get("pipeline") or props.get("hs_pipeline")
@@ -384,7 +384,8 @@ def render_markdown(
 
 
 def content_revision(markdown: str) -> str:
-    return hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    # The "# title" line is not hashed: a rename updates the record without re-indexing it.
+    return hashlib.sha256(markdown.partition("\n")[2].encode("utf-8")).hexdigest()
 
 
 def _float(value: object) -> float | None:
