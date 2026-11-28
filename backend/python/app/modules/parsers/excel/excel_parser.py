@@ -1812,9 +1812,12 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
                 # On an update a row the stored version had keeps its text and is not sent.
                 table_rows = table["data"]
-                digests, row_texts = await stored_row_texts(
-                    [{cell["header"]: cell["value"] for cell in row} for row in table_rows]
-                )
+                row_dicts = []
+                for row in table_rows:
+                    row_dicts.append({cell["header"]: cell["value"] for cell in row})
+                    if pacer.due(len(row) or 1):
+                        await pacer.pause()
+                digests, row_texts = await stored_row_texts(row_dicts, pacer)
                 self._output.charge_text(*(text for text in row_texts if text is not None))
                 pending = [i for i, text in enumerate(row_texts) if text is None]
                 batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]

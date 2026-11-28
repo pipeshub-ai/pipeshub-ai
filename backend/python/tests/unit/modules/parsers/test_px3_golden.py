@@ -1,6 +1,6 @@
 """PX-3 output identity: the structured-format parsers produce what ``origin/main`` produced.
 
-``fixtures/px3_golden.json`` was written on ``origin/main`` (5f4b1349c9) by
+``fixtures/px3_golden.json`` was written on ``origin/main`` (9e99336369) by
 ``tests/perf/parse_bench/px3_golden.py``, before any PX-3 change, and run twice there to prove it
 stable. Every entry is the sha256 of the canonical dump (block ids renamed by first appearance, since
 uuid4 ids differ per run), the block and group counts, the metadata (``document_count``,

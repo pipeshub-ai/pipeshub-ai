@@ -66,6 +66,7 @@ from app.utils.concurrency import (
     max_table_rows_for_llm,
     table_row_batch_size,
 )
+from app.utils.cooperative_yield import CooperativeYield
 from app.utils.indexing_metrics import (
     note_degraded_rows,
     note_rows_over_budget,
@@ -753,11 +754,17 @@ async def _stored_texts_for(rows: Sequence[Sequence[str]], known_header_row_coun
     )
 
 
-async def stored_row_texts(rows: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[Optional[str]]]:
+async def stored_row_texts(
+    rows: Sequence[Mapping[str, Any]], pacer: CooperativeYield | None = None,
+) -> tuple[list[str], list[Optional[str]]]:
     """For a table given as one dict per row (CSV, Excel): each row's digest, and the text the stored version gave each row
     (``None`` for a row it did not have, and for every row when this delivery offered none). Only the rows without a text
-    need describing."""
-    digests = [dict_row_digest(row) for row in rows]
+    need describing. With ``pacer``, the event loop runs between rows while they are hashed."""
+    digests = []
+    for row in rows:
+        digests.append(dict_row_digest(row))
+        if pacer is not None and pacer.due(len(row) or 1):
+            await pacer.pause()
     tables = await previous_row_texts()
     return digests, kept_texts(best_stored_table(tables, [digests]) if tables else None, digests)
 
