@@ -745,7 +745,8 @@ async def _service_agent_knowledge_user_id(
         )
     # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
-        await graph_provider.get_user_by_user_id(str(identity_key), raise_on_error=True)
+        # Scoped to the caller's org: a `userId` can have a row in more than one org.
+        await graph_provider.get_user_by_user_id(str(identity_key), raise_on_error=True, org_id=caller_org_id)
         if bound
         else await graph_provider.get_document(
             str(identity_key), CollectionNames.USERS.value, raise_on_error=True,

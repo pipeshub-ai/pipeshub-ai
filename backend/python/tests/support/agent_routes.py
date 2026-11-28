@@ -135,7 +135,8 @@ class InMemoryGraph:
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
     async def get_user_by_user_id(
-        self, user_id: str, *, raise_on_error: bool = False, **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+        **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
     ) -> dict[str, Any] | None:
         try:
             self._enter("get_user_by_user_id", user_id)
@@ -145,7 +146,7 @@ class InMemoryGraph:
                 raise
             return None
         for doc in self.nodes.get(USERS_COLL, {}).values():
-            if doc.get("userId") == user_id:
+            if doc.get("userId") == user_id and (org_id is None or doc.get("orgId") == org_id):
                 return copy.deepcopy(doc)
         return None
 

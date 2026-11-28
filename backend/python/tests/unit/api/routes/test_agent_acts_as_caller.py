@@ -395,11 +395,21 @@ class TestTheAgentsKnowledgeIdentityMustStillWork:
         assert said in response.json()["detail"]
         assert not loop.calls
 
-    def test_a_bound_account_of_another_org_reads_as_a_missing_agent(self, graph, loop) -> None:
+    def test_a_bound_account_of_another_org_is_gone_from_this_one(self, graph, loop) -> None:
         graph.nodes["users"]["k-svc"]["orgId"] = "org-2"
         response = _stream(_client(graph), "bound-svc", "bob")
-        assert response.status_code == 404
+        assert response.status_code == 403
+        assert "deleted" in response.json()["detail"]
         assert not loop.calls
+
+    def test_the_bound_accounts_row_in_this_org_is_the_one_read(self, graph, loop) -> None:
+        # The same userId with a row in another org, listed first, is never the one read.
+        rows = graph.nodes["users"]
+        graph.nodes["users"] = {"k-svc-other": {**rows["k-svc"], "_key": "k-svc-other", "orgId": "org-2"}, **rows}
+        _attach_sources(graph, "bound-svc")
+        assert _stream(_client(graph), "bound-svc", "bob").status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"]["knowledgeUserId"] == "u-svc"
 
     def test_the_run_never_takes_the_creators_identity_only_its_knowledge_does(
         self, graph, loop, scope_users
