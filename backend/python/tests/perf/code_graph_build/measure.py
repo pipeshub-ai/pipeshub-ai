@@ -68,6 +68,11 @@ async def main() -> None:
     ap.add_argument("--files", type=int, default=None)
     ap.add_argument("--no-facts", action="store_true")
     ap.add_argument("--keep-edges")
+    ap.add_argument("--partitioned", action="store_true", help="the bounded build (pre-pass + partitions, scratch store)")
+    ap.add_argument("--cache-mb", type=int, default=256)
+    ap.add_argument("--batch", type=int, default=500)
+    ap.add_argument("--part", type=int, default=500)
+    ap.add_argument("--scratch", default=None)
     ap.add_argument("--max-blocks", type=int, default=10**9)
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
@@ -102,10 +107,26 @@ async def main() -> None:
     prov.batch_upsert_node_relations = timed_write
     t0 = time.monotonic()
     err = None
+    scratch_bytes = 0
     try:
-        res = await eb.build_code_graph_edges(
-            graph_provider=prov, org_id=ORG, record_group_id=GROUP,
-            facts_source=None if a.no_facts else prov)
+        if a.partitioned:
+            from app.modules.code_graph.partitioned_build import build_partitioned_edges
+            from app.modules.code_graph.symbol_store import ScratchStore, scratch_dir
+            directory = scratch_dir(a.scratch)
+            cache = a.cache_mb * 1_000_000
+            store = ScratchStore(directory, cache)
+            try:
+                res = await build_partitioned_edges(
+                    graph_provider=prov, org_id=ORG, record_group_id=GROUP, facts_source=prov,
+                    batch_files=a.batch, partition_files=a.part, scratch=store,
+                    scratch_factory=lambda: ScratchStore(directory, max(1_000_000, cache // 8)))
+                scratch_bytes = store.size_bytes()
+            finally:
+                store.close()
+        else:
+            res = await eb.build_code_graph_edges(
+                graph_provider=prov, org_id=ORG, record_group_id=GROUP,
+                facts_source=None if a.no_facts else prov)
     except Exception as exc:  # reported, not hidden
         err, res = repr(exc), None
     total = time.monotonic() - t0
@@ -114,12 +135,14 @@ async def main() -> None:
         "files": a.files, "facts": not a.no_facts, "base_rss_mb": round(base_rss), "error": err,
         "wall_s": round(total, 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
         "edge_write_s": round(wt["secs"], 2), "edges_written": prov.edges_written, "edge_digest": f"{prov.edge_digest:016x}",
+        "scratch_mb": round(scratch_bytes / 1e6), "partitioned": a.partitioned,
         "write_chunks": prov.write_calls, "max_write_chunk": prov.max_write_chunk,
     }
     if res is not None:
         out["result"] = res.as_log_fields()
         out["blocks"] = res.blocks
         out["bytes_per_block_peak"] = round((peak_kb / 1024 - base_rss) * 1e6 / max(1, res.blocks))
+        out["blocks"] = res.blocks or out.get("blocks")
     prov.close()
     print("RESULT " + json.dumps(out))
 

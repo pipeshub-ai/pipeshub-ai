@@ -21,7 +21,7 @@ from collections import OrderedDict
 from collections.abc import ItemsView, Iterator, MutableMapping, MutableSet
 from typing import Any
 
-__all__ = ["ScratchStore", "SpillDict", "SpillSet", "scratch_dir", "sweep_stale"]
+__all__ = ["ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "scratch_dir", "sweep_stale"]
 
 _MISSING = object()
 _TMPFS_MAGIC = 0x01021994
@@ -59,13 +59,21 @@ class ScratchStore:
         self.path = os.path.join(directory, f"{os.getpid()}-{secrets.token_hex(6)}.sqlite")
         self._lock_fd = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)   # implicit transactions: writes batch up
+        self._pending = 0
         for pragma in ("journal_mode=OFF", "synchronous=OFF", "temp_store=FILE"):
             self.db.execute(f"PRAGMA {pragma}")
         self.lock = threading.RLock()
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
         self.closed = False
+
+    def wrote(self) -> None:
+        """Count a write; commit every few thousand (one transaction per write made the scan the slowest phase)."""
+        self._pending += 1
+        if self._pending >= 20_000:
+            self.db.commit()
+            self._pending = 0
 
     def table(self) -> str:
         with self.lock:
@@ -77,6 +85,9 @@ class ScratchStore:
     def dict(self, share: float = 1.0) -> SpillDict:
         return SpillDict(self, int(self.cache_bytes * share))
 
+    def multi(self, share: float = 1.0) -> SpillMulti:
+        return SpillMulti(self, int(self.cache_bytes * share))
+
     def set(self, share: float = 1.0) -> SpillSet:
         return SpillSet(self, int(self.cache_bytes * share))
 
@@ -86,9 +97,8 @@ class ScratchStore:
             name = self.table()
             self.db.execute(f"DROP TABLE {name}")
             self.db.execute(f"CREATE TABLE {name}(k TEXT, v TEXT)")
-            self.db.execute("BEGIN")
             self.db.executemany(f"INSERT INTO {name} VALUES(?,?)", pairs)
-            self.db.execute("COMMIT")
+            self.db.commit()
             self.db.execute(f"CREATE INDEX {name}_k ON {name}(k, v)")
         last: tuple[str, str] | None = None
         while True:
@@ -162,6 +172,10 @@ class SpillDict(MutableMapping):
         self._used = 0
         self._n = 0
         self.faults = 0
+        # Until the first eviction the cache holds every entry, so a miss in it is a miss for good: no disk read.
+        self._evicted = False
+        # After that, keys recently found absent (ladders probe the same missing names again and again).
+        self._absent: OrderedDict[str, None] = OrderedDict()
 
     # -- cache
     def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded
@@ -170,9 +184,11 @@ class SpillDict(MutableMapping):
             self._used -= old[1]
         self._cache[key] = (value, size)
         self._used += size
+        self._absent.pop(key, None)
         while self._used > self._cap and len(self._cache) > 1:
             _, (_, s) = self._cache.popitem(last=False)
             self._used -= s
+            self._evicted = True
 
     def _disk(self, key: str) -> Any:
         with self._s.lock:
@@ -186,8 +202,11 @@ class SpillDict(MutableMapping):
         if hit is not None:
             self._cache.move_to_end(key)
             return hit[0]
+        if not self._evicted or key in self._absent:
+            raise KeyError(key)
         value = self._disk(key)
         if value is _MISSING:
+            self._note_absent(key)
             raise KeyError(key)
         self.faults += 1
         self._remember(key, value, len(pickle.dumps(value, 5)))
@@ -197,8 +216,8 @@ class SpillDict(MutableMapping):
         original, key = key, _enc(key)
         blob = pickle.dumps((original, value), 5)
         with self._s.lock:
-            cur = self._s.db.execute(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", (key, blob))
-            del cur
+            self._s.db.execute(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", (key, blob))
+            self._s.wrote()
         self._remember(key, value, len(blob))
         self._n = -1
 
@@ -215,12 +234,26 @@ class SpillDict(MutableMapping):
         key = _enc(key)
         if key in self._cache:
             return True
+        if not self._evicted or key in self._absent:
+            return False
         with self._s.lock:
-            return self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=?", (key,)).fetchone() is not None
+            found = self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=?", (key,)).fetchone() is not None
+        if not found:
+            self._note_absent(key)
+        return found
+
+    def _note_absent(self, key: str) -> None:
+        self._absent[key] = None
+        while len(self._absent) > max(1_000, self._cap // 200):
+            self._absent.popitem(last=False)
 
     def __len__(self) -> int:
         with self._s.lock:
             return self._s.db.execute(f"SELECT count(*) FROM {self._t}").fetchone()[0]
+
+    def __bool__(self) -> bool:
+        with self._s.lock:
+            return self._s.db.execute(f"SELECT 1 FROM {self._t} LIMIT 1").fetchone() is not None
 
     def __iter__(self) -> Iterator[str]:
         with self._s.lock:
@@ -251,6 +284,93 @@ class SpillDict(MutableMapping):
         self[key] = current
 
 
+class SpillMulti(SpillDict):
+    """A key -> list mapping stored one row per item, so adding to a long list does not rewrite it.
+
+    ``append`` is a single insert; ``[]`` reads the key's rows once and caches the list. Lists are not changed in
+    place through ``[]`` (the copy is not written back): use ``append``.
+    """
+
+    def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
+        super().__init__(store, cache_bytes)
+        with store.lock:
+            store.db.execute(f"DROP TABLE {self._t}")
+            store.db.execute(f"CREATE TABLE {self._t}(k TEXT, v TEXT)")
+            store.db.execute(f"CREATE INDEX {self._t}_k ON {self._t}(k)")
+
+    def _rows(self, key: str) -> list:
+        with self._s.lock:
+            return [v for (v,) in self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=? ORDER BY rowid", (key,))]
+
+    def append(self, key: Any, item: Any) -> None:
+        key = _enc(key)
+        with self._s.lock:
+            self._s.db.execute(f"INSERT INTO {self._t} VALUES(?,?)", (key, item))
+            self._s.wrote()
+        hit = self._cache.get(key)
+        if hit is not None:                      # keep a cached list current; an uncached one is read on demand
+            hit[0].append(item)
+            self._cache[key] = (hit[0], hit[1] + len(item) + 16)
+            self._used += len(item) + 16
+        self._absent.pop(key, None)
+
+    def __getitem__(self, key: Any) -> Any:
+        key = _enc(key)
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+            return hit[0]
+        if key in self._absent:
+            raise KeyError(key)
+        rows = self._rows(key)
+        if not rows:
+            self._note_absent(key)
+            raise KeyError(key)
+        self.faults += 1
+        self._remember(key, rows, sum(len(v) + 16 for v in rows) + 64)
+        return rows
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        key = _enc(key)
+        with self._s.lock:
+            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
+            self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(key, v) for v in value])
+            self._s.wrote()
+        self._cache.pop(key, None)
+        self._absent.pop(key, None)
+
+    def __delitem__(self, key: Any) -> None:
+        key = _enc(key)
+        with self._s.lock:
+            self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
+        self._cache.pop(key, None)
+
+    def __contains__(self, key: object) -> bool:
+        key = _enc(key)
+        if key in self._cache:
+            return True
+        if key in self._absent:
+            return False
+        with self._s.lock:
+            found = self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=? LIMIT 1", (key,)).fetchone() is not None
+        if not found:
+            self._note_absent(key)
+        return found
+
+    def __len__(self) -> int:
+        with self._s.lock:
+            return self._s.db.execute(f"SELECT count(DISTINCT k) FROM {self._t}").fetchone()[0]
+
+    def __bool__(self) -> bool:
+        with self._s.lock:
+            return self._s.db.execute(f"SELECT 1 FROM {self._t} LIMIT 1").fetchone() is not None
+
+    def __iter__(self) -> Iterator[str]:
+        with self._s.lock:
+            keys = [k for (k,) in self._s.db.execute(f"SELECT DISTINCT k FROM {self._t}")]
+        return iter(keys)
+
+
 class _Items(ItemsView):
     def __iter__(self):  # noqa: ANN204
         for key in list(self._mapping):
@@ -269,6 +389,9 @@ class SpillSet(MutableSet):
 
     def __len__(self) -> int:
         return len(self._d)
+
+    def __bool__(self) -> bool:
+        return bool(self._d)
 
     def add(self, key: str) -> None:
         self._d[key] = True

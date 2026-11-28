@@ -158,13 +158,15 @@ class SymbolIndex:
         """An index whose repo-sized tables live in ``store`` (a ``ScratchStore``) behind a byte-bounded cache."""
         index = cls()
         for name, share in (("rows", .3), ("file_by_block", .08), ("record_by_block", .08), ("family_by_block", .04),
-                            ("blocks_by_record", .1), ("by_name", .12), ("file_by_record", .03), ("record_by_file", .03),
+                            ("file_by_record", .03), ("record_by_file", .03),
                             ("type_table_by_record", .04), ("macro_table_by_record", .02), ("names_by_record", .05),
                             ("referenced_names_by_record", .05)):
             setattr(index, name, store.dict(share))
+        index.blocks_by_record = store.multi(.1)
+        index.by_name = store.multi(.12)
         index.method_index = store.dict(.06)
         index.explicit_impls = store.dict(.01)
-        index.declared_types = store.dict(.01)
+        index.declared_types = store.multi(.01)
         index.defined_types = store.set(.04)
         index.callable_blocks = store.set(.06)
         index.type_blocks = store.set(.06)

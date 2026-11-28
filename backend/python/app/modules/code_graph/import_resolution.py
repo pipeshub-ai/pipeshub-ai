@@ -78,7 +78,7 @@ class ImportResolution:
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
         def table() -> Any:   # in the build's scratch store when it has one (G-43), else a plain dict
-            return store.dict(.1) if store is not None else {}
+            return store.multi(.1) if store is not None else {}
 
         self._modules_by_suffix: dict[str, list[str]] = table()
         self._packages_by_suffix: dict[str, list[str]] = table()

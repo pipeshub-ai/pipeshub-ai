@@ -496,6 +496,7 @@ class _UnionSet:
 
     def __init__(self, *parts: Any) -> None:
         self._parts = [p for p in parts if p is not None]
+        self._len: int | None = None
 
     def __contains__(self, item: object) -> bool:
         return any(item in p for p in self._parts)
@@ -506,14 +507,20 @@ class _UnionSet:
                 if not any(item in earlier for earlier in self._parts[:n]):
                     yield item
 
+    def __bool__(self) -> bool:
+        return any(bool(p) for p in self._parts)
+
     def __len__(self) -> int:
-        return sum(1 for _ in self)
+        # The parts do not change while a build runs, and resolvers key their memos on len(): count once.
+        if self._len is None:
+            self._len = sum(1 for _ in self)
+        return self._len
 
 
 class _Builder:
     def __init__(self, index: SymbolIndex, org_id: str, record_group_id: str,
                  log: logging.Logger, repo_paths: set[str] | None = None,
-                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None) -> None:
         self.index = index
         self.org_id = org_id
         self.record_group_id = record_group_id
@@ -558,9 +565,11 @@ class _Builder:
         self._py_classes: dict[str, list[str]] | None = None
         self._py_reach: dict[str, tuple[set[str], set[str]]] = {}
         self.re_exports: dict[str, set[str]] = {}
-        self.imports = ImportResolution(_UnionSet(index.record_by_file, repo_paths) if store is not None
-                                        else set(index.record_by_file) | (repo_paths or set()), index=index,
-                                        ts_configs=ts_configs, store=store)
+        # `shared` = (ImportResolution, by-record-name table) built once for the repo by a partitioned build; the
+        # per-unit builders reuse them instead of re-deriving repo-sized tables from every row.
+        self.imports = shared[0] if shared is not None else ImportResolution(
+            _UnionSet(index.record_by_file, repo_paths) if store is not None
+            else set(index.record_by_file) | (repo_paths or set()), index=index, ts_configs=ts_configs, store=store)
         self._interface_memo: dict[str, bool] = {}
         # Files whose type tables are in the index; None when all are (a full build).
         # An incremental build loads only the re-resolved files' tables, so the
@@ -576,13 +585,15 @@ class _Builder:
         self._scoped_macros: dict[str, dict[str, list[str]]] = {}
         # (record, name) -> blocks: the same-file and imported-module rungs look
         # up one file's definitions instead of filtering every same-named block.
-        self._by_record_name: dict[tuple[str, str], list[str]] = store.dict(.1) if store is not None else {}
-        for block_id, row in index.rows.items():
-            if row.name:
-                if store is not None:
-                    self._by_record_name.append((row.record_id, row.name), block_id)
-                else:
-                    self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
+        self._by_record_name: dict[tuple[str, str], list[str]] = (
+            shared[1] if shared is not None else store.multi(.1) if store is not None else {})
+        if shared is None:
+            for block_id, row in index.rows.items():
+                if row.name:
+                    if store is not None:
+                        self._by_record_name.append((row.record_id, row.name), block_id)
+                    else:
+                        self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
         """Incremental: only ``reresolve``'s imports are bound and ``types_loaded``'s

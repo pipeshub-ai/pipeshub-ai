@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -95,6 +96,13 @@ async def build_partitioned_edges(
     """
     log = log or logging.getLogger(__name__)
     fence = fence or eb._no_fence
+    started = time.monotonic()
+
+    def phase(name: str, **fields: object) -> None:
+        log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
+        if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
+            print(f"TRACE {time.monotonic() - started:7.1f}s {name} {fields}", flush=True)
+
     files = await eb._scan_repo_files(graph_provider, org_id, record_group_id, scratch)
     if scratch is not None:
         repo_paths: Any = scratch.set(.05)
@@ -106,18 +114,26 @@ async def build_partitioned_edges(
         repo_paths = set(files.paths.values())
         index = SymbolIndex()
         bindings = MemoryBindingStore()
+    phase('files scanned', files=len(files.paths))
     ts_configs = await eb._load_ts_configs(facts_source, org_id, files.paths)
     await eb._index_blocks(graph_provider, org_id, record_group_id, files, index)
     pairs = [(index.file_by_record.get(r) or "", r) for r in index.blocks_by_record]
     order: Any = list(scratch.ordered(pairs)) if scratch is not None else [r for _, r in sorted(pairs)]
     del pairs
+    phase('blocks indexed', blocks=len(index.rows), files=len(order))
     chosen = set(order) if selection is None else set(selection)
     build_id = None
     result = eb.EdgeBuildResult(blocks=len(index.rows), files_total=len(order))
 
+
+    shared: list[Any] = []   # the repo-wide tables (import resolution, defs by record and name), built once
+
     def unit_builder(unit_store: ScratchStore | None) -> eb._Builder:
-        b = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=unit_store)
-        repo_globals.apply(b.imports)
+        b = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs,
+                        store=scratch if not shared else None, shared=tuple(shared) or None)
+        if not shared:
+            shared.extend((b.imports, b._by_record_name))
+            repo_globals.apply(b.imports)
         return b
 
     async def facts_for(records: set[str]) -> dict[str, object]:
@@ -133,13 +149,12 @@ async def build_partitioned_edges(
         _forget_memos(index)
 
     # Repo-wide inputs, once (the vote streams the Go files' facts; nothing is kept).
-    unit = scratch_factory() if scratch_factory else None
-    probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=unit)
+    probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=scratch)
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
-    del probe
-    if unit:
-        unit.close()
+    repo_globals.apply(probe.imports)
+    shared.extend((probe.imports, probe._by_record_name))
 
+    phase('repo globals taken')
     for start in range(0, len(order), batch_files):               # phase 3: bindings (and type tables) of every file
         batch = set(order[start:start + batch_files])
         keep = await facts_for(batch)
@@ -152,6 +167,7 @@ async def build_partitioned_edges(
                 if path in own:
                     bindings.put(path, {name: value})
         restore(keep)
+        phase('bindings batch', done=min(start + batch_files, len(order)))
         if unit:
             unit.close()
 
@@ -184,6 +200,7 @@ async def build_partitioned_edges(
         await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
+        phase('partition', done=min(start + partition_files, len(order)), edges=result.edges_written)
         if unit:
             unit.close()
 
