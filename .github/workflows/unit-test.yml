@@ -29,6 +29,9 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
+      - 'backend/env.template'
+      - 'deployment/docker-compose/**/*.yml'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'

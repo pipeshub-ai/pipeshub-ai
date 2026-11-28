@@ -372,6 +372,10 @@ export const AdminOnlyScopes = new Set<string>([
   'crawl:delete',
 ]);
 
+/**
+ * The scopes a token may hold when `MCP_SCOPES` is unset (Helm, a run from source). It is the list the env templates and every Compose
+ * file ship as `MCP_SCOPES`, in the same order; a test fails when any copy differs, so change them together.
+ */
 export const DefaultMcpScopes = [
   'openid',
   'profile',
@@ -380,6 +384,7 @@ export const DefaultMcpScopes = [
   'semantic:read',
   'semantic:write',
   'conversation:write',
+  'conversation:read',
   'conversation:chat',
   'kb:read',
   'kb:write',

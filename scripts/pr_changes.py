@@ -81,7 +81,14 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    "node_unit": NODE_APP + (".github/workflows/unit-test.yml",),
+    "node_unit": NODE_APP
+    + (
+        # scopes.config.test.ts reads the shipped MCP_SCOPES list from every env template and Compose file.
+        "backend/env.template",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/**/*.yml",
+        ".github/workflows/unit-test.yml",
+    ),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API
