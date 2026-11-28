@@ -69,10 +69,13 @@ describe('OWD-2 run attribution: principal, initiator and on whose behalf', () =
           expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal(via);
           expect(requestVia(verified(app)), "an OAuth app's user token is the person's").to.equal('oauth_app');
           expect(requestVia(verified({ ...app, isClientCredentials: 'true' })), 'only a verified true').to.equal('oauth_app');
-          // a service account's own token (svc-system: client, no act): the service itself, whatever the switch
-          const own = { userId: 'sa-1', isOAuth: true, oauthClientId: 'svc-system:org-1', principalKind: 'service_account' };
+          // a service account's own token (svc-system: client, no act, so no delegatedBy): the service itself, whatever the switch
+          const own = { userId: 'sa-1', isOAuth: true, oauthClientId: 'svc-system:org-1' };
           expect(requestVia(verified(own)), "a service account's own token").to.equal('service');
-          expect(requestVia(verified({ ...own, principalKind: 'human' })), 'a delegated token is the person').to.equal('oauth_app');
+          expect(requestPrincipalKind(verified(own))).to.equal('agent_service');
+          const delegated = { ...own, userId: 'u1', delegatedBy: 'sa-1' };
+          expect(requestVia(verified(delegated)), 'a delegated token is the person').to.equal('oauth_app');
+          expect(requestPrincipalKind(verified(delegated))).to.equal('user');
         } finally {
           stub.restore();
         }

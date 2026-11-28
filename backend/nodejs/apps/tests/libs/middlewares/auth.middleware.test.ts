@@ -14,6 +14,11 @@ import { ServiceAccountDelegation } from '../../../src/modules/oauth_provider/sc
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
+import * as edition from '../../../src/edition'
+import {
+  requestPrincipalKind,
+  requestVia,
+} from '../../../src/modules/agent-harness/transport/request-identity'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -815,6 +820,45 @@ describe('AuthMiddleware', () => {
       // The harness records such a caller as a service, not as the person it acts as.
       expect(req.user.isClientCredentials).to.equal(true)
     })
+
+    for (const on of [false, true]) {
+      it(`a service account's own token is the service to the harness and a delegated one the person (agents run as the caller ${on ? 'on' : 'off'})`, async () => {
+        const runAsCaller = sinon.stub(edition, 'agentsRunAsTheCaller').returns(on)
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken
+          .onFirstCall()
+          .resolves({ userId: 'the-service-account', orgId: 'org1', client_id: 'svc-system:org1', scope: 'conversation:chat' })
+          .onSecondCall()
+          .resolves({
+            userId: 'the-person', orgId: 'org1', client_id: 'svc-system:org1', scope: 'conversation:chat',
+            act: { sub: 'the-service-account' }, createdBy: 'the-service-account',
+          })
+        sinon.stub(OAuthApp, 'findOne')
+        const users = sinon.stub(Users, 'findOne')
+        users.onFirstCall().returns(createMockQuery({ email: 'svc@example.com', fullName: 'Sync', role: 'member', kind: 'service' }))
+        users.onSecondCall().returns(createMockQuery({ email: 'person@example.com', fullName: 'A Person', role: 'member', kind: 'human' }))
+        users.onThirdCall().returns(createMockQuery({ isDisabled: false }))
+        sinon.stub(ServiceAccountDelegation, 'findOne').returns(createMockQuery({ _id: 'delegation-1' }))
+        try {
+          const own = createMockRequest({ headers: { authorization: 'Bearer phsvc_own' } })
+          const ownNext = createMockNext()
+          await authMiddleware.authenticate(own, createMockResponse(), ownNext)
+          expect(ownNext.firstCall.args).to.have.length(0)
+          expect(requestVia(own), "the service account's own token").to.equal('service')
+          expect(requestPrincipalKind(own)).to.equal('agent_service')
+
+          const delegated = createMockRequest({ headers: { authorization: 'Bearer phsvc_delegated' } })
+          const delegatedNext = createMockNext()
+          await authMiddleware.authenticate(delegated, createMockResponse(), delegatedNext)
+          expect(delegatedNext.firstCall.args).to.have.length(0)
+          expect(delegated.user.delegatedBy).to.equal('the-service-account')
+          expect(requestVia(delegated), 'a delegated token').to.equal('oauth_app')
+          expect(requestPrincipalKind(delegated)).to.equal('user')
+        } finally {
+          runAsCaller.restore()
+        }
+      })
+    }
 
     it('authenticates a delegated token as the person, not the service account', async () => {
       // The keystone of delegation. The issued token names the person in

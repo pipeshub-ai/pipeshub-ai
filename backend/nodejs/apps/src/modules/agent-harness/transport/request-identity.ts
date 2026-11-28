@@ -1,6 +1,9 @@
 import { Request } from 'express';
 import { isNativeId } from '../../../libs/repositories/ids';
-import { PAT_APP_CLIENT_ID_PREFIX } from '../../oauth_provider/constants/constants';
+import {
+  PAT_APP_CLIENT_ID_PREFIX,
+  SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
+} from '../../oauth_provider/constants/constants';
 import type { PrincipalKind } from '../domain/principal';
 import { RunVia } from '../domain/run-spec';
 import { agentsRunAsTheCaller } from '../../../edition';
@@ -32,9 +35,27 @@ export const KNOWLEDGE_LIMITED_MESSAGE =
   'This token is limited to some of your knowledge, and durable runs cannot hold to that limit yet. Use a token without a knowledge limit.';
 
 /**
+ * A service account's own OAuth token, as the auth middleware verified it: minted on the org's service-token client
+ * (`svc-system:`) with no `act` claim, so no person delegated it (`delegatedBy` absent). A delegated token on the same
+ * client names the person it acts for and is theirs.
+ */
+function serviceAccountsOwnToken(
+  user: Record<string, unknown> | undefined,
+): boolean {
+  const clientId = user?.['oauthClientId'];
+  return (
+    user?.['isOAuth'] === true &&
+    typeof clientId === 'string' &&
+    clientId.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX) &&
+    (user['delegatedBy'] === undefined || user['delegatedBy'] === null)
+  );
+}
+
+/**
  * How the caller authenticated (x.pipeshub `via`, audited), read only from
- * what the auth middleware verified: a scoped service token (the Slack bot)
- * or a service-account identity is `service`, and so is an application's
+ * what the auth middleware verified: a scoped service token (the Slack bot),
+ * a service-account identity or a service account's own OAuth token is
+ * `service`, and so is an application's
  * client_credentials token (it acts as an identity the app names, not for a
  * person) where agents run only as the identified caller
  * (`agentsRunAsTheCaller`); any other OAuth access token is `pat` or
@@ -50,8 +71,7 @@ export function requestVia(req: Request): RunVia {
   if (
     (verified.tokenPayload !== undefined && verified.tokenPayload !== null) ||
     user?.['isServiceAccount'] === true ||
-    // a service account's own OAuth token (principal-kind.ts): no person granted it, so it is never an app's user token
-    user?.['principalKind'] === 'service_account' ||
+    serviceAccountsOwnToken(user) ||
     (agentsRunAsTheCaller() && user?.['isClientCredentials'] === true)
   ) {
     return 'service';
@@ -67,10 +87,13 @@ export function requestVia(req: Request): RunVia {
 /**
  * Who a run acts as (OWD-2), read only from what the auth middleware
  * verified: a service-account identity (an agent whose service account
- * answers people who reach it, such as through Slack) is that agent's
- * service account; anyone else, the person. The body is never consulted.
+ * answers people who reach it, such as through Slack) or a service account's
+ * own OAuth token is that service account; anyone else, the person. The body
+ * is never consulted.
  */
 export function requestPrincipalKind(req: Request): PrincipalKind {
   const user = (req as Request & { user?: Record<string, unknown> }).user;
-  return user?.['isServiceAccount'] === true ? 'agent_service' : 'user';
+  return user?.['isServiceAccount'] === true || serviceAccountsOwnToken(user)
+    ? 'agent_service'
+    : 'user';
 }
