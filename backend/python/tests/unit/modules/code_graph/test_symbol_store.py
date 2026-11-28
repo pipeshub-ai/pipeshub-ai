@@ -1,0 +1,94 @@
+"""The spilled symbol index answers like the in-memory one (G-43 TC-2), and its scratch file is well behaved."""
+import os
+import random
+
+import pytest
+
+from app.modules.code_graph import edge_builder as eb
+from app.modules.code_graph.symbol_index import SymbolIndex
+from app.modules.code_graph.symbol_store import ScratchStore, SpillDict, scratch_dir, sweep_stale
+
+from .conftest import FakeGraphProvider
+from .partition_worlds import GENERATORS, edge_rows, project, whole_build
+
+
+@pytest.fixture
+def scratch(tmp_path):
+    store = ScratchStore(str(tmp_path), cache_bytes=2_000)   # a cache this small makes nearly every read a fault
+    yield store
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+@pytest.mark.parametrize("seed", [7700, 7701])
+async def test_a_build_over_the_spilled_index_writes_the_same_edges(family, seed, tmp_path, monkeypatch) -> None:
+    files = GENERATORS[family](random.Random(seed))
+    want_graph = FakeGraphProvider()
+    await project(want_graph, files)
+    want = await whole_build(want_graph)
+
+    store = ScratchStore(str(tmp_path), cache_bytes=2_000)
+    real = eb._index_blocks
+
+    built = []
+
+    async def spilled(graph, org, group, repo_files, index=None):
+        built.append(SymbolIndex.spilled(store))
+        return await real(graph, org, group, repo_files, built[-1])
+
+    monkeypatch.setattr(eb, "_index_blocks", spilled)
+    got_graph = FakeGraphProvider()
+    await project(got_graph, files)
+    got = await whole_build(got_graph)
+    faults = sum(getattr(t, "faults", 0) for ix in built for t in vars(ix).values())
+    store.close()
+    assert faults > 0, "the cache never missed: the spill path was not exercised"
+    assert got == want
+    assert len(want) > 0 or family in {"go"}, "a vacuous world proves nothing"
+
+
+def test_spill_dict_behaves_like_a_dict_with_a_tiny_cache(scratch) -> None:
+    scratch.cache_bytes = 150
+    d: SpillDict = scratch.dict()
+    ref: dict = {}
+    rng = random.Random(1)
+    for i in range(300):
+        k = f"k{rng.randrange(80)}"
+        d.append(k, i)
+        ref.setdefault(k, []).append(i)
+    assert dict(d.items()) == ref
+    assert len(d) == len(ref) and "k1" in d and d.get("zz") is None
+    del d["k1"]
+    assert "k1" not in d
+    assert d.faults > 0
+
+
+def test_the_cache_stays_within_its_byte_budget(scratch) -> None:
+    d = scratch.dict()
+    for i in range(500):
+        d[f"k{i}"] = "x" * 100
+    assert d._used <= 2_000 + 200
+
+
+def test_the_sweep_removes_only_a_dead_builds_file(tmp_path) -> None:
+    live = ScratchStore(str(tmp_path), 1000)
+    dead = ScratchStore(str(tmp_path), 1000)
+    dead_path = dead.path
+    os.close(dead._lock_fd)            # a killed process releases its lock
+    assert sweep_stale(str(tmp_path)) == 1
+    assert not os.path.exists(dead_path) and os.path.exists(live.path)
+    live.close()
+
+
+def test_a_tmpfs_directory_is_refused(monkeypatch) -> None:
+    if not os.path.isdir("/dev/shm"):
+        pytest.skip("no /dev/shm")  # allow-listed: tmpfs layout is host specific
+    with pytest.raises(RuntimeError, match="tmpfs"):
+        ScratchStore("/dev/shm", 1000)
+
+
+def test_the_default_scratch_directory_is_not_tmp(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("CODE_GRAPH_SCRATCH_DIR", raising=False)
+    monkeypatch.setenv("PIPESHUB_DATA_DIR", str(tmp_path))
+    assert scratch_dir().startswith(str(tmp_path))  # under the data volume, never the system temp dir

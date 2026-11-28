@@ -153,6 +153,19 @@ class SymbolIndex:
     c_paired: dict[str, list[str]] = field(default_factory=dict)
     c_visible: dict[str, set[str]] = field(default_factory=dict)
 
+    @classmethod
+    def spilled(cls, store: Any) -> SymbolIndex:
+        """An index whose repo-sized tables live in ``store`` (a ``ScratchStore``) behind a byte-bounded cache."""
+        index = cls()
+        for name, share in (("rows", .3), ("file_by_block", .08), ("record_by_block", .08), ("family_by_block", .04),
+                            ("blocks_by_record", .1), ("by_name", .12), ("file_by_record", .03), ("record_by_file", .03),
+                            ("type_table_by_record", .04), ("macro_table_by_record", .02), ("names_by_record", .05),
+                            ("referenced_names_by_record", .05)):
+            setattr(index, name, store.dict(share))
+        index.callable_blocks = store.set(.06)
+        index.type_blocks = store.set(.06)
+        return index
+
     def candidates(self, name: str) -> list[str]:
         return self.by_name.get(name, [])
 
@@ -167,7 +180,7 @@ class SymbolIndex:
     def _add(self, row: BlockRow, file_refs: tuple[str, ...] | None) -> None:
         self.rows[row.key] = row
         self.record_by_block[row.key] = row.record_id
-        self.blocks_by_record[row.record_id].append(row.key)
+        _append(self.blocks_by_record, row.record_id, row.key)
         if row.file_path:
             self.file_by_block[row.key] = row.file_path
             self.file_by_record.setdefault(row.record_id, row.file_path)
@@ -183,19 +196,17 @@ class SymbolIndex:
         # referencedNames comes from codeFiles (passed in referenced_names).
         # Fallback to block's resident facts for nodes projected before the
         # move, or for files that lack a codeFiles entry (uploaded .py).
-        ref_set = self.referenced_names_by_record[row.record_id]
         if file_refs:
-            ref_set.update(file_refs)
+            _extend_set(self.referenced_names_by_record, row.record_id, file_refs)
         else:
-            ref_set.update(row.referenced_names)
-            ref_set.update(
-                name for name in (fact.get("toName") for fact in row.pending_edges)
-                if isinstance(name, str) and name
-            )
+            _extend_set(self.referenced_names_by_record, row.record_id, [
+                *row.referenced_names,
+                *(name for name in (fact.get("toName") for fact in row.pending_edges) if isinstance(name, str) and name),
+            ])
 
         if row.name:
-            self.by_name[row.name].append(row.key)
-            self.names_by_record[row.record_id].add(row.name)
+            _append(self.by_name, row.name, row.key)
+            _extend_set(self.names_by_record, row.record_id, [row.name])
             if row.parent_block_id and row.kind in OVERRIDING_KINDS:
                 explicit = next((m[len(EXPLICIT):] for m in row.modifiers if m.startswith(EXPLICIT)), None)
                 if explicit:
@@ -220,6 +231,24 @@ class SymbolIndex:
         elif path not in self.defined_types:
             self.type_blocks.add(row.key)
             self.declared_types.setdefault(path, []).append(row.key)
+
+
+def _append(table: Any, key: str, item: str) -> None:
+    if hasattr(table, "append"):
+        table.append(key, item)
+    else:
+        table[key].append(item)
+
+
+def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:
+    if hasattr(table, "add_to"):
+        current = table.get(key)
+        if current is None:
+            current = set()
+        current.update(items)
+        table[key] = current
+    else:
+        table[key].update(items)
 
 
 def build_symbol_index(

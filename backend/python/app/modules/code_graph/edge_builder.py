@@ -299,14 +299,14 @@ async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
 
 
 async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
-                        record_group_id: str, files: _RepoFiles) -> SymbolIndex:
+                        record_group_id: str, files: _RepoFiles, index: SymbolIndex | None = None) -> SymbolIndex:
     """Keyset sweep of every block in the repo, folded into the index page by page.
 
     A growing offset makes each page rescan everything before it; seeking on
     `_key > last` keeps every page the same cost. Each page is indexed and
     dropped, so the repo's blocks are never held twice (SC-1).
     """
-    index = SymbolIndex()
+    index = index if index is not None else SymbolIndex()
     after_key: str | None = None
     filters = {"orgId": org_id, "recordGroupId": record_group_id}
     while True:
