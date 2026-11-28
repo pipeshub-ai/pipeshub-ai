@@ -92,3 +92,19 @@ def test_the_default_scratch_directory_is_not_tmp(monkeypatch, tmp_path) -> None
     monkeypatch.delenv("CODE_GRAPH_SCRATCH_DIR", raising=False)
     monkeypatch.setenv("PIPESHUB_DATA_DIR", str(tmp_path))
     assert scratch_dir().startswith(str(tmp_path))  # under the data volume, never the system temp dir
+
+
+def test_the_cache_is_charged_in_live_bytes_not_pickled_bytes(scratch) -> None:
+    """A small pickle can be many live objects: the table learns its own ratio from sampled values."""
+    import tracemalloc
+
+    scratch.cache_bytes = 4_000_000
+    d = scratch.dict()
+    tracemalloc.start()
+    before = tracemalloc.get_traced_memory()[0]
+    for i in range(3000):
+        d[f"k{i}"] = {"a": [f"name{i}-{j}" for j in range(6)], "b": (i, i + 1), "c": f"path/{i}"}
+    real = tracemalloc.get_traced_memory()[0] - before
+    tracemalloc.stop()
+    assert d._overhead.ratio > 1.5, "the learned ratio never left its prior"
+    assert 0.5 * real <= d._used <= 2.5 * real, (d._used, real)

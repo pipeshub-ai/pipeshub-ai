@@ -15,6 +15,7 @@ import fcntl
 import os
 import pickle
 import secrets
+import sys
 import sqlite3
 import threading
 from collections import OrderedDict
@@ -68,9 +69,9 @@ class ScratchStore:
         self._tables = 0
         self.closed = False
 
-    def wrote(self) -> None:
-        """Count a write; commit every few thousand (one transaction per write made the scan the slowest phase)."""
-        self._pending += 1
+    def wrote(self, n: int = 1) -> None:
+        """Count writes; commit every few thousand (one transaction per write made the scan the slowest phase)."""
+        self._pending += n
         if self._pending >= 20_000:
             self.db.commit()
             self._pending = 0
@@ -155,6 +156,44 @@ def sweep_stale(directory: str) -> int:
     return removed
 
 
+def live_size(obj: Any, _seen: set[int] | None = None) -> int:
+    """Bytes an object keeps alive in the interpreter (strings, containers, dataclass attributes), not its pickle's."""
+    seen = _seen if _seen is not None else set()
+    if id(obj) in seen:
+        return 0
+    seen.add(id(obj))
+    size = sys.getsizeof(obj)
+    if isinstance(obj, dict):
+        size += sum(live_size(k, seen) + live_size(v, seen) for k, v in obj.items())
+    elif isinstance(obj, (list, tuple, set, frozenset)):
+        size += sum(live_size(item, seen) for item in obj)
+    elif hasattr(obj, "__dict__"):
+        size += live_size(vars(obj), seen)
+    return size
+
+
+class _Overhead:
+    """Live bytes per pickled byte of one table's entries, learned from a sample of its own values (EWMA)."""
+
+    def __init__(self) -> None:
+        self.ratio = 3.0
+        self.live_per_item = 0.0
+        self._n = 0
+
+    def wants(self, value: Any) -> bool:
+        """Whether this value is a sample: only sampled values are pickled and measured; the rest are sized by the ratio."""
+        self._n += 1
+        return self._n % 16 == 1
+
+    def size(self, value: Any, pickled: int) -> int:
+        if pickled:
+            live = live_size(value)
+            self.ratio = 0.8 * self.ratio + 0.2 * (live / pickled)
+            self.live_per_item = 0.8 * self.live_per_item + 0.2 * live if self.live_per_item else live
+            return live + 120
+        return int(self.live_per_item) + 120   # + the cache's own entry (key, tuple, OrderedDict slot)
+
+
 def _enc(key: Any) -> str:
     if isinstance(key, str):
         return key
@@ -168,12 +207,14 @@ class SpillDict(MutableMapping):
         self._s = store
         self._t = store.table()
         self._cap = cache_bytes
+        self._overhead = _Overhead()
         self._cache: OrderedDict[str, tuple[Any, int]] = OrderedDict()
         self._used = 0
         self._n = 0
         self.faults = 0
         # Until the first eviction the cache holds every entry, so a miss in it is a miss for good: no disk read.
         self._evicted = False
+        self._dirty: dict[str, Any] = {}   # key -> original key; value is in the cache until flushed
         # After that, keys recently found absent (ladders probe the same missing names again and again).
         self._absent: OrderedDict[str, None] = OrderedDict()
 
@@ -186,6 +227,8 @@ class SpillDict(MutableMapping):
         self._used += size
         self._absent.pop(key, None)
         while self._used > self._cap and len(self._cache) > 1:
+            if self._dirty:
+                self.flush()        # an entry leaves the cache only once it is on disk
             _, (_, s) = self._cache.popitem(last=False)
             self._used -= s
             self._evicted = True
@@ -209,20 +252,30 @@ class SpillDict(MutableMapping):
             self._note_absent(key)
             raise KeyError(key)
         self.faults += 1
-        self._remember(key, value, len(pickle.dumps(value, 5)))
+        pickled = len(pickle.dumps(value, 5))
+        self._remember(key, value, self._overhead.size(value, pickled))
         return value
+
+    def flush(self) -> None:
+        if not self._dirty:
+            return
+        rows = [(k, pickle.dumps((orig, self._cache[k][0]), 5)) for k, orig in self._dirty.items() if k in self._cache]
+        self._dirty.clear()
+        with self._s.lock:
+            self._s.db.executemany(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", rows)
+            self._s.wrote(len(rows))
 
     def __setitem__(self, key: Any, value: Any) -> None:
         original, key = key, _enc(key)
-        blob = pickle.dumps((original, value), 5)
-        with self._s.lock:
-            self._s.db.execute(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", (key, blob))
-            self._s.wrote()
-        self._remember(key, value, len(blob))
+        self._remember(key, value, self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0))
+        self._dirty[key] = original
+        if len(self._dirty) >= 4000:
+            self.flush()
         self._n = -1
 
     def __delitem__(self, key: Any) -> None:
         key = _enc(key)
+        self._dirty.pop(key, None)
         with self._s.lock:
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
         old = self._cache.pop(key, None)
@@ -248,14 +301,19 @@ class SpillDict(MutableMapping):
             self._absent.popitem(last=False)
 
     def __len__(self) -> int:
+        self.flush()
         with self._s.lock:
             return self._s.db.execute(f"SELECT count(*) FROM {self._t}").fetchone()[0]
 
     def __bool__(self) -> bool:
+        return bool(self._dirty) or bool(self._cache) or self._len_disk_nonzero()
+
+    def _len_disk_nonzero(self) -> bool:
         with self._s.lock:
             return self._s.db.execute(f"SELECT 1 FROM {self._t} LIMIT 1").fetchone() is not None
 
     def __iter__(self) -> Iterator[str]:
+        self.flush()
         with self._s.lock:
             keys = [pickle.loads(v)[0] for (v,) in self._s.db.execute(f"SELECT v FROM {self._t}")]  # noqa: S301
         return iter(keys)
@@ -293,25 +351,35 @@ class SpillMulti(SpillDict):
 
     def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
         super().__init__(store, cache_bytes)
+        self._pending_rows: list[tuple[str, str]] = []
         with store.lock:
             store.db.execute(f"DROP TABLE {self._t}")
             store.db.execute(f"CREATE TABLE {self._t}(k TEXT, v TEXT)")
             store.db.execute(f"CREATE INDEX {self._t}_k ON {self._t}(k)")
 
     def _rows(self, key: str) -> list:
+        self.flush()
         with self._s.lock:
             return [v for (v,) in self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=? ORDER BY rowid", (key,))]
 
+    def flush(self) -> None:
+        if not self._pending_rows:
+            return
+        rows, self._pending_rows = self._pending_rows, []
+        with self._s.lock:
+            self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", rows)
+            self._s.wrote(len(rows))
+
     def append(self, key: Any, item: Any) -> None:
         key = _enc(key)
-        with self._s.lock:
-            self._s.db.execute(f"INSERT INTO {self._t} VALUES(?,?)", (key, item))
-            self._s.wrote()
+        self._pending_rows.append((key, item))
+        if len(self._pending_rows) >= 4000:
+            self.flush()
         hit = self._cache.get(key)
         if hit is not None:                      # keep a cached list current; an uncached one is read on demand
             hit[0].append(item)
-            self._cache[key] = (hit[0], hit[1] + len(item) + 16)
-            self._used += len(item) + 16
+            self._cache[key] = (hit[0], hit[1] + len(item) + 56)
+            self._used += len(item) + 56
         self._absent.pop(key, None)
 
     def __getitem__(self, key: Any) -> Any:
@@ -327,11 +395,12 @@ class SpillMulti(SpillDict):
             self._note_absent(key)
             raise KeyError(key)
         self.faults += 1
-        self._remember(key, rows, sum(len(v) + 16 for v in rows) + 64)
+        self._remember(key, rows, sum(len(v) + 56 for v in rows) + 200)
         return rows
 
     def __setitem__(self, key: Any, value: Any) -> None:
         key = _enc(key)
+        self.flush()
         with self._s.lock:
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
             self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", [(key, v) for v in value])
@@ -341,6 +410,7 @@ class SpillMulti(SpillDict):
 
     def __delitem__(self, key: Any) -> None:
         key = _enc(key)
+        self.flush()
         with self._s.lock:
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
         self._cache.pop(key, None)
@@ -351,6 +421,7 @@ class SpillMulti(SpillDict):
             return True
         if key in self._absent:
             return False
+        self.flush()
         with self._s.lock:
             found = self._s.db.execute(f"SELECT 1 FROM {self._t} WHERE k=? LIMIT 1", (key,)).fetchone() is not None
         if not found:
@@ -358,14 +429,16 @@ class SpillMulti(SpillDict):
         return found
 
     def __len__(self) -> int:
+        self.flush()
         with self._s.lock:
             return self._s.db.execute(f"SELECT count(DISTINCT k) FROM {self._t}").fetchone()[0]
 
     def __bool__(self) -> bool:
-        with self._s.lock:
-            return self._s.db.execute(f"SELECT 1 FROM {self._t} LIMIT 1").fetchone() is not None
+        self.flush()
+        return self._len_disk_nonzero()
 
     def __iter__(self) -> Iterator[str]:
+        self.flush()
         with self._s.lock:
             keys = [k for (k,) in self._s.db.execute(f"SELECT DISTINCT k FROM {self._t}")]
         return iter(keys)
