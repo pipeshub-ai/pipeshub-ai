@@ -419,3 +419,59 @@ async def test_without_a_worker_loop_the_leases_are_released_when_the_handler_en
     leases = c.concurrency_manager
     assert leases.acquired and sorted(leases.released) == sorted(leases.acquired)  # type: ignore[attr-defined]
     assert not c._leases
+
+
+async def test_another_handlers_synchronous_call_does_not_release_this_record(worker, monkeypatch) -> None:
+    """The worker loop is shared: one handler stuck in a synchronous call stalls every other. A delivery cut meanwhile keeps its
+    record lease until its own cleanup, which runs once the loop turns again, has finished."""
+    from app.services.messaging.postgres import consumer as mod
+
+    monkeypatch.setattr(mod, "_WORKER_ANSWER_WAIT_S", 0.3)
+    order: list = []
+    gated = _GatedCleanup(worker, order)
+    c = _consumer(worker, gated.handler, order)
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+    await until(lambda: bool(gated._gate))   # this handler is in its body
+    unblock = threading.Event()
+
+    async def other_handler() -> None:
+        unblock.wait(10)  # another delivery's synchronous parse holds the shared loop
+
+    blocked = asyncio.run_coroutine_threadsafe(other_handler(), worker.loop)  # type: ignore[arg-type]
+    try:
+        # past the budget (0.4 s) and the answer wait (0.3 s), with margin: the record must still be held
+        done, _ = await asyncio.wait({run}, timeout=BUDGET_S + 0.3 + 0.8)
+        assert not done and "release record" not in order, order
+    finally:
+        unblock.set()
+    await asyncio.wrap_future(blocked)
+    await asyncio.wait_for(gated.started.wait(), 5)   # the loop turned: this handler's cleanup runs now
+    assert "release record" not in order
+    gated.finish()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(run, 5)
+    assert order.index("unwound") < order.index("release record"), order
+
+
+async def test_a_lease_lost_during_a_stop_still_waits_for_the_cleanup(worker, monkeypatch) -> None:
+    """stop() cancels the delivery, then the renewal cancels it again for a lost lease: neither ends the wait for the handler's
+    cleanup, so stop() returns only after it, and the delivery ends as held."""
+    from app.services.messaging.postgres.consumer import RecordHeld
+
+    monkeypatch.setattr(messaging_env.__class__, "record_processing_timeout_for", lambda *_a, **_k: 30.0, raising=False)
+    order: list = []
+    gated = _GatedCleanup(worker, order)
+    c = _consumer(worker, gated.handler, order)
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+    c._tasks.add(run)
+    await until(lambda: bool(gated._gate))
+    stopping = asyncio.create_task(c.stop())
+    await asyncio.wait_for(gated.started.wait(), 5)   # cancelled by the stop; its cleanup is running
+    c.concurrency_manager.lost_pools.add(next(p for p, _h in c.concurrency_manager.acquired if p.startswith("record:")))  # type: ignore[attr-defined]
+    await c._renew_leases()                            # cancels the same delivery a second time
+    done, _ = await asyncio.wait({stopping}, timeout=0.5)
+    assert not done and "release record" not in order, order
+    gated.finish()
+    await asyncio.wait_for(stopping, 5)
+    assert isinstance(run.exception(), RecordHeld)
+    assert order.index("unwound") < order.index("release record"), order

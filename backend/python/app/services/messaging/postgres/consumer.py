@@ -131,8 +131,9 @@ def _handback_limit() -> int:
 #: writes the record. The record lease stays held and renewed meanwhile; past it the lease is released, so a stuck cleanup cannot
 #: hold the record for ever.
 _UNWIND_WAIT_S = 300.0
-#: Seconds the worker loop is given to run a callback posted after the cancel. A loop that does not is blocked in a synchronous call:
-#: no cleanup can start before that call returns, so the record lease is not held for it.
+#: Seconds a delivery that ended early waits before it asks whether its own handler is stuck in a synchronous call in its body (its
+#: task is the one the worker loop is running, and the cancel has not reached it): no cleanup can start before that call returns, so
+#: the record lease is not held for it. Another handler's synchronous call stalls the shared loop too, but does not release this one.
 _WORKER_ANSWER_WAIT_S = 5.0
 
 
@@ -995,8 +996,10 @@ class PgMessagingConsumer(IMessagingConsumer):
             let_go.append(held)
             self._leases.discard(held)
             self._lease_tasks.pop(held, None)
-            with contextlib.suppress(Exception):
-                await self.concurrency_manager.release(*held)  # type: ignore[union-attr]
+            with contextlib.suppress(Exception):  # shielded: a cancel arriving now must not leave the lease held until it expires
+                await asyncio.shield(self.concurrency_manager.release(*held))  # type: ignore[union-attr]
+
+        drain_task: list[asyncio.Task] = []
 
         try:
             record_slot = await self._take_record_lease(parsed, fallback_key)
@@ -1007,6 +1010,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             async def drain() -> bool:
                 progress = new_progress()
                 progress_cell.append(progress)
+                drain_task.append(asyncio.current_task())  # type: ignore[arg-type]
                 if armed_budget:
                     progress.attach(armed_budget[0])  # moves the deadline only through the owner loop's method
                 begin_progress(progress)
@@ -1031,12 +1035,22 @@ class PgMessagingConsumer(IMessagingConsumer):
 
             # The deadlines of the one wait on the unwind (the worker's answer, then its cleanup), however many cancels interrupt it.
             unwind_until: list[float] = []
-            answered = asyncio.Event()  # the worker loop ran a callback posted after the cancel: it is not blocked
 
-            async def wait_for(event: asyncio.Event, when: float) -> bool:
+            async def wait_drained(when: float) -> bool:
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(event.wait(), max(0.0, when - asyncio.get_running_loop().time()))
-                return event.is_set()
+                    await asyncio.wait_for(drained.wait(), max(0.0, when - claim_loop.time()))
+                return drained.is_set()
+
+            def stuck_in_its_body() -> bool:
+                """This delivery's own task is the one inside the worker loop's current step, and it has not taken the cancel. The loop
+                is shared: a silent loop alone says nothing of this delivery, whose cleanup may already be running beside another's
+                synchronous call. Its own task in a step before the cancel reached it is still in the handler's body."""
+                worker_loop = self._worker.loop if self._worker is not None else None
+                task = drain_task[0] if drain_task else None
+                return (
+                    worker_loop is not None and task is not None
+                    and asyncio.current_task(worker_loop) is task and task.cancelling() == 0
+                )
 
             async def wait_unwound() -> bool:
                 """True once the handler's cleanup (``aclose``), which may still write the record after the attempt ended early, has
@@ -1048,18 +1062,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                 if not unwind_until:
                     now = claim_loop.time()
                     unwind_until.extend((now + _WORKER_ANSWER_WAIT_S, now + _UNWIND_WAIT_S))
-                    worker_loop = self._worker.loop if self._worker is not None else None
-                    try:  # behind the cancel already posted to the worker loop, so it runs only once that loop takes the cancel
-                        if worker_loop is None:
-                            raise RuntimeError("no worker loop")
-                        worker_loop.call_soon_threadsafe(claim_loop.call_soon_threadsafe, answered.set)
-                    except RuntimeError:  # no worker loop, or it closed: its tasks were run to their end
-                        answered.set()
-                if not drained.is_set() and not await wait_for(answered, unwind_until[0]):
-                    # Blocked in a synchronous call: its cleanup cannot start before the call returns, so the record is not held for it.
+                if not await wait_drained(min(unwind_until)) and stuck_in_its_body():
+                    # Its own synchronous call: its cleanup cannot start before the call returns, so the record is not held for it.
                     timing.note(worker_blocked_s=_WORKER_ANSWER_WAIT_S)
                     return False
-                if not await wait_for(drained, unwind_until[1]):
+                if not await wait_drained(unwind_until[1]):
                     # Said once, on the record's index.end line, which also writes the outcome it re-raises.
                     timing.note(unwind_timeout_s=_UNWIND_WAIT_S)
                     return False
@@ -1083,16 +1090,29 @@ class PgMessagingConsumer(IMessagingConsumer):
                         )
                     raise
             except asyncio.CancelledError:
-                lost = record_slot is not None and record_slot in self._lost_leases
-                if lost:
-                    # Our own cancel, sent because the record lease was not renewed: another delivery may own the record now.
+                lost = False
+
+                def take_loss() -> None:
+                    """Our own cancel, sent because the record lease was not renewed: another delivery may own the record now."""
+                    nonlocal lost
+                    if record_slot is None or record_slot not in self._lost_leases:
+                        return
+                    lost = True
                     self._lost_leases.discard(record_slot)
-                    self._leases.discard(record_slot)  # not renewed again, so it cannot cancel the hand-back
+                    self._leases.discard(record_slot)  # not renewed again, so it cannot cancel the delivery again
                     self._lease_tasks.pop(record_slot, None)
                     task = asyncio.current_task()
                     if task is not None:
                         _ = task.uncancel()
-                await wait_unwound()  # the handler's cleanup may still write the record; the outcome below is the same either way
+
+                take_loss()
+                while True:  # the handler's cleanup may still write the record: a later cancel (stop, a lost lease) waits on, to the same bounds
+                    try:
+                        await wait_unwound()
+                        break
+                    except asyncio.CancelledError:
+                        take_loss()
+                take_loss()
                 if lost:
                     raise RecordHeld(f"{record_slot[0]} was lost while the delivery ran; it is redone") from None  # type: ignore[index]
                 raise
