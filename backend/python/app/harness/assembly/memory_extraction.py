@@ -177,8 +177,9 @@ class MemoryExtractionStep:
     async def _extract(self, ending: RunEnding, proposed: list[int]) -> JsonValue:
         recalled = await self._read(self._source.recall)
         turn = await self._read(self._source.turn_proposals)
-        given = {m.memory_id: m.content for m in recalled if m.scope == "user"}
-        known = [*given.values(), *(m.content for m in turn), *proposed_in_turn(ending)]
+        # A correction may replace a user memory the run was given or one this turn proposed (Node allows both).
+        given = {m.memory_id: m.content for m in [*recalled, *turn] if m.scope == "user"}
+        known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *proposed_in_turn(ending)]
         listed = [f"- [{mid}] {content}" for mid, content in given.items()]
         listed += [f"- {c}" for c in known[len(given) :]]
         prompt = (

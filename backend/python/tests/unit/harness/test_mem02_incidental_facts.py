@@ -335,6 +335,18 @@ async def test_mem02_a_correction_names_the_memory_it_replaces_and_only_one_the_
     assert "[mem-acme] The user works at Acme." in json.dumps([m.model_dump(mode="json") for m in call.messages])
 
 
+async def test_mem02_a_correction_may_replace_a_fact_this_turn_proposed() -> None:
+    """CodeRabbit: the turn proposed 'works at Acme', the message corrects it; the proposal is retired, not kept."""
+    earlier = RecalledMemory("mem-turn-1", "user", "fact", "The user works at Acme.")
+    reply = json.dumps({"memories": [{"content": "The user works at Beta.", "kind": "fact", "replaces": "mem-turn-1"}]})
+    w = await _World(reply).open()
+    source = _Source(turn=[earlier])
+    await w.step(source, message="Correction: I work at Beta, not Acme.").run(_ending())
+    assert [(p.content, p.replaces) for p in source.proposals] == [("The user works at Beta.", "mem-turn-1")]
+    [call] = w.inner.calls
+    assert "[mem-turn-1] The user works at Acme." in json.dumps([m.model_dump(mode="json") for m in call.messages])
+
+
 async def test_mem02_one_deadline_bounds_the_whole_pass_a_stalled_node_included() -> None:
     w = await _World(_reply((CTO, "fact"))).open()
     source = _Source(stall=True)
