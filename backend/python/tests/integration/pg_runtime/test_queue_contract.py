@@ -997,7 +997,10 @@ async def test_pg_a_record_cut_by_its_budget_after_progress_resumes_without_a_co
         await c.start(handler)
         await send(pg, 1)
         await until(lambda: len(runs) >= 6, timeout=60.0)
-        await asyncio.sleep(0.5)  # the ack lands
+        for _ in range(300):  # up to 15 s for the ack to land
+            if await pg.queue.backlog("idx", [pg.topic]) == {}:
+                break
+            await asyncio.sleep(0.05)
         assert await pg.queue.backlog("idx", [pg.topic]) == {}  # acked, not dead-lettered
         assert len(commits) == 5
     finally:
