@@ -40,6 +40,11 @@ What it does not do (caveats):
 | `golden.py` | canonical hash of every parsed file, and the diff |
 | `run_tiers.sh` | the cgroup tier runs in Docker |
 | `report.py` | statistics, cgroup counters, tables (stdlib only) |
+| `one_file.py` | one large file of one type (generate it, or run it through the in-process parse path with the governor's gate), with the whole process tree's memory sampled; `--copies N` for N records at once |
+| `spool_sampler.py` | Pss of a process tree from `smaps_rollup`, a cgroup scope's counters, and the size/peak line fit |
+| `spool_matrix.py` | `one_file` runs, each in a fresh `systemd-run --user --scope` with CPU and memory limits (no Docker), and the per-replicate fit of anon peak against size |
+| `download_probe.py` | memory of the consumer's signed-URL download of one file |
+| `abandon_probe.py` | how long work keeps running after its caller's deadline, per mechanism (parse-pool worker, thread, aiohttp, httpx) |
 
 Run everything from `backend/python`. The corpus generator needs `reportlab`,
 `python-docx`, `Pillow` and `numpy`, which the app already depends on.
@@ -59,7 +64,22 @@ estimate refuses early, and every file is checked against the budget by its real
 before it is written. A corpus that would cross it is refused (exit 2, files removed). The same seed and parameters
 give the same bytes; `manifest.json` has a `corpus_id` over them.
 
-## 2. The tier runs (owner, needs Docker)
+## 2. One large file, in a cgroup scope (no Docker)
+
+For per-type memory against file size, `one_file.py` and `spool_matrix.py` run each parse in its
+own `systemd-run --user --scope` with `CPUQuota`, `MemoryMax` and `MemorySwapMax=0`, so
+`memory.peak`, `memory.stat` and `memory.events` belong to that run:
+
+```bash
+python -m tests.perf.parse_bench.one_file gen --type csv --size-mb 30 --out /tmp/f.csv
+python -m tests.perf.parse_bench.spool_matrix cell --type csv --file /tmp/f.csv --reps 3 --out /tmp/cells
+python -m tests.perf.parse_bench.spool_matrix fit --dir /tmp/cells --out /tmp/fits.json
+```
+
+Gate on the scope's counters, not on the in-process Pss sampler: the sampler is a thread and
+under-reads while a long C call holds the GIL (by up to 1.6 GiB on a 190 MiB file).
+
+## 3. The tier runs (owner, needs Docker)
 
 ```bash
 cd backend/python
@@ -104,7 +124,7 @@ commands.
   per-fd reset, which works only where `/sys/fs/cgroup` is writable.)
 - The first run of each cell is checked against `BENCH_GOLDEN`.
 
-## 3. Without Docker (emulated tiers)
+## 4. Without Docker (emulated tiers)
 
 ```bash
 python -m tests.perf.parse_bench.driver --corpus C --mix cpu-heavy --cpus 2 --mem-limit-gb 4 --out run.json
@@ -119,7 +139,7 @@ the run at 85 % of it. **This is not a cgroup run**: nothing enforces the
 limits in the kernel, there is no CFS throttling, and `cgroup` is `null` in the
 result. Use it to compare code on one host, not to fill the targets table.
 
-## 4. Golden diff ("output unchanged")
+## 5. Golden diff ("output unchanged")
 
 ```bash
 # on the reference checkout (main): write
