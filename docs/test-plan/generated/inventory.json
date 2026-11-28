@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2055,
  "claimedTestFiles": 4035,
- "claimedTests": 43445,
+ "claimedTests": 43449,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -4437,7 +4437,7 @@
    "name": "Worker, claimer and loop kernel",
    "status": "built",
    "files": 256,
-   "tests": 1746,
+   "tests": 1747,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4455,7 +4455,7 @@
     "fault": 49,
     "gate-slow": 9,
     "integration": 21,
-    "replay": 73,
+    "replay": 74,
     "unit": 1272
    },
    "markers": {
@@ -4641,7 +4641,7 @@
      "markers": [
       "ga26"
      ],
-     "tests": 9
+     "tests": 10
     },
     {
      "path": "backend/python/tests/harness_replay/test_golden_traces.py",
@@ -17337,7 +17337,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 808,
-   "tests": 18039,
+   "tests": 18042,
    "filesByLevel": {
     "contract": 6,
     "integration": 3,
@@ -17352,7 +17352,7 @@
     "integration-docker": 19,
     "live": 39,
     "replay": 7,
-    "unit": 17869
+    "unit": 17872
    },
    "markers": {
     "ai_agents": 6,
@@ -18672,7 +18672,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/transport/test_prompt_cache_policy.py",
      "level": "unit",
      "markers": [],
-     "tests": 26
+     "tests": 29
     },
     {
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py",
