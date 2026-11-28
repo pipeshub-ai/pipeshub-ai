@@ -13,6 +13,8 @@ import * as mimetypeModule from '../../../../src/modules/storage/mimetypes/mimet
 import { STORAGE_WRITE_FAILED_MESSAGE } from '../../../../src/modules/storage/constants/constants'
 import { NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { StorageConfigurationError } from '../../../../src/libs/errors/storage.errors'
+import { inertWriteState, useInertWriteState } from '../../../support/inert-write-state'
+import { setDocumentRepository } from '../../../../src/libs/repositories/document'
 
 function makeOrgId() {
   return new mongoose.Types.ObjectId().toString()
@@ -89,6 +91,7 @@ function makeDocument(overrides: any = {}): any {
 const withStringId = <T extends { _id: unknown }>(row: T) => ({ ...row, _id: String(row._id) })
 
 describe('StorageController', () => {
+  useInertWriteState()
   let controller: StorageController
   let mockKvs: any
   let mockConfig: any
@@ -266,8 +269,11 @@ describe('StorageController', () => {
 
       await controller.getDocumentById(req, res, next)
       expect(res.statusCode).to.equal(HTTP_STATUS.OK)
-      // The repository hands back plain rows: ids are strings, which serialise the same.
-      expect(JSON.parse(JSON.stringify(res.body))).to.deep.equal(JSON.parse(JSON.stringify(doc)))
+      // The repository hands back plain rows: ids are strings, which serialise the same. The fingerprint is the one added field.
+      const { storageFingerprint, ...row } = JSON.parse(JSON.stringify(res.body))
+      expect(row).to.deep.equal(JSON.parse(JSON.stringify(doc)))
+      expect(storageFingerprint).to.include({ version: 1, verified: false, trusted: false, objectMissing: false })
+      expect(storageFingerprint.object).to.equal(null)
     })
 
     it('should call next with BadRequestError when documentId is missing', async () => {
@@ -394,6 +400,48 @@ describe('StorageController', () => {
       expect(adapter.deleteObject.called).to.be.false
     })
 
+    describe('an upload that completed while it was being aborted', () => {
+      const spied = () => {
+        const spies = {
+          adoptDirectUpload: sinon.stub().resolves(true),
+          clearAwaitingDirectUpload: sinon.stub().resolves(),
+          bumpSeq: sinon.stub().resolves({ writeSeq: 2 }),
+        }
+        const base = inertWriteState()
+        setDocumentRepository(new Proxy(base, { get: (t, prop, r) => (prop in spies ? (spies as any)[prop] : Reflect.get(t, prop, r)) }))
+        return spies
+      }
+
+      it('adopts the object the way a verified read does (its real size), then refuses with 409', async () => {
+        const row = placeholder()
+        adapter.objectExists.resolves(true)
+        adapter.statObject = sinon.stub().resolves({ size: 5, etag: 'e', lastModified: null })
+        const spies = spied()
+        const next = sinon.stub()
+
+        await controller.abortDirectUpload(serviceReq(String(row.orgId), String(row._id)), makeRes(), next)
+
+        expect(spies.adoptDirectUpload.calledOnceWith(String(row.orgId), String(row._id), 5)).to.be.true
+        expect(spies.clearAwaitingDirectUpload.called).to.be.false
+        expect(next.firstCall.args[0].statusCode).to.equal(409)
+      })
+
+      it('falls back to clearing the flag and moving the sequence when the object cannot be stat-ed', async () => {
+        const row = placeholder()
+        adapter.objectExists.resolves(true)
+        adapter.statObject = sinon.stub().rejects(new Error('Method not implemented'))
+        const spies = spied()
+        const next = sinon.stub()
+
+        await controller.abortDirectUpload(serviceReq(String(row.orgId), String(row._id)), makeRes(), next)
+
+        expect(spies.adoptDirectUpload.called).to.be.false
+        expect(spies.clearAwaitingDirectUpload.calledOnce).to.be.true
+        expect(spies.bumpSeq.calledOnce).to.be.true
+        expect(next.firstCall.args[0].statusCode).to.equal(409)
+      })
+    })
+
     it('still reports success when the path could not be cleared', async () => {
       const row = placeholder()
       adapter.objectExists.resolves(false)
@@ -406,6 +454,19 @@ describe('StorageController', () => {
       expect(next.called).to.be.false
       expect(res.body).to.deep.equal({ deleted: true })
       expect(rows).to.have.length(0)
+    })
+
+    it('a storage check that fails keeps the document: a 503 whose cause is the vendor code, with no line of its own', async () => {
+      const row = placeholder()
+      adapter.objectExists.rejects(Object.assign(new Error('n5d-vendor-text'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }))
+      const next = sinon.stub()
+
+      await controller.abortDirectUpload(serviceReq(String(row.orgId), String(row._id)), makeRes(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError)
+      expect(next.firstCall.args[0].cause).to.deep.equal({ status: 403, code: 'AccessDenied' })
+      expect(rows).to.deep.equal([row])
+      expect(mockLogger.error.called || mockLogger.warn.called).to.be.false
     })
 
     it('refuses when the file is in storage, and keeps the document', async () => {
@@ -493,6 +554,10 @@ describe('StorageController', () => {
       expect(findStub.firstCall.args[0]).to.have.property('$nor')
       expect(deleteManyStub.calledAfter(adapter.deleteTree)).to.be.true
       expect(res.body).to.deep.equal({ deleted: 4 })
+      // A static message; the connector and the count are fields.
+      expect(mockLogger.info.args).to.deep.equal([
+        ['Deleted storage documents for a connector', { connector_id: 'conn-1', deleted: 4 }],
+      ])
     })
 
     it('still removes the rows when one tagged document cannot be deleted from storage', async () => {
@@ -560,7 +625,7 @@ describe('StorageController', () => {
       stubFind([{ _id: deleted, orgId, isDeleted: true }])
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, [String(deleted)]), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, [String(deleted)]), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ missing: [String(deleted)] })
     })
@@ -571,9 +636,9 @@ describe('StorageController', () => {
       const orgId = makeOrgId()
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, [String(doc)]), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, [String(doc)]), res, sinon.stub<unknown[]>())
 
-      expect(String(findStub.firstCall.args[0].orgId)).to.equal(orgId)
+      expect(String(findStub.firstCall.args[0]!.orgId)).to.equal(orgId)
       expect(res.body).to.deep.equal({ missing: [String(doc)] })
     })
 
@@ -582,7 +647,7 @@ describe('StorageController', () => {
       const findStub = stubFind([])
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, ['not-an-id', 'not-an-id']), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, ['not-an-id', 'not-an-id']), res, sinon.stub<unknown[]>())
 
       expect(findStub.called).to.be.false
       expect(res.body).to.deep.equal({ missing: ['not-an-id'] })
@@ -771,6 +836,21 @@ describe('StorageController', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(ServiceUnavailableError)
       expect(error.message).to.equal(STORAGE_WRITE_FAILED_MESSAGE)
+      // The error middleware's line says why; the controller writes none, and never the mount path.
+      expect(error.cause).to.deep.equal({})
+      expect(mockLogger.error.called).to.be.false
+    })
+
+    it('reports storage that cannot be opened with the vendor status and code as the cause', async () => {
+      initAdapterStub.rejects(
+        new StorageConfigurationError('Failed to initialize S3 adapter', { originalError: 'n5d-vendor-text', statusCode: 403, code: 'InvalidAccessKeyId' }),
+      )
+
+      const next = sinon.stub()
+      await controller.uploadDocument(makeReq({ body: { fileBuffer: {} } }), makeRes(), next)
+
+      expect(next.firstCall.args[0].cause).to.deep.equal({ status: 403, code: 'InvalidAccessKeyId' })
+      expect(mockLogger.error.called).to.be.false
     })
 
     it('passes on a failure that is not about storage unchanged', async () => {
@@ -1337,6 +1417,30 @@ describe('StorageController', () => {
       expect(next.firstCall.args[0].message).to.contain("The user id in the storage token isn't valid")
     })
 
+    it('refuses an invalid storage vendor BEFORE any byte is written (changed bytes must not sit behind an unchanged row)', async () => {
+      const doc = makeDocument({
+        isVersionedFile: true,
+        versionHistory: [
+          { version: 0, s3: { url: 'v0' }, size: 100 },
+          { version: 1, s3: { url: 'v1' }, size: 200 },
+        ],
+        storageVendor: 'not-a-vendor',
+      })
+      sinon.stub(storageUtils, 'getDocumentInfo').resolves({ document: doc })
+      sinon.stub(DocumentModel, 'findOne').resolves(doc)
+      sinon.stub(storageUtils, 'getDocumentRootPath').returns('org/path/doc')
+      sinon.stub(storageUtils, 'normalizeExtension').returns('.pdf')
+      sinon.stub(storageUtils, 'getCurrentFilePath').returns('current/path')
+      sinon.stub(storageUtils, 'getVersionFilePath').returns('version/path')
+      const clone = sinon.stub(controller, 'cloneDocument').resolves({ statusCode: 200, data: 'rolled-url' })
+      const next = sinon.stub()
+
+      await controller.rollBackToPreviousVersion(makeReq({ body: { version: 0, note: 'n' }, query: {} }), makeRes(), next)
+
+      expect(clone.called, 'no clone ran').to.be.false
+      expect(next.firstCall.args[0].statusCode).to.equal(HTTP_STATUS.BAD_REQUEST)
+    })
+
     it('should throw NotFoundError when document not found', async () => {
       sinon.stub(storageUtils, 'getDocumentInfo').resolves(undefined)
 
@@ -1573,6 +1677,30 @@ describe('StorageController', () => {
 
       await controller.uploadDirectDocument(req as any, res, next)
       expect(next.calledOnce).to.be.true
+      // The thrown error carries the status; the controller writes no line of its own.
+      expect(next.firstCall.args[0].metadata).to.include({ statusCode: 500 })
+      expect(mockLogger.error.called).to.be.false
+    })
+
+    it('a document store that cannot record the link is a 503 whose cause is the store\'s error, with no line of its own', async () => {
+      const doc = makeDocument({ storageVendor: StorageVendor.S3, documentPath: 'org/PipesHub/docs' })
+      sinon.stub(DocumentModel, 'findOne').resolves(doc)
+      sinon.stub(storageUtils, 'normalizeExtension').returns('.pdf')
+      sinon.stub(storageUtils, 'getCurrentFilePath').returns('upload/path')
+      sinon.stub(storageUtils, 'isValidStorageVendor').returns(true)
+      sinon.stub(storageUtils, 'getBaseUrl').returns('https://base.url')
+      const down = new Error('document store down')
+      const base = inertWriteState()
+      setDocumentRepository(
+        new Proxy(base, { get: (t, prop, r) => (prop === 'bumpSeq' ? () => Promise.reject(down) : Reflect.get(t, prop, r)) }),
+      )
+      const next = sinon.stub()
+
+      await controller.uploadDirectDocument(makeReq({ params: { documentId: doc._id.toString() } }) as any, makeRes(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError)
+      expect(next.firstCall.args[0].cause).to.equal(down)
+      expect(mockLogger.error.called).to.be.false
     })
 
     it('should throw when presigned URL is empty', async () => {
@@ -1858,7 +1986,7 @@ describe('StorageController.moveTree collision handling', () => {
       await controller.moveTree(
         makeReq({ orgId, body: { oldPath: 'records/kb/Folder', newPath: 'records/kb/Moved', virtualRecordIds: ['v1'] } }),
         res,
-        sinon.stub(),
+        sinon.stub<unknown[]>(),
       )
 
       expect(moveRemote.called).to.be.false
@@ -1941,7 +2069,7 @@ describe('StorageController.moveTree collision handling', () => {
       await controller.moveTree(
         makeReq({ orgId, body: { oldPath: 'records/kb/a_b', newPath: 'records/kb/HR/a_b', virtualRecordIds: [] } }),
         res,
-        sinon.stub(),
+        sinon.stub<unknown[]>(),
       )
 
       expect(moveRemote.called).to.be.false
@@ -1952,7 +2080,7 @@ describe('StorageController.moveTree collision handling', () => {
 
   it('scopes the tree lookup by orgId, not just the path prefix', async () => {
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 'test-scoped-secret')
     sinon.stub(controller as any, 'getConfiguredStorageType').resolves('local')
     const orgId = makeOrgId()
     const find = sinon.stub(DocumentModel, 'find').returns({
@@ -1962,10 +2090,10 @@ describe('StorageController.moveTree collision handling', () => {
     await controller.moveTree(
       makeReq({ orgId, body: { oldPath: 'records/c1/Folder', newPath: 'records/c1/Renamed' } }),
       makeRes(),
-      sinon.stub(),
+      sinon.stub() as never,
     )
 
-    expect(String(find.firstCall.args[0].orgId)).to.equal(String(orgId))
+    expect(String(((find.firstCall.args as unknown[])[0] as { orgId?: unknown }).orgId)).to.equal(String(orgId))
   })
 
   it('allows folder names containing ".." but rejects a ".." segment', async () => {

@@ -1,4 +1,4 @@
-import { metricsBackend } from '../services/telemetry/metrics-backend';
+import { metricsBackend } from '../services/telemetry/telemetry-impl';
 
 export const docstoreMetrics = {
   nulStripped: metricsBackend.createCounter({
@@ -10,6 +10,12 @@ export const docstoreMetrics = {
     name: 'docstore_fence_refused_total',
     help: 'Writes refused by the store fence',
     labelNames: ['store', 'reason'],
+  }),
+  fenceCheck: metricsBackend.createHistogram({
+    name: 'docstore_fence_check_seconds',
+    help: 'Time spent reading the Mongo fence before a write',
+    labelNames: [],
+    buckets: [0.0005, 0.001, 0.005, 0.01, 0.05, 0.2, 1, 2],
   }),
   rlsViolation: metricsBackend.createCounter({
     name: 'docstore_rls_violation_total',

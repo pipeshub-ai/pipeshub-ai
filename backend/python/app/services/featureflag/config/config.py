@@ -29,6 +29,12 @@ class CONFIG:
     # Defaults to enabled; admins may opt out from Labs. Agent Builder agents
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
+    ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+    # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
+    # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
+    ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"
+    # Scheduled and triggered harness runs (P8a); the worker reads it only to offer ``schedule_create`` (ADR-SCH-01).
+    ENABLE_SCHEDULED_RUNS = "ENABLE_SCHEDULED_RUNS"
     # Serves the knowledge hub's global listing (All records) from per-connector
     # scopes precomputed at each sync, instead of walking every connector's tree
     # on each request. Defaults to disabled; admins opt in from Labs.
@@ -39,6 +45,9 @@ class CONFIG:
     ENABLE_SOFT_DELETE = "ENABLE_SOFT_DELETE"
     # Typed named-entity extraction during indexing. Defaults to disabled.
     ENABLE_NAMED_ENTITY_EXTRACTION = "ENABLE_NAMED_ENTITY_EXTRACTION"
+    # A record is classified (summary, categories, topics) the first time a
+    # search returns it, not right after it is indexed. Defaults to disabled.
+    ENABLE_CLASSIFY_ON_FIRST_USE = "ENABLE_CLASSIFY_ON_FIRST_USE"
     # Indexing also stores each content revision as a directory of artifact
     # files beside the stored record. Nothing reads them yet. Defaults to disabled.
     ENABLE_ARTIFACT_WRITE = "ENABLE_ARTIFACT_WRITE"

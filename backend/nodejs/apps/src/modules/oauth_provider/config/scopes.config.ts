@@ -274,17 +274,17 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     category: 'Code',
     requiresUserConsent: true,
   },
+  'code:write': {
+    name: 'code:write',
+    description: 'Push local repositories to be indexed into the code graph',
+    category: 'Code',
+    requiresUserConsent: true,
+  },
 
   // Configuration (Admin only)
   'config:read': {
     name: 'config:read',
     description: 'Read system configuration',
-    category: 'Configuration',
-    requiresUserConsent: true,
-  },
-  'config:write': {
-    name: 'config:write',
-    description: 'Update system configuration',
     category: 'Configuration',
     requiresUserConsent: true,
   },
@@ -338,7 +338,29 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
   },
 };
 
-/** Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes). */
+/**
+ * Scopes no token may hold any more. Organization configuration changes only from an
+ * interactive session, so `config:write` is not offered, a request for it is refused,
+ * and a token issued before the change loses it when it is used.
+ */
+export const RetiredTokenScopes: ReadonlySet<string> = new Set([
+  'config:write',
+]);
+
+export const RETIRED_SCOPE_MESSAGE =
+  "config:write can't be granted to tokens; change configuration in the PipesHub UI";
+
+/** `scopes` without the retired ones. */
+export function withoutRetiredScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((scope) => !RetiredTokenScopes.has(scope));
+}
+
+/**
+ * Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes).
+ * `code:write` is not one: a pushed repository is indexed only into the pusher's own
+ * personal connector, and the device login app every user signs in with is cut to the
+ * scopes a member may hold.
+ */
 export const AdminOnlyScopes = new Set<string>([
   'org:write',
   'org:admin',
@@ -346,7 +368,6 @@ export const AdminOnlyScopes = new Set<string>([
   'user:delete',
   'usergroup:write',
   'team:write',
-  'config:write',
   'crawl:write',
   'crawl:delete',
 ]);
@@ -365,11 +386,16 @@ export const DefaultMcpScopes = [
   'kb:upload',
   'team:read',
   'user:read',
+  // No /mcp tool needs it, so discovery leaves it out (McpToolScopes). It
+  // stays in the cap so a client registered with it, and the tokens it holds,
+  // keep working.
   'usergroup:read',
   'config:read',
   'agent:read',
   'agent:execute',
   'connector:read',
+  'connector:write',
+  'connector:sync',
   'code:read',
   'project:read',
   'project:write',
@@ -397,7 +423,13 @@ export const AgentMcpScopes = [
   'kb:upload',
   'user:read',
   'connector:read',
+  // Lets an agent add a web source (pipeshub_add_web_source): create the
+  // connector, save its start URL and start the crawl.
+  'connector:write',
+  'connector:sync',
   'code:read',
+  // Lets the CLI push a local repository to be indexed (pipeshub index).
+  'code:write',
 ] as const;
 
 /**
@@ -405,7 +437,9 @@ export const AgentMcpScopes = [
  * both in Node and in the Python service it forwards to, plus `offline_access`
  * so MCP clients get a refresh token. Clients such as Claude Code request
  * every scope in `scopes_supported`, so discovery advertises only these.
- * MCP_SCOPES stays the cap on what any token may hold.
+ * MCP_SCOPES stays the cap on personal access tokens, service tokens, dynamically
+ * registered clients and the device login app. An app registered in Developer
+ * settings is capped by its creator's role instead (`AdminOnlyScopes`).
  */
 export const McpToolScopes = [
   'offline_access',
@@ -419,10 +453,11 @@ export const McpToolScopes = [
   'kb:write',
   'kb:upload',
   'connector:read',
+  'connector:write',
+  'connector:sync',
   'config:read',
   'user:read',
   'team:read',
-  'usergroup:read',
   'code:read',
 ] as const;
 

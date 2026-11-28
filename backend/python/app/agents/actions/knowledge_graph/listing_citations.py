@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Set on a state that renders a listing for an API caller rather than a chat
+# answer: a Citation ID names a citation only an answer can resolve.
+LISTING_CITATIONS_OFF_KEY = "listing_citations_off"
+
 # Lines of `Record.to_llm_context()` that state facts about the record rather
 # than identify it (ids, URLs, MIME type). The dates follow
 # `RecordDates.header_lines`, which an uploaded file's header uses too.
@@ -58,6 +62,11 @@ def context_facts(context_block: str | None) -> str:
     return " · ".join(line.removeprefix("* ") for line in lines if line.startswith(_FACT_LINE_PREFIXES))
 
 
+def _joined(earlier: str, later: str) -> str:
+    parts = [part for facts in (earlier, later) for part in (facts or "").split(" · ") if part]
+    return " · ".join(dict.fromkeys(parts))
+
+
 async def cite_listed_records(
     state: ChatState,
     graph_provider: Any,  # noqa: ANN401
@@ -69,9 +78,10 @@ async def cite_listed_records(
 
     Only ever called with records the listing already checked the user may
     open. Returns nothing when the records cannot be loaded; the listing is
-    then shown without Citation IDs, as before.
+    then shown without Citation IDs, as before. Nothing either for a run that
+    has no answer to cite into (``LISTING_CITATIONS_OFF_KEY``: an API route).
     """
-    if not facts:
+    if not facts or state.get(LISTING_CITATIONS_OFF_KEY):
         return {}
     frontend_url = await resolve_frontend_url(state.get("config_service"))
     try:
@@ -96,14 +106,13 @@ async def cite_listed_records(
         ref_mapper = state["citation_ref_mapper"] = CitationRefMapper()
     existing = state.get("tool_records")
     existing = existing if isinstance(existing, list) else []
-    # A record listed again replaces its earlier listing: the newest facts are
-    # the ones shown. One that states nothing new (a name-only list_files row, or
-    # page 2 of a navigate, which has no header) keeps the facts its Citation ID
-    # was first given for, since that ID is the same.
+    # A record listed again keeps one copy that quotes every listing: its Citation
+    # ID is the same, and the answer may cite what either listing said (an amount
+    # one matched, the entity another connected it to).
     for r in existing:
         rid = r.get("id") if isinstance(r, dict) else None
-        if rid in listed and r.get(LISTED_FACTS_KEY) and not listed[rid][LISTED_FACTS_KEY]:
-            listed[rid][LISTED_FACTS_KEY] = r[LISTED_FACTS_KEY]
+        if rid in listed and r.get(LISTED_FACTS_KEY):
+            listed[rid][LISTED_FACTS_KEY] = _joined(r[LISTED_FACTS_KEY], listed[rid][LISTED_FACTS_KEY])
     state["tool_records"] = [
         r for r in existing if not (isinstance(r, dict) and LISTED_FACTS_KEY in r and r.get("id") in listed)
     ] + list(listed.values())

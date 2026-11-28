@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import signal
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,6 +28,9 @@ from app.utils.libreoffice_convert import (
     unreadable_file_as_parse_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _fake_proc(returncode: int = 0, stderr: bytes = b"") -> MagicMock:
@@ -114,9 +120,13 @@ def test_other_errors_propagate_unchanged() -> None:
 
 
 def _run_libreoffice_as(
-    monkeypatch: pytest.MonkeyPatch, script: str
+    monkeypatch: pytest.MonkeyPatch, script: str, ready_file: Path | None = None
 ) -> tuple[list[asyncio.subprocess.Process], asyncio.Event]:
-    """Answer ``which`` as installed and run ``script`` in place of LibreOffice."""
+    """Answer ``which`` as installed and run ``script`` in place of LibreOffice.
+
+    With ``ready_file``, the process is handed back only once the script has
+    written it, so the conversion timeout starts after the worker is up.
+    """
     started: list[asyncio.subprocess.Process] = []
     running = asyncio.Event()
     real_exec = asyncio.create_subprocess_exec
@@ -125,6 +135,8 @@ def _run_libreoffice_as(
         if args[:2] == ("which", "libreoffice"):
             return _fake_proc(returncode=0)
         process = await real_exec("/bin/sh", "-c", script, **kwargs)
+        if ready_file is not None:
+            await _read_pid(ready_file)
         started.append(process)
         running.set()
         return process
@@ -158,6 +170,107 @@ async def test_a_timed_out_conversion_that_ignores_terminate_is_killed(monkeypat
     assert started[0].returncode is not None
     # The indexer runs this conversion in-process: a timeout must not be retried forever.
     assert MessageErrorClassifier.classify_by_exception(caught.value) == MessageErrorType.TERMINAL
+
+
+def _alive(pid: int) -> bool:
+    # Z and X are both dead: a reaped zombie passes through X (EXIT_DEAD) before its /proc entry goes,
+    # so a check that counts only Z can see a dead worker come back to life.
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] not in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+async def _until(predicate: Callable[[], bool], seconds: float) -> bool:
+    """Poll ``predicate`` until it holds or ``seconds`` pass; the last answer, so a slow host only waits longer."""
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return predicate()
+        await asyncio.sleep(0.02)
+    return True
+
+
+def _tree_script(pid_file: Path) -> str:
+    # Like oosplash -> soffice.bin: the launcher forks a worker that ignores TERM.
+    return (
+        f"sh -c \"trap '' TERM; echo \\$\\$ > {shlex.quote(str(pid_file))}; exec sleep 60\" & wait"
+    )
+
+
+def _written_pid(pid_file: Path) -> int | None:
+    text = pid_file.read_text() if pid_file.exists() else ""
+    return int(text) if text.endswith("\n") else None
+
+
+async def _read_pid(pid_file: Path) -> int:
+    assert await _until(lambda: _written_pid(pid_file) is not None, seconds=10), "worker never started"
+    pid = _written_pid(pid_file)
+    assert pid is not None
+    return pid
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads process state from /proc")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["timeout", "cancel", "cancel-twice"])
+async def test_no_process_of_the_conversion_survives_a_timeout_or_cancel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    pid_file = tmp_path / "worker.pid"
+    started, running = _run_libreoffice_as(monkeypatch, _tree_script(pid_file), ready_file=pid_file)
+    monkeypatch.setattr(libreoffice_convert, "_STOP_GRACE_SECONDS", 0.3)
+    monkeypatch.setattr(
+        libreoffice_convert, "LIBREOFFICE_CONVERT_TIMEOUT_SECONDS", 1.0 if how == "timeout" else 60
+    )
+    slots = CrossLoopSemaphore(1)
+    monkeypatch.setattr(libreoffice_convert, "conversion_slots", slots)
+    signals: list[signal.Signals] = []
+    terminated = asyncio.Event()
+    real_signal = libreoffice_convert._signal
+
+    def signal_and_note(process: object, sig: signal.Signals, **kwargs: object) -> None:
+        real_signal(process, sig, **kwargs)
+        signals.append(sig)
+        terminated.set()
+
+    monkeypatch.setattr(libreoffice_convert, "_signal", signal_and_note)
+    outdirs: list[Path] = []
+    fake_exec = libreoffice_convert.asyncio.create_subprocess_exec
+
+    async def note_outdir(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
+        if "--outdir" in args:
+            outdirs.append(Path(args[args.index("--outdir") + 1]))
+        return await fake_exec(*args, **kwargs)
+
+    monkeypatch.setattr(libreoffice_convert.asyncio, "create_subprocess_exec", note_outdir)
+
+    task = asyncio.create_task(convert_with_libreoffice(b"doc data", "doc", "docx"))
+    await asyncio.wait_for(running.wait(), timeout=10)
+    worker = await _read_pid(pid_file)
+    assert _alive(worker)
+    if how.startswith("cancel"):
+        task.cancel()
+        if how == "cancel-twice":
+            # The second cancel lands while the stop waits out the grace period after TERM.
+            await asyncio.wait_for(terminated.wait(), timeout=5)
+            task.cancel()
+            # The worker ignores TERM: until the stop ends, its slot and temp dir stay taken.
+            while not task.done():
+                assert slots.in_use == 1
+                assert outdirs[0].is_dir()
+                await asyncio.sleep(0.01)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with pytest.raises(DocumentProcessingError, match="timed out"):
+            await task
+
+    assert signal.SIGKILL in signals  # the whole group was killed before the conversion returned
+    assert started[0].returncode is not None  # reaped, not a zombie
+    assert slots.in_use == 0
+    assert not outdirs[0].exists()
+    # The worker was killed, but its new parent (init) reaps it in its own time.
+    assert await _until(lambda: not _alive(worker), seconds=10), f"worker {worker} survived"
 
 
 @pytest.mark.asyncio

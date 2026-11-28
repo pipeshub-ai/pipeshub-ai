@@ -18,6 +18,7 @@ import {
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
+import { withWriteWindow } from './storage.write-window';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -39,6 +40,7 @@ import {
   extractUserId,
   normalizeExtension,
   requireId,
+  storageUnavailable,
   validateFileAndDocumentName,
   writeToStorage,
 } from '../utils/utils';
@@ -121,6 +123,7 @@ export class UploadDocumentService {
         size,
         extension,
         originalname,
+        this.storageVendor,
       );
       if (!placeholderDocument || !placeholderDocument.document) {
         throw new InternalServerError('Failed to create placeholder document');
@@ -200,11 +203,7 @@ export class UploadDocumentService {
         concatenatedPath,
       );
     } catch (error) {
-      logger.error('Could not get a direct-upload URL from storage', {
-        documentId: documentId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+      throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
     }
     const baseUrl = storageURL ? getBaseUrl(storageURL) : undefined;
     if (!storageURL || !baseUrl) {
@@ -217,7 +216,7 @@ export class UploadDocumentService {
       // Never the URL itself. A presigned URL carries its own authorization,
       // so anyone who can read the log can perform the upload until it
       // expires — and dev logs get retained, exported and shared.
-      logger.info('Presigned url generated for direct upload', {
+      logger.debug('Presigned url generated for direct upload', {
         documentId,
       });
     }
@@ -231,14 +230,16 @@ export class UploadDocumentService {
     } else if (this.storageVendor === StorageVendor.AzureBlob) {
       patch.azureBlob = { url: baseUrl };
     }
-    const saved = await getDocumentRepository().update(
+    // Path, flag, vendor URL and the sequence in one write: the link can change this document's bytes from now on.
+    const marked = await getDocumentRepository().markAwaitingDirectUpload(
       orgId,
       documentId,
       patch,
     );
-    if (!saved) {
+    if (!marked) {
       throw new NotFoundError('Document does not exist');
     }
+    const saved = marked.row;
 
     res.setHeader('Location', storageURL);
     res.setHeader('x-document-id', documentId);
@@ -402,6 +403,27 @@ export class UploadDocumentService {
       mimeType: string;
     },
   ): Promise<void> {
+    // The bytes and the final save run in one writer window (a late loser of a keyed takeover writes inside it too). The response
+    // leaves after the window ended, so a reader that follows it finds the document settled.
+    const saved = await withWriteWindow(savedDocument, () =>
+      this.writeAndSaveUpload(savedDocument, leaseToken, upload),
+    );
+    res.status(200).json(saved);
+  }
+
+  private async writeAndSaveUpload(
+    savedDocument: Document,
+    leaseToken: string | undefined,
+    upload: {
+      documentName: string | undefined;
+      documentPath: string | undefined;
+      orgId: string;
+      isVersioned: boolean;
+      fileExtension: string;
+      buffer: Buffer;
+      mimeType: string;
+    },
+  ): Promise<Document> {
     const {
       documentName,
       documentPath,
@@ -426,16 +448,12 @@ export class UploadDocumentService {
 
     let uploadResult: StorageServiceResponse<string>;
     try {
-      uploadResult = await writeToStorage(
-        this.storageServiceWrapper,
-        {
-          buffer,
-          mimeType,
-          documentPath: concatenatedPath,
-          isVersioned,
-        },
-        { documentId: savedDocument._id },
-      );
+      uploadResult = await writeToStorage(this.storageServiceWrapper, {
+        buffer,
+        mimeType,
+        documentPath: concatenatedPath,
+        isVersioned,
+      });
     } catch (error) {
       if (leaseToken === undefined) {
         // A failed write does not prove the file is absent: a request can time
@@ -487,14 +505,12 @@ export class UploadDocumentService {
     }
 
     if (isVersioned === false) {
-      const saved = await this.saveUpload(
+      return await this.saveUpload(
         savedDocument,
         patch,
         addedVersions,
         leaseToken,
       );
-      res.status(200).json(saved);
-      return;
     }
 
     if (savedDocument.versionHistory?.length === 0) {
@@ -535,13 +551,12 @@ export class UploadDocumentService {
         });
       }
     }
-    const saved = await this.saveUpload(
+    return await this.saveUpload(
       savedDocument,
       patch,
       addedVersions,
       leaseToken,
     );
-    res.status(200).json(saved);
   }
 
   /** The upload's final write; for a keyed one, only while it holds the lease. */
@@ -596,8 +611,6 @@ export class UploadDocumentService {
       isVersioned: document.isVersionedFile,
     };
 
-    return writeToStorage(this.storageServiceWrapper, cloneFilePayload, {
-      documentPath: newDocumentFilePath,
-    });
+    return writeToStorage(this.storageServiceWrapper, cloneFilePayload);
   }
 }

@@ -16,7 +16,9 @@ Focuses on:
 - on_new_app_users error path
 """
 
+import logging
 import uuid
+from typing import Never
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,7 +27,6 @@ from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
     DeleteSource,
-    EntityRelations,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -51,6 +52,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordGroupType,
     RecordType,
     RelatedExternalRecord,
     SQLTableRecord,
@@ -85,6 +87,8 @@ def _make_processor():
     proc.messaging_producer.send_messages = AsyncMock(
         side_effect=lambda topic, messages: [True] * len(messages)
     )
+    # Title events have their own tests (test_dsp_record_title_events.py); here they would only share send_messages.
+    proc._publish_record_titles = AsyncMock()
     return proc
 
 
@@ -126,10 +130,13 @@ def _make_tx_store():
     tx_store.get_record_by_key = AsyncMock(return_value=None)
     tx_store.batch_upsert_nodes = AsyncMock()
     tx_store.get_user_by_email = AsyncMock(return_value=None)
+    tx_store.get_users_by_emails = AsyncMock(return_value={})
     tx_store.get_user_group_by_external_id = AsyncMock(return_value=None)
     tx_store.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1", "id": "org-1"}])
     tx_store.delete_edges_to = AsyncMock(return_value=0)
     tx_store.delete_edges_from = AsyncMock(return_value=0)
+    tx_store.delete_edges_between_collections = AsyncMock(return_value=0)
+    tx_store.replace_record_entity_relations = AsyncMock()
     tx_store.delete_parent_child_edge_to_record = AsyncMock()
     tx_store.delete_edge = AsyncMock(return_value=True)
     tx_store.get_edge = AsyncMock(return_value=None)
@@ -200,6 +207,76 @@ class TestPlaceholdersAreRestricted:
             "node-1", CollectionNames.USERS.value, "conn-1", CollectionNames.APPS.value,
             CollectionNames.USER_APP_RELATION.value,
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop_grants", [True, False])
+    async def test_withdraw_takes_the_users_own_grants_only_when_asked(self, drop_grants: bool) -> None:
+        from app.config.constants.arangodb import Connectors
+        from app.models.entities import AppUser
+
+        proc, tx_store = _make_processor(), _make_tx_store()
+        order: list[str] = []
+        tx_store.delete_edge = AsyncMock(side_effect=lambda *a: order.append("link"))
+        tx_store.remove_user_access_to_connector = AsyncMock(side_effect=lambda *a: order.append("grants"))
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        user = AppUser(id="node-1", app_name=Connectors.JIRA, connector_id="c", source_user_id="a", email="a@x.com", full_name="a")
+
+        await proc.withdraw_app_user_access("conn-1", [user], drop_grants=drop_grants)
+
+        if drop_grants:
+            tx_store.remove_user_access_to_connector.assert_awaited_once_with("conn-1", "node-1")
+            # Where each statement commits alone, a failure after the first leaves the safe state.
+            assert order == ["grants", "link"]
+        else:
+            tx_store.remove_user_access_to_connector.assert_not_awaited()
+            assert order == ["link"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("open_already", [True, False])
+    async def test_the_org_team_is_let_in_only_after_unlinked_users_lose_their_grants(self, open_already: bool) -> None:
+        """Every call removes the grants left on users the connector does not link, the gate open or not, in one
+        statement that checks the link (a user linked meanwhile keeps theirs), then lets the All team through and says
+        whether the edge is there."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc.org_id = "org-1"
+        calls: list[tuple] = []
+        edges = {("org-1", "conn-1")} if open_already else set()
+        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(side_effect=lambda c: calls.append(("drop", c)))
+
+        async def ensure_team_app_edge(connector_id: str, org_id: str) -> None:
+            calls.append(("open", org_id))
+            edges.add((org_id, connector_id))
+
+        tx_store.ensure_team_app_edge = AsyncMock(side_effect=ensure_team_app_edge)
+        tx_store.get_edge = AsyncMock(side_effect=lambda f, fc, t, tc, c, **k: {"_key": "e"} if ("org-1", t) in edges else None)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        assert await proc.open_app_to_org_team("conn-1") is True
+        assert calls == [("drop", "conn-1"), ("open", "org-1")]
+        assert edges == {("org-1", "conn-1")}
+
+    @pytest.mark.asyncio
+    async def test_an_org_without_its_all_team_is_not_reported_open(self) -> None:
+        """The store writes no edge when the All team is missing, without an error: the caller must not save a
+        confirmation for a gate that is not open."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc.org_id = "org-1"
+        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(return_value=0)
+        tx_store.ensure_team_app_edge = AsyncMock()
+        tx_store.get_edge = AsyncMock(return_value=None)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        assert await proc.open_app_to_org_team("conn-1") is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_cleanup_leaves_the_org_team_out(self) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc.org_id = "org-1"
+        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+        tx_store.ensure_team_app_edge = AsyncMock()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        with pytest.raises(ConnectionError):
+            await proc.open_app_to_org_team("conn-1")
+        tx_store.ensure_team_app_edge.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_withdraw_drops_the_access_cache_when_a_later_delete_fails(self) -> None:
@@ -308,6 +385,40 @@ class TestAccessRuleFollowsTheSource:
 
         assert self._written(tx_store).access_rule == AccessRule.RESTRICTED
         tx_store.batch_update_nodes.assert_not_called()
+
+
+class TestAPlaceholderWritesNoContentEdges:
+    """A stub names no one and links nothing. Connectors save stubs through the
+    same record save (ancestor backfills), and a real sync of the same record
+    can land first; the stub's empty lists must not replace the real record's
+    links, people or mentions."""
+
+    @staticmethod
+    def _stub(record_class: type[Record], record_type: RecordType, **fields: object) -> Record:
+        return record_class(
+            id="rec-1", org_id="org-1", external_record_id="ext-1", record_name="r",
+            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
+            connector_id="conn-1", version=1, source_created_at=1000, source_updated_at=2000,
+            record_type=record_type, is_placeholder=True, **fields,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", [
+        lambda c: c._stub(TicketRecord, RecordType.TICKET, assignee_email="a@x.com", related_external_records=[]),
+        lambda c: c._stub(_MessageRecord, RecordType.MESSAGE, related_external_records=[]),
+    ])
+    async def test_a_stub_saved_over_the_real_record_leaves_its_edges(self, make) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        existing = TestAccessRuleFollowsTheSource._existing("OPEN")
+        tx_store.get_record_by_external_id.return_value = existing
+        tx_store.batch_update_nodes = AsyncMock()
+
+        await proc._process_record(make(self), [], tx_store)
+
+        tx_store.delete_edges_by_relationship_types.assert_not_awaited()
+        tx_store.delete_edges_from.assert_not_awaited()
+        tx_store.delete_edges_to.assert_not_awaited()
+        tx_store.get_user_by_email.assert_not_awaited()
 
 
 class TestCreatePlaceholderPullRequest:
@@ -902,6 +1013,26 @@ class TestOnNewRecordGroupsAdvanced:
         assert (CollectionNames.INHERIT_PERMISSIONS.value, rg.id, "parent-rg-internal-id") in written
 
     @pytest.mark.asyncio
+    async def test_replaced_edges_all_point_at_the_replaced_node(self) -> None:
+        """replace_edges_to keeps an old edge whose source is in the new list, so every new edge must target to_id."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        tx_store.get_record_group_by_external_id = AsyncMock(
+            return_value=RecordGroup(id="rg-1", external_group_id="ext-g1", name="G", group_type="DRIVE",
+                                     connector_name=ConnectorsEnum.GOOGLE_MAIL, connector_id="conn-1"),
+        )
+        rg = RecordGroup(external_group_id="ext-g1", name="G", group_type="DRIVE",
+                         connector_name=ConnectorsEnum.GOOGLE_MAIL, connector_id="conn-1")
+        org_grant = Permission(type=PermissionType.READ, entity_type=EntityType.ORG)
+
+        await proc.on_new_record_groups([(rg, [org_grant])])
+
+        to_id, to_collection, edges, _ = tx_store.replace_edges_to.await_args.args
+        assert edges
+        assert {(e["to_id"], e["to_collection"]) for e in edges} == {(to_id, to_collection)}
+
+    @pytest.mark.asyncio
     async def test_unknown_grants_keep_the_stored_ones(self) -> None:
         """None means the connector could not read the grants."""
         proc = _make_processor()
@@ -1134,6 +1265,70 @@ class TestOnNewUserGroups:
 
         tx_store.batch_upsert_user_groups.assert_awaited()
         tx_store.batch_create_edges.assert_awaited()
+
+    @staticmethod
+    def _deadlock() -> Exception:
+        class TransientError(Exception):
+            pass
+
+        return TransientError("{neo4j_code: Neo.TransientError.Transaction.DeadlockDetected}")
+
+    @staticmethod
+    def _group() -> AppUserGroup:
+        return AppUserGroup(
+            app_name=ConnectorsEnum.GOOGLE_MAIL,
+            connector_id="conn-1",
+            source_user_group_id="ext-ug-1",
+            name="Test Group",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_deadlock_the_retry_gets_past_logs_no_error(self, monkeypatch) -> None:
+        """Two syncs writing the same members deadlock, and the retry succeeds. An
+        error here set off alerts for groups that were saved."""
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        tx_store.get_user_group_by_external_id = AsyncMock(side_effect=[self._deadlock(), None])
+
+        await proc.on_new_user_groups([(self._group(), [])])
+
+        proc.logger.error.assert_not_called()
+        warned = [str(call.args[0]) for call in proc.logger.warning.call_args_list]
+        assert any("Transaction on_new_user_groups failed" in message for message in warned)
+        tx_store.batch_upsert_user_groups.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_deadlock_on_every_attempt_logs_one_error(self, monkeypatch) -> None:
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        async def deadlock(**_kwargs: object) -> Never:
+            raise self._deadlock()
+
+        tx_store.get_user_group_by_external_id = AsyncMock(side_effect=deadlock)
+
+        with pytest.raises(Exception, match="DeadlockDetected"):
+            await proc.on_new_user_groups([(self._group(), [])])
+
+        assert tx_store.get_user_group_by_external_id.await_count == 6
+        assert proc.logger.error.call_count == 1
+        assert "Transaction on_new_user_groups failed" in str(proc.logger.error.call_args.args[0])
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_is_not_retried_still_logs_an_error(self) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        tx_store.get_user_group_by_external_id = AsyncMock(side_effect=ValueError("graph unreachable"))
+
+        with pytest.raises(ValueError):
+            await proc.on_new_user_groups([(self._group(), [])])
+
+        proc.logger.error.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_user_not_found_logs_warning(self):
@@ -1775,7 +1970,7 @@ class TestFailedPrincipalLookupsStopRewrites:
         with pytest.raises(RuntimeError, match="read failed"):
             await proc.on_new_app_roles([(role, [member])])
 
-        assert tx_store.get_user_by_email.await_args.kwargs == {"raise_on_error": True}
+        assert tx_store.get_user_by_email.await_args.kwargs == {"raise_on_error": True, "org_id": proc.org_id}
         tx_store.replace_edges_to.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1877,7 +2072,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "unknown@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is False
         proc.logger.warning.assert_called()
 
     @pytest.mark.asyncio
@@ -1895,7 +2090,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
 
     @pytest.mark.asyncio
     async def test_skips_edge_without_to(self):
@@ -1914,7 +2109,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         tx_store.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1934,7 +2129,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         tx_store.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1957,7 +2152,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         tx_store.batch_create_edges.assert_awaited_once()
         # Should have created 2 edges
         edges = tx_store.batch_create_edges.call_args[0][0]
@@ -1983,7 +2178,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         # The upsert overwrites the edge: a delete first would lose it if the upsert failed.
         tx_store.delete_edge.assert_not_awaited()
         tx_store.batch_create_edges.assert_awaited_once()
@@ -2010,7 +2205,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         # No new edges created
         tx_store.batch_create_edges.assert_not_awaited()
 
@@ -2033,7 +2228,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
-        assert result is None
+        assert result is True
         tx_store.batch_create_edges.assert_awaited()
 
     @pytest.mark.asyncio
@@ -2064,6 +2259,7 @@ class TestMigrateGroupPermissionsToUser:
             "grp-1", "user@test.com", "conn-1", tx_store
         )
 
+        assert result is False                    # a grant was not moved: the caller keeps the group
         # Should log warning for first edge
         proc.logger.warning.assert_called()
         # Should still create edge for second
@@ -2345,7 +2541,7 @@ class TestHandleRecordGroupKeptForTheTrash:
         proc, tx_store = _make_processor(), _make_tx_store()
         tx_store.get_record_group_by_external_id.return_value = self._found(kept=True)
         tx_store.take_back_kept_record_group = AsyncMock(return_value=False)
-        record = _make_record(external_record_group_id="ext-g")
+        record = _make_record(external_record_group_id="ext-g", record_group_type=RecordGroupType.DRIVE)
 
         group_id = await proc._handle_record_group(record, tx_store)
 
@@ -2500,7 +2696,7 @@ class TestDeletePermissionFromRecord:
         with pytest.raises(RuntimeError, match="read failed"):
             await proc.delete_permission_from_record("rec-1", "user@test.com")
 
-        assert tx_store.get_user_by_email.await_args.kwargs == {"raise_on_error": True}
+        assert tx_store.get_user_by_email.await_args.kwargs == {"raise_on_error": True, "org_id": proc.org_id}
         tx_store.batch_delete_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -2679,7 +2875,7 @@ class TestOnNewAppUsers:
 
         await proc.on_new_app_users([user])
 
-        tx_store.batch_upsert_app_users.assert_awaited_once_with([user])
+        tx_store.batch_upsert_app_users.assert_awaited_once_with([user], proc.org_id)
 
     @pytest.mark.asyncio
     async def test_exception_logged_and_raised(self):
@@ -3017,6 +3213,21 @@ class TestOnUpdatedRecordPermissionsAdditional:
         tx_store.batch_update_nodes.assert_awaited_once_with(
             [{"_key": "rec-1", "accessRule": "RESTRICTED"}], CollectionNames.RECORDS.value,
         )
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_group_is_not_stored_does_not_inherit_from_a_parent_of_another_group(self) -> None:
+        """The same rule as _handle_parent_record: with the record's group not
+        stored, a parent the source puts in another group lends it no audience."""
+        proc, tx_store, record = self._nested(inherit=True)
+        parent = _make_record(external_record_id="ext-parent", external_record_group_id="ext-a", record_group_id="rg-a")
+        parent.id = "parent-1"
+        tx_store.get_record_by_external_id.return_value = parent
+        record.external_record_group_id = "ext-b"
+
+        await proc.on_updated_record_permissions(record, [])
+
+        tx_store.create_inherit_permissions_relation_record.assert_not_called()
+        tx_store.delete_inherit_permissions_relation_record.assert_awaited_once_with("rec-1", "parent-1")
 
     @pytest.mark.asyncio
     async def test_no_belongs_to_edges_runs_process_record(self):
@@ -3513,6 +3724,55 @@ class TestMigrateGroupToUserByExternalId:
 
         tx_store.delete_user_group_by_id.assert_awaited_once_with("grp-1")
 
+    @staticmethod
+    def _group_with_grants(user: MagicMock | None, get_edge: AsyncMock | None = None) -> tuple[DataSourceEntitiesProcessor, MagicMock]:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        group = MagicMock()
+        group.id, group.name = "grp-1", "Test Group"
+        tx_store.get_user_group_by_external_id.return_value = group
+        tx_store.get_user_by_email.return_value = user
+        tx_store.get_edges_from_node.return_value = [
+            {"_key": "e1", "_to": f"{CollectionNames.RECORDS.value}/rec-1", "role": "READER"},
+            {"_key": "e2", "_to": f"{CollectionNames.RECORDS.value}/rec-2", "role": "READER"},
+        ]
+        tx_store.get_edge.side_effect = get_edge or AsyncMock(return_value=None)
+        return proc, tx_store
+
+    @pytest.mark.asyncio
+    async def test_a_user_not_found_in_the_org_keeps_the_group_and_its_grants(self) -> None:
+        proc, tx_store = self._group_with_grants(None)
+
+        await proc.migrate_group_to_user_by_external_id("ext-grp", "user@test.com", "conn-1")
+
+        tx_store.get_user_by_email.assert_awaited_once_with("user@test.com", org_id="org-1")
+        tx_store.delete_user_group_by_id.assert_not_awaited()
+        tx_store.batch_create_edges.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_grant_that_could_not_be_moved_keeps_the_group(self) -> None:
+        user = MagicMock()
+        user.id = "user-1"
+        proc, tx_store = self._group_with_grants(user, AsyncMock(side_effect=[RuntimeError("edge error"), None]))
+
+        await proc.migrate_group_to_user_by_external_id("ext-grp", "user@test.com", "conn-1")
+
+        (edge,) = tx_store.batch_create_edges.await_args.args[0]
+        assert edge["to_id"] == "rec-2"
+        tx_store.delete_user_group_by_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_grants_all_moved_delete_the_group(self) -> None:
+        user = MagicMock()
+        user.id = "user-1"
+        proc, tx_store = self._group_with_grants(user)
+
+        await proc.migrate_group_to_user_by_external_id("ext-grp", "user@test.com", "conn-1")
+
+        assert {e["to_id"] for e in tx_store.batch_create_edges.await_args.args[0]} == {"rec-1", "rec-2"}
+        tx_store.delete_user_group_by_id.assert_awaited_once_with("grp-1")
+
 
 # ===========================================================================
 # _process_record with TicketRecord (lines 784-793)
@@ -3522,7 +3782,7 @@ class TestMigrateGroupToUserByExternalId:
 class TestProcessRecordTicket:
     @pytest.mark.asyncio
     async def test_ticket_record_calls_related_and_user_edges(self):
-        """TicketRecord triggers _handle_related_external_records and _handle_ticket_user_edges."""
+        """TicketRecord triggers _handle_related_external_records and the person edges."""
         proc = _make_processor()
         tx_store = _make_tx_store()
 
@@ -3545,8 +3805,8 @@ class TestProcessRecordTicket:
         assert result is not None
         # Should have called delete_edges_by_relationship_types (from _handle_related_external_records)
         tx_store.delete_edges_by_relationship_types.assert_awaited()
-        # Should have called delete_edges_from (from _handle_ticket_user_edges)
-        tx_store.delete_edges_from.assert_awaited()
+        # The person edges are replaced
+        tx_store.replace_record_entity_relations.assert_awaited()
 
 
 # ===========================================================================
@@ -3641,7 +3901,7 @@ class TestGetUsers:
         result = await proc.get_all_active_users()
 
         assert result == mock_users
-        tx_store.get_users.assert_awaited_once_with("org-1", active=True)
+        tx_store.get_users.assert_awaited_once_with("org-1", active=True, raise_on_error=False)
 
     @pytest.mark.asyncio
     async def test_get_all_app_users(self):
@@ -4411,297 +4671,111 @@ class TestLinkRecordToGroupEdgeCases:
 
 
 # ===========================================================================
-# _prepare_ticket_user_edge (lines 448-483)
-# ===========================================================================
-
-
-class TestPrepareTicketUserEdge:
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_email(self):
-        """Returns None when user_email is None."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        result = await proc._prepare_ticket_user_edge(
-            ticket, None, EntityRelations.ASSIGNED_TO,
-            "assignee_source_timestamp", "source_updated_at", tx_store, "ASSIGNED_TO"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_user_not_found(self):
-        """Returns None when user is not found by email."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-        tx_store.get_user_by_email.return_value = None
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        result = await proc._prepare_ticket_user_edge(
-            ticket, "user@example.com", EntityRelations.ASSIGNED_TO,
-            "assignee_source_timestamp", "source_updated_at", tx_store, "ASSIGNED_TO"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_edge_with_source_timestamp(self):
-        """Returns edge dict with source timestamp from primary attribute."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        user_mock = MagicMock()
-        user_mock.id = "user-1"
-        tx_store.get_user_by_email.return_value = user_mock
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-            assignee_source_timestamp=5000,
-        )
-        ticket.id = "ticket-1"
-
-        result = await proc._prepare_ticket_user_edge(
-            ticket, "user@example.com", EntityRelations.ASSIGNED_TO,
-            "assignee_source_timestamp", "source_updated_at", tx_store, "ASSIGNED_TO"
-        )
-
-        assert result is not None
-        assert result["edgeType"] == EntityRelations.ASSIGNED_TO.value
-        assert result["sourceTimestamp"] == 5000
-        assert "ticket-1" in result["_from"]
-        assert "user-1" in result["_to"]
-
-    @pytest.mark.asyncio
-    async def test_falls_back_to_fallback_timestamp(self):
-        """Uses fallback timestamp when primary is None."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        user_mock = MagicMock()
-        user_mock.id = "user-1"
-        tx_store.get_user_by_email.return_value = user_mock
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        result = await proc._prepare_ticket_user_edge(
-            ticket, "user@example.com", EntityRelations.ASSIGNED_TO,
-            "assignee_source_timestamp", "source_updated_at", tx_store, "ASSIGNED_TO"
-        )
-
-        assert result is not None
-        assert result["sourceTimestamp"] == 2000
-
-    @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
-        """Returns None and logs warning on exception."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-        tx_store.get_user_by_email.side_effect = RuntimeError("db error")
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        result = await proc._prepare_ticket_user_edge(
-            ticket, "user@example.com", EntityRelations.ASSIGNED_TO,
-            "assignee_source_timestamp", "source_updated_at", tx_store, "ASSIGNED_TO"
-        )
-
-        assert result is None
-        proc.logger.warning.assert_called()
-
-
-# ===========================================================================
-# _handle_ticket_user_edges (lines 485-546)
-# ===========================================================================
-
-
-class TestHandleTicketUserEdges:
-    @pytest.mark.asyncio
-    async def test_creates_all_three_edge_types(self):
-        """Creates ASSIGNED_TO, CREATED_BY, REPORTED_BY edges when users exist."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        user_mock = MagicMock()
-        user_mock.id = "user-1"
-        tx_store.get_user_by_email.return_value = user_mock
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-            assignee_email="a@test.com", creator_email="c@test.com", reporter_email="r@test.com",
-        )
-        ticket.id = "ticket-1"
-
-        await proc._handle_ticket_user_edges(ticket, tx_store)
-
-        tx_store.batch_create_entity_relations.assert_awaited_once()
-        edges = tx_store.batch_create_entity_relations.call_args[0][0]
-        assert len(edges) == 3
-
-    @pytest.mark.asyncio
-    async def test_delete_edges_exception_logged(self):
-        """Logs warning when deleting existing edges fails."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-        tx_store.delete_edges_from.side_effect = RuntimeError("db fail")
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        await proc._handle_ticket_user_edges(ticket, tx_store)
-
-        proc.logger.warning.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_no_edges_when_no_emails(self):
-        """Does not create edges when no emails are set."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        ticket = TicketRecord(
-            org_id="org-1", external_record_id="t-1", record_name="Ticket",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.TICKET, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        ticket.id = "ticket-1"
-
-        await proc._handle_ticket_user_edges(ticket, tx_store)
-
-        tx_store.batch_create_entity_relations.assert_not_awaited()
-
-
-# ===========================================================================
-# _handle_project_lead_edge (lines 548-594)
-# ===========================================================================
-
-
-class TestHandleProjectLeadEdge:
-    @pytest.mark.asyncio
-    async def test_creates_lead_by_edge(self):
-        """Creates LEAD_BY edge when lead_email exists and user found."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        user_mock = MagicMock()
-        user_mock.id = "user-1"
-        tx_store.get_user_by_email.return_value = user_mock
-
-        project = ProjectRecord(
-            org_id="org-1", external_record_id="p-1", record_name="Project",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.PROJECT, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-            lead_email="lead@test.com",
-        )
-        project.id = "project-1"
-
-        await proc._handle_project_lead_edge(project, tx_store)
-
-        tx_store.batch_create_entity_relations.assert_awaited_once()
-        edge = tx_store.batch_create_entity_relations.call_args[0][0][0]
-        assert edge["edgeType"] == EntityRelations.LEAD_BY.value
-
-    @pytest.mark.asyncio
-    async def test_no_lead_email_returns_early(self):
-        """Returns early when lead_email is not set."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-
-        project = ProjectRecord(
-            org_id="org-1", external_record_id="p-1", record_name="Project",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.PROJECT, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-        )
-        project.id = "project-1"
-
-        await proc._handle_project_lead_edge(project, tx_store)
-
-        tx_store.batch_create_entity_relations.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_user_not_found_returns_early(self):
-        """Returns early when user not found by email."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-        tx_store.get_user_by_email.return_value = None
-
-        project = ProjectRecord(
-            org_id="org-1", external_record_id="p-1", record_name="Project",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.PROJECT, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-            lead_email="lead@test.com",
-        )
-        project.id = "project-1"
-
-        await proc._handle_project_lead_edge(project, tx_store)
-
-        tx_store.batch_create_entity_relations.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_exception_logs_warning(self):
-        """Logs warning on exception."""
-        proc = _make_processor()
-        tx_store = _make_tx_store()
-        tx_store.delete_edges_from.side_effect = RuntimeError("db fail")
-
-        project = ProjectRecord(
-            org_id="org-1", external_record_id="p-1", record_name="Project",
-            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
-            connector_id="conn-1", record_type=RecordType.PROJECT, version=1,
-            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
-            lead_email="lead@test.com",
-        )
-        project.id = "project-1"
-
-        await proc._handle_project_lead_edge(project, tx_store)
-
-        proc.logger.warning.assert_called()
-
-
-# ===========================================================================
 # _handle_record_permissions - GROUP, ROLE, ORG (lines 619-686)
 # ===========================================================================
 
 
+async def _source_id_read_that_fails(_source_id: str, _connector_id: str, *, raise_on_error: bool = False) -> None:
+    """A graph read that fails, as the store answers it: None unless the caller asks for the error."""
+    if raise_on_error:
+        raise RuntimeError("graph read timed out")
+
+
 class TestHandleRecordPermissionsEntityTypes:
+    @pytest.mark.asyncio
+    async def test_a_user_grant_without_an_email_resolves_by_the_source_user_id(self) -> None:
+        """A source that hides emails (Jira Cloud) grants by its own user id;
+        that member must still get the edge rather than lose access."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        member = MagicMock()
+        member.id = "u-ann"
+        tx_store.get_user_by_source_id = AsyncMock(return_value=member)
+        record = _make_record()
+        record.id = "rec-1"
+        record.connector_id = "conn-1"
+        perm = Permission(type=PermissionType.READ, entity_type=EntityType.USER.value, external_id="acc-1")
+
+        await proc._handle_record_permissions(record, [perm], tx_store)
+
+        tx_store.get_user_by_source_id.assert_awaited_once_with("acc-1", "conn-1", raise_on_error=True)
+        (edges,) = tx_store.batch_create_edges.await_args.args[:1]
+        assert [e["from_id"] for e in edges] == ["u-ann"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_source_id_read_keeps_the_records_previous_grants(self) -> None:
+        """A replace after a read that failed would have written the record's grants without that user."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        stored = {"rec-1": [{"from_id": "u-ann", "to_id": "rec-1"}]}  # the grant the record already has
+
+        async def replace(to_id: str, _coll: str, edges: list[dict], _edge_coll: str) -> None:
+            stored[to_id] = edges
+
+        tx_store.replace_edges_to = AsyncMock(side_effect=replace)
+        tx_store.get_user_by_source_id = AsyncMock(side_effect=_source_id_read_that_fails)
+        record = _make_record()
+        record.id = "rec-1"
+        record.connector_id = "conn-1"
+        perm = Permission(type=PermissionType.READ, entity_type=EntityType.USER.value, external_id="acc-1")
+
+        with pytest.raises(RuntimeError, match="graph read timed out"):
+            await proc._handle_record_permissions(record, [perm], tx_store, replace=True)
+
+        tx_store.replace_edges_to.assert_not_awaited()
+        tx_store.batch_create_edges.assert_not_awaited()
+        assert stored["rec-1"] == [{"from_id": "u-ann", "to_id": "rec-1"}]
+
+    @pytest.mark.asyncio
+    async def test_a_source_id_nobody_has_skips_only_that_user(self) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        bea = MagicMock()
+        bea.id = "u-bea"
+        tx_store.get_user_by_source_id = AsyncMock(side_effect=lambda sid, *_a, **_k: bea if sid == "acc-bea" else None)
+        record = _make_record()
+        record.id = "rec-1"
+        record.connector_id = "conn-1"
+        perms = [Permission(type=PermissionType.READ, entity_type=EntityType.USER.value, external_id=sid)
+                 for sid in ("acc-gone", "acc-bea")]
+
+        await proc._handle_record_permissions(record, perms, tx_store, replace=True)
+
+        (_to, _coll, edges, _edge_coll) = tx_store.replace_edges_to.await_args.args
+        assert [e["from_id"] for e in edges] == ["u-bea"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_source_id_read_fails_the_records_write_for_the_sync_to_retry(self) -> None:
+        """The path: on_new_records rolls its transaction back and raises to its caller (the connector's sync),
+        so the record's write is never reported done with a user left out."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        tx_store.get_user_by_source_id = AsyncMock(side_effect=_source_id_read_that_fails)
+        record = _make_record()
+        record.id = "rec-1"
+        record.connector_id = "conn-1"
+        perm = Permission(type=PermissionType.READ, entity_type=EntityType.USER.value, external_id="acc-1")
+
+        with pytest.raises(RuntimeError, match="graph read timed out"):
+            await proc.on_new_records([(record, [perm])])
+
+        proc.messaging_producer.send_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_user_grant_naming_nobody_known_is_reported(self) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        tx_store.get_user_by_source_id = AsyncMock(return_value=None)
+        record = _make_record()
+        record.id = "rec-1"
+        perm = Permission(type=PermissionType.READ, entity_type=EntityType.USER.value, external_id="acc-1")
+
+        await proc._handle_record_permissions(record, [perm], tx_store)
+
+        tx_store.batch_create_edges.assert_not_awaited()
+        proc.logger.warning.assert_called()
+
     @pytest.mark.asyncio
     async def test_group_permission_found(self):
         """Creates permission edge for GROUP entity when group found."""
@@ -4899,19 +4973,32 @@ class TestResolvePrincipal:
 
     @pytest.mark.asyncio
     async def test_falls_back_to_existing_person(self):
+        """The grant writer takes the person through the upsert (its lock, held to the commit), which finds it and changes nothing."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.get_user_by_email.return_value = None
         tx_store.get_person_by_email = AsyncMock(
             return_value=Person(id="person-9", email="out@x.io")
         )
-        tx_store.upsert_person_by_email = AsyncMock()
+        tx_store.upsert_person_by_email = AsyncMock(return_value="person-9")
 
         assert await proc._resolve_principal("out@x.io", tx_store) == (
             "person-9", CollectionNames.PEOPLE.value
         )
-        tx_store.upsert_person_by_email.assert_not_awaited()
+        tx_store.upsert_person_by_email.assert_awaited_once()
+        assert tx_store.upsert_person_by_email.await_args.args[0].email == "out@x.io"
         tx_store.get_person_by_email.assert_awaited_once_with("out@x.io", proc.org_id, raise_on_error=True)
+
+    @pytest.mark.asyncio
+    async def test_an_existing_person_found_without_create_is_only_read(self) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        tx_store.get_user_by_email.return_value = None
+        tx_store.get_person_by_email = AsyncMock(return_value=Person(id="person-9", email="out@x.io"))
+        tx_store.upsert_person_by_email = AsyncMock()
+
+        assert await proc._resolve_principal("out@x.io", tx_store, create_if_missing=False) == ("person-9", CollectionNames.PEOPLE.value)
+        tx_store.upsert_person_by_email.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_returns_surviving_id_not_local_uuid(self):
@@ -5253,6 +5340,26 @@ class TestOnRecordContentUpdate:
         assert call_args[0][1]["eventType"] == "updateRecord"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("content_changed", "revision", "published"), [
+        (False, "r1", False), (False, "r2", True), (True, "r1", True)],
+        ids=["said_unchanged_and_unchanged", "said_unchanged_but_new_revision", "callers_that_do_not_say"])
+    async def test_a_write_said_to_leave_content_alone_publishes_only_when_the_save_asks_for_indexing(
+        self, content_changed: bool, revision: str, published: bool,
+    ) -> None:
+        """A write only to keep an indexed record's grants keeps its outcome and sends no event, as on_new_records;
+        a new revision re-queues it whatever the caller said. Callers that do not say still publish."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        stored = _make_record(external_revision_id="r1", indexing_status=ProgressStatus.COMPLETED.value)
+        tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        await proc.on_record_content_update(_make_record(external_revision_id=revision), content_changed=content_changed)
+
+        events = [c.args[1]["eventType"] for c in proc.messaging_producer.send_message.call_args_list]
+        assert events == (["updateRecord"] if published else [])
+
+    @pytest.mark.asyncio
     async def test_skips_auto_index_off(self):
         """Skips content update for AUTO_INDEX_OFF records."""
         proc = _make_processor()
@@ -5273,8 +5380,11 @@ class TestOnRecordContentUpdate:
         tx_store = _make_tx_store()
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
 
-        record = _make_record()
+        record = _make_record(external_revision_id="r2")
         record.indexing_status = ProgressStatus.COMPLETED.value
+        # An indexed record whose content changed (a new revision): the save re-queues it.
+        tx_store.get_record_by_external_id = AsyncMock(return_value=_make_record(
+            external_revision_id="r1", indexing_status=ProgressStatus.COMPLETED.value))
 
         with patch.object(proc, "_mark_queued_after_publish", new_callable=AsyncMock) as mock_mark:
             await proc.on_record_content_update(record)
@@ -6070,7 +6180,7 @@ class TestProcessRecordRevisionMatch:
 
     @pytest.mark.asyncio
     async def test_project_record_triggers_lead_edge(self):
-        """ProjectRecord triggers _handle_project_lead_edge."""
+        """ProjectRecord triggers the person edges (LEAD_BY)."""
         proc = _make_processor()
         tx_store = _make_tx_store()
 
@@ -6084,8 +6194,38 @@ class TestProcessRecordRevisionMatch:
         result, _ = await proc._process_record(project, [], tx_store)
 
         assert result is not None
-        # delete_edges_from is called by _handle_project_lead_edge
-        tx_store.delete_edges_from.assert_awaited()
+        # The person edges are replaced
+        tx_store.replace_record_entity_relations.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_mail_record_links_its_sender_and_recipients(self):
+        """KG-13: a mail's member sender and recipients become person edges."""
+        from types import SimpleNamespace
+
+        from app.models.entities import MailRecord
+
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        tx_store.get_users_by_emails = AsyncMock(
+            side_effect=lambda emails, **_: {e: SimpleNamespace(id=f"u-{e.split('@')[0]}") for e in emails},
+        )
+        tx_store.batch_create_entity_relations = AsyncMock()
+        mail = MailRecord(
+            org_id="org-1", external_record_id="m-1", record_name="Mail",
+            origin=OriginTypes.CONNECTOR.value, connector_name=ConnectorsEnum.GOOGLE_MAIL,
+            connector_id="conn-1", record_type=RecordType.MAIL, version=1,
+            mime_type="text/plain", source_created_at=1000, source_updated_at=2000,
+            from_email="ann@acme.com", to_emails=["bob@acme.com"],
+        )
+
+        await proc._process_record(mail, [], tx_store)
+
+        # The mail's account link is replaced last, so read the person call by its collections.
+        calls = tx_store.replace_record_entity_relations.await_args_list
+        edges = next(c.args[3] for c in calls if "users" in c.args[1])
+        assert {(e["_to"], e["edgeType"]) for e in edges} == {
+            ("users/u-ann", "AUTHORED_BY"), ("users/u-bob", "ADDRESSED_TO"),
+        }
 
     @pytest.mark.asyncio
     async def test_record_group_links_when_shared(self):
@@ -6334,7 +6474,7 @@ def _make_code_record(
     connector_id: str = "conn-1",
     external_record_id: str = "/ns/-/blob/HEAD/src/new.py",
     external_revision_id: str = "sha-new",
-    indexing_status: str | None = None,
+    indexing_status: str = ProgressStatus.QUEUED.value,
     is_internal: bool = False,
     version: int = 0,
 ) -> MagicMock:
@@ -6513,7 +6653,10 @@ class TestOnRecordsMovedReindex:
         tx_store.get_record_by_external_id = AsyncMock(return_value=None)
 
         new_record = _make_code_record(record_id="brand-new")
-        processed_record = _make_code_record(record_id="brand-new", is_internal=False)
+        # What the save returns for a new record it wants indexed.
+        processed_record = _make_code_record(
+            record_id="brand-new", is_internal=False, indexing_status=ProgressStatus.NOT_STARTED.value,
+        )
 
         proc = _make_processor()
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
@@ -7191,6 +7334,25 @@ def _renamed_share_file(name: str, mime_type: str) -> FileRecord:
     )
 
 
+class TestOnRecordsMovedRefreshesPeople:
+    """A move can carry a new revision, whose people (author, last editor)
+    may differ, so the moved record's person edges are rewritten like any
+    other update's."""
+
+    pytestmark = pytest.mark.anyio
+
+    async def test_the_moved_record_gets_its_people_rewritten(self) -> None:
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-abc", external_revision_id="sha-before")
+        new_record = _make_code_record(record_id="fresh-uuid", external_revision_id="sha-after")
+        proc = _setup_proc_for_moved(tx_store, old_record=old_record)
+        proc._handle_record_people = AsyncMock()
+
+        await proc.on_records_moved([("/ns/-/blob/HEAD/src/a.py", new_record, [])])
+
+        proc._handle_record_people.assert_awaited_once_with(new_record, tx_store)
+
+
 class TestOnRecordsMovedKeepsStoredState:
     pytestmark = pytest.mark.anyio
 
@@ -7319,6 +7481,7 @@ class TestOnRecordsMovedKbUpload:
         tx_store = _make_tx_store()
         tx_store.get_record_by_external_id = AsyncMock(return_value=None)
         new_record = _make_kb_upload_record()
+        new_record.indexing_status = ProgressStatus.NOT_STARTED.value  # as the save leaves a new record
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
 
         with patch.object(proc, "_process_record", new_callable=AsyncMock, return_value=(new_record, [])):
@@ -7525,9 +7688,15 @@ class TestProcessRecordCompletedReindex:
             weburl="http://old",
             external_revision_id="rev-1",
             is_placeholder=False,
+            record_name="doc",
+            mime_type="text/plain",
+            file_path=None,
         )
         tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         record = MagicMock()
+        # Same type and path as the stored row: only the revision decides here.
+        record.mime_type = "text/plain"
+        record.file_path = None
         record.org_id = "org1"
         record.connector_id = "conn-1"
         record.external_record_id = "ext-1"
@@ -8594,6 +8763,7 @@ class TestRecordBatchTransactions:
         async def process_record(record, permissions, store, moved, **kwargs) -> tuple:
             index = int(record.external_record_id)
             record.id = f"rec-{index}"
+            record.indexing_status = ProgressStatus.NOT_STARTED.value  # a save that asks for indexing
             return await process(record, index, size, moved)
 
         proc._process_record = process_record
@@ -8709,6 +8879,24 @@ class TestOnRecordsMovedGroupChanged:
         mock_cleanup.move_record_tree.assert_awaited_once_with(
             "org-1", "records/conn-1/GroupOld/same.txt", "records/conn-1/GroupNew/same.txt"
         )
+
+    async def test_a_move_to_a_group_that_is_not_stored_leaves_the_old_group(self) -> None:
+        """No group to join (_handle_record_group returns None for an unstored,
+        untyped group), but the old group's membership and access must go."""
+        old_record = _make_old_record(record_id="rec-1", external_revision_id="sha-1")
+        old_record.record_group_id = "group-old"
+        new_record = _make_code_record(record_id="fresh-uuid", external_revision_id="sha-1")
+        new_record.external_record_group_id = "ext-unstored"
+        new_record.shared_with_me_record_group_ids = []
+
+        tx_store = _make_tx_store()
+        proc = _setup_proc_for_moved(tx_store, old_record=old_record)
+
+        await proc.on_records_moved([("/ns/-/blob/HEAD/same.txt", new_record, [])])
+
+        proc._link_record_to_group.assert_awaited_once()
+        args = proc._link_record_to_group.await_args.args
+        assert args[1] is None and args[3] is old_record
 
     async def test_same_group_name_and_parent_unchanged_computes_no_move(self) -> None:
         """Sanity counterpart: name, parent, and group all unchanged -> no
@@ -8925,6 +9113,54 @@ class TestParentRecordInAnotherGroup:
         tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with(stub.id, "rg-b")
         assert _hierarchy_edges(tx_store) == [("rg-b", stub.id)]
         tx_store.delete_edge.assert_awaited_once_with(*_group_to_record_edge("rg-b", "story-1"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("epic_group", "inherits"), [("ext-a", False), ("ext-b", True)])
+    async def test_a_record_whose_group_is_not_stored_inherits_only_from_a_parent_of_its_source_group(
+        self, epic_group: str, inherits: bool
+    ) -> None:
+        """The story's project is not stored and the story names no group type, so
+        it is in no group: an epic of another project still lends it no audience."""
+        proc = _make_processor()
+        epic = self._epic(record_group_id="rg-a" if epic_group == "ext-a" else None, external_record_group_id=epic_group)
+        tx_store = self._store({"ext-epic": epic})
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+
+        await proc._process_record(self._story(record_group_type=None), [], tx_store)
+
+        tx_store.batch_upsert_record_groups.assert_not_awaited()
+        tx_store.create_record_relation.assert_awaited_once_with(
+            "epic-1", "story-1", RecordRelations.PARENT_CHILD.value
+        )
+        if inherits:
+            tx_store.create_inherit_permissions_relation_record.assert_awaited_once_with("story-1", "epic-1")
+        else:
+            tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+            tx_store.delete_inherit_permissions_relation_record.assert_awaited_once_with("story-1", "epic-1")
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_moved_to_a_group_that_is_not_stored_leaves_its_old_group(self) -> None:
+        """Stored in project A, the story now names project B, which is not stored
+        and has no type to store it with: it leaves A now, not on its next write."""
+        proc = _make_processor()
+        stored = self._story(record_group_id="rg-a")
+        stored.external_record_group_id = "ext-a"
+        stored.parent_external_record_id = None
+        tx_store = self._store({"ext-story": stored})
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+        incoming = self._story(record_group_type=None, record_group_id="rg-a")
+        incoming.parent_external_record_id = None
+
+        await proc._process_record(incoming, [], tx_store)
+
+        tx_store.link_record_to_group.assert_awaited_once()
+        args, kwargs = tx_store.link_record_to_group.await_args
+        assert args[1] is None and kwargs["leaving_group_id"] == "rg-a"
+        tx_store.delete_inherit_permissions_relation_record_group.assert_awaited_once_with("story-1", "rg-a")
+        tx_store.delete_edge.assert_awaited_once_with(*_group_to_record_edge("rg-a", "story-1"))
+        written = [r for call in tx_store.batch_upsert_records.await_args_list for r in call.args[0]]
+        assert written and all(r.record_group_id is None for r in written)
 
     @pytest.mark.asyncio
     async def test_a_link_stub_without_a_group_joins_its_childs_group(self) -> None:
@@ -9295,7 +9531,7 @@ class TestAConflictInsideARecordSliceIsNotSwallowed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failing_call", [
-        "delete_edges_by_relationship_types", "delete_edges_from", "delete_edges_to", "get_user_by_email",
+        "delete_edges_by_relationship_types", "replace_record_entity_relations", "delete_edges_to", "get_users_by_emails",
     ])
     async def test_a_deadlock_in_an_optional_edge_write_reaches_the_caller(self, failing_call: str) -> None:
         proc, tx_store = _make_processor(), _make_tx_store()
@@ -9304,11 +9540,18 @@ class TestAConflictInsideARecordSliceIsNotSwallowed:
             id="rec-1", connector_id="conn-1", assignee_email="a@x.com", lead_email="a@x.com",
             mentioned_user_ids=[], mentioned_group_ids=[], involved_user_source_ids=[], author_id=None,
         )
+        record_fields = {
+            "id": "rec-1", "org_id": "org-1", "external_record_id": "ext-1", "record_name": "r",
+            "origin": OriginTypes.CONNECTOR.value, "connector_name": ConnectorsEnum.GOOGLE_MAIL,
+            "connector_id": "conn-1", "version": 1, "source_created_at": 1000, "source_updated_at": 2000,
+        }
+        project = ProjectRecord(record_type=RecordType.PROJECT, lead_email="a@x.com", **record_fields)
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="a@x.com", **record_fields)
         handlers = {
             "delete_edges_by_relationship_types": lambda: proc._handle_related_external_records(record, [], tx_store),
-            "delete_edges_from": lambda: proc._handle_project_lead_edge(record, tx_store),
+            "replace_record_entity_relations": lambda: proc._handle_record_people(project, tx_store),
             "delete_edges_to": lambda: proc._handle_message_entity_edges(record, tx_store),
-            "get_user_by_email": lambda: proc._handle_ticket_user_edges(record, tx_store),
+            "get_users_by_emails": lambda: proc._handle_record_people(ticket, tx_store),
         }
 
         with pytest.raises(TransientError):
@@ -9369,7 +9612,7 @@ class TestMovesAgainstTheTransactionCache:
                 created_at=1, parsing_status=None, extraction_status=None,
                 processing_started_at=None, reason=None, is_vlm_ocr_processed=False,
                 md5_hash=None, size_in_bytes=None, storage_document_id=None,
-                parent_external_record_id=None,
+                parent_external_record_id=None, record_group_id=None,
             )
             for rid, ext in rows.items()
         }
@@ -9416,3 +9659,49 @@ class TestMovesAgainstTheTransactionCache:
 
         survivors = {rid: row.external_record_id for rid, row in graph.rows.items()}
         assert survivors == {"X": "log.2", "Y": "log.1"}
+
+
+def _store(*, transient: bool, tx_store: object) -> MagicMock:
+    """A data store that reports its failures as transient (a lost race) or not, as the decorator and the boundary read them."""
+    from app.connectors.core.base.data_store.data_store import DataStoreProvider
+    store = MagicMock(spec=DataStoreProvider)
+    store.is_transient_error = MagicMock(return_value=transient)
+    store.transaction = MagicMock(return_value=_make_ctx(tx_store))
+    return store
+
+
+class TestReapExternalAppUsersBoundary:
+    """The reaper is cleanup: a race lost to concurrent writers on its last attempt reaps nothing, returns 0 and logs one warning (no driver text, no
+    error record), so the sync that called it carries on. Any other failure still raises and logs as before."""
+
+    @staticmethod
+    def _proc(error: Exception, *, transient: bool) -> tuple[DataSourceEntitiesProcessor, AsyncMock]:
+        proc = _make_processor()
+        proc.logger = logging.getLogger("reap-boundary-test")
+        tx_store = _make_tx_store()
+        tx_store.reap_stale_external_app_relations = AsyncMock(side_effect=error)
+        proc.data_store_provider = _store(transient=transient, tx_store=tx_store)
+        return proc, tx_store.reap_stale_external_app_relations
+
+    @pytest.mark.asyncio
+    async def test_a_conflict_that_outlasts_the_retries_reaps_nothing_with_one_warning(self, monkeypatch, caplog) -> None:
+        from app.connectors.core.base.data_store import graph_data_store
+        monkeypatch.setattr(graph_data_store, "_retry_delay", lambda _attempt: 0)
+        proc, reap = self._proc(RuntimeError("Query failed: [1200] write-write conflict on key secret-key"), transient=True)
+        with caplog.at_level(logging.WARNING):
+            assert await proc.reap_external_app_users("conn-1") == 0
+        assert reap.await_count > 1      # retried first
+        ours = [r for r in caplog.records if r.name == "reap-boundary-test"]
+        assert [r.levelno for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert [r.levelno for r in ours] == [logging.WARNING] * reap.await_count      # one per attempt: the retries' warnings, then the skip
+        assert "secret-key" not in ours[-1].getMessage() and "not reaped" in ours[-1].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_still_raises_and_logs_an_error(self, monkeypatch, caplog) -> None:
+        from app.connectors.core.base.data_store import graph_data_store
+        monkeypatch.setattr(graph_data_store, "_retry_delay", lambda _attempt: 0)
+        proc, reap = self._proc(RuntimeError("db down"), transient=False)
+        with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="db down"):
+            await proc.reap_external_app_users("conn-1")
+        assert reap.await_count == 1
+        assert [r.levelno for r in caplog.records if r.name == "reap-boundary-test"] == [logging.ERROR]

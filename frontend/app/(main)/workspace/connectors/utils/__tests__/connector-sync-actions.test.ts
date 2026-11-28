@@ -16,10 +16,10 @@ vi.mock('@/config', async () => {
   return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
 });
 
-const { useAuthStore } = await import('@/lib/store/auth-store');
+const { useAuthStore } = await import('@/config');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useConnectorsStore } = await import('../../store');
-const { startConnectorSync, runConnectorResync, toggleConnectorSyncOn, assertLocalFsRootPathAvailable } =
+const { startConnectorSync, runConnectorResync, toggleConnectorSyncOn, toggleConnectorSyncOff, assertLocalFsRootPathAvailable } =
   await import('../connector-sync-actions');
 const { LOCAL_FS_DESKTOP_OFFLINE, LOCAL_FS_DESKTOP_OWNED_BY_OTHER_DEVICE } = await import('../../constants');
 
@@ -57,7 +57,7 @@ function installDesktop(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  useAuthStore.setState({ accessToken: jwtExpiringIn(3600), refreshToken: 'r' });
+  useAuthStore.setState({ accessToken: jwtExpiringIn(3600) });
   useConnectorsStore.getState().reset();
   useConnectorsStore.getState().setActiveConnectors([instance()]);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -106,7 +106,7 @@ describe('startConnectorSync', () => {
 
     expect(await startConnectorSync({ _key: 'c1' })).toEqual({ kind: 'backend' });
 
-    expect(api.sent.find((r) => r.url.endsWith('/toggle'))?.body).toEqual({ type: 'sync' });
+    expect(api.sent.find((r) => r.url.endsWith('/toggle'))?.body).toEqual({ type: 'sync', enabled: true });
     expect(api.count(`POST ${BASE}/c1/resync`)).toBe(0);
     expect(card()).toMatchObject({ isActive: true, status: 'SYNCING' });
   });
@@ -176,6 +176,26 @@ describe('runConnectorResync', () => {
   });
 });
 
+describe('toggleConnectorSyncOff', () => {
+  it('turns sync off', async () => {
+    const api = fakeApi({ [`POST ${BASE}/c1/toggle`]: { status: 200 } });
+    const outcome = await toggleConnectorSyncOff('c1', 'Slack');
+    expect(outcome).toEqual({ kind: 'backend' });
+    expect(api.sent[0].body).toEqual({ type: 'sync', enabled: false });
+  });
+
+  it('reports a Local FS connector whose desktop app refuses instead of throwing', async () => {
+    fakeApi({ [`POST ${BASE}/c1/toggle`]: desktopRefusal(LOCAL_FS_DESKTOP_OFFLINE, 'Studio Mac') });
+    const outcome = await toggleConnectorSyncOff('c1', 'Local FS');
+    expect(outcome).toEqual({ kind: 'requires-desktop', reason: 'offline', ownerDeviceName: 'Studio Mac' });
+  });
+
+  it('rethrows the same refusal for any other connector', async () => {
+    fakeApi({ [`POST ${BASE}/c1/toggle`]: desktopRefusal(LOCAL_FS_DESKTOP_OFFLINE) });
+    await expect(toggleConnectorSyncOff('c1', 'Slack')).rejects.toBeTruthy();
+  });
+});
+
 describe('toggleConnectorSyncOn', () => {
   // First Electron case in the file: the bridge caches a successful device identity for the window's life.
   it('refuses to enable when this device cannot identify itself', async () => {
@@ -193,7 +213,7 @@ describe('toggleConnectorSyncOn', () => {
     expect(await toggleConnectorSyncOn('c1', 'Local FS')).toEqual({ kind: 'backend' });
 
     expect(desktop.checkRootPathConflict).toHaveBeenCalledWith('c1', '/Users/ada/Notes');
-    expect(api.sent[0].body).toEqual({ type: 'sync', deviceId: 'dev-1', deviceName: 'Ada’s laptop' });
+    expect(api.sent[0].body).toEqual({ type: 'sync', enabled: true, deviceId: 'dev-1', deviceName: 'Ada’s laptop' });
   });
 
   it('stops the watcher it started when another device owns the connector', async () => {
@@ -210,7 +230,7 @@ describe('toggleConnectorSyncOn', () => {
   it('sends no device for an ordinary connector', async () => {
     const api = fakeApi({ [`POST ${BASE}/c1/toggle`]: { status: 200 } });
     await toggleConnectorSyncOn('c1', 'Slack');
-    expect(api.sent[0].body).toEqual({ type: 'sync' });
+    expect(api.sent[0].body).toEqual({ type: 'sync', enabled: true });
   });
 });
 

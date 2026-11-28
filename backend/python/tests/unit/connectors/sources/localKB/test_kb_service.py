@@ -20,14 +20,12 @@ Covers:
 - list_kb_permissions (success, user not found, no permission, exception)
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from app.config.constants.arangodb import DeleteSource
-
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
-from app.utils.user_messages import action_failed
+from app.config.constants.arangodb import CollectionNames, DeleteSource, ProgressStatus
 from app.config.constants.service import DefaultEndpoints
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -38,10 +36,17 @@ from app.connectors.sources.localKB.handlers.kb_service import (
     folder_levels_in_path,
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.models.entities import FileRecord
+from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
+from app.utils.user_messages import action_failed
+
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
 
 
 # Fixtures live in conftest.py (service, mock_graph_provider, mock_processor, …)
@@ -136,6 +141,24 @@ def _upload_analysis(*, parent_folder_id=None):
 # ===========================================================================
 
 
+from app.connectors.sources.localKB.upload_grant import GrantedDocument  # noqa: E402
+
+
+class _AnyGrant(dict):
+    """Stands for a grant that names every record key and gives it the document ``ext-<key>``: these tests are about
+    what the service builds, not who may upload (that is test_kb_upload_grant.py and
+    test_kb_upload_foreign_pointer.py)."""
+
+    def get(self, key, default=None) -> object:
+        return GrantedDocument(f"ext-{key}", "application/pdf", "pdf")
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+_ANY_GRANT = _AnyGrant()
+
+
 class TestCreateKnowledgeBase:
     @pytest.mark.asyncio
     async def test_success(self, service):
@@ -170,6 +193,256 @@ class TestCreateKnowledgeBase:
         kb_data = service.graph_provider.batch_upsert_nodes.call_args[0][0][0]
         assert kb_data["createdBy"] == "external-user-1"
         assert kb_data["vectorMembershipBackfilled"] is True
+
+    @pytest.mark.asyncio
+    async def test_hidden_kb_is_owned_by_owner_user_id_not_the_caller(self, service) -> None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
+            users = {
+                "editor-1": {"id": "ek1", "_key": "ek1", "fullName": "Ed", "orgId": "org1"},
+                "owner-1": {"id": "ok1", "_key": "ok1", "fullName": "Ow", "orgId": "org1"},
+            }
+            return users.get(user_id)
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=lookup)
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=_mock_mongo_to_graph
+        )
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+
+        result = await service.create_knowledge_base(
+            "editor-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+        )
+
+        assert result["success"] is True
+        assert result["userRole"] == "WRITER"
+        kb_data = service.graph_provider.batch_upsert_nodes.call_args[0][0][0]
+        assert kb_data["createdBy"] == "owner-1"
+        assert kb_data["isHidden"] is True
+        assert kb_data["initiatedBy"] == "editor-1"
+        perm_edges = next(
+            call.args[0]
+            for call in service.graph_provider.batch_create_edges.call_args_list
+            if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
+        )
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {
+            "ok1": "OWNER",
+            "ek1": "WRITER",
+        }
+
+    @pytest.mark.asyncio
+    async def test_owner_user_id_is_rejected_unless_the_kb_is_hidden(self, service) -> None:
+        result = await service.create_knowledge_base(
+            "user1", "org1", "My KB", owner_user_id="owner-1",
+        )
+        assert result["success"] is False
+        assert result["code"] == 400
+        service.graph_provider.get_user_by_user_id.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_owner_in_another_org_is_not_found(self, service) -> None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
+            if user_id == "editor-1":
+                return {"id": "ek1", "orgId": "org1"}
+            return {"id": "ok1", "orgId": "org-other"}
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=lookup)
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            return_value={},
+        )
+
+        result = await service.create_knowledge_base(
+            "editor-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+        )
+        assert result["success"] is False
+        assert result["code"] == 404
+
+    @pytest.mark.asyncio
+    async def test_hidden_create_shares_remaining_members_as_the_owner(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "ok1", "orgId": "org1", "fullName": "Ow"}
+        )
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=_mock_mongo_to_graph
+        )
+        service.graph_provider.get_nodes_by_field_in = AsyncMock(
+            side_effect=_teams_in_org({"org1": ["team-1"]})
+        )
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+        service.create_kb_permissions = AsyncMock(
+            return_value={"success": True, "grantedCount": 1}
+        )
+
+        result = await service.create_knowledge_base(
+            "owner-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+            writer_user_ids=["editor-1"],
+            reader_user_ids=["viewer-1"],
+            team_ids=["team-1"],
+        )
+
+        assert result["success"] is True
+        assert service.create_kb_permissions.await_count == 3
+        assert service.create_kb_permissions.await_args_list[0].args[1] == "owner-1"
+        assert service.create_kb_permissions.await_args_list[0].args[2] == ["editor-1"]
+        assert service.create_kb_permissions.await_args_list[1].args[2] == ["viewer-1"]
+        assert service.create_kb_permissions.await_args_list[2].args[3] == ["team-1"]
+
+    @pytest.mark.asyncio
+    async def test_hidden_create_does_not_demote_the_requester_via_reader_grants(
+        self, service,
+    ) -> None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
+            users = {
+                "editor-1": {"id": "ek1", "_key": "ek1", "fullName": "Ed", "orgId": "org1"},
+                "owner-1": {"id": "ok1", "_key": "ok1", "fullName": "Ow", "orgId": "org1"},
+            }
+            return users.get(user_id)
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=lookup)
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=_mock_mongo_to_graph
+        )
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+        service.create_kb_permissions = AsyncMock(
+            return_value={"success": True, "grantedCount": 1}
+        )
+
+        result = await service.create_knowledge_base(
+            "editor-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+            writer_user_ids=["editor-1"],
+            reader_user_ids=["editor-1", "viewer-1"],
+        )
+
+        assert result["success"] is True
+        assert result["userRole"] == "WRITER"
+        perm_edges = next(
+            call.args[0]
+            for call in service.graph_provider.batch_create_edges.call_args_list
+            if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
+        )
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {
+            "ok1": "OWNER",
+            "ek1": "WRITER",
+        }
+        assert service.create_kb_permissions.await_count == 1
+        share = service.create_kb_permissions.await_args_list[0]
+        assert share.args[2] == ["viewer-1"]
+        assert share.args[4] == "READER"
+
+    @pytest.mark.asyncio
+    async def test_owner_user_id_matching_the_caller_stays_owner(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "ok1", "orgId": "org1", "fullName": "Ow"}
+        )
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+
+        result = await service.create_knowledge_base(
+            "owner-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+        )
+
+        assert result["success"] is True
+        assert result["userRole"] == "OWNER"
+        kb_data = service.graph_provider.batch_upsert_nodes.call_args[0][0][0]
+        assert kb_data["createdBy"] == "owner-1"
+        perm_edges = next(
+            call.args[0]
+            for call in service.graph_provider.batch_create_edges.call_args_list
+            if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
+        )
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER"}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_member_share_is_not_reported_as_created(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "ok1", "orgId": "org1", "fullName": "Ow"}
+        )
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=_mock_mongo_to_graph
+        )
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+        service.create_kb_permissions = AsyncMock(
+            return_value={"success": False, "code": 403, "reason": "share refused"}
+        )
+
+        result = await service.create_knowledge_base(
+            "owner-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+            writer_user_ids=["editor-1"],
+        )
+
+        assert result["success"] is False
+        assert result["code"] == 403
+
+    @pytest.mark.asyncio
+    async def test_a_missing_grant_user_is_refused_before_the_kb_is_written(
+        self, service,
+    ) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "ok1", "orgId": "org1", "fullName": "Ow"}
+        )
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            return_value={}
+        )
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+
+        result = await service.create_knowledge_base(
+            "owner-1",
+            "org1",
+            "project:x",
+            is_hidden=True,
+            owner_user_id="owner-1",
+            writer_user_ids=["gone-1"],
+        )
+
+        assert result["success"] is False
+        assert result["code"] == 400
+        service.graph_provider.batch_upsert_nodes.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_initial_grants_are_rejected_unless_hidden(self, service) -> None:
+        result = await service.create_knowledge_base(
+            "user1", "org1", "My KB", writer_user_ids=["editor-1"],
+        )
+        assert result["success"] is False
+        assert result["code"] == 400
+        service.graph_provider.get_user_by_user_id.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):
@@ -494,6 +767,60 @@ class TestDeleteKnowledgeBase:
         assert result["code"] == 403
 
     @pytest.mark.asyncio
+    async def test_the_initiator_can_delete_an_empty_hidden_kb(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
+            "id": "ek1", "fullName": "Ed",
+        })
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"isHidden": True, "initiatedBy": "editor-1"},
+        )
+        service.graph_provider.get_uploaded_document_ids = AsyncMock(return_value=[])
+        service.graph_provider.delete_connector_instance = AsyncMock(return_value={
+            "success": True, "virtual_record_ids": [],
+        })
+
+        result = await service.delete_knowledge_base("kb-orphan", "editor-1", "org1")
+        assert result["success"] is True
+        assert result["code"] == 200
+
+    @pytest.mark.asyncio
+    async def test_another_writer_cannot_delete_a_hidden_orphan(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
+            "id": "ek2", "fullName": "Other",
+        })
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"isHidden": True, "initiatedBy": "editor-1"},
+        )
+        service.graph_provider.get_uploaded_document_ids = AsyncMock(return_value=[])
+
+        result = await service.delete_knowledge_base("kb-orphan", "editor-2", "org1")
+        assert result["success"] is False
+        assert result["code"] == 403
+        service.graph_provider.delete_connector_instance.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_initiator_cannot_delete_a_hidden_kb_that_has_files(
+        self, service,
+    ) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
+            "id": "ek1", "fullName": "Ed",
+        })
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"isHidden": True, "initiatedBy": "editor-1"},
+        )
+        service.graph_provider.get_uploaded_document_ids = AsyncMock(
+            return_value=["doc-1"],
+        )
+
+        result = await service.delete_knowledge_base("kb1", "editor-1", "org1")
+        assert result["success"] is False
+        assert result["code"] == 403
+        service.graph_provider.delete_connector_instance.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_delete_fails(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
             "id": "uk1", "fullName": "Test"
@@ -566,11 +893,37 @@ class TestDeleteKnowledgeBase:
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
-        assert calls[:3] == [
-            "intent:/services/entityCleanup/pending/kb1",
-            "intent:/services/storageRelease/pending/kb1",
+        assert calls[:4] == [
+            "intent:/services/entityCleanup/pending/org1/kb1/r",
+            "intent:/services/storageRelease/pending/org1/kb1/r",
+            "intent:/services/lateWriteSweep/pending/org1/kb1/r",
             "graph-delete",
         ]
+
+    @pytest.mark.asyncio
+    async def test_the_late_write_intent_keeps_the_kbs_record_group(self, service, mock_config_service) -> None:
+        """A KB file's code links carry the KB's record group and no connectorId, and the group goes with the delete."""
+        written: dict[str, dict] = {}
+
+        async def record(key, value) -> bool:
+            written[key] = value
+            return True
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "kb1"}])
+        service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
+        mock_config_service.get_config = AsyncMock(return_value=None)
+        mock_config_service.set_config = AsyncMock(side_effect=record)
+
+        assert (await service.delete_knowledge_base("kb1", "user1", "org1"))["success"] is True
+        assert written["/services/lateWriteSweep/pending/org1/kb1/r"]["recordGroupIds"] == ["kb1"]
+        # The harness also reads the KB's publications on delete; the group read is the one on record groups.
+        group_reads = [
+            c.kwargs for c in service.graph_provider.get_nodes_by_filters.await_args_list
+            if c.kwargs.get("collection") == CollectionNames.RECORD_GROUPS.value
+        ]
+        assert [r["filters"] for r in group_reads] == [{"connectorId": "kb1"}]
 
     @pytest.mark.asyncio
     async def test_no_graph_delete_without_a_recorded_intent(self, service, mock_config_service) -> None:
@@ -659,7 +1012,9 @@ class TestDeleteKBStorageCleanup:
 
     @staticmethod
     def _helper(result=None, error=None):
-        from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+        from app.connectors.core.base.data_processor.storage_cleanup import (
+            StorageReleaseResult,
+        )
 
         helper = AsyncMock()
         helper.release_connector_storage = AsyncMock(
@@ -677,16 +1032,20 @@ class TestDeleteKBStorageCleanup:
     @pytest.mark.asyncio
     async def test_a_completed_release_clears_its_intent(self, service, mock_config_service):
         helper = self._helper()
+        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"])
+        mock_config_service.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: {"orgId": "org1", "connectorId": "kb1", "requestedAt": 1} if "/pending/org1/" in key else None)
 
         await self._cleanup(service, helper)
 
         helper.release_connector_storage.assert_awaited_once_with("org1", "kb1")
-        mock_config_service.delete_config.assert_awaited_once_with("/services/storageRelease/pending/kb1")
+        mock_config_service.delete_config.assert_awaited_once_with("/services/storageRelease/pending/org1/kb1/r")
         helper.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_an_unfinished_release_keeps_its_intent_for_a_retry(self, service, mock_config_service):
-        from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+        from app.connectors.core.base.data_processor.storage_cleanup import (
+            StorageReleaseResult,
+        )
 
         helper = self._helper(StorageReleaseResult(completed=False, failed=1))
 
@@ -694,7 +1053,7 @@ class TestDeleteKBStorageCleanup:
 
         mock_config_service.delete_config.assert_not_awaited()
         key, intent = mock_config_service.set_config.await_args.args
-        assert key == "/services/storageRelease/pending/kb1"
+        assert key == "/services/storageRelease/pending/org1/kb1/r"
         assert intent["attempts"] == 1 and intent["nextAttemptAt"] > 0
         helper.close.assert_awaited_once()
 
@@ -724,7 +1083,8 @@ class TestDeleteKBStorageCleanup:
             mock_asyncio.create_task.call_args[0][0].close()
 
         assert calls == [
-            "/services/entityCleanup/pending/kb1", "/services/storageRelease/pending/kb1", "delete",
+            "/services/entityCleanup/pending/org1/kb1/r", "/services/storageRelease/pending/org1/kb1/r",
+            "/services/lateWriteSweep/pending/org1/kb1/r", "delete",
         ]
 
     @pytest.mark.asyncio
@@ -1646,7 +2006,7 @@ class TestCreateKbPermissions:
 
         assert result == failure
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
-        notified.assert_awaited_once_with("kb1")
+        notified.assert_awaited_once_with("kb1", scope_org=None)  # no org bound in this test: the global bump
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["ORGANIZER", "COMMENTER", "FILEORGANIZER"])
@@ -1838,6 +2198,29 @@ class TestUpdateKbPermission:
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER")
         assert result["success"] is False
         assert result["code"] == 403
+
+    @pytest.mark.asyncio
+    async def test_hidden_kb_allows_demoting_the_creator_when_another_owner_remains(
+        self, service,
+    ) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "rk1", "orgId": "org-1"}
+        )
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            return_value={"creator-mongo": "creator-gk", "u1": "creator-gk"}
+        )
+        service.graph_provider.get_kb_permissions = AsyncMock(
+            return_value={"users": {"creator-gk": "OWNER"}, "teams": {}}
+        )
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"createdBy": "creator-mongo", "isHidden": True}
+        )
+        service.graph_provider.update_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER")
+        assert result["success"] is True
 
     @pytest.mark.asyncio
     async def test_cannot_change_other_owner(self, service):
@@ -2070,6 +2453,56 @@ class TestRemoveKbPermission:
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is False
         assert result["code"] == 403
+
+    @pytest.mark.asyncio
+    async def test_hidden_kb_allows_removing_the_creator_when_another_owner_remains(
+        self, service,
+    ) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "rk1", "orgId": "org-1"}
+        )
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=[
+                {"u1": "creator-gk"},
+                {"creator-mongo": "creator-gk"},
+            ]
+        )
+        service.graph_provider.get_kb_permissions = AsyncMock(
+            return_value={"users": {"creator-gk": "OWNER"}, "teams": {}}
+        )
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"createdBy": "creator-mongo", "isHidden": True}
+        )
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.remove_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
+        assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_hidden_kb_still_refuses_removing_the_last_owner(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "rk1", "orgId": "org-1"}
+        )
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(
+            side_effect=[
+                {"u1": "creator-gk"},
+                {"creator-mongo": "creator-gk"},
+            ]
+        )
+        service.graph_provider.get_kb_permissions = AsyncMock(
+            return_value={"users": {"creator-gk": "OWNER"}, "teams": {}}
+        )
+        service.graph_provider.get_document = AsyncMock(
+            return_value={"createdBy": "creator-mongo", "isHidden": True}
+        )
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+
+        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
+        assert result["success"] is False
+        assert result["code"] == 400
 
     @pytest.mark.asyncio
     async def test_cannot_remove_other_owner(self, service):
@@ -2364,18 +2797,18 @@ class TestUploadRecords:
     @pytest.mark.asyncio
     async def test_upload_records_to_kb(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "test.txt"}])
+        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "test.txt"}], _ANY_GRANT)
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id=None
+            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id=None, granted_documents=_ANY_GRANT
         )
         assert result["success"] is True
 
     @pytest.mark.asyncio
     async def test_upload_records_to_folder(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "test.txt"}])
+        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "test.txt"}], _ANY_GRANT)
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id="f1"
+            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id="f1", granted_documents=_ANY_GRANT
         )
         assert result["success"] is True
 
@@ -2862,9 +3295,8 @@ class TestMoveRecord:
 
 
 # ===========================================================================
-# list_kb_records
+# get_folder_children
 # ===========================================================================
-
 
 
 class TestGetFolderChildren:
@@ -2979,43 +3411,6 @@ class TestGetKbChildrenExtended:
         assert result["code"] == 500
 
 
-class TestListKbRecordsExtended:
-    @pytest.mark.asyncio
-    async def test_exception(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(side_effect=RuntimeError("db"))
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        assert "error" in result
-        assert result["pagination"]["totalCount"] == 0
-
-
-class TestListKbRecords:
-    @pytest.mark.asyncio
-    async def test_a_failed_user_read_is_an_error_not_a_missing_user(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=RuntimeError("graph down"))
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        service.graph_provider.get_user_by_user_id.assert_awaited_once_with(user_id="user1", raise_on_error=True)
-        assert result.get("code") != 404
-        assert "error" in result
-
-    @pytest.mark.asyncio
-    async def test_user_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
-        result = await service.list_kb_records("kb1", "ghost", "org1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_pagination(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(
-            return_value=([{"id": "r1"}], 25, {"recordTypes": ["FILE"]})
-        )
-        result = await service.list_kb_records("kb1", "user1", "org1", page=2, limit=10)
-        assert result["pagination"]["page"] == 2
-        assert result["pagination"]["totalPages"] == 3
-
-
 # ===========================================================================
 # get_kb_children
 # ===========================================================================
@@ -3079,27 +3474,43 @@ class TestUploadRecordsPipeline:
     def test_build_kb_file_record_signed_url(self, service):
         record = _minimal_upload_record_dict(recordName="report.pdf", externalRecordId="ext-99")
         file_rec = {"name": "report.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, "parent-folder", "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, "parent-folder", "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
         assert isinstance(built, FileRecord)
-        assert built.fetch_signed_url.endswith("/api/v1/document/internal/ext-99/download")
+        # the document comes from the grant, not from the body's externalRecordId ("ext-99")
+        assert built.fetch_signed_url.endswith("/api/v1/document/internal/ext-rec-upload-1/download")
 
     def test_build_kb_file_record_root_no_parent(self, service):
         record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
         assert built.parent_external_record_id is None
 
-    def test_build_kb_file_record_skips_signed_url_without_external_id(self, service):
-        record = _minimal_upload_record_dict(externalRecordId="")
+    def test_build_kb_file_record_skips_signed_url_without_storage_url(self, service) -> None:
+        record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "", org_id="org1", granted_documents=_ANY_GRANT)
         assert built.fetch_signed_url is None
+
+    def test_build_kb_file_record_ignores_client_statuses_and_content_id(self, service) -> None:
+        record = _minimal_upload_record_dict(
+            indexingStatus=ProgressStatus.COMPLETED.value,
+            extractionStatus=ProgressStatus.COMPLETED.value,
+            virtualRecordId="vr-client",
+            isPlaceholder=True,
+            isInternal=True,
+        )
+        file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": False}
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
+        assert built.indexing_status == ProgressStatus.QUEUED.value
+        assert built.extraction_status == ProgressStatus.NOT_STARTED.value
+        assert built.virtual_record_id is None
+        assert (built.is_placeholder, built.is_internal, built.is_file) == (False, False, True)
 
     def test_build_kb_file_record_stamps_uploader(self, service) -> None:
         record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
         built = service._build_kb_file_record(
-            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext"
+            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext", org_id="org1", granted_documents=_ANY_GRANT
         )
         assert built.uploaded_by == "u-ext"
         assert built.to_arango_base_record()["uploadedBy"] == "u-ext"
@@ -3110,7 +3521,7 @@ class TestUploadRecordsPipeline:
         record["uploadedBy"] = "attacker"
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
         built = service._build_kb_file_record(
-            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext"
+            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext", org_id="org1", granted_documents=_ANY_GRANT
         )
         assert built.uploaded_by == "u-ext"
         assert built.to_arango_base_record()["uploadedBy"] == "u-ext"
@@ -3200,7 +3611,7 @@ class TestUploadRecordsPipeline:
             "record": _minimal_upload_record_dict(recordName="a.pdf", externalRecordId="ext-a"),
             "fileRecord": {"name": "a.pdf", "mimeType": "application/pdf", "isFile": True},
         }]
-        result = await service._upload_records("kb1", "user1", "org1", files, parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", files, parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is True
         assert result["foldersCreated"] == 1
         entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
@@ -3251,7 +3662,7 @@ class TestUploadRecordsPipeline:
                     recordName="report.pdf", externalRecordId=ext_id, mimeType="application/pdf",
                 ),
                 "fileRecord": {"name": "report.pdf", "mimeType": "application/pdf", "isFile": True},
-            }], parent_folder_id=None)
+            }], parent_folder_id=None, granted_documents=_ANY_GRANT)
 
         first, second = await asyncio.gather(upload("ext-1"), upload("ext-2"))
 
@@ -3265,7 +3676,7 @@ class TestUploadRecordsPipeline:
         service.graph_provider._validate_upload_context = AsyncMock(
             return_value={"valid": False, "success": False, "code": 404, "reason": "KB not found"}
         )
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["valid"] is False
         service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
 
@@ -3281,7 +3692,7 @@ class TestUploadRecordsPipeline:
         })
         service.graph_provider._populate_file_destinations = MagicMock()
         service.graph_provider._generate_upload_message = MagicMock(return_value="done")
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is True
         assert result["totalCreated"] == 0
         service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
@@ -3289,7 +3700,7 @@ class TestUploadRecordsPipeline:
     @pytest.mark.asyncio
     async def test_upload_records_unexpected_error(self, service):
         service.graph_provider._validate_upload_context = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is False
         assert result["code"] == 500
 
@@ -3339,7 +3750,7 @@ class TestFolderDepthLimit:
         service.graph_provider.get_folder_depth = AsyncMock(return_value=KB_MAX_FOLDER_DEPTH - 2)
 
         result = await service._upload_records(
-            "kb1", "user1", "org1", [{"filePath": _nested_path(3)}], parent_folder_id="deep"
+            "kb1", "user1", "org1", [{"filePath": _nested_path(3), "record": {"_key": "k1", "recordName": "a.pdf"}}], parent_folder_id="deep", granted_documents=_ANY_GRANT
         )
 
         assert result["code"] == 400
@@ -3360,6 +3771,55 @@ class TestFolderDepthLimit:
 
         assert result["code"] == 400
         assert result["reason"] == FOLDER_DEPTH_LIMIT_REASON
+
+
+# ===========================================================================
+# Uploader recorded as the creator of uploaded records
+# ===========================================================================
+
+
+def _stub_upload_pipeline(service: KnowledgeBaseService, mock_config_service: AsyncMock, validation: dict) -> None:
+    mock_config_service.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://storage:3001"}})
+    gp = service.graph_provider
+    gp._validate_upload_context = AsyncMock(return_value=validation)
+    gp._analyze_upload_structure = MagicMock(return_value=_upload_analysis())
+    gp.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+    gp._populate_file_destinations = MagicMock()
+    gp._fetch_existing_file_names_in_parent = AsyncMock(return_value=set())
+    gp._normalize_name = lambda n: n or ""
+    gp._normalized_name_variants_lower = lambda n: [n.lower()] if n else []
+    gp._generate_upload_message = MagicMock(return_value="uploaded")
+
+
+_UPLOAD_FILES = [{
+    "filePath": "docs/a.pdf",
+    "record": _minimal_upload_record_dict(recordName="a.pdf", externalRecordId="ext-a"),
+    "fileRecord": {"name": "a.pdf", "mimeType": "application/pdf", "isFile": True},
+}]
+
+
+class TestUploadRecordsCreator:
+    @pytest.mark.asyncio
+    async def test_uploader_is_created_by_on_files_and_new_folders(self, service, mock_config_service) -> None:
+        uploader = {"_key": "user-key-1", "userId": "user1", "orgId": "org1",
+                    "email": "ann@acme.com", "fullName": "Ann Uploader"}
+        _stub_upload_pipeline(service, mock_config_service, {"valid": True, "user": uploader, "user_key": "user-key-1"})
+
+        await service._upload_records("kb1", "user1", "org1", [dict(f) for f in _UPLOAD_FILES], parent_folder_id=None, granted_documents=_ANY_GRANT)
+
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        expected = SourcePerson(email="ann@acme.com", display_name="Ann Uploader")
+        assert [record.created_by for record, _ in entities] == [expected, expected]
+        assert all(record.authored_by is None for record, _ in entities)
+
+    @pytest.mark.asyncio
+    async def test_uploader_without_email_names_no_one(self, service, mock_config_service) -> None:
+        _stub_upload_pipeline(service, mock_config_service, {"valid": True, "user": {"_key": "user-key-1"}})
+
+        await service._upload_records("kb1", "user1", "org1", [dict(f) for f in _UPLOAD_FILES], parent_folder_id=None, granted_documents=_ANY_GRANT)
+
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        assert all(record.created_by is None for record, _ in entities)
 
 
 class TestPushedRecordFileReplace:
@@ -3391,3 +3851,26 @@ class TestPushedRecordFileReplace:
         result = await svc.update_record("u", "r", {}, file_metadata={"lastModified": 1})
         assert result["success"] is True
         processor.on_record_content_update.assert_called_once()
+
+
+class TestKeepCreator:
+    @pytest.mark.asyncio
+    async def test_a_reloaded_record_is_named_after_its_existing_creator(self, service) -> None:
+        service.graph_provider.get_record_people = AsyncMock(
+            return_value=[{"id": "u1", "name": "Ann", "email": "ann@acme.com"}],
+        )
+        record = MagicMock(id="r1", org_id="org1", created_by=None)
+
+        assert await service._keep_creator(record) is record
+
+        assert record.created_by == SourcePerson(email="ann@acme.com", display_name="Ann")
+        service.graph_provider.get_record_people.assert_awaited_once_with("r1", "org1")
+
+    @pytest.mark.asyncio
+    async def test_a_record_with_no_creator_stays_without_one(self, service) -> None:
+        service.graph_provider.get_record_people = AsyncMock(return_value=[])
+        record = MagicMock(id="r1", org_id="org1", created_by=None)
+
+        await service._keep_creator(record)
+
+        assert record.created_by is None

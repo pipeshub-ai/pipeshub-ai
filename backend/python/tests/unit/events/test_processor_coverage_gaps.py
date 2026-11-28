@@ -814,7 +814,7 @@ class TestBlockGroupHtmlAndImages:
             ExtensionTypes.PNG.value: image_parser,
         }
 
-        modified, caption_map = await proc._process_blockgroup_images("# hi", 0)
+        modified, caption_map = await proc._process_blockgroup_images("# hi", 0, allow_remote_fetch=True)
         assert modified == "md"
         assert caption_map == {}
 
@@ -823,7 +823,7 @@ class TestBlockGroupHtmlAndImages:
         proc = _make_processor()
         bg = BlockGroup(index=0, type=GroupType.TEXT_SECTION, data=None, format=DataFormat.HTML)
         with pytest.raises(ValueError, match="no valid HTML data"):
-            await proc._process_single_blockgroup_html(bg, "rec")
+            await proc._process_single_blockgroup_html(bg, "rec", allow_remote_fetch=True)
 
     @pytest.mark.asyncio
     async def test_process_single_blockgroup_html_missing_parser(self):
@@ -833,7 +833,7 @@ class TestBlockGroupHtmlAndImages:
             index=0, type=GroupType.TEXT_SECTION, data="<p>x</p>", format=DataFormat.HTML
         )
         with pytest.raises(ValueError, match="HTML parser is not configured"):
-            await proc._process_single_blockgroup_html(bg, "rec")
+            await proc._process_single_blockgroup_html(bg, "rec", allow_remote_fetch=True)
 
     @pytest.mark.asyncio
     async def test_process_single_blockgroup_html_images_and_parse(self):
@@ -873,7 +873,7 @@ class TestBlockGroupHtmlAndImages:
             name="bg",
         )
 
-        new_bgs, new_blocks = await proc._process_single_blockgroup_html(bg, "rec")
+        new_bgs, new_blocks = await proc._process_single_blockgroup_html(bg, "rec", allow_remote_fetch=True)
         assert len(new_blocks) == 1
         html_parser.parse_to_blocks.assert_awaited_once()
         call_kwargs = html_parser.parse_to_blocks.await_args.kwargs
@@ -901,11 +901,31 @@ class TestBlockGroupHtmlAndImages:
         ) as mock_html, patch.object(
             proc, "_process_single_blockgroup", new_callable=AsyncMock
         ) as mock_md:
-            result = await proc._process_blockgroups(container, "rec")
+            result = await proc._process_blockgroups(container, "rec", allow_remote_fetch=True)
 
         mock_html.assert_awaited_once()
         mock_md.assert_not_awaited()
         assert len(result.blocks) == 1
+
+
+    @pytest.mark.asyncio
+    async def test_a_failing_block_group_is_noted_as_a_block_group_not_a_page(self) -> None:
+        from app.utils import indexing_timing as timing
+
+        proc = _make_processor()
+        proc.parsers = {"md": MagicMock()}
+        bg = BlockGroup(index=3, type=GroupType.TEXT_SECTION, data="<p>hi</p>", format=DataFormat.HTML,
+                        requires_processing=True)
+        container = BlocksContainer(blocks=[], block_groups=[bg])
+        timeline, token = timing.begin_record("rec")
+        try:
+            with patch.object(proc, "_process_single_blockgroup_html", new_callable=AsyncMock,
+                              side_effect=RuntimeError("bad group")), pytest.raises(RuntimeError):
+                await proc._process_blockgroups(container, "rec", allow_remote_fetch=True)
+            noted = dict(timeline.facts)
+        finally:
+            timing.end_record(timeline, token, outcome="failed")
+        assert noted.get("block_group") == 3 and "page" not in noted
 
 
 # ---------------------------------------------------------------------------
@@ -969,7 +989,9 @@ class TestHtmlMdDocumentGaps:
                 "a.html", "r1", "1", "web", "o1", b"   \n", "vr1"
             )
         )
-        proc._mark_record.assert_awaited_once_with("r1", ProgressStatus.EMPTY)
+        proc._mark_record.assert_awaited_once_with(
+            "r1", ProgressStatus.EMPTY, event_type=None, prev_virtual_record_id=None
+        )
         assert any(e.event == IndexingEvent.PARSING_COMPLETE for e in events)
         assert any(e.event == IndexingEvent.INDEXING_COMPLETE for e in events)
 
@@ -1158,7 +1180,9 @@ class TestProcessStructuredDocument:
             )
             parser.parse.assert_awaited_once()
             assert isinstance(parser.parse.await_args.args[0], bytes)
-            proc._mark_record.assert_awaited_once_with("r1", ProgressStatus.EMPTY)
+            proc._mark_record.assert_awaited_once_with(
+                "r1", ProgressStatus.EMPTY, event_type=None, prev_virtual_record_id=None
+            )
             assert any(e.event == IndexingEvent.INDEXING_COMPLETE for e in events)
 
     @pytest.mark.asyncio

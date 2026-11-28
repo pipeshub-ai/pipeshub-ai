@@ -1,3 +1,5 @@
+import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
 import type {
   ChatSessionDto,
@@ -20,6 +22,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import {
   completeTurn,
@@ -32,8 +35,18 @@ import {
   projectCallerFromRequest,
   resolveProjectLink,
 } from '../utils/project-context';
-import { buildUserQueryMessage, extractModelInfo } from '../utils/utils';
+import {
+  buildUserQueryMessage,
+  conversationTitleFromQuery,
+  extractModelInfo,
+  searchDegradedMeta,
+} from '../utils/utils';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
+import {
+  redactConversationFor,
+  viewerOf,
+  type Readable,
+} from '../utils/viewer-redaction';
 
 const logger = Logger.getInstance({ service: 'Non-streaming chat' });
 
@@ -59,7 +72,7 @@ const sessionFields = (
   orgId,
   userId,
   initiator: userId,
-  title: String(body.query).slice(0, 100),
+  title: conversationTitleFromQuery(String(body.query)),
   lastActivityAt: Date.now(),
   status: CONVERSATION_STATUS.INPROGRESS,
   modelInfo: extractModelInfo(body),
@@ -85,6 +98,7 @@ const nonStreamingTurn =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    if (await refuseIfDraining(res)) return;
     const startTime = Date.now();
     const requestId = req.context?.requestId;
     try {
@@ -114,6 +128,8 @@ const nonStreamingTurn =
 
       let conversation: ChatSessionDto;
       let previousConversations: unknown[];
+      let previousLabel: TurnLabel | undefined;
+      let access: Readable | undefined;
       let project: ProjectDto | undefined;
       if (mode === 'create') {
         const link = await resolveProjectLink(
@@ -149,9 +165,12 @@ const nonStreamingTurn =
           req.params.conversationId as string,
           userMessage,
           { userId, orgId },
+          appConfig,
         );
         conversation = continued.conversation;
         previousConversations = continued.previousConversations;
+        previousLabel = continued.historyLabel;
+        access = continued.access;
         project = await loadProjectForSession(
           conversation.orgId,
           conversation.userId,
@@ -176,10 +195,16 @@ const nonStreamingTurn =
         request: buildAiChatRequest(target, body, {
           conversationId,
           previousConversations,
+          ...(previousLabel !== undefined
+            ? { historyLabel: previousLabel }
+            : {}),
           isNewConversation: mode === 'create',
           project,
         }),
-        headers: req.headers as Record<string, string>,
+        headers: await resolvedProxyHeaders(req, {
+          agentKey: target.kind === 'agent' ? target.agentKey : null,
+          conversationId,
+        }),
         modelInfo: extractModelInfo(body),
         requestId,
       });
@@ -188,14 +213,28 @@ const nonStreamingTurn =
         requestId,
         timestamp: new Date().toISOString(),
         duration: Date.now() - startTime,
+        ...searchDegradedMeta(turn),
       };
       if (mode === 'create') {
         res
           .status(HTTP_STATUS.CREATED)
           .json({ conversation: turn.conversation, meta });
       } else {
+        // The response carries the whole stored history: answers the reader lost access to go out hidden.
+        const stored = turn.conversation as {
+          messages?: Array<{ _id?: unknown; messageType?: string }>;
+        };
+        const freshId = [...(stored.messages ?? [])]
+          .reverse()
+          .find((m) => m.messageType === 'bot_response')?._id;
+        const conversation = await redactConversationFor(
+          appConfig,
+          viewerOf(userId, orgId),
+          turn.conversation as Record<string, unknown> & { messages?: unknown },
+          { known: access, freshIds: [freshId] },
+        );
         res.status(HTTP_STATUS.OK).json({
-          conversation: turn.conversation,
+          conversation,
           recordsUsed: turn.recordsUsed,
           meta: { ...meta, recordsUsed: turn.recordsUsed },
         });

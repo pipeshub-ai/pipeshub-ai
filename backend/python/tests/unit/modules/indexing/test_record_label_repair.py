@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core import org_context
 from app.modules.artifacts import sidecars as sidecars_module
 from app.modules.artifacts.sidecars import ArtifactSidecars
 from app.modules.indexing.record_label_repair import (
@@ -49,9 +50,16 @@ class RepairGraph(FakeGraph):
         self.apps: dict[str, dict[str, Any]] = {}
         self.link_calls: list[list[str]] = []
 
-    async def get_all_documents(self, collection, transaction=None) -> list[dict[str, Any]]:
-        assert collection == APPS
-        return [copy.deepcopy(doc) for doc in self.apps.values()]
+    async def get_all_orgs(self, **_kw) -> list[dict[str, Any]]:
+        return [{"_key": ORG}]
+
+    async def get_documents_paginated(
+        self, collection, skip=0, limit=50, filters=None, sort_field=None, transaction=None, *,
+        raise_on_error=False, after_key=None, return_fields=None,
+    ) -> list[dict[str, Any]]:
+        assert collection == APPS and sort_field == "_key" and not skip and not filters
+        keys = sorted(k for k in self.apps if after_key is None or k > after_key)[:limit]
+        return [copy.deepcopy(self.apps[k]) for k in keys]
 
     async def page_records_for_vector_membership_backfill(
         self, connector_id, after_key, limit, transaction=None,
@@ -274,6 +282,29 @@ class TestARecordGetsItsOwnLabelsBackFromItsEdges:
         outcomes = await _run_until_idle(graph, blob, page_size=1)
         assert outcomes.count("page") >= 4
         assert graph.apps[CONNECTOR][RecordLabelRepairState.AFTER_KEY] is None
+
+
+class TestTheRecordsOrgIsBound:
+    async def test_storage_and_settings_are_read_inside_the_records_org(self, world) -> None:
+        graph, blob = world
+        seen: list[tuple[str, str]] = []
+        read = blob.get_record_from_storage
+        settings = blob.config_service.get_config.return_value
+
+        async def _read(*args, **kwargs) -> dict | None:
+            seen.append(("storage", org_context.current_org_id()))
+            return await read(*args, **kwargs)
+
+        async def _settings(*args, **kwargs) -> dict:
+            seen.append(("settings", org_context.current_org_id()))
+            return settings
+
+        blob.get_record_from_storage = _read
+        blob.config_service.get_config = _settings
+        await _run_until_idle(graph, blob)
+
+        assert ("storage", ORG) in seen and ("settings", ORG) in seen
+        assert {org for _, org in seen} == {ORG}
 
 
 class TestOwnLabelFields:
@@ -619,10 +650,12 @@ class _RecordLeases:
 class _Sidecars:
     def __init__(self, leases: _RecordLeases) -> None:
         self.calls: list[tuple[Any, ...]] = []
+        self.stored_runs: list[str | None] = []
         self._leases = leases
 
-    async def write_at(self, org_id, virtual_record_id, rev, path, payload) -> bool:
+    async def write_at(self, org_id, virtual_record_id, rev, path, payload, *, stored_run) -> bool:
         self.calls.append((org_id, virtual_record_id, rev, path, payload, "record:b-open" in self._leases.held))
+        self.stored_runs.append(stored_run)
         return True
 
 
@@ -736,6 +769,7 @@ class TestTheClassificationSidecar:
         assert (org, vrid, rev, held) == (ORG, "vr-b-open", REV, True)
         assert path.startswith("enrich/classification.") and path.endswith(f"@{ClassifyStage.version}.json")
         assert envelope["storedRun"] == "gen-1:run" and envelope["storedMeta"] == path
+        assert sidecars.stored_runs == ["gen-1:run"]
         stored = blob.stored["vr-b-open"]["semantic_metadata"]
         payload = envelope["classification"]
         assert payload["topics"] == stored["topics"] == ["Shipping dates", "Product launch window"]

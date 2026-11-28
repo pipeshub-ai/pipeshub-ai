@@ -79,6 +79,9 @@ export interface SharedAvatarMember {
 }
 
 /** The adapter interface — each entity page implements this */
+/** Thrown by an adapter that has already shown why an action failed, so the sidebar adds no toast. */
+export class ShareFeedbackShownError extends Error {}
+
 export interface ShareAdapter {
   entityType: ShareEntityType;
   entityId: string;
@@ -95,6 +98,9 @@ export interface ShareAdapter {
     roles: ShareRole[];
     labels?: Record<ShareRole, { label: string; description: string }>;
   };
+
+  /** Shown under the search box, for what sharing this entity implies. */
+  notice?: string;
 
   getSharedMembers: () => Promise<SharedMember[]>;
   share: (submission: ShareSubmission) => Promise<void>;

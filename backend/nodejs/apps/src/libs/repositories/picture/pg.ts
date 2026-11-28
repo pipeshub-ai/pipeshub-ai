@@ -1,7 +1,11 @@
 /** PostgreSQL implementation of the picture repository (`DOC_STORE=postgres`): one row per person, the photo kept as the base64 text callers pass. */
-import { stripNul } from '../nul';
+import { stripNul } from '../strip-nul';
 import { assertOrg, inUnit, newObjectId, oidOf, oidsOf } from '../pg-util';
 import type { PictureDto, PictureRepository } from './types';
+import type { Tx } from '../uow';
+import { kernelTx } from '../pg';
+import type { Importable, ImportStats, NeutralDoc } from '../import';
+import { importPictureDocs } from './pg-import';
 
 interface PictureRow {
   id: string;
@@ -24,7 +28,15 @@ const dto = (r: PictureRow, orgId: string): PictureDto => ({
   __v: r.version,
 });
 
-export class PgPictureRepository implements PictureRepository {
+export class PgPictureRepository implements PictureRepository, Importable {
+  /** The migration copy: see ./pg-import. */
+  importBatch(
+    collection: string,
+    docs: NeutralDoc[],
+    tx: Tx,
+  ): Promise<ImportStats> {
+    return importPictureDocs(kernelTx(tx), collection, docs);
+  }
   async get(orgId: string, userId: string): Promise<PictureDto | null> {
     const uid = oidOf(userId);
     if (uid === undefined) return null;

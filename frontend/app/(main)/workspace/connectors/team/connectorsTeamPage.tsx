@@ -9,18 +9,24 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { EnterpriseFeatureNotice } from '@/config';
+import useSWR from 'swr';
+import { SWR_NS, SWR_POLICY, writeSwrKey } from '@/lib/api/swr-cache';
 import { useConnectorsStore } from '../store';
 import { ConnectorsApi } from '../api';
+import { ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors } from '../cache-keys';
+import { loadInstanceConfigs } from '../utils/load-instance-configs';
+import { fetchFilteredConnectorLists } from '../utils/fetch-filtered-connector-lists';
 import {
   startConnectorSync,
+  toggleConnectorSyncOff,
   toggleConnectorSyncOn,
 } from '../utils/connector-sync-actions';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
 import { localFsDesktopToast } from '../utils/local-fs-helpers';
+import { runSyncToggleWithFeedback } from '../utils/sync-toggle-feedback';
 import { filterConnectorsForScope } from '../utils/filter-connectors-by-scope';
-import { fetchFilteredConnectorLists } from '../utils/fetch-filtered-connector-lists';
 import {
   refreshAllConnectorInstances,
   refreshConnectorInstanceDetails,
@@ -85,9 +91,7 @@ function TeamConnectorsPageContent() {
     activeConnectors,
     searchQuery,
     teamFilterTab,
-    isLoading,
     instances,
-    isLoadingInstances,
     connectorTypeInfo,
     showConfigSuccessDialog,
     newlyConfiguredConnectorId,
@@ -96,19 +100,15 @@ function TeamConnectorsPageContent() {
     setActiveConnectors,
     setSearchQuery,
     setTeamFilterTab,
-    setIsLoading,
     setError,
     openPanel,
     setInstances,
-    setIsLoadingInstances,
     setConnectorTypeInfo,
-    setInstanceConfig,
     clearInstanceData,
     openInstancePanel,
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
     catalogRefreshToken,
-    bumpCatalogRefresh,
     setSelectedScope,
   } = useConnectorsStore();
 
@@ -144,40 +144,49 @@ function TeamConnectorsPageContent() {
   }, [searchParams, setTeamFilterTab]);
 
   // ── Fetch connector list data ───────────────────────────────
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
+  // The active list is shared with the demo check (one request per minute); the registry is read here.
+  const {
+    data: teamList,
+    error: teamListError,
+    isLoading: isTeamListLoading,
+  } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, SWR_POLICY.list60s);
+
+  // The personal page writes the same store field, so the team list is applied on every mount too.
+  useEffect(() => {
+    if (teamList) setActiveConnectors(filterConnectorsForScope(teamList.connectors ?? [], 'team'));
+  }, [teamList, setActiveConnectors]);
+
+  const [isRegistryLoading, setIsRegistryLoading] = useState(true);
+  const [registryFailed, setRegistryFailed] = useState(false);
+  const isLoading = isRegistryLoading || isTeamListLoading;
+
+  const fetchRegistry = useCallback(async () => {
+    setIsRegistryLoading(true);
+    setRegistryFailed(false);
     setError(null);
     try {
-      const [registryRes, activeRes] = await Promise.allSettled([
-        ConnectorsApi.getRegistryConnectors('team'),
-        ConnectorsApi.getActiveConnectors('team'),
-      ]);
-
-      if (registryRes.status === 'fulfilled') {
-        setRegistryConnectors(filterConnectorsForScope(registryRes.value.connectors, 'team'));
-      }
-      if (activeRes.status === 'fulfilled') {
-        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'team'));
-      }
-
-      // If both failed, show error
-      if (registryRes.status === 'rejected' && activeRes.status === 'rejected') {
-        setError(t('workspace.connectors.toasts.loadError'));
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.loadError'),
-        });
-      }
+      const res = await ConnectorsApi.getRegistryConnectors('team');
+      setRegistryConnectors(filterConnectorsForScope(res.connectors, 'team'));
     } catch {
-      setError('Failed to load connectors');
+      setRegistryFailed(true);
     } finally {
-      setIsLoading(false);
+      setIsRegistryLoading(false);
     }
-  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, addToast]);
+  }, [setRegistryConnectors, setError]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData, catalogRefreshToken]);
+    void fetchRegistry();
+  }, [fetchRegistry, catalogRefreshToken]);
+
+  const bothListsFailed = registryFailed && Boolean(teamListError);
+  useEffect(() => {
+    if (!bothListsFailed) return;
+    setError(t('workspace.connectors.toasts.loadError'));
+    addToast({
+      variant: 'error',
+      title: t('workspace.connectors.toasts.loadError'),
+    });
+  }, [bothListsFailed, setError, addToast, t]);
 
   /** Stable across upserts that only change fields on existing instances (same ids → same string). */
   const instanceDetailKeys = useMemo(() => {
@@ -188,6 +197,19 @@ function TeamConnectorsPageContent() {
       .sort()
       .join('|');
   }, [activeConnectors, connectorType]);
+
+  // Read from the team list itself: the store may still hold the personal page's list for a render.
+  // An instance deleted here can stay in the server's list for a while; the store already hides it.
+  const deletedInstanceIds = useConnectorsStore((s) => s.deletedInstanceIds);
+  const teamInstanceKeys = useMemo(() => {
+    if (!connectorType || !teamList) return '';
+    const deleted = new Set(deletedInstanceIds);
+    return filterConnectorsForScope(teamList.connectors ?? [], 'team')
+      .filter((c) => c.type === connectorType && c._key && !deleted.has(c._key))
+      .map((c) => c._key as string)
+      .sort()
+      .join('|');
+  }, [teamList, connectorType, deletedInstanceIds]);
 
   // ── Instance type page: keep list + header in sync (no loading) ──
   useEffect(() => {
@@ -210,52 +232,12 @@ function TeamConnectorsPageContent() {
     setInstances,
   ]);
 
-  // ── Fetch config when instance set or catalog refresh changes (full loader) ──
-  useEffect(() => {
-    if (!connectorType) {
-      setIsLoadingInstances(false);
-      return;
-    }
-
-    const instanceIds = instanceDetailKeys.split('|').filter(Boolean);
-    if (instanceIds.length === 0) {
-      setIsLoadingInstances(false);
-      return;
-    }
-
-    let cancelled = false;
-
-    const run = async () => {
-      setIsLoadingInstances(true);
-      try {
-        await Promise.allSettled(
-          instanceIds.map(async (id) => {
-            const configRes = await ConnectorsApi.getConnectorConfig(id).catch(() => null);
-            if (cancelled) return;
-            if (configRes) {
-              setInstanceConfig(id, configRes);
-            }
-          })
-        );
-      } finally {
-        if (!cancelled) {
-          setIsLoadingInstances(false);
-        }
-      }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    connectorType,
-    catalogRefreshToken,
-    instanceDetailKeys,
-    setIsLoadingInstances,
-    setInstanceConfig,
-  ]);
+  // ── Instance configs: read for this set of instances at most once a minute; writes invalidate ──
+  const { isLoading: isLoadingConfigs } = useSWR(
+    connectorType && teamInstanceKeys ? ([SWR_NS.connectorConfigs, teamInstanceKeys] as const) : null,
+    ([, ids]) => loadInstanceConfigs(ids.split('|')),
+    SWR_POLICY.list60s,
+  );
 
   const refreshConnectorRowQuiet = useCallback(
     async (connectorId: string) => refreshConnectorInstanceDetails(connectorId),
@@ -269,9 +251,11 @@ function TeamConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active } = await fetchFilteredConnectorLists('team');
+    const { registry, active, activeResponse } = await fetchFilteredConnectorLists('team');
     if (registry) setRegistryConnectors(registry);
     if (active) setActiveConnectors(active);
+    // The page re-applies the cached list on mount, so the cache must hold this newer answer.
+    if (activeResponse) writeSwrKey(ACTIVE_TEAM_CONNECTORS_KEY, activeResponse);
   }, [setRegistryConnectors, setActiveConnectors]);
 
   const handleRefreshAllInstances = useCallback(async () => {
@@ -418,9 +402,9 @@ function TeamConnectorsPageContent() {
   const handleBackToList = useCallback(() => {
     setConnectorTypeInfo(null);
     clearInstanceData();
-    bumpCatalogRefresh();
+    // No catalog refresh: leaving is not a write, and every write on the type page refreshes it already.
     router.push('/workspace/connectors/team/');
-  }, [router, setConnectorTypeInfo, clearInstanceData, bumpCatalogRefresh]);
+  }, [router, setConnectorTypeInfo, clearInstanceData]);
 
   const handleAddInstance = useCallback(() => {
     if (!connectorTypeInfo) return;
@@ -447,36 +431,39 @@ function TeamConnectorsPageContent() {
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {
       if (!instance._key || instance.status === CONNECTOR_INSTANCE_STATUS.DELETING) return;
-      try {
-        if (!instance.isActive) {
-          const outcome = await toggleConnectorSyncOn(instance._key, instance.type);
+      const connectorId = instance._key;
+      const result = await runSyncToggleWithFeedback({
+        connectorId,
+        connectorName: instance.name?.trim() || instance.type,
+        sourceName: instance.type,
+        direction: instance.isActive ? 'off' : 'on',
+        t,
+        action: async () => {
+          const outcome = instance.isActive
+            ? await toggleConnectorSyncOff(connectorId, instance.type)
+            : await toggleConnectorSyncOn(connectorId, instance.type);
           if (outcome.kind === 'requires-desktop') {
             addToast(localFsDesktopToast(outcome));
-            return;
+            return 'handled';
           }
-        } else {
-          await ConnectorsApi.toggleConnector(instance._key, 'sync');
-        }
-        await refreshConnectorRowQuiet(instance._key);
-        addToast({
-          variant: 'success',
-          title: instance.isActive ? 'Connector sync disabled' : 'Connector sync enabled',
-          duration: 2500,
-        });
-        try {
-          await refreshConnectorsListsQuiet();
-        } catch {
-          addToast({
-            variant: 'error',
-            title: t('workspace.connectors.toasts.refreshInstancesError'),
-          });
-        }
-      } catch (err: unknown) {
-        if (!isProcessedError(err)) {
-          addToast({ variant: 'error', title: 'Could not update connector' });
-        }
+          // The switch flips with the success toast, not after it.
+          await refreshConnectorRowQuiet(connectorId);
+          return 'done';
+        },
+      });
+      if (result === 'failed') {
         // A failed toggle may still have been committed server-side; show what's really there.
-        await refreshConnectorRowQuiet(instance._key).catch(() => {});
+        await refreshConnectorRowQuiet(connectorId).catch(() => {});
+        return;
+      }
+      if (result !== 'done') return;
+      try {
+        await refreshConnectorsListsQuiet();
+      } catch {
+        addToast({
+          variant: 'error',
+          title: t('workspace.connectors.toasts.refreshInstancesError'),
+        });
       }
     },
     [addToast, refreshConnectorRowQuiet, refreshConnectorsListsQuiet, t]
@@ -490,42 +477,59 @@ function TeamConnectorsPageContent() {
   );
 
   // ── Success dialog handlers ─────────────────────────────────
-  const handleStartSyncingFromDialog = useCallback(async () => {
-    setShowConfigSuccessDialog(false);
-    const instanceId = newlyConfiguredConnectorId;
-    setNewlyConfiguredConnectorId(null);
-    if (!instanceId) return;
+  const isStartingSyncFromDialog = useConnectorsStore((s) =>
+    newlyConfiguredConnectorId ? s.syncTogglePending[newlyConfiguredConnectorId] === 'on' : false
+  );
 
-    try {
-      const outcome = await startConnectorSync({
-        _key: instanceId,
-        type: connectorTypeInfo?.type,
-      });
-      if (outcome?.kind === 'requires-desktop') {
-        addToast(localFsDesktopToast(outcome));
-        await refreshConnectorRowQuiet(instanceId);
-        return;
-      }
-      addToast({
-        variant: 'success',
-        title: t('workspace.connectors.toasts.syncStarted', { name: connectorTypeInfo?.name ?? 'connector' }),
+  // The dialog stays open (and closable) while the sync starts; the card shows it either way.
+  const handleStartSyncingFromDialog = useCallback(async () => {
+    const instanceId = newlyConfiguredConnectorId;
+    if (!instanceId) return;
+    const typeName = connectorTypeInfo?.name ?? '';
+    const instance = instances.find((i) => i._key === instanceId);
+
+    const result = await runSyncToggleWithFeedback({
+      connectorId: instanceId,
+      connectorName: instance?.name?.trim() || typeName,
+      sourceName: typeName,
+      direction: 'on',
+      t,
+      successToast: {
+        title: t('workspace.connectors.toasts.syncStarted', { name: typeName }),
         description: t('workspace.connectors.toasts.syncStartedLongDescription'),
-        duration: 3000,
-      });
-      await refreshConnectorRowQuiet(instanceId);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.toasts.syncError'),
-      });
+      },
+      failureTitle: t('workspace.connectors.toasts.syncError'),
+      action: async () => {
+        const outcome = await startConnectorSync({ _key: instanceId, type: connectorTypeInfo?.type });
+        if (outcome?.kind === 'requires-desktop') {
+          addToast(localFsDesktopToast(outcome));
+          await refreshConnectorRowQuiet(instanceId);
+          return 'handled';
+        }
+        await refreshConnectorRowQuiet(instanceId);
+        return 'done';
+      },
+    });
+    if (result === 'failed') {
+      // Stay open so the person can try again from the button they pressed.
+      await refreshConnectorRowQuiet(instanceId).catch(() => {});
+      return;
+    }
+    if (result === 'skipped') return;
+
+    if (useConnectorsStore.getState().newlyConfiguredConnectorId === instanceId) {
+      setShowConfigSuccessDialog(false);
+      setNewlyConfiguredConnectorId(null);
     }
   }, [
     newlyConfiguredConnectorId,
     connectorTypeInfo,
+    instances,
     addToast,
     refreshConnectorRowQuiet,
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
+    t,
   ]);
 
   const handleDoLater = useCallback(() => {
@@ -540,11 +544,10 @@ function TeamConnectorsPageContent() {
       <>
         <ConnectorDetailsLayout
           connector={connectorTypeInfo}
-          scope="team"
           scopeLabel={t('workspace.sidebar.nav.connectors')}
           instances={instances}
           instanceConfigs={instanceConfigs}
-          isLoading={isLoadingInstances}
+          isLoading={isLoadingConfigs}
           onBack={handleBackToList}
           onAddInstance={handleAddInstance}
           onOpenDocs={handleOpenDocs}
@@ -566,6 +569,7 @@ function TeamConnectorsPageContent() {
           connectorName={connectorTypeInfo?.name ?? ''}
           onStartSyncing={handleStartSyncingFromDialog}
           onDoLater={handleDoLater}
+          isStarting={isStartingSyncFromDialog}
         />
         <AdminAccessRequiredDialog
           open={adminAccessDialogOpen}
@@ -603,6 +607,14 @@ function TeamConnectorsPageContent() {
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        footer={
+          isLoading ? null : (
+            <EnterpriseFeatureNotice
+              title={t('workspace.connectors.enterprise.userOAuthAppsTitle')}
+              description={t('workspace.connectors.enterprise.userOAuthAppsDescription')}
+            />
+          )
+        }
       />
       <ConnectorPanel />
       <AdminAccessRequiredDialog

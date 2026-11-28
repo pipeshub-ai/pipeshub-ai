@@ -7,6 +7,11 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+)
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
 
@@ -145,6 +150,24 @@ class TestRetryOnStatus:
         assert transport.closed == [first, second]
 
     @pytest.mark.asyncio
+    async def test_a_throttle_that_outlasts_the_retries_is_reported_once(self, transport_factory) -> None:
+        policy = _policy(max_retries=1)
+        outlasted: list[int] = []
+        policy.on_throttle_outlasted = lambda: outlasted.append(1)
+        transport = transport_factory(policy, [_response(429), _response(429)])
+        assert (await _run(transport)).status_code == 429
+        assert outlasted == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_that_clears_or_an_outage_is_not_reported(self, transport_factory) -> None:
+        for outcomes in ([_response(429), _response(200)], [_response(503), _response(503)]):
+            policy = _policy(max_retries=1)
+            outlasted: list[int] = []
+            policy.on_throttle_outlasted = lambda outlasted=outlasted: outlasted.append(1)
+            await _run(transport_factory(policy, outcomes))
+            assert outlasted == []
+
+    @pytest.mark.asyncio
     async def test_closes_response_before_retrying(self, transport_factory):
         """An unread response holds a pooled connection; leaking one per retry
         eventually exhausts the pool."""
@@ -209,6 +232,21 @@ class TestRetryAfter:
         # Gate deadline was ~2s out at the moment the retry backed off, so any
         # other request on this connector would have parked instead of firing.
         assert gate_while_backing_off[0] == pytest.approx(2.0, abs=0.5)
+
+    @pytest.mark.asyncio
+    async def test_the_retry_after_wait_is_the_runs_backoff_wait(self, transport_factory) -> None:
+        policy = _policy(max_delay=10.0)  # base_delay=0: no jitter on top of Retry-After
+        transport = transport_factory(
+            policy, [_response(429, {"Retry-After": "0.05"}), _response(200)]
+        )
+        stats = SyncRunStats()
+        token = bind_run_stats(stats)
+        try:
+            assert (await _run(transport)).status_code == 200
+        finally:
+            reset_run_stats(token)
+        assert transport.attempts == 2
+        assert stats.backoff_wait_s == pytest.approx(0.05)
 
 
 class TestNetworkErrors:

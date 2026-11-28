@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -39,7 +40,10 @@ FLAT = (
 
 @pytest.mark.parametrize("provider_id", GATEWAYS)
 def test_gateway_providers_offer_the_forwarding_fields_for_every_capability(provider_id) -> None:
-    by_capability = ai_model_registry.get_provider_schema(provider_id)["fields"]
+    by_capability = dict(ai_model_registry.get_provider_schema(provider_id)["fields"])
+    # Decision calls go out on their own HTTP client, which forwarding does not instrument.
+    decision_fields = by_capability.pop("decision")
+    assert not set(FLAT) & {f["name"] for f in decision_fields}
     assert len(by_capability) == 5
     for capability, fields in by_capability.items():
         assert set(FLAT) <= {f["name"] for f in fields}, capability
@@ -162,11 +166,41 @@ class TestBuildPreview:
         )
         assert "sk-secret-123" not in str(preview)
 
+    @pytest.mark.parametrize("name", ["x-signature", "x-client-assertion", "Cookie", "x-credential", "Authorization"])
+    def test_a_stored_credential_template_never_appears(self, alice: object, name: str) -> None:
+        preview = build_preview(
+            principal=alice,
+            workload=Workload.CHAT,
+            settings=ConnectionForwardingSettings.parse(
+                {"enabled": True, "mode": "headers", "headerTemplates": {name: "literal-secret-123"}}
+            ),
+            governance=DEFAULT_GOVERNANCE,
+            pseudonym_key=None,
+            groups=None,
+        )
+        assert "literal-secret-123" not in str(preview)
+
     def test_redaction(self) -> None:
         out = redact_headers({"Authorization": "Bearer x", "x-api-key": "k", "x-litellm-end-user-id": "u"})
         assert out["Authorization"] == REDACTED
         assert out["x-api-key"] == REDACTED
         assert out["x-litellm-end-user-id"] == "u"
+
+    def test_redaction_matches_the_node_credential_header_contract(self) -> None:
+        from pathlib import Path
+
+        from app.services.model_identity.preview import CREDENTIAL_HEADER_HINT
+
+        fixture = json.loads(
+            (
+                Path(__file__).resolve().parents[5]
+                / "nodejs/apps/tests/contract/credential-header-hints.fixture.json"
+            ).read_text()
+        )
+        assert CREDENTIAL_HEADER_HINT.pattern == fixture["pattern"]
+        out = redact_headers(dict.fromkeys(fixture["credential"] + fixture["notCredential"], "v"))
+        assert [name for name in fixture["credential"] if out[name] != REDACTED] == []
+        assert [name for name in fixture["notCredential"] if out[name] != "v"] == []
 
 
 def _client(user, graph_user=None, groups=("g1",)) -> tuple[TestClient, SimpleNamespace]:

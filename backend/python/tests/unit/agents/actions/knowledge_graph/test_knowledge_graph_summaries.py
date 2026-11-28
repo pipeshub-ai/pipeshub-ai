@@ -262,12 +262,15 @@ class TestGetUserKey:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_returns_none_on_exception(self) -> None:
+    async def test_raises_unavailable_on_exception(self) -> None:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
         gp = AsyncMock()
         gp.get_user_by_user_id.side_effect = RuntimeError("db error")
-        result = await _get_user_key(gp, "u1")
-        assert result is None
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await _get_user_key(gp, "u1")
 
 
 class TestTimeRangeToKhFilters:
@@ -528,6 +531,7 @@ class TestLookupRecord:
     @patch("app.agents.actions.knowledge_graph.knowledge_graph.ConnectorCatalog.build", new_callable=AsyncMock)
     @patch("app.agents.actions.knowledge_graph.knowledge_graph._get_user_key", new_callable=AsyncMock, return_value="k1")
     async def test_empty_catalog_with_knowledge(self, mock_uk, mock_catalog_build) -> None:
+        """A KB-only user has no connector in the catalog; the lookup still runs."""
         catalog = MagicMock()
         catalog.is_empty.return_value = True
         mock_catalog_build.return_value = catalog
@@ -539,7 +543,7 @@ class TestLookupRecord:
             "has_knowledge": True,
         })
         ok, msg = await kg.lookup_record("JIRA-1")
-        assert ok is False
+        assert ok is True
         assert "Not found" in msg
 
     @pytest.mark.asyncio

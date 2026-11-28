@@ -7,7 +7,7 @@
 import { system, orgContextStorage } from '../../context/orgContext';
 import { Tx as PgKernelTx, withJobsUow } from '../../db';
 import { InternalServerError } from '../../errors/http.errors';
-import { stripNul } from '../nul';
+import { stripNul } from '../strip-nul';
 import { fill, inUnit } from '../pg-util';
 import type { Tx } from '../uow';
 import type {
@@ -17,6 +17,9 @@ import type {
   OutboxRepository,
   OutboxStatus,
 } from './types';
+import type { Importable, ImportStats, NeutralDoc } from '../import';
+import { importOutboxDocs } from './pg-import';
+import { kernelTx } from '../pg';
 
 interface Row {
   id: string;
@@ -68,7 +71,15 @@ function inJobs<T>(fn: (k: PgKernelTx) => Promise<T>): Promise<T> {
 const idOf = (id: string): string | undefined =>
   /^\d{1,18}$/.test(id) ? id : undefined;
 
-export class PgOutboxRepository implements OutboxRepository {
+export class PgOutboxRepository implements OutboxRepository, Importable {
+  /** The migration copy: documents as they were stored (see ./pg-import.ts). */
+  importBatch(
+    _collection: string,
+    docs: NeutralDoc[],
+    tx: Tx,
+  ): Promise<ImportStats> {
+    return importOutboxDocs(kernelTx(tx), docs);
+  }
   async append(event: NewOutboxEvent, tx?: Tx): Promise<void> {
     await inUnit(tx, { write: true }, async (k) => {
       if (!k.orgId)
@@ -149,6 +160,40 @@ export class PgOutboxRepository implements OutboxRepository {
         ],
       ),
     );
+  }
+
+  /** As the jobs role, as the dispatcher settles rows: a request's role may only append. */
+  eraseDeliveredForOrg(orgId: string, limit: number): Promise<number> {
+    if (limit <= 0) return Promise.resolve(0);
+    return inJobs(async (k) => {
+      const r = await k.query(
+        `/* pipeshub:platform.outbox_erase_delivered_for_org */ DELETE FROM platform.outbox o
+           WHERE (o.org_id, o.id) IN (SELECT org_id, id FROM platform.outbox
+             WHERE org_id = $1 AND status IN ('published', 'failed') LIMIT $2)`,
+        [orgId, limit],
+      );
+      return r.rowCount ?? 0;
+    });
+  }
+
+  deleteAllForOrg(orgId: string): Promise<number> {
+    return inJobs(async (k) => {
+      const r = await k.query(
+        `/* pipeshub:platform.outbox_delete_all_for_org */ DELETE FROM platform.outbox WHERE org_id = $1`,
+        [orgId],
+      );
+      return r.rowCount ?? 0;
+    });
+  }
+
+  async countForOrg(orgId: string): Promise<number> {
+    const { rows } = await inJobs((k) =>
+      k.query<{ n: string }>(
+        `/* pipeshub:platform.outbox_count_for_org */ SELECT count(*) AS n FROM platform.outbox WHERE org_id = $1`,
+        [orgId],
+      ),
+    );
+    return Number(rows[0]?.n ?? 0);
   }
 
   async statusCounts(): Promise<Record<OutboxStatus, number>> {

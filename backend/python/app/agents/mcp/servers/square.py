@@ -1,6 +1,6 @@
 """Square MCP server template — official remote server (Streamable HTTP), OAuth + DCR."""
 from app.agents.mcp.mcp_server_decorator import mcp_server
-from app.agents.mcp.models import AuthHint, MCPAuthMode, MCPServerTemplate, MCPTransport
+from app.agents.mcp.models import AuthHint, MCPAuthMode, MCPCategory, MCPServerTemplate, MCPTransport
 
 
 @mcp_server(
@@ -27,6 +27,12 @@ from app.agents.mcp.models import AuthHint, MCPAuthMode, MCPServerTemplate, MCPT
             help_text="Sign in with your Square account.",
         ),
         tags=["payments", "commerce", "orders", "pos"],
+        category=MCPCategory.FINANCE,
+        capabilities=[
+            "Look up payments and orders",
+            "Manage items and inventory",
+            "View customer profiles",
+        ],
     )
 )
 def register_square_server() -> None:

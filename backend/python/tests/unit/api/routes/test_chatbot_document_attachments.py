@@ -171,6 +171,47 @@ async def test_upload_csv_dispatches_to_lightweight_parser():
     orch.index.assert_awaited()
 
 
+@pytest.mark.asyncio
+async def test_every_parse_of_an_upload_runs_as_interactive() -> None:
+    """The parsers reach the parse pool deep inside (CSV, XLSX, text PDF, large
+    text), also from threads; the whole upload must run as interactive so each
+    of those lands on the chat attachment pool."""
+    import asyncio
+
+    from app.api.routes.chatbot import upload_chat_attachments
+    from app.modules.parsers import parse_pool_lanes
+
+    csv_bytes = b"name,amount\nAlice,10\n"
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"conversationId": "conv-1", "attachments": [_csv_attachment("sales.csv", csv_bytes)]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
+    seen: list[bool] = []
+
+    async def parse_csv(*_args: object, **_kwargs: object) -> BlocksContainer:
+        seen.append(parse_pool_lanes._interactive.get())
+        seen.append(await asyncio.to_thread(parse_pool_lanes._interactive.get))
+        return fake_blocks
+
+    with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch("app.api.routes.chatbot.SinkOrchestrator", return_value=AsyncMock()), patch(
+        "app.api.routes.chatbot.convert_record_dict_to_record",
+        return_value=MagicMock(block_containers=fake_blocks),
+    ), patch(
+        "app.api.routes.chatbot.TransformContext",
+        MagicMock(side_effect=lambda **_: MagicMock()),
+    ), patch("app.api.routes.chatbot._build_csv_blocks", side_effect=parse_csv):
+        mock_bs_cls.return_value.save_binary_to_storage = AsyncMock(return_value=("ext", None))
+        await upload_chat_attachments(req, gp, AsyncMock())
+
+    assert seen == [True, True]
+    assert parse_pool_lanes._interactive.get() is False
+
+
 def _csv_attachment(name: str, content: bytes) -> dict:
     return {
         "fileName": name,
@@ -521,6 +562,10 @@ async def test_failed_sink_rolls_back_the_records_it_already_wrote():
     keys = {tuple(c.args[0]) for c in gp.delete_nodes_and_edges.await_args_list}
     assert len(keys) == 1 and len(next(iter(keys))) == 1
     gp.delete_nodes.assert_not_awaited()
+    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too.
+    bs.purge_document.assert_awaited_once_with("org-1", "ext")
+    [(org, virtual_record_id)] = [c.args for c in bs.purge_virtual_record_documents.await_args_list]
+    assert org == "org-1" and virtual_record_id
 
 
 @pytest.mark.asyncio
@@ -556,6 +601,119 @@ async def test_rollback_never_raises_over_the_original_error():
     assert gp.delete_nodes_and_edges.await_count == 2
 
 
+def _config_with_harness(*, labs: bool) -> AsyncMock:
+    """The request's configuration service: the org's Labs ``ENABLE_AGENT_HARNESS`` (ADR-OPS-08); any other read
+    answers what an unset key does."""
+    from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+
+    async def get_config(key: str, default: object = None, **_kwargs: object) -> object:
+        return {"featureFlags": {"ENABLE_AGENT_HARNESS": labs}} if key == PLATFORM_SETTINGS_KEY else default
+
+    config = AsyncMock()
+    config.get_config.side_effect = get_config
+    return config
+
+
+async def _upload_text_as(
+    user: dict, graph: object, conversation_id: str | None = None, *, labs: bool = True,
+) -> list[str]:
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    text = b"meeting notes"
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [
+        {"fileName": "notes.txt", "mimeType": "text/plain", "size": len(text),
+         "contentBase64": base64.b64encode(text).decode("ascii")},
+    ] * 2, **({"conversationId": conversation_id} if conversation_id else {})})
+    req.state.user = user
+    req.app.container.logger.return_value = MagicMock()
+    with patch("app.api.routes.chatbot.BlobStorage") as blob_storage, patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch("app.api.routes.chatbot.SinkOrchestrator", return_value=AsyncMock()):
+        blob_storage.return_value.save_binary_to_storage = AsyncMock(return_value=("doc-1", None))
+        out = await upload_chat_attachments(req, graph, _config_with_harness(labs=labs))
+    return [attachment["recordId"] for attachment in out["attachments"]]
+
+
+@pytest.mark.asyncio
+async def test_qa15g_2_a_members_upload_names_them_and_is_granted_to_their_user_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.services.artifact_registry.fakes import FakeGraphProvider
+
+    monkeypatch.setenv("AGENT_HARNESS_WORKER_ENABLED", "true")
+
+    graph = FakeGraphProvider()
+    graph.add_user("user-1", key="ukey-1")
+    record_ids = await _upload_text_as(
+        {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}, graph, conversation_id="conv-1"
+    )
+
+    for record_id in record_ids:
+        record = graph.nodes["records"][record_id]
+        assert (record["uploaderUserId"], record["uploaderKind"]) == ("user-1", "person")
+        assert (record["awaitingSend"], record["uploadConversationId"]) == (True, "conv-1")
+        assert "uploaderAgentKey" not in record
+    assert [(e["from_id"], e["to_id"], e["role"]) for e in graph.edges["permission"]] == [
+        ("ukey-1", record_id, "OWNER") for record_id in record_ids
+    ]
+
+
+@pytest.mark.asyncio
+async def test_qa15g_2_a_service_accounts_upload_names_the_person_and_agent_and_is_granted_to_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.services.artifact_registry.fakes import FakeGraphProvider
+
+    monkeypatch.setenv("AGENT_HARNESS_WORKER_ENABLED", "true")
+
+    graph = FakeGraphProvider()
+    record_ids = await _upload_text_as(
+        {"orgId": "org-1", "userId": "slack-person", "isServiceAccount": True, "agentKey": "agent-7",
+         "token_type": "scoped", "scopes": ["conversation:create"]},
+        graph,
+    )
+
+    for record_id in record_ids:
+        record = graph.nodes["records"][record_id]
+        assert (record["uploaderUserId"], record["uploaderKind"], record["uploaderAgentKey"]) == (
+            "slack-person", "service_account", "agent-7",
+        )
+    assert [(e["from_id"], e["from_collection"], e["to_id"]) for e in graph.edges["permission"]] == [
+        ("org-1", "organizations", record_id) for record_id in record_ids
+    ]
+
+
+@pytest.mark.asyncio
+# The switch off, or the switch on with the org's Labs off (ADR-OPS-08): the same record.
+@pytest.mark.parametrize(("switch", "labs"), [("false", True), ("off", True), ("true", False), (None, False)])
+@pytest.mark.parametrize("service_account", [False, True])
+async def test_with_the_harness_off_an_uploads_record_is_written_as_before_the_upload_fields(
+    monkeypatch: pytest.MonkeyPatch, switch: str | None, labs: bool, service_account: bool,
+) -> None:
+    from app.schema.arango.documents import record_schema
+    from tests.unit.services.artifact_registry.fakes import FakeGraphProvider
+
+    if switch is None:
+        monkeypatch.delenv("AGENT_HARNESS_WORKER_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("AGENT_HARNESS_WORKER_ENABLED", switch)
+    graph = FakeGraphProvider()
+    graph.add_user("user-1", key="ukey-1")
+    user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": service_account, "agentKey": "agent-7"}
+    record_ids = await _upload_text_as(
+        {**user, "token_type": "scoped", "scopes": ["conversation:create"]} if service_account else user,
+        graph,
+        conversation_id="conv-1",
+        labs=labs,
+    )
+
+    new_fields = {"awaitingSend", "uploadConversationId", "uploaderAgentKey", "uploaderKind", "uploaderUserId"}
+    assert record_ids
+    for record_id in record_ids:
+        record = graph.nodes["records"][record_id]
+        assert not new_fields & set(record)
+        assert set(record) - {"_key", "id"} <= set(record_schema["rule"]["properties"]) - new_fields
 def _pdf_upload_request(name: str = "deck.pdf") -> MagicMock:
     content = b"%PDF-1.7 fake"
     req = MagicMock()
@@ -576,7 +734,7 @@ class TestPdfAttachmentFailsOnItsOwn:
     The parse now runs in a parse worker under a deadline, and the user is told."""
 
     @staticmethod
-    async def _upload(pdf_processor: MagicMock, timeout_s: float = 50) -> HTTPException:
+    async def _upload(pdf_processor: MagicMock, timeout_s: float = 50, page_count: int = 40) -> HTTPException:
         from app.api.routes.chatbot import upload_chat_attachments
 
         gp = AsyncMock()
@@ -586,7 +744,7 @@ class TestPdfAttachmentFailsOnItsOwn:
         ), patch(
             "app.api.routes.chatbot.PDFPlumberOpenCVProcessor", return_value=pdf_processor
         ), patch(
-            "app.api.routes.chatbot.needs_ocr_and_page_count", return_value=(False, 80)
+            "app.api.routes.chatbot.needs_ocr_and_page_count", return_value=(False, page_count)
         ), patch("app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", timeout_s), pytest.raises(HTTPException) as exc:
             mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
             await upload_chat_attachments(_pdf_upload_request(), gp, AsyncMock())
@@ -595,18 +753,42 @@ class TestPdfAttachmentFailsOnItsOwn:
 
     @pytest.mark.asyncio
     async def test_a_parse_past_the_deadline_is_stopped_and_explained(self) -> None:
+        stopped = asyncio.Event()
+
+        async def never_finishes(*_: object) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+
+        processor = MagicMock(parse_document=AsyncMock(side_effect=never_finishes))
+
+        error = await self._upload(processor, timeout_s=0.2)
+
+        assert stopped.is_set()
+        assert error.status_code == 422
+        assert error.detail == (
+            "deck.pdf took too long to read, so it wasn't attached. "
+            "Try again, attach fewer pages, or add it to a knowledge base."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_pdf_of_the_cap_that_overruns_the_deadline_is_told_it_took_too_long(self) -> None:
+        """The cap bounds memory, not time: the largest allowed file can still hit the
+        deadline on a busy host, and then the user gets the actionable message."""
+        from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
+
         async def never_finishes(*_: object) -> None:
             await asyncio.sleep(30)
 
         processor = MagicMock(parse_document=AsyncMock(side_effect=never_finishes))
-        loop = asyncio.get_running_loop()
-        started = loop.time()
 
-        error = await self._upload(processor, timeout_s=0.2)
+        error = await self._upload(processor, timeout_s=0.2, page_count=CHAT_PDF_PAGE_CAP)
 
-        assert loop.time() - started < 5
         assert error.status_code == 422
-        assert error.detail.startswith("deck.pdf is too large or complex to read right now, so it wasn't attached.")
+        assert "took too long to read" in error.detail
+        assert "pages a PDF can have" not in error.detail
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cause", ["timed_out", "crashed", "renderer died", "memory"])
@@ -653,6 +835,84 @@ class TestPdfAttachmentFailsOnItsOwn:
         assert submitted == [needs_ocr_and_page_count]
         assert exc.value.status_code == 400
 
+    @pytest.mark.asyncio
+    async def test_the_ocr_check_is_given_the_page_cap(self) -> None:
+        """So a PDF far past the cap is refused from its page count, not timed out
+        while every page's text is counted."""
+        from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP, upload_chat_attachments
+
+        submitted: list[tuple[object, ...]] = []
+
+        async def fake_submit(_fn: object, *args: object, **_kwargs: object) -> tuple[bool, int]:
+            submitted.append(args)
+            raise RuntimeError("stop here")
+
+        gp = AsyncMock()
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+        with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, patch(
+            "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+        ), patch("app.api.routes.chatbot.PDFPlumberOpenCVProcessor"), patch(
+            "app.api.routes.chatbot.parse_pool.submit", side_effect=fake_submit), pytest.raises(HTTPException):
+            mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
+            await upload_chat_attachments(_pdf_upload_request(), gp, AsyncMock())
+
+        # parse_pool.submit passes positional arguments only: (content, max_pages).
+        assert submitted[0][1] == CHAT_PDF_PAGE_CAP
+
+
+class TestLongPdfAttachment:
+    """A PDF past the page cap is refused after the quick inspection, with what to do,
+    rather than read for the whole upload budget and then killed."""
+
+    @staticmethod
+    async def _upload(needs_ocr: bool, page_count: int) -> tuple[HTTPException | None, MagicMock, AsyncMock]:
+        from app.api.routes.chatbot import upload_chat_attachments
+
+        processor = MagicMock(
+            parse_document=AsyncMock(side_effect=RuntimeError("stop here")),
+        )
+        render = AsyncMock(side_effect=RuntimeError("stop here"))
+        gp = AsyncMock()
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+
+        async def submit(fn: object, *_args: object, **_kwargs: object) -> object:
+            if getattr(fn, "__name__", "") == "render_all_pages_as_png":
+                return await render()
+            return needs_ocr, page_count
+
+        with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, patch(
+            "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+        ), patch("app.api.routes.chatbot.PDFPlumberOpenCVProcessor", return_value=processor), patch(
+            "app.api.routes.chatbot.parse_pool.submit", side_effect=submit
+        ), pytest.raises(HTTPException) as exc:
+            mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
+            await upload_chat_attachments(_pdf_upload_request("report.pdf"), gp, AsyncMock())
+        return exc.value, processor, render
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("needs_ocr", [False, True], ids=["text", "scanned"])
+    async def test_a_pdf_past_the_cap_is_refused_and_never_parsed(self, needs_ocr: bool) -> None:
+        from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
+
+        error, processor, render = await self._upload(needs_ocr, CHAT_PDF_PAGE_CAP + 1)
+
+        assert error.status_code == 400
+        assert error.detail == (
+            f"report.pdf has {CHAT_PDF_PAGE_CAP + 1} pages, more than the {CHAT_PDF_PAGE_CAP} pages "
+            "a PDF can have when attached to a message. Attach a part of it, or split it into smaller files."
+        )
+        processor.parse_document.assert_not_called()
+        render.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_pdf_of_exactly_the_cap_is_still_parsed(self) -> None:
+        from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
+
+        error, processor, _ = await self._upload(False, CHAT_PDF_PAGE_CAP)
+
+        processor.parse_document.assert_awaited_once()
+        assert "pages a PDF can have" not in str(error.detail)
+
 
 @pytest.mark.asyncio
 async def test_describing_images_never_runs_past_the_upload_budget() -> None:
@@ -688,3 +948,10 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
         await upload_chat_attachments(req, gp, AsyncMock())
 
     assert 0 < contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] <= 2.0
+
+
+def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:
+    """The cap bounds a chat upload's parse memory; changing it is a decision."""
+    from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
+
+    assert CHAT_PDF_PAGE_CAP == 50

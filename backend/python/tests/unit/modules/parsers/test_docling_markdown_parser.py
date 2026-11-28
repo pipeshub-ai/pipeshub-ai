@@ -9,7 +9,13 @@ import pytest
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.models.blocks import Block, BlockType, BlocksContainer, ImageMetadata
+from app.modules.parsers.image_parser.image_parser import ImageParser
+from app.modules.parsers.markdown.docling_markdown_parser import (
+    DoclingMarkdownParser,
+    _extract_and_replace_images,
+)
 from app.services.parsing.interface import ParseResult
+from app.utils.converters.caption_map import apply_caption_map as _apply_caption_map
 
 _DOCLING_MOCKS = {
     "docling": MagicMock(),
@@ -18,24 +24,14 @@ _DOCLING_MOCKS = {
     "docling.document_converter": MagicMock(),
 }
 
-with patch.dict("sys.modules", _DOCLING_MOCKS):
-    from app.modules.parsers.image_parser.image_parser import ImageParser
-    from app.modules.parsers.markdown.docling_markdown_parser import (
-        DoclingMarkdownParser,
-        _extract_and_replace_images,
-    )
-    from app.utils.converters.caption_map import apply_caption_map as _apply_caption_map
-
 _MD_MODULE = DoclingMarkdownParser.parse_string.__globals__["markdown_lib"]
 
 
 @pytest.fixture
 def parser():
-    with patch.dict("sys.modules", _DOCLING_MOCKS):
-        with patch(
-            "app.modules.parsers.markdown.docling_markdown_parser.DocumentConverter"
-        ):
-            return DoclingMarkdownParser()
+    parser = DoclingMarkdownParser()
+    parser.converter = MagicMock()
+    return parser
 
 
 @pytest.fixture
@@ -43,7 +39,7 @@ def parser_with_logger():
     logger = logging.getLogger("test.docling_markdown_parser")
     with patch.dict("sys.modules", _DOCLING_MOCKS):
         with patch(
-            "app.modules.parsers.markdown.docling_markdown_parser.DocumentConverter"
+            "docling.document_converter.DocumentConverter"
         ):
             return DoclingMarkdownParser(logger=logger, config_service={"key": "value"})
 
@@ -150,7 +146,7 @@ class TestDoclingMarkdownParserParse:
             mock_processor_cls.return_value.parse_document = AsyncMock(return_value=mock_doc)
             result = await parser.parse(b"# Hi", "readme.md")
 
-        mock_b64.assert_awaited_once_with(["https://example.com/a.png"])
+        mock_b64.assert_awaited_once_with(["https://example.com/a.png"], allow_remote_fetch=True)
         assert result.metadata["caption_map"] == {"Image_1": "data:image/png;base64,ENC"}
 
     @pytest.mark.asyncio

@@ -100,7 +100,7 @@ describe('LocalStorageAdapter', () => {
       expect(result.statusCode).to.equal(200)
       const [file] = await fs.readdir(path.join(mount, 'org/doc/current'))
       expect(Buffer.byteLength(file)).to.be.at.most(255)
-      expect(file.endsWith('.txt')).to.equal(true)
+      expect(file!.endsWith('.txt')).to.equal(true)
       const read = await adapter.getBufferFromStorageService({ local: { localPath: result.data } } as any)
       expect(read.data?.toString()).to.equal('long name')
     })
@@ -621,7 +621,7 @@ describe('LocalStorageAdapter', () => {
       const adapter = createAdapter()
       const result = await adapter.generatePresignedUrlForDirectUpload('test/path.pdf')
       expect(result.statusCode).to.equal(200)
-      expect(result.data.url).to.include('file://')
+      expect(result.data!.url).to.include('file://')
     })
 
     it('should reject directory traversal when generating a direct-upload URL', async () => {
@@ -808,6 +808,23 @@ describe('LocalStorageAdapter', () => {
       expect(result.statusCode).to.equal(200)
       expect(cpStub.calledOnce).to.be.true
       expect(rmStub.calledOnce).to.be.true
+    })
+
+    it('prunes emptied source ancestors without listing them', async () => {
+      sinon.stub(fs, 'mkdir').resolves()
+      sinon.stub(fs, 'rename').resolves()
+      const readdirStub = sinon.stub(fs, 'readdir')
+      const notEmpty = Object.assign(new Error('ENOTEMPTY'), { code: 'ENOTEMPTY' })
+      const rmdirStub = sinon.stub(fs, 'rmdir')
+      rmdirStub.onFirstCall().resolves()
+      rmdirStub.onSecondCall().rejects(notEmpty)
+      const adapter = createAdapter()
+      const result = await adapter.renameTree('org1/PipesHub/p1/c1', 'org1/PipesHub/p2/c1')
+      expect(result.statusCode).to.equal(200)
+      expect(readdirStub.called).to.be.false
+      expect(rmdirStub.calledTwice).to.be.true
+      expect(rmdirStub.firstCall.args[0]).to.include(path.join('org1', 'PipesHub', 'p1'))
+      expect(rmdirStub.secondCall.args[0]).to.include(path.join('org1', 'PipesHub'))
     })
 
     it('throws StorageNotFoundError when the source prefix does not exist', async () => {

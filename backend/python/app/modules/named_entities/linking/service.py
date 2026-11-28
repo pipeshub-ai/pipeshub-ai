@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.linking.candidates import (
+    SETTLED_SOURCES,
     Candidate,
     CandidateFinder,
     CandidateSource,
@@ -29,6 +30,7 @@ from app.modules.named_entities.linking.verifier import (
     offerable,
 )
 from app.modules.retrieval.entity_permissions import readable_spellings
+from app.utils.run_model_scope import note_records_read
 
 if TYPE_CHECKING:
     from app.modules.named_entities.linking.mentions import Mention
@@ -76,6 +78,7 @@ class LinkResult:
 class Linking:
     results: list[LinkResult]
     timed_out: bool
+    """For logs only (see ``CandidateSet.timed_out``)."""
     verifier_called: bool
     names: dict[str, str]
     """Entity id to the name shown for it."""
@@ -90,6 +93,9 @@ async def readable_names(graph: IGraphDBProvider, org_id: str, candidates: list[
     rather than dropping the candidate; drop it if such edges ever appear."""
     names = {candidate.entity_id: candidate.name for candidate in candidates}
     record_ids = sorted({str(row["_key"]) for c in candidates for row in c.records if row.get("_key")})
+    # These records' own spellings are what the verifier's model is shown: in a harness run the classification
+    # extension point checks them.
+    note_records_read(record_ids)
     names.update(await readable_spellings(graph, org_id, sorted(names), record_ids))
     return names
 
@@ -127,7 +133,7 @@ class EntityLinker:
             # taken too: the extractor files one thing under either, so it is not a look-alike.
             exact = [
                 c for c in pool
-                if c.source is CandidateSource.EXACT and mention.hinted(c.kind)
+                if c.source in SETTLED_SOURCES and mention.hinted(c.kind)
             ]
             if exact:
                 # A first name stored on its own ("Sam") must not hide the full

@@ -6,8 +6,18 @@ from __future__ import annotations
 import re
 
 from app.modules.named_entities.domain.config import NamedEntityBudgets
-from app.modules.named_entities.domain.kinds import EntityKind
+from app.modules.named_entities.domain.kinds import EntityKind, EntitySource, spec_for
 from app.modules.named_entities.domain.models import NamedEntity
+from app.modules.named_entities.normalizers.contacts import is_email_shaped
+
+
+def _cap_rank(entity: NamedEntity) -> tuple[int, int, int]:
+    """Names first, then everything else by where it first appears. Extraction order puts
+    the deterministic hits first, longest span first, so a table of amounts would otherwise
+    spend the caps before any name the model found, and its dates before any amount."""
+    spec = spec_for(entity.kind)
+    first = min(((m.block_index, m.char_start) for m in entity.mentions), default=(0, 0))
+    return (0 if spec is not None and spec.source is EntitySource.SEMANTIC else 1, *first)
 
 
 def apply_caps(
@@ -16,9 +26,11 @@ def apply_caps(
     enabled: frozenset[EntityKind],
 ) -> tuple[list[NamedEntity], int]:
     dropped = 0
-    kept: list[NamedEntity] = []
+    kept: list[int] = []
     per_block: dict[int, int] = {}
-    for entity in entities:
+    # Ranked to spend the caps, returned in document order.
+    for at in sorted(range(len(entities)), key=lambda i: (*_cap_rank(entities[i]), i)):
+        entity = entities[at]
         if entity.kind not in enabled:
             dropped += 1
             continue
@@ -40,8 +52,8 @@ def apply_caps(
             continue
         entity.mentions = mentions
         entity.display_name = entity.display_name[: budgets.max_text_chars]
-        kept.append(entity)
-    return kept, dropped
+        kept.append(at)
+    return [entities[at] for at in sorted(kept)], dropped
 
 
 # Kinds that name one specific thing. A common noun ("purchase order"), a
@@ -66,7 +78,6 @@ _MAX_NAME_TOKENS = 8
 # A postal address runs longer than a name.
 _MAX_ADDRESS_TOKENS = 24
 _URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|www\.)", re.IGNORECASE)
-_EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 # Two path separators, or one plus a lower-case file name: "backend/python/pyproject.toml",
 # "src/app.py"; "React/Node.js" is two names, not a path.
@@ -103,7 +114,7 @@ def name_rejection(kind: EntityKind, surface: str) -> str | None:
     tokens = text.split(" ")
     if len(tokens) > (_MAX_ADDRESS_TOKENS if kind is EntityKind.ADDRESS else _MAX_NAME_TOKENS):
         return "too_long"
-    if _URL.match(text) or _EMAIL.match(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
+    if _URL.match(text) or is_email_shaped(text) or _UUID.match(text) or _PATH.match(text) or _is_file_name(text):
         return "identifier"
     if kind not in _PROPER_NAME_KINDS:
         return None

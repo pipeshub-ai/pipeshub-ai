@@ -32,6 +32,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
     RecordRelations,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
@@ -84,7 +85,9 @@ from app.connectors.core.sql.qualified_names import (
     split_qualified_name,
 )
 from app.connectors.core.sql.record_moves import hold_renames, rename_updates
+from app.connectors.core.sql.sync_lifecycle import note_tables_kept
 from app.connectors.core.sql.sync_outcome import SyncOutcome
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.postgres.apps import PostgreSQLApp
 from app.connectors.sources.postgres.catalog_diff import (
     PostgresTableState,
@@ -581,6 +584,7 @@ class PostgreSQLConnector(BaseConnector):
         self._names_changed: set[str] = set()
         # The state saved as an incremental sync moves records; see run_incremental_sync.
         self._checkpoint: dict[str, PostgresTableState] | None = None
+        self._skipped_part = False
         self._frontend_url: str = os.getenv("FRONTEND_PUBLIC_URL", "").rstrip("/")
 
         self._schema_filter_cache: list[FilterOption] = []
@@ -666,6 +670,11 @@ class PostgreSQLConnector(BaseConnector):
             self.database_name = connection_kwargs["database"]
             self.server_address = f"{(connection_kwargs.get('host') or '').lower()}:{connection_kwargs.get('port')}"
             self.database_oid = None
+            # A personal connector may be saved by any user, so it dials public addresses only.
+            # Either record naming it personal is enough.
+            public_only = public_only_for_scope(self.scope) or public_only_for_scope(
+                config.get("scope", self.scope)
+            )
             self.scope = config.get("scope", self.scope or ConnectorScope.TEAM.value)
             self.connector_scope = self.scope
             self.created_by = config.get("created_by", self.created_by)
@@ -673,6 +682,7 @@ class PostgreSQLConnector(BaseConnector):
             pg_config_kwargs: dict[str, Any] = {
                 **connection_kwargs,
                 "timeout": int(config.get("timeout", 30)),
+                "public_only": public_only,
             }
             if config.get("min_pool_size") is not None:
                 pg_config_kwargs["min_pool_size"] = int(config["min_pool_size"])
@@ -714,6 +724,7 @@ class PostgreSQLConnector(BaseConnector):
             self._structure_changed = set()
             self._names_changed = set()
             self._checkpoint = None
+            self._skipped_part = False
 
             if not self.data_source:
                 raise ConnectionError("PostgreSQL connector not initialized")
@@ -746,6 +757,14 @@ class PostgreSQLConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
             raise
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """Incomplete only when the stored records of a table left as stored could not be looked up.
+
+        A listed table that could not be read or written is still at the
+        source: its stored records are noted kept, so a full sync unlinks the rest.
+        """
+        return FullSyncCoverage(complete=not self._skipped_part)
 
     async def _resolve_restructured(self) -> None:
         """Turn the restructured tables' ids into the ids of the records saved for them.
@@ -882,6 +901,18 @@ class PostgreSQLConnector(BaseConnector):
                 await self._remove_dropped_columns(schema.name, tables)
 
             self.sync_stats.tables_new += len(synced)
+
+            unwritten = listed - synced
+            if not await note_tables_kept(
+                self.data_entities_processor, self.data_store_provider, self.connector_id, unwritten,
+                logger=self.logger,
+            ):
+                self._skipped_part = True
+                self.sync_stats.errors += 1
+                self.logger.warning(
+                    f"Could not look up the stored records of {len(unwritten)} table(s) not written; "
+                    "a full sync unlinks nothing this sync"
+                )
 
             undeleted = await self._remove_stale_tables(listed)
             await self._remove_stale_schema_groups(synced_schemas=[s.name for s in schemas])
@@ -1093,7 +1124,7 @@ class PostgreSQLConnector(BaseConnector):
         )
         return min(db_row_count, max_rows)
 
-    async def _get_permissions(self) -> list[Permission]:
+    async def _get_permissions(self) -> list[Permission] | None:
         return await database_permissions(self)
 
     async def _build_table_record(
@@ -1351,8 +1382,9 @@ class PostgreSQLConnector(BaseConnector):
         updates = rename_updates(moves, renamed, self._column_fqn)
         if updates:
             try:
-                async with self.data_store_provider.transaction() as tx_store:
-                    await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+                await self.data_store_provider.execute_in_transaction(
+                    lambda tx_store: tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+                )
             except Exception as e:
                 self.sync_stats.errors += 1
                 self.logger.error(f"Error renaming {len(moves)} table(s): {e}", exc_info=True)
@@ -1431,8 +1463,9 @@ class PostgreSQLConnector(BaseConnector):
             if (column := stored.get(self._column_fqn(table_fqn, old_name))) is not None and column.id
         ]
         if updates:
-            async with self.data_store_provider.transaction() as tx_store:
-                await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+            await self.data_store_provider.execute_in_transaction(
+                lambda tx_store: tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+            )
             await self._checkpoint_column_renames(table_fqn, renames)
 
     async def _sync_table_columns(
@@ -1481,12 +1514,15 @@ class PostgreSQLConnector(BaseConnector):
         for table in tables:
             try:
                 record, _ = await self._build_table_record(schema_name, table)
-                yield (record, [])
+                # Before the table is yielded: a table whose columns cannot be
+                # built is not written either, so it is not saved as synced.
                 stored = (
                     await self._typed_columns(await self._stored_columns(record.external_record_id))
                     if table.profiling_failed else None
                 )
-                for col_record in self._build_column_records(record, table, stored):
+                columns = self._build_column_records(record, table, stored)
+                yield (record, [])
+                for col_record in columns:
                     yield (col_record, [])
                 await asyncio.sleep(0)
             except Exception as e:
@@ -1769,10 +1805,12 @@ class PostgreSQLConnector(BaseConnector):
     @staticmethod
     async def _try_connection(
         kwargs: dict[str, Any],
+        *,
+        public_only: bool = False,
     ) -> tuple[PostgreSQLResponse | None, BaseException | None]:
         """The test query's response, or the driver error that stopped the connection."""
         client = PostgreSQLConfig(
-            **kwargs, timeout=CONNECTION_CHECK_TIMEOUT_S, max_pool_size=1
+            **kwargs, timeout=CONNECTION_CHECK_TIMEOUT_S, max_pool_size=1, public_only=public_only
         ).create_client()
         try:
             await client.connect()
@@ -1784,7 +1822,7 @@ class PostgreSQLConnector(BaseConnector):
 
     @classmethod
     async def check_connection(
-        cls, auth_config: dict[str, Any], logger: Logger
+        cls, auth_config: dict[str, Any], logger: Logger, *, public_only: bool = True
     ) -> ConnectionCheckResult:
         try:
             kwargs = connection_kwargs_from_auth(auth_config)
@@ -1792,9 +1830,11 @@ class PostgreSQLConnector(BaseConnector):
             return ConnectionCheckResult(success=False, message=str(e))
 
         host, port, database, user = kwargs["host"], kwargs["port"], kwargs["database"], kwargs["user"]
-        response, cause = await cls._try_connection(kwargs)
+        response, cause = await cls._try_connection(kwargs, public_only=public_only)
         if cause is not None and _is_ssl_only_server_refusal(cause, kwargs["sslmode"]):
-            ssl_response, ssl_cause = await cls._try_connection({**kwargs, "sslmode": "require"})
+            ssl_response, ssl_cause = await cls._try_connection(
+                {**kwargs, "sslmode": "require"}, public_only=public_only
+            )
             # A server without SSL fails the retry before the login, and then the
             # first answer is the real one.
             if ssl_cause is None or isinstance(ssl_cause, asyncpg.PostgresError):

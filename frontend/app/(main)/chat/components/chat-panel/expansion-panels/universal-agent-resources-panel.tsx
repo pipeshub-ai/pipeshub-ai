@@ -40,6 +40,7 @@ import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
+import { onSessionEnd } from '@/lib/api/session-cache';
 import { CollectionsTab } from './connectors-collections/collections-tab';
 import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
@@ -96,7 +97,7 @@ function UniversalAgentFilterTablist({
 const OLIVE_ROW = {
   backgroundColor: 'var(--olive-2)',
   border: '1px solid var(--olive-3)',
-  borderRadius: 'var(--radius-1-max, 3px)',
+  borderRadius: '3px',
 } as const;
 
 const CHECKBOX_ALIGN: React.CSSProperties = {
@@ -166,11 +167,11 @@ const ACTIONS_PAGE_SIZE = 50;
  * within the same page session so we never re-fetch on every remount.
  *
  * `lastFetchedAt` is set on each successful page-1 fetch.  When the component mounts
- * and detects a stale cache (older than CACHE_TTL_MS) it re-fetches from page 1,
- * preventing leftover data from a prior user/session from being served.
+ * and detects a stale cache (older than CACHE_TTL_MS) it re-fetches from page 1.
+ * Emptied at session end, so the next person to sign in never sees these lists.
  */
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-let _actionsPageCache: {
+interface ActionsPageCache {
   toolsets: BuilderSidebarToolset[];
   page: number;
   hasMore: boolean;
@@ -181,7 +182,13 @@ let _actionsPageCache: {
   apiActions: ApiToolset[];
   /** The API actions flag when `apiActions` was loaded: flags can arrive after the panel first loads. */
   apiActionsEnabled: boolean;
-} = { toolsets: [], page: 0, hasMore: false, lastFetchedAt: 0, toConnect: [], apiActions: [], apiActionsEnabled: false };
+}
+
+function emptyActionsCache(apiActionsEnabled = false): ActionsPageCache {
+  return { toolsets: [], page: 0, hasMore: false, lastFetchedAt: 0, toConnect: [], apiActions: [], apiActionsEnabled };
+}
+
+let _actionsPageCache: ActionsPageCache = emptyActionsCache();
 
 /** Without this list the tab still shows the connected actions, so a failure only hides Connect. */
 async function loadActionsToConnect(): Promise<BuilderSidebarToolset[]> {
@@ -199,14 +206,17 @@ async function loadActionsToConnect(): Promise<BuilderSidebarToolset[]> {
 
 /**
  * Module-level MCP cache, mirroring `_actionsPageCache`. `getMyMcpServers` isn't paginated —
- * a single fetch on mount is enough — but the same TTL-based staleness check applies so a
- * stale prior session's data isn't served after remount. Holds every server, connected or not:
- * the ones a sign-in keeps out are listed with a Connect button.
+ * a single fetch on mount is enough — but the same TTL-based staleness check applies.
+ * Holds every server, connected or not: the ones a sign-in keeps out are listed with a
+ * Connect button.
  */
-let _mcpCache: {
-  instances: McpMyServerEntry[];
-  lastFetchedAt: number;
-} = { instances: [], lastFetchedAt: 0 };
+const EMPTY_MCP_CACHE: { instances: McpMyServerEntry[]; lastFetchedAt: number } = { instances: [], lastFetchedAt: 0 };
+let _mcpCache = EMPTY_MCP_CACHE;
+
+onSessionEnd(() => {
+  _actionsPageCache = emptyActionsCache();
+  _mcpCache = EMPTY_MCP_CACHE;
+});
 
 interface UniversalAgentResourcesPanelProps {
   onToggleView?: () => void;
@@ -300,15 +310,7 @@ export function UniversalAgentResourcesPanel({
 
       if (page === 1) {
         if (!quiet) {
-          _actionsPageCache = {
-            toolsets: [],
-            page: 0,
-            hasMore: false,
-            lastFetchedAt: 0,
-            toConnect: [],
-            apiActions: [],
-            apiActionsEnabled,
-          };
+          _actionsPageCache = emptyActionsCache(apiActionsEnabled);
           setToolsLoading(true);
         }
       } else {
@@ -748,7 +750,7 @@ export function UniversalAgentResourcesPanel({
       return (
         <Flex align="center" justify="center" gap="2" style={{ padding: 'var(--space-4)' }}>
           <Spinner size="2" />
-          <Text size="2" style={{ color: 'var(--gray-10)' }}>
+          <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {loadingText}
           </Text>
         </Flex>
@@ -757,7 +759,7 @@ export function UniversalAgentResourcesPanel({
 
     if (error) {
       return (
-        <Text size="2" style={{ color: 'var(--red-9)', padding: 'var(--space-3)' }}>
+        <Text size="2" style={{ color: 'var(--red-11)', padding: 'var(--space-3)' }}>
           {error}
         </Text>
       );
@@ -766,7 +768,7 @@ export function UniversalAgentResourcesPanel({
     if (groups.length === 0 && !extraRows) {
       return (
         <Flex direction="column" gap="2" style={{ padding: 'var(--space-3)' }}>
-          <Text size="2" style={{ color: 'var(--slate-9)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {hasAnyBeforeFilter ? noMatchText : noDataText}
           </Text>
           {renderBrowseMoreRow({
@@ -821,10 +823,10 @@ export function UniversalAgentResourcesPanel({
                     </Text>
                     {subtitle ? (
                       <>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-10)' }}>
+                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
                           ·
                         </Text>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-10)' }} truncate>
+                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
                           {subtitle}
                         </Text>
                       </>
@@ -895,7 +897,7 @@ export function UniversalAgentResourcesPanel({
                         <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
                           {short}
                         </Text>
-                        <Text size="1" style={{ color: 'var(--gray-9)' }} truncate>
+                        <Text size="1" style={{ color: 'var(--gray-11)' }} truncate>
                           {fn}
                         </Text>
                       </Flex>
@@ -958,6 +960,7 @@ export function UniversalAgentResourcesPanel({
           hiddenTabs={hiddenTabs}
         />
         <IconButton
+          aria-label={viewMode === 'overlay' ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}
           variant="ghost"
           color="gray"
           size="1"
@@ -975,7 +978,7 @@ export function UniversalAgentResourcesPanel({
           <MaterialIcon
             name={viewMode === 'overlay' ? 'close_fullscreen' : 'open_in_full'}
             size={16}
-            color="var(--slate-9)"
+            color="var(--slate-11)"
           />
         </IconButton>
       </Flex>
@@ -991,7 +994,7 @@ export function UniversalAgentResourcesPanel({
             style={{ flex: 1, minWidth: 0 }}
           >
             <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-9)" />
+              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
             </TextField.Slot>
           </TextField.Root>
         </Flex>
@@ -1061,7 +1064,7 @@ export function UniversalAgentResourcesPanel({
                     background: 'none',
                     border: 'none',
                     cursor: isLoadingMore ? 'default' : 'pointer',
-                    color: 'var(--olive-9)',
+                    color: 'var(--olive-11)',
                     fontSize: 12,
                     padding: 0,
                     textAlign: 'left',
@@ -1124,9 +1127,11 @@ export function UniversalAgentResourcesPanel({
             footerLinkAriaLabel: t('chat.agentResources.browseWorkspaceMcpAria', {
               defaultValue: 'Open MCP servers to add or manage connections',
             }),
-            renderGroupIcon: (group) => <McpServerIcon typeId={group.typeId} name={group.label} size={18} />,
+            renderGroupIcon: (group) => (
+              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={18} />
+            ),
             renderToolIcon: (_fn, group) => (
-              <McpServerIcon typeId={group.typeId} name={group.label} size={16} color="var(--gray-9)" />
+              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={16} color="var(--gray-11)" />
             ),
             extraRows:
               filteredMcpToConnect.length > 0 ? (
@@ -1156,7 +1161,7 @@ export function UniversalAgentResourcesPanel({
         </Button>
         {(tab === 'actions' || tab === 'mcp') && (
           <Flex align="center" gap="2">
-            <Text size="1" style={{ color: 'var(--gray-9)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {t('chat.universalAgent.toolCount', {
                 count: selectedCount,
                 defaultValue: `{{count}} tools`,

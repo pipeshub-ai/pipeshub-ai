@@ -16,6 +16,8 @@ from fastapi import HTTPException
 
 from app.api.routes import records as route
 from app.models.blocks import BlockType
+from app.modules.demo_data import access as demo_access
+from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -39,14 +41,10 @@ def _record(record_id: str, *texts: str, created: int = 0) -> dict:
     }
 
 
-def _request(*, access: bool = True) -> tuple[SimpleNamespace, MagicMock, MagicMock]:
+def _request(*, access: bool = True, record_id: str = "r-1") -> tuple[SimpleNamespace, MagicMock, MagicMock]:
     graph = MagicMock()
-    graph.get_user_by_user_id = AsyncMock(return_value={"id": "k-1"})
-    graph.check_access = AsyncMock(
-        side_effect=lambda _user, _org, node_ids, **_kw: SimpleNamespace(
-            node_ids=set(node_ids) if access else set()
-        )
-    )
+    records = InMemoryRecordAccess().user("u-1", "o-1")
+    (records.readable("u-1", "o-1", record_id) if access else records).serve(graph)
     graph.get_document = AsyncMock(return_value={"connectorId": "c-1"})
     retrieval = MagicMock()
     retrieval.search_with_filters = AsyncMock(return_value={"searchResults": []})
@@ -56,6 +54,7 @@ def _request(*, access: bool = True) -> tuple[SimpleNamespace, MagicMock, MagicM
         graph_provider=AsyncMock(return_value=graph),
         blob_store=AsyncMock(return_value=MagicMock()),
         retrieval_service=AsyncMock(return_value=retrieval),
+        redis_provider=AsyncMock(return_value=None),
     )
     request = SimpleNamespace(app=SimpleNamespace(container=container), state=SimpleNamespace(user=USER))
     return request, graph, retrieval
@@ -81,7 +80,7 @@ class _no_scope:
 
 @pytest.fixture(autouse=True)
 def _demo_data_visible() -> Iterator[None]:
-    with patch.object(route, "is_hidden_demo_record", AsyncMock(return_value=False)):
+    with patch.object(demo_access, "is_hidden_demo_record", AsyncMock(return_value=False)):
         yield
 
 
@@ -96,6 +95,7 @@ class TestAccess:
 
     async def test_one_access_check_is_made_and_the_fetch_reuses_it(self) -> None:
         request, graph, _ = _request()
+        graph.check_access = AsyncMock(wraps=graph.check_access)
         fetch = AsyncMock(return_value={"ok": False})
         with patch.object(route, "_fetch_multiple_records_impl", fetch):
             await _read(request)
@@ -112,7 +112,7 @@ class TestAccess:
 
     async def test_switched_off_demo_data_is_a_404(self) -> None:
         request, _, _ = _request()
-        with patch.object(route, "is_hidden_demo_record", AsyncMock(return_value=True)), \
+        with patch.object(demo_access, "is_hidden_demo_record", AsyncMock(return_value=True)), \
                 pytest.raises(HTTPException) as err:
             await _read(request)
         assert err.value.status_code == 404
@@ -211,7 +211,7 @@ class TestRecordMode:
         with pytest.raises(HTTPException) as err:
             await _read(request, extract=True, **params)
         assert err.value.status_code == 422
-        graph.check_access.assert_not_awaited()
+        assert graph.check_access.__self__.asked_about == [], "refused before any access check"
 
     async def test_a_record_without_indexed_content_is_described(self) -> None:
         request, _, _ = _request()
@@ -225,6 +225,67 @@ class TestRecordMode:
 
         assert body["content"].startswith("Record ID: r-1")
         assert body["complete"] is True
+
+    async def test_a_record_still_being_prepared_says_so_and_is_marked(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False,
+            "not_indexed_records": {
+                "r-1": {"status": "QUEUED", "context": "Record ID: r-1", "preparing": "waiting"},
+            },
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert body["preparing"] is True
+        assert "Content being prepared" in body["content"]
+        # The note is the whole answer for now: there is no later block to ask for.
+        assert body["complete"] is True and body["nextStartBlock"] is None
+
+    async def test_an_unindexed_record_that_is_not_being_prepared_is_not_marked(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False,
+            "not_indexed_records": {"r-1": {"status": "FAILED", "context": "Record ID: r-1"}},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert "preparing" not in body
+
+    async def test_the_first_page_may_start_a_parse_and_a_later_page_never_does(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={"ok": False, "not_indexed_records": {}})
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            await _read(request)
+            await _read(request, start_block=0)
+            await _read(request, start_block=40)
+
+        first, zero, later = (call.kwargs["parse_now"] for call in fetch.await_args_list)
+        assert first is not None and zero is not None and later is None
+
+    async def test_no_access_starts_no_parse(self) -> None:
+        request, _, _ = _request(access=False)
+        fetch = AsyncMock()
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert err.value.status_code == 403
+        fetch.assert_not_awaited()
+
+    async def test_hidden_demo_data_starts_no_parse(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock()
+
+        with patch.object(demo_access, "is_hidden_demo_record", AsyncMock(return_value=True)),                 patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert err.value.status_code == 404
+        fetch.assert_not_awaited()
 
 
 class TestThreadMode:
@@ -296,7 +357,7 @@ class TestThreadMode:
     async def test_a_channel_record_reads_with_its_threads_and_says_so_first(self) -> None:
         """A run of channel messages reads as itself, then its threads' replies,
         with the note leading the first page and inside the budget."""
-        request, _, _ = _request()
+        request, _, _ = _request(record_id="burst")
         records = [
             _record("burst", "parent: deploy failing\n\nReply Count: 2", created=1),
             _record("t-1", "reply: cache", "reply: fixed", created=2),
@@ -331,7 +392,7 @@ class TestThreadMode:
         assert "reply" in body["content"]
 
     async def test_a_message_without_replies_reads_as_itself(self) -> None:
-        request, _, _ = _request()
+        request, _, _ = _request(record_id="msg")
         records = [_record("msg", "just one message", created=1)]
         thread = AsyncMock(return_value={
             "ok": True, "records": records, "note": "No replies: returned on its own.", "threads": [],

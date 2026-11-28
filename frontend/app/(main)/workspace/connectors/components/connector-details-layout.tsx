@@ -26,8 +26,8 @@ import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspac
 interface ConnectorDetailsLayoutProps {
   /** Connector type info */
   connector: Connector | null;
-  /** Scope: team or personal */
-  scope: ConnectorScope;
+  /** @deprecated Not read; kept so edition pages that still pass it compile. */
+  scope?: ConnectorScope;
   /** Scope label for breadcrumb */
   scopeLabel: string;
   /** Instances for this connector type */
@@ -65,7 +65,6 @@ interface ConnectorDetailsLayoutProps {
 
 export function ConnectorDetailsLayout({
   connector,
-  scope,
   scopeLabel,
   instances,
   instanceConfigs,
@@ -176,7 +175,7 @@ export function ConnectorDetailsLayout({
             {scopeLabel}
           </Text>
         </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-9)" />
+        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
         <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
           {connectorName}
         </Text>
@@ -328,7 +327,7 @@ export function ConnectorDetailsLayout({
           gap="2"
           style={{ paddingTop: 80 }}
         >
-          <MaterialIcon name="hub" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="hub" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.noInstances')}
           </Text>
@@ -344,9 +343,10 @@ export function ConnectorDetailsLayout({
         >
           {instances.map((instance) => (
             <InstanceCard
-              key={`${instance._key}-${instance.isAuthenticated ? '1' : '0'}`}
+              // Keyed by id alone: turning sync on also authenticates the instance, and a
+              // rebuilt card drops the keyboard focus its switch had.
+              key={instance._key}
               instance={instance}
-              scope={scope}
               config={instance._key ? instanceConfigs?.[instance._key] : undefined}
               onManage={onManageInstance}
               onToggleSyncActive={onToggleSyncActive}

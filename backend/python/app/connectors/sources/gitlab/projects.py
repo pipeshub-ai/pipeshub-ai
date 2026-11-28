@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from gitlab.v4.objects import GroupMember, Project
 
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError, listed
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUserGroup, RecordGroup, RecordGroupType
 from app.models.permission import EntityType, Permission, PermissionType
@@ -22,7 +23,13 @@ from app.models.permission import EntityType, Permission, PermissionType
 from .constants import PSEUDO_USER_GROUP_PREFIX
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.connectors.sources.gitlab.connector import GitLabConnector
+
+
+class PrincipalLookupError(Exception):
+    """A member's stored identity could not be read: their grant is unknown, not absent."""
 
 
 def _parent_when_synced(full_path: str, group_paths: list[str]) -> str | None:
@@ -45,6 +52,14 @@ def member_has_access(member: object) -> bool:
     state = getattr(member, "state", None)
     membership = getattr(member, "membership_state", None)
     return (state if isinstance(state, str) else "active") == "active" and membership != "awaiting"
+
+
+def project_reader_ids(members: Iterable[GroupMember]) -> set[int]:
+    """GitLab ids of the members who can read the project: active, at Guest or above."""
+    return {
+        int(m.id) for m in members
+        if member_has_access(m) and (getattr(m, "access_level", 0) or 0) >= 10
+    }
 
 
 def _filter_op_val(f: Any) -> str:
@@ -84,40 +99,52 @@ class ProjectsSync:
 
     async def _sync_projects(self) -> None:
         """Sync each project: members, issues, MRs, and code repository."""
-        projects = await self._resolve_projects_with_filters()
+        projects = await self._resolve_projects_with_filters(prune=True)
         if not projects:
             self.logger.warning("No projects to sync after applying filters")
             return
+        incomplete: list[str] = []
         for project in projects:
             project_id: int = project.id
             project_path: str = project.path_with_namespace
+            problems_before = len(self.c.sync_problems)
             for step_name, step in (
                 ("members", lambda: self._sync_project_members_as_pseudo(project)),
                 ("issues", lambda: self.c.issues.fetch_issues_batched(project_id)),
-                ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
+                # Before the MRs: indexing links an MR to the code files it changed (MODIFIES) through
+                # the code checkpoint, which a first walk writes only when it ends. An MR indexed before
+                # that is never linked, and it is not indexed again until it changes.
                 (
                     "code",
-                    lambda: self.c.repos.run(
-                        project_id,
-                        project_path,
-                        project.default_branch or "main",
-                    ),
+                    lambda: self.c.repos.run(project_id, project_path, project.default_branch),
                 ),
+                ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
             ):
+                self.c.run_state.raise_if_rejected()
                 try:
                     await step()
+                except ReconnectRequiredError:
+                    raise
                 except Exception as e:
                     self.logger.error(
                         "Unhandled error syncing %s for project %s (%s); continuing: %s",
                         step_name, project_id, project_path, e, exc_info=True,
                     )
                     self.c.note_sync_problem(f"{step_name} of project {project_path}: {e}")
+            if len(self.c.sync_problems) > problems_before:
+                incomplete.append(project_path)
+        self.c.run_state.raise_if_rejected()
+        if incomplete:
+            self.c.run_state.note(
+                f"These projects did not sync completely: {listed(incomplete)}. The next sync tries again; if it "
+                "keeps failing, check that the connected account can read them and that a selected branch exists."
+            )
 
     # ------------------------------------------------------------------
     # Project resolution
     # ------------------------------------------------------------------
 
-    async def _resolve_projects_with_filters(self) -> list[Project]:
+    async def _resolve_projects_with_filters(self, *, prune: bool = False) -> list[Project]:
         """Resolve projects to sync from sync filters.
 
         Semantics:
@@ -127,7 +154,8 @@ class ProjectsSync:
         - ``NOT_IN`` filters are subtractive.
 
         Also seeds ``c._gitlab_included_group_paths`` so each project's
-        ``RecordGroup`` can be linked to a parent group node.
+        ``RecordGroup`` can be linked to a parent group node. ``prune`` (the sync's
+        own call) removes stored projects a complete listing no longer names.
         """
         c = self.c
         if not c.data_source:
@@ -148,6 +176,8 @@ class ProjectsSync:
         proj_not_in = proj_paths if proj_op == FilterOperator.NOT_IN else []
 
         by_id: dict[int, Project] = {}
+        listing_complete = True
+        unreadable: list[str] = []
 
         if proj_in:
             for pth in proj_in:
@@ -157,6 +187,8 @@ class ProjectsSync:
                     project = await c.removed_projects.moved_or_remove(pth)
                 if not project:
                     self.logger.error("Repository not found or inaccessible: %s (%s)", pth, res.error)
+                    if res.status_code in (403, 404):
+                        unreadable.append(pth)
                     if res.status_code != 404:
                         c.note_failed_read(f"project {pth}", res)
                     continue
@@ -171,7 +203,10 @@ class ProjectsSync:
                 )
                 if not gres.success:
                     self.logger.error("Could not list projects for group %s: %s", gp, gres.error)
+                    if gres.status_code in (403, 404):
+                        unreadable.append(gp)
                     c.note_failed_read(f"projects of group {gp}", gres)
+                    listing_complete = False
                     continue
                 for p in gres.data or []:
                     by_id[int(p.id)] = p
@@ -185,6 +220,12 @@ class ProjectsSync:
             for p in res.data or []:
                 by_id[int(p.id)] = p
 
+        if unreadable and prune:
+            c.run_state.note(
+                f"These selected projects or groups were deleted, moved, or are not readable by the connected "
+                f"account: {listed(unreadable)}. Give the account access, or remove them from the filter."
+            )
+
         candidates = list(by_id.values())
         if proj_not_in:
             excluded = set(proj_not_in)
@@ -197,6 +238,12 @@ class ProjectsSync:
                 p for p in candidates
                 if not _namespace_under_any_prefix(_namespace_full_path(p), grp_not_in)
             ]
+
+        if prune and listing_complete and not proj_in:
+            # The path filter answers a missing project by its own 404 above; here a project
+            # that left the listing (transferred out of the group, deleted, unreadable) would
+            # otherwise keep the members it had on its last sync.
+            await c.removed_projects.remove_unlisted({int(p.id) for p in candidates})
 
         if not candidates:
             return []
@@ -321,10 +368,21 @@ class ProjectsSync:
                     # Minimal Access (5) cannot see the group's projects. Guest is 10.
                     if (getattr(member, "access_level", 0) or 0) < 10 or not member_has_access(member):
                         continue
-                    permission = await self._transform_restrictions_to_permissions(member)
+                    try:
+                        permission = await self._transform_restrictions_to_permissions(member)
+                    except PrincipalLookupError as e:
+                        # One unknown grant makes the list unknown: keep the stored one.
+                        self.logger.warning(
+                            "Could not resolve a member of GitLab group %s: %s. Keeping its stored access.",
+                            group_path, e,
+                        )
+                        c.note_sync_problem(f"members of group {group_path}: {e}")
+                        group_permissions = None
+                        break
                     if permission:
                         group_permissions.append(permission)
 
+            if group_permissions is not None:
                 # Always ensure the creator has access to the group node
                 creator_permission = c.creator_user_permission()
                 if creator_permission is not None and not any(
@@ -362,6 +420,7 @@ class ProjectsSync:
         project_name = project.name
         dict_member: dict[int, GroupMember] = {}
         self.logger.info("Syncing users for project %s", project_name)
+        c._project_reader_ids.pop(int(project_id), None)
         members_res = await c.runtime.ds_call(
             c.data_source.list_project_members_all, project_id=project_id, get_all=True,
         )
@@ -393,6 +452,11 @@ class ProjectsSync:
                     )
                 else:
                     self.logger.info("No members found for project %s", project_id)
+                # Access is unknown: the groups are written with no grants (hidden) so the
+                # project's records still sit under their named groups.
+                await c.data_entities_processor.on_new_record_groups(
+                    [(group, None) for group in self._build_project_record_groups(project)]
+                )
                 return
             if listing_failed:
                 self.logger.error(
@@ -427,6 +491,7 @@ class ProjectsSync:
         # that omitted an ancestor, or a project/group share. Work items inherit the
         # project, so a duplicate grant is harmless and a missing one hides the folder.
         c.users._inject_creator_member_into(dict_member)
+        c._project_reader_ids[int(project_id)] = project_reader_ids(dict_member.values())
 
         permission_project_level: list[Permission] = []
         permission_work_items_level: list[Permission] = []
@@ -435,13 +500,26 @@ class ProjectsSync:
         permission_merge_requests_level: list[Permission] = []
 
         for member in dict_member.values():
-            if not member_has_access(member):
-                continue
-            permission = await self._transform_restrictions_to_permissions(member)
-            if not permission:
-                continue
             level: int = getattr(member, "access_level", 0) or 0
-            if level < 10:
+            # Minimal Access (5) cannot see the project. Skip it before the lookup, so an
+            # unreadable member who would get no grant cannot hold back the rewrite.
+            if level < 10 or not member_has_access(member):
+                continue
+            try:
+                permission = await self._transform_restrictions_to_permissions(member)
+            except PrincipalLookupError as e:
+                # A member whose identity could not be read is unknown, not gone: keep the
+                # stored grants rather than rewrite them without that member.
+                self.logger.warning(
+                    "Could not resolve a member of project %s (%s): %s. Keeping its stored access.",
+                    project_id, project_name, e,
+                )
+                c.note_sync_problem(f"members of project {project.path_with_namespace}: {e}")
+                await c.data_entities_processor.on_new_record_groups(
+                    [(group, None) for group in self._build_project_record_groups(project)]
+                )
+                return
+            if not permission:
                 continue
             permission_project_level.append(permission)
             if level == 10:
@@ -615,7 +693,8 @@ class ProjectsSync:
 
         When a user is not found and ``create_pseudo_group_if_missing`` is True,
         creates a pseudo-group to preserve the permission until a real AppUser
-        row is created on the next sync.
+        row is created on the next sync. A lookup or write that fails raises
+        ``PrincipalLookupError``: the grant is unknown, which is not "no grant".
         """
         c = self.c
         try:
@@ -623,6 +702,7 @@ class ProjectsSync:
                 user = await c.data_entities_processor.get_user_by_source_id(
                     source_user_id=principal_id,
                     connector_id=c.connector_id,
+                    raise_on_error=True,
                 )
                 if user:
                     return Permission(
@@ -634,9 +714,12 @@ class ProjectsSync:
                     pseudo_group = await c.data_entities_processor.get_user_group_by_external_id(
                         connector_id=c.connector_id,
                         external_id=principal_id,
+                        raise_on_error=True,
                     )
                     if not pseudo_group:
                         pseudo_group = await self._create_pseudo_group(principal_id)
+                    else:
+                        await self._keep_pseudo_group(principal_id)
                     if pseudo_group:
                         self.logger.debug(
                             "Using pseudo-group for user %s (no email available)", principal_id
@@ -649,30 +732,36 @@ class ProjectsSync:
                 self.logger.debug("User %s not found in DB, skipping permission", principal_id)
                 return None
         except Exception as e:
-            self.logger.error("Failed to create permission from principal: %s", e)
-            return None
+            raise PrincipalLookupError(f"user {principal_id}: {e}") from e
 
-    async def _create_pseudo_group(self, account_id: str) -> AppUserGroup | None:
+    async def _keep_pseudo_group(self, account_id: str) -> None:
+        """Note every stored copy of a reused pseudo-group kept, so the unlink after a full
+        sync leaves them alone (older syncs could store several, and grants may sit on any);
+        a lookup that fails makes the run incomplete instead."""
+        c = self.c
+        try:
+            await c.data_entities_processor.note_kept_user_group(c.connector_id, account_id)
+        except Exception as e:
+            self.logger.error("Could not keep the pseudo-group of user %s: %s", account_id, e)
+            c.note_sync_problem(f"pseudo-group of user {account_id}: could not be kept: {e}")
+
+    async def _create_pseudo_group(self, account_id: str) -> AppUserGroup:
         """Create a pseudo-group for a user without an email address.
 
         The pseudo-group preserves the permission until the user's real
-        AppUser row is created on the next sync.
+        AppUser row is created on the next sync. A failed write raises.
         """
         c = self.c
-        try:
-            pseudo_group = AppUserGroup(
-                app_name=Connectors.GITLAB,
-                connector_id=c.connector_id,
-                source_user_group_id=account_id,
-                name=f"{PSEUDO_USER_GROUP_PREFIX}_{account_id}",
-                org_id=c.data_entities_processor.org_id,
-            )
-            await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info("Created pseudo-group for user without email: %s", account_id)
-            return pseudo_group
-        except Exception as e:
-            self.logger.error("Failed to create pseudo-group for %s: %s", account_id, e)
-            return None
+        pseudo_group = AppUserGroup(
+            app_name=Connectors.GITLAB,
+            connector_id=c.connector_id,
+            source_user_group_id=account_id,
+            name=f"{PSEUDO_USER_GROUP_PREFIX}_{account_id}",
+            org_id=c.data_entities_processor.org_id,
+        )
+        await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
+        self.logger.info("Created pseudo-group for user without email: %s", account_id)
+        return pseudo_group
 
 
 # ------------------------------------------------------------------

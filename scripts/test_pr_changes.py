@@ -60,6 +60,10 @@ class TestDecisions(unittest.TestCase):
         self.assertTrue({"node_unit", "node_build", "codeql_javascript", "e2e_smoke"} <= checks)
         self.assertFalse(checks & (PYTHON_CHECKS | MATRIX | {"frontend"}))
 
+    def test_the_generated_node_file_type_table_runs_the_python_parity_test(self) -> None:
+        checks = runs("backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts")
+        self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
@@ -85,12 +89,20 @@ class TestDecisions(unittest.TestCase):
                 self.assertIn("matrix_graph", runs(f"deployment/docker-compose/docker-compose.integration.{name}.yml"))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
-        for path in (
-            "backend/nodejs/apps/src/modules/storage/storage.service.ts",
-            "backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
-        ):
+        self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
+
+    def test_the_node_key_value_service_runs_the_storage_and_kv_legs(self) -> None:
+        # the kv suite reads and writes through the Node service too (tests/integration/kv/test_kv_cross_language.py)
+        for path in ("backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
+                     "backend/nodejs/apps/src/libs/keyValueStore/providers/RedisDistributedKeyValueStore.ts"):
             with self.subTest(path=path):
-                self.assertEqual(runs(path) & MATRIX, {"matrix_storage"})
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
+
+    def test_the_node_manifest_runs_the_kv_leg(self) -> None:
+        # the kv suite installs the Node packages and runs the Node driver, so a manifest-only change runs it as the lock does
+        for path in ("backend/nodejs/apps/package.json", "backend/nodejs/apps/package-lock.json"):
+            with self.subTest(path=path):
+                self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
 
     def test_node_code_outside_storage_runs_no_matrix_leg(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/enterprise_search/controller/es_controller.ts") & MATRIX, set())
@@ -123,6 +135,12 @@ class TestDecisions(unittest.TestCase):
         checks = runs("frontend/app/(main)/chat/page.tsx")
         self.assertEqual(checks, {"frontend", "codeql_javascript", "e2e_smoke"})
 
+    def test_the_sort_fields_the_api_checks_run_the_python_unit_tests(self) -> None:
+        # test_knowledge_hub_sort_matches_spec.py reads this file; a pull request
+        # that changes only it must not skip the check that rejects a bad value.
+        checks = runs("frontend/app/(main)/knowledge-base/sort-fields.json")
+        self.assertTrue({"frontend", "python_unit"} <= checks)
+
     def test_a_workflow_change_runs_its_own_checks_and_the_actions_scan(self) -> None:
         checks = runs(".github/workflows/unit-test.yml")
         self.assertTrue({"node_unit", "python_unit", "redis_cluster", "codeql_actions"} <= checks)
@@ -153,7 +171,19 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
     def test_unit_test_triggers(self) -> None:
         for glob in self._paths("unit-test.yml"):
             with self.subTest(glob=glob):
-                self.assertTrue(runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster"})
+                self.assertTrue(
+                    runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster", "sandbox_live"}
+                )
+
+    def test_sandbox_live_runs_on_sandbox_changes_only(self) -> None:
+        for path in (
+            "deployment/sandbox/Dockerfile",
+            "backend/python/app/sandbox/docker_proxy.py",
+            "backend/python/app/agent_loop_lib/sandbox/coding/docker.py",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("sandbox_live", runs(path))
+        self.assertNotIn("sandbox_live", runs("backend/python/app/connectors/core/base.py"))
 
     def test_backend_matrix_triggers(self) -> None:
         # Every old trigger still starts the storage job; every one outside Node
@@ -223,6 +253,38 @@ class TestEveryImportedHelperIsCovered(unittest.TestCase):
                 self.assertTrue(pc.matches(path, trigger))
 
 
+_APP_IMPORT = re.compile(r"^\s*(?:from|import)\s+(app(?:\.\w+)+)", re.M)
+
+
+def _app_files_the_record_diagnostics_integration_tests_import() -> set[str]:
+    python = ROOT / "backend" / "python"
+    tests = [
+        *python.joinpath("tests/integration/graph_db").rglob("*record_diagnostics*.py"),
+        python / "tests" / "unit" / "attempt_start.py",
+    ]
+    found: set[str] = set()
+    for path in tests:
+        for module in _APP_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")):
+            file = _module_file(python, module)
+            if file is not None and file.name != "__init__.py":
+                found.add(file.relative_to(ROOT).as_posix())
+    return found
+
+
+class TestTheRecordDiagnosticsGraphTestsRunWhenTheirCodeChanges(unittest.TestCase):
+    """The real-graph record diagnostics tests drive these modules (the event processor among them), so a change to one starts the graph job."""
+
+    def test_every_app_module_they_import_is_a_trigger(self) -> None:
+        modules = _app_files_the_record_diagnostics_integration_tests_import()
+        self.assertIn("backend/python/app/events/events.py", modules, "the import walk missed the event processor")
+        on = _workflow("backend-matrix.yml").get(True) or _workflow("backend-matrix.yml")["on"]
+        trigger = on["pull_request"]["paths"]
+        for path in sorted(modules):
+            with self.subTest(path=path):
+                self.assertTrue(pc.matches(path, pc.MATRIX_PYTHON))
+                self.assertTrue(pc.matches(path, trigger))
+
+
 class TestTheActionAndWorkflowsAgree(unittest.TestCase):
     def test_the_action_exposes_every_output(self) -> None:
         action = yaml.safe_load((ROOT / ".github/actions/pr-changes/action.yml").read_text())
@@ -283,8 +345,8 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
         self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "core"})
-        self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-3", "core"})
-        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "core"})
+        self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
+        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
         self.assertEqual(shards("backend/python/app/connectors/sources/box/connector.py"), {"core"})
@@ -321,8 +383,8 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_a_connector_test_helper_other_suites_import_runs_their_shards_too(self) -> None:
         # MinIO subclasses S3's storage helper, and the cleanup tests on core use MinIO's.
-        self.assertEqual(shards("integration-tests/connectors/s3/s3_storage_helper.py"), {"connectors-1", "connectors-3", "core"})
-        self.assertEqual(shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-3"})
+        self.assertEqual(shards("integration-tests/connectors/s3/s3_storage_helper.py"), {"connectors-1", "connectors-5", "core"})
+        self.assertEqual(shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-4"})
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})
@@ -452,7 +514,7 @@ class TestTheShardRulesMatchTheRepository(unittest.TestCase):
         self.assertGreater(sum(1 for shards in executing.values() if shards), 300)
         # A case the walk must see: an import through another connector folder and helper/.
         s3_helper = IT / "connectors" / "s3" / "s3_storage_helper.py"
-        self.assertEqual(executing[s3_helper], {"connectors-1", "connectors-3", "core"})
+        self.assertEqual(executing[s3_helper], {"connectors-1", "connectors-5", "core"})
         for path, needed in sorted(executing.items()):
             rel = path.relative_to(ROOT).as_posix()
             with self.subTest(path=rel):

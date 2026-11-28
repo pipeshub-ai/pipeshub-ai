@@ -9,7 +9,7 @@ import {
   assertReservedEmailDomainBelongsToServiceAccount,
   assertServiceAccountRole,
 } from '../../../modules/user_management/constants/service-account.constants';
-import { stripNul } from '../nul';
+import { stripNul } from '../strip-nul';
 import { ValidationError } from '../../errors/validation.error';
 import {
   Params,
@@ -38,6 +38,9 @@ import type {
   UserRoleSnapshot,
   UserWithGroupsDto,
 } from './types';
+import { kernelTx } from '../pg';
+import type { Importable, ImportStats, NeutralDoc } from '../import';
+import { importUserDocs } from './pg-import';
 
 interface UserRow {
   id: string;
@@ -222,7 +225,15 @@ function search(p: Params, text: string): string {
   return `(u.full_name ILIKE ${ref} ESCAPE '\\' OR u.email ILIKE ${ref} ESCAPE '\\')`;
 }
 
-export class PgUserRepository implements UserRepository {
+export class PgUserRepository implements UserRepository, Importable {
+  /** The migration copy: see ./pg-import. */
+  importBatch(
+    collection: string,
+    docs: NeutralDoc[],
+    tx: Tx,
+  ): Promise<ImportStats> {
+    return importUserDocs(kernelTx(tx), collection, docs);
+  }
   private one(
     sql: string,
     params: unknown[],
@@ -806,15 +817,19 @@ export class PgUserRepository implements UserRepository {
   }
 
   // ---- writes
-  async create(orgId: string, fields: UserFields): Promise<UserDto> {
-    return inUnit(undefined, { write: true }, (k) => {
+  async create(orgId: string, fields: UserFields, tx?: Tx): Promise<UserDto> {
+    return inUnit(tx, { write: true }, (k) => {
       assertOrg(k, orgId);
       return insertUser(k, fields, new Date());
     });
   }
 
-  async createMany(orgId: string, rows: UserFields[]): Promise<UserDto[]> {
-    return inUnit(undefined, { write: true }, async (k) => {
+  async createMany(
+    orgId: string,
+    rows: UserFields[],
+    tx?: Tx,
+  ): Promise<UserDto[]> {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const now = new Date();
       const out: UserDto[] = [];
@@ -862,7 +877,7 @@ export class PgUserRepository implements UserRepository {
   async markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string },
+    extra?: { signedOut?: boolean; deletedBy?: string; onlyMember?: boolean },
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
@@ -880,20 +895,24 @@ export class PgUserRepository implements UserRepository {
         sets.push(`deleted_by = $${String(values.length)}`);
       }
       const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text RETURNING ${COLS}`,
+        `/* pipeshub:identity.user_mark_deleted */ UPDATE identity.users u SET ${sets.join(', ')} WHERE u.org_id = $1 AND u.id = $2::text${extra?.onlyMember ? " AND u.role <> 'admin'" : ''} RETURNING ${COLS}`,
         values,
       );
       return rows[0] ? dto(rows[0]) : null;
     });
   }
 
-  async restoreByEmails(orgId: string, emails: string[]): Promise<UserDto[]> {
+  async restoreByEmails(
+    orgId: string,
+    emails: string[],
+    tx?: Tx,
+  ): Promise<UserDto[]> {
     if (emails.length === 0) return [];
     const list = emails.map((e) => stripNul(e, 'user', 'email').toLowerCase());
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
-        '/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted',
+        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted",
         [k.orgId, list, new Date()],
       );
       const { rows } = await k.query<UserRow>(
@@ -904,19 +923,19 @@ export class PgUserRepository implements UserRepository {
     });
   }
 
-  async promoteToAdmin(orgId: string, ids: string[]): Promise<void> {
+  async promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void> {
     const list = oidsOf(ids);
     if (list.length === 0) return;
-    await inUnit(undefined, { write: true }, async (k) => {
+    await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const service = await k.query(
-        "/* pipeshub:identity.user_promote_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND u.kind = 'service' LIMIT 1",
+        "/* pipeshub:identity.user_promote_check */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND u.kind = 'service' AND NOT u.is_deleted LIMIT 1",
         [k.orgId, list],
       );
       if (service.rows.length > 0)
         throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
       await k.query(
-        "/* pipeshub:identity.user_promote */ UPDATE identity.users u SET role = 'admin', updated_at = $3 WHERE u.org_id = $1 AND u.id = ANY($2::text[])",
+        "/* pipeshub:identity.user_promote */ UPDATE identity.users u SET role = 'admin', updated_at = $3 WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND NOT u.is_deleted",
         [k.orgId, list, new Date()],
       );
     });
@@ -942,6 +961,21 @@ export class PgUserRepository implements UserRepository {
     });
   }
 
+  async holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // FOR SHARE: a demotion or removal updates the row, so it waits for the caller's commit, or the caller, coming
+      // second, re-reads the row as it committed and finds no admin.
+      const { rows } = await k.query(
+        "/* pipeshub:identity.user_hold_live_admin */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.role = 'admin' AND u.kind <> 'service' AND NOT u.is_deleted FOR SHARE",
+        [k.orgId, oid],
+      );
+      return rows.length > 0;
+    });
+  }
+
   async lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void> {
     await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
@@ -950,6 +984,16 @@ export class PgUserRepository implements UserRepository {
         [k.orgId],
       );
     });
+  }
+
+  // PostgreSQL units are always transactions, so admin changes take lockOrgAdminChanges
+  // and never reach this; passing `fn` through would look like a lease and be none.
+  withAdminLease<T>(): Promise<T> {
+    return Promise.reject(
+      new Error(
+        'withAdminLease is for a standalone MongoDB; PostgreSQL serialises admin changes with lockOrgAdminChanges',
+      ),
+    );
   }
 
   async deleteById(id: string): Promise<void> {
@@ -1008,6 +1052,36 @@ export class PgUserRepository implements UserRepository {
           new Date(),
           except ?? null,
         ],
+      );
+      return rows.length;
+    });
+  }
+
+  async disableEnabledAccounts(orgId: string): Promise<string[]> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:identity.user_disable_enabled */ UPDATE identity.users u SET is_disabled = true, updated_at = $2
+          WHERE u.org_id = $1 AND NOT u.is_deleted AND NOT u.is_disabled RETURNING u.id`,
+        [k.orgId, new Date()],
+      );
+      return rows.map((r) => r.id).sort();
+    });
+  }
+
+  async setAccountsDisabled(
+    orgId: string,
+    ids: string[],
+    disabled: boolean,
+  ): Promise<number> {
+    const list = oidsOf(ids);
+    if (list.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query(
+        `/* pipeshub:identity.user_set_disabled */ UPDATE identity.users u SET is_disabled = $3, updated_at = $4
+          WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND NOT u.is_deleted AND u.is_disabled <> $3 RETURNING u.id`,
+        [k.orgId, list, disabled, new Date()],
       );
       return rows.length;
     });

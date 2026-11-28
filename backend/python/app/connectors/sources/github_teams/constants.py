@@ -6,7 +6,7 @@ operational knowledge about real-world GitHub REST/Search API limits. Do not
 change them without reading those comments first.
 """
 
-from app.config.constants.arangodb import ExtensionTypes
+from app.config import file_types
 
 # ---------------------------------------------------------------------------
 # Rate limiting
@@ -21,7 +21,8 @@ from app.config.constants.arangodb import ExtensionTypes
 # stop sending once a reserve of it is left (github_async._check_reserve); a
 # person opening a file does not, and stops only when the pool is spent. A
 # rate limit that resets within _GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS is waited
-# out in ds_call; a longer one fails fast: the sync aborts with its checkpoint
+# out in ds_call; a sync run waits up to _GITHUB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS
+# and then reads on. A longer one fails fast: the sync aborts with its checkpoint
 # withheld and the scheduler retries later, and a stream answers 429 with
 # Retry-After, on which indexing puts the record back in line until then.
 # (The timestamp backfill runs on GraphQL's separate point budget.)
@@ -51,6 +52,17 @@ _GITHUB_OP_DEFAULT_TIMEOUT_SECONDS = 300.0
 # Concurrency cap for the per-member GET /users/:login enrichment fan-out
 # (visible-email phase).
 _GITHUB_USER_ENRICHMENT_CONCURRENCY = 4
+
+# How long a fetched GET /users/:login profile is reused before it is asked for
+# again. Without it, every sync of every connector re-fetched each member that
+# has no public email, and a new connector re-fetched the whole org: on a
+# 1,700-member org, a third of the hour's 5,000 calls on each sync. The cost of
+# the bound: a member with no AppUser yet whose fetched profile had no public
+# email waits up to this long to gain access after making one public. A member
+# already bound to an email keeps it (Phase A reads the stored AppUser and never
+# this cache); a connector that reuses a profile up to this old binds the email
+# it carried.
+_GITHUB_PROFILE_REUSE_SECONDS = 24 * 60 * 60.0
 
 # ---------------------------------------------------------------------------
 # Code indexing
@@ -103,9 +115,7 @@ PR_DIFF_TEXT_MAX_BYTES = 4 * 1024 * 1024
 # single record cannot stall the stream indefinitely.
 ATTACHMENT_MAX_SIZE_BYTES = 25 * 1024 * 1024
 
-PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = frozenset(
-    ext.value for ext in ExtensionTypes
-)
+PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = file_types.preview_extensions()
 
 # ---------------------------------------------------------------------------
 # Email resolution
@@ -187,7 +197,14 @@ _GITHUB_RETRY_MAX_DELAY_SECONDS = 30.0
 # the indexing service's HTTP timeout (aiohttp's 300s default), so a primary
 # reset up to an hour away is left to the caller's retry instead.
 _GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS = 90
-# GitHub's documented wait for a secondary limit that sends no Retry-After.
+# Inside a sync run nobody waits on the call, so it waits for the reset: the
+# primary window is one hour ("5,000 requests per hour",
+# https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api),
+# plus a minute for clock skew. A longer wait stops the sync; the next one resumes.
+_GITHUB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660
+# GitHub's documented wait for a secondary limit that sends no Retry-After ("wait
+# for at least one minute before retrying"), doubled on each further limit ("wait
+# for an exponentially increasing amount of time between retries").
 _GITHUB_SECONDARY_RATE_LIMIT_WAIT_SECONDS = 60
 
 # GitHub collaborator "affiliation" values, used to enumerate collaborators
