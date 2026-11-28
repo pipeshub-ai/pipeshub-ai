@@ -89683,6 +89683,53 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
         '503': { description: Memory is not configured on this deployment }
+  /agent-harness/internal/runs/{runId}/memories/search:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Search the run's person's memories (recall_memories)
+      operationId: internalAgentHarnessSearchMemories
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
+        first, the memories the run could be given that `q` matches (BM25 over each memory's words),
+        under the same gates as recall read now: the org's policy and the person's own switch, no
+        personal memory in a shared conversation, and each memory's label passing for the run's person
+        with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
+        deployment cannot act as a run's person.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: q, in: query, required: true, description: What to look for, in words, schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        '200':
+          description: The memories found, possibly none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memories]
+                properties:
+                  memories:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [memoryId, scope, kind, content, label]
+                      properties:
+                        memoryId: { type: string }
+                        scope: { type: string, enum: [user, session, agent] }
+                        kind: { type: string, enum: [fact, preference] }
+                        content: { type: string }
+                        label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+        '400': { description: Invalid query }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: Run not found }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: This deployment cannot act as a run's person, or the memory store is unavailable }
+
   /agent-harness/internal/runs/{runId}/memories:
     get:
       tags: [Agent Harness Internal]

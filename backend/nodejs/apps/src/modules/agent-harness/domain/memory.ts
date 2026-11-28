@@ -42,6 +42,10 @@ export const MAX_MEMORY_CHARS = RELEASE_DEFAULTS.memory.maxChars;
 export const MAX_RECALLED_MEMORIES = 20;
 /** Candidates one admission checks, in recall order (ADR-MEM-03 D1); the rest are not recalled. */
 export const MAX_RECALL_CANDIDATES = 50;
+/** Matches one memory search checks the labels of (ADR-MEM-03 D3), best first. */
+export const MAX_SEARCH_CANDIDATES = 20;
+/** Memories one search answers. */
+export const MAX_SEARCHED_MEMORIES = 10;
 /** Proposals one run may make; more are refused. */
 export const MAX_PROPOSALS_PER_RUN = 10;
 /** A user's list answers at most this many. */
@@ -213,8 +217,20 @@ export function recallCandidates(
   policy: MemoryPolicy,
   query = '',
 ): MemoryEntry[] {
+  return rankForRequest(
+    currentRecallable(entries, subject, policy),
+    query,
+  ).slice(0, MAX_RECALL_CANDIDATES);
+}
+
+/** Every memory `subject`'s run may be given or find before the label check, newest first and unbounded. */
+export function currentRecallable(
+  entries: readonly MemoryEntry[],
+  subject: RecallSubject,
+  policy: MemoryPolicy,
+): MemoryEntry[] {
   if (policy.mode === 'off') return [];
-  const eligible = entries
+  return entries
     .filter(
       (entry) =>
         entry.status === 'accepted' &&
@@ -223,7 +239,6 @@ export function recallCandidates(
         recallableFor(entry, subject, policy),
     )
     .sort(newestFirst);
-  return rankForRequest(eligible, query).slice(0, MAX_RECALL_CANDIDATES);
 }
 
 /** Whether `entry` belongs to what `subject`'s run may be given (owner and scope only). */

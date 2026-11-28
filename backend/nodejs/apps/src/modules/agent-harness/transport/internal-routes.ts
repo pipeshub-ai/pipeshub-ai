@@ -303,6 +303,8 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
     // P7.3: the run's pinned memories and its model's proposals.
     router.get('/runs/:runId/memories', attempt, memories.recall);
     router.post('/runs/:runId/memories', attempt, memories.propose);
+    // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
+    router.get('/runs/:runId/memories/search', attempt, memories.search);
   }
 
   if (container.isBound(AGENT_HARNESS_CHAT_SCHEDULES)) {

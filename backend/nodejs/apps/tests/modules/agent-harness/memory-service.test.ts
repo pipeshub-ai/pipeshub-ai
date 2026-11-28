@@ -10,7 +10,11 @@ import { HarnessLogger } from '../../../src/modules/agent-harness/application/ha
 import { MemoryService, MemoryViewer } from '../../../src/modules/agent-harness/application/memory-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
-import { HarnessMemoryRefusedError } from '../../../src/modules/agent-harness/domain/errors';
+import {
+  HarnessMemoryRefusedError,
+  HarnessNotFoundError,
+  HarnessUnavailableError,
+} from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import {
   MemoryEntry,
@@ -272,6 +276,87 @@ describe('P7.3 memory service (SV)', () => {
     expect(asked).to.equal(0);
     await submit(false);
     expect(asked).to.equal(1);
+  });
+
+  describe('ADR-MEM-03 D3: a run looks a memory up', () => {
+    const RUN = { orgId: ORG, runId: 'run-find', actorId: 'alice', sessionId: 'ses-find' } as HarnessRun;
+    let authorized: string[];
+    let refuse: boolean;
+    const searching = (): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        actors: {
+          authorize: async (orgId, actorId) => {
+            authorized.push(`${orgId}/${actorId}`);
+            return refuse ? { refused: 'actor_disabled' } : { authorization: `Bearer ${actorId}` };
+          },
+        },
+        logger,
+        now: () => 5_000,
+      });
+    const pinnedRun = (run: HarnessRun = RUN): void => {
+      subject = {
+        run,
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [], writeScopes: ['user'] } } } } },
+      } as unknown as typeof subject;
+    };
+    beforeEach(() => {
+      authorized = [];
+      refuse = false;
+      records.grant('Bearer alice', 'r1');
+      pinnedRun();
+    });
+
+    it('finds what the words match, best first, with the label passing for the run\'s person now', async () => {
+      const role = await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO and co-founder of PipesHub.', label: labelOf('r1') });
+      const both = await seed({ ownerId: 'alice', kind: 'fact', content: 'Reports to the PipesHub board as CTO.', label: labelOf() });
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Lives in Pune.', label: labelOf() });
+      await seed({ ownerId: 'bob', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      const found = await searching().searchForRun(ORG, RUN.runId, 'CTO PipesHub board');
+      expect(found.map((m) => m.memoryId)).to.deep.equal([both.memoryId, role.memoryId]);
+      expect(found[1]).to.deep.include({ content: role.content, label: role.label });
+      expect(authorized).to.deep.equal([`${ORG}/alice`]);
+      // Access revoked since: what was learned from that record is not found any more.
+      records.revoke('Bearer alice', 'r1');
+      expect((await searching().searchForRun(ORG, RUN.runId, 'CTO')).map((m) => m.memoryId)).to.deep.equal([
+        both.memoryId,
+      ]);
+      expect(logged.some((l) => l.event === 'memory.search_served')).to.equal(true);
+      expect(JSON.stringify(logged)).to.not.include('co-founder');
+    });
+
+    it('finds nothing it may not give: no match, no pin, memory off, a person who cannot act, a shared conversation', async () => {
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      const note = await seed({ ownerId: 'alice', scope: 'session', sessionId: 'ses-find', kind: 'fact', content: 'CTO notes go here.', label: labelOf() });
+      expect(await searching().searchForRun(ORG, RUN.runId, 'kafka lag')).to.deep.equal([]);
+      expect(authorized).to.deep.equal([]);
+      refuse = true;
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      refuse = false;
+      pinnedRun({ ...RUN, sessionRole: 'collaborator' } as HarnessRun);
+      expect((await searching().searchForRun(ORG, RUN.runId, 'CTO')).map((m) => m.memoryId)).to.deep.equal([note.memoryId]);
+      subject = { run: RUN, agentDefinition: null, via: 'session', pinned: { spec: {} } } as unknown as typeof subject;
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      pinnedRun();
+      policy = { mode: 'off', review: 'auto' };
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      subject = null;
+      const missing = await searching().searchForRun(ORG, RUN.runId, 'CTO').catch((error: unknown) => error);
+      expect(missing).to.be.instanceOf(HarnessNotFoundError);
+    });
+
+    it('a deployment that cannot act as a run\'s person says so instead of searching', async () => {
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      expect(service.searchable).to.equal(false);
+      expect(searching().searchable).to.equal(true);
+      const failed = await service.searchForRun(ORG, RUN.runId, 'CTO').catch((error: unknown) => error);
+      expect(failed).to.be.instanceOf(HarnessUnavailableError);
+    });
   });
 
   describe('FIX-R2 C2: a correction replaces the memory it corrects', () => {

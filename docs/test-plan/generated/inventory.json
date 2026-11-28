@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2058,
- "claimedTestFiles": 4041,
- "claimedTests": 43520,
+ "harnessTestFiles": 2059,
+ "claimedTestFiles": 4042,
+ "claimedTests": 43533,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3310
+  "unit": 3311
  },
  "components": [
   {
@@ -9556,17 +9556,17 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 18,
-   "tests": 161,
+   "files": 19,
+   "tests": 174,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 15
+    "unit": 16
    },
    "testsByLevel": {
     "contract": 12,
     "integration": 5,
-    "unit": 144
+    "unit": 157
    },
    "markers": {
     "memory_extraction": 1
@@ -9586,7 +9586,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts",
@@ -9610,7 +9610,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 24
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -9657,10 +9657,16 @@
      "tests": 21
     },
     {
+     "path": "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_memories.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_compiler_band.py",
@@ -9672,7 +9678,7 @@
      "path": "backend/python/tests/unit/harness_core/memories/test_recall.py",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",

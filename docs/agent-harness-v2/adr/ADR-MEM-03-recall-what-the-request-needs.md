@@ -87,23 +87,35 @@ turn rather than from tool-call parts. "Saved" and "waiting for your review" are
 ### D3. The model can look a memory up (MEM-03c)
 
 A `recall_memories` tool, in the memory toolset next to `remember`, executor-neutral (the loop and every engine
-through the Tool Gateway). It searches the actor's own memories with D1's ranker over everything the run's pin
-would allow, not only the 20 given, and returns at most 10, rendered as the same quoted data as recall. The same
-gates as recall apply: off when memory is off for the org or the person, no personal memories in a shared
-conversation, the label check on every result, the actor's own credential. It reads live, so a memory deleted
-mid-run is not returned. The tool's description says when to use it: when the person refers to something they said
+through the Tool Gateway). It searches the actor's own memories with D1's ranker over everything the run could be
+given, not only the 20 it was, and returns at most 10, rendered as the same quoted data as recall. The same gates
+as recall apply, read at the time of the search: off when memory is off for the org or the person, no personal
+memories in a shared conversation, and the label check on every result as the run's person. A deleted memory is
+never returned, and a person who can no longer read a source no longer finds what was learned from it.
+
+The worker holds no credential of the person, so the search route (attempt-token, worker only) has Node mint the
+short-lived credential it already mints for a schedule's firing and a readmission (`ActorAuthority`, 5 minutes, the
+person re-read: not deleted or disabled, the org active) and runs the same `passingTurns` as admission. Rejected: a
+list of findable ids fixed at admission in the run's pin (a contract change, and stale for the run's length). The tool's description says when to use it: when the person refers to something they said
 before that is not in the given notes.
 
 ### D4. Forgetting is governed and stays forgotten (MEM-03d)
 
-- **`forget`:** a `forget(memory_id)` tool for memories the run was given or found with D3. It settles at the turn's
-  end like a proposal: in a clean turn the person's own memory is deleted; in a turn that read outside content
-  (ADR-MEM-01's label) it is held on the Memories page as "Forget this?" for the person to confirm, so a web page
-  cannot erase what someone keeps. Agent-scope memories cannot be forgotten from a chat.
-- **Tombstones:** deleting a user memory (the Memories page, `forget`, or rejecting one) leaves a tombstone: the
-  owner, the scope and a SHA-256 of ADR-MEM-02's normalised key, never the text. A later proposal with the same key
-  is discarded at settlement, whatever wrote it. Tombstones go with the person's and the org's erasure, and a
-  person can clear them by turning memory off and on (the Memories page says so).
+- **Tombstones:** deleting a user- or session-scope memory (the Memories page, `forget`, or rejecting a proposal)
+  leaves a tombstone: the owner, the scope and a SHA-256 of the memory's normalised key (case, spacing, quotes and
+  sentence punctuation set aside, as ADR-MEM-02's duplicate check does), never the text. Kept in their own store
+  (Mongo collection, PostgreSQL table), not among memories, so no listing, count or recall can ever show one, and
+  erased with the person, the agent and the org as memories are.
+- **A tombstone sends a match to review, it never discards it.** A later proposal with the same key, whatever wrote
+  it, is not kept at once: it waits on the Memories page like one from a turn that read outside content. A deleted
+  fact never quietly comes back from a passing mention (ADR-MEM-02's pass would otherwise re-derive it), and a
+  person who later asks to remember it again only has to confirm it. Rejected: discarding the match, which would
+  silently lose an explicit "remember this" after a deletion.
+- **`forget`:** a `forget(memory_id)` tool for memories the run was given or found with D3, in the person's own
+  user or session scope. Like a proposal it settles at the turn's end: in a turn whose label is exactly
+  `first_party` the memory is deleted (with its tombstone); in any other turn nothing is deleted and the memory is
+  marked for the person to confirm on the Memories page, so outside content in the turn cannot erase what someone
+  keeps. Agent-scope memories cannot be forgotten from a chat.
 
 ### Not doing, and when to revisit
 
@@ -135,9 +147,24 @@ before that is not in the given notes.
   review", or nothing when all was discarded), and before that, or for an older answer, a completed `remember` step
   still says saved. Older answers make no request, so a long conversation costs one read per turn, not per message.
 
+- **D3 (MEM-03c).** Node: `MemoryService.searchForRun` (shares admission's listing, `eligible`; the unbounded
+  `currentRecallable` filter; BM25 over every allowed memory, the label check on the best 20, at most 10 served;
+  `memory.search_served` logs counts only), `GET /agent-harness/internal/runs/:runId/memories/search?q=` (attempt
+  token, fenced, `q` 1–500 characters; 503 where no actor authority is configured), in the OpenAPI and the QA-26
+  inventory. The memory service gets the schedules' actor authority. Worker: `MemorySource.search` (Node and
+  in-memory sources, one contract case for both), `RecallMemoriesTool` (`harness_core/memories/recall_tool.py`)
+  registered beside `remember` by `recall_memories_tool`. Its own output names no record (`NO_CONTENT_RULE`,
+  `tool_kind` `none`); each memory it hands the model notes its label in the run's `SKILL_LABELS_STATE` list, which the
+  citation journal records as the call's `skillLabels` and the stamp joins, so what was learned from a record stays
+  that record's to see. Where the journal cannot record labels the tool is not offered. A memory's recorded
+  integrity is not carried: as for recall (ADR-MEM-01 "Recall treats a reviewed memory as first party"), an
+  external memory is only ever accepted by its person's review.
+
 ## Deviations
 
-None yet.
+- D3 lists the tool wherever the run has a memory pin and its journal records labels, even on a deployment with no
+  actor authority (the worker cannot know); there the call answers "Memory is unavailable right now; carry on
+  without it.".
 
 ## Owner amendments
 

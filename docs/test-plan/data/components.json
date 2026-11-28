@@ -1958,6 +1958,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
+        "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*"
       ]

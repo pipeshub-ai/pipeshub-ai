@@ -361,6 +361,8 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`POST ${INTERNAL}/runs/:runId/workspace-key`]: attempt(fenced),
   [`GET ${INTERNAL}/runs/:runId/memories`]: attempt(),
   [`POST ${INTERNAL}/runs/:runId/memories`]: attempt(fenced),
+  // ADR-MEM-03 D3: `recall_memories`, the run-bound token's run only.
+  [`GET ${INTERNAL}/runs/:runId/memories/search`]: { ...attempt(), query: 'q=qa26' },
   [`POST ${INTERNAL}/runs/:runId/schedules`]: attempt(() => ({
     ...fenced(),
     interactionId: 'ix.approve.kqa26',

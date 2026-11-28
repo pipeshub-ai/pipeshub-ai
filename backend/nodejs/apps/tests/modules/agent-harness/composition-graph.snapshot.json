@@ -12523,6 +12523,7 @@
       "memories": {
        "class": "MemoryService",
        "access": "SharedCitationService",
+       "actors": "fake:schedules.actors",
        "choices": "undefined",
        "logger": "fake:logger",
        "now": "function",
@@ -12937,6 +12938,7 @@
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
+   "actors": "fake:schedules.actors",
    "choices": "undefined",
    "logger": "fake:logger",
    "now": "function",

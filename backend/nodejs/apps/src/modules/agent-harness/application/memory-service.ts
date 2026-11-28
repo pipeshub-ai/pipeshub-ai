@@ -2,6 +2,7 @@ import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
   HarnessMemoryRefusedError,
   HarnessNotFoundError,
+  HarnessUnavailableError,
 } from '../domain/errors';
 import { CHILD_MAX_DEPTH } from '../domain/child-runs';
 import { childOf, HarnessRun } from '../domain/execution';
@@ -13,6 +14,8 @@ import {
   MAX_MEMORY_LIST,
   MAX_PROPOSALS_PER_RUN,
   MAX_RECALLED_MEMORIES,
+  MAX_SEARCH_CANDIDATES,
+  MAX_SEARCHED_MEMORIES,
   MEMORY_OFF,
   MemoryAdmission,
   MemoryEntry,
@@ -27,10 +30,13 @@ import {
   proposedMemoryId,
   recallableFor,
   recallCandidates,
+  currentRecallable,
+  RecallSubject,
   settlement,
   writeScopes,
 } from '../domain/memory';
-import { relevanceScores } from '../domain/memory-ranking';
+import { rankForRequest, relevanceScores } from '../domain/memory-ranking';
+import type { ActorAuthority } from '../ports/schedules';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
@@ -144,6 +150,11 @@ export interface MemoryServiceOptions {
   runs: Pick<ExecutionStore, 'readClaimSubject' | 'readEnding'>;
   /** Each person's own memory switch; absent: memory is on for everyone the policy grants it to. */
   choices?: PersonalMemoryChoice;
+  /**
+   * Who a run acts as, and a short-lived credential of theirs (ADR-MEM-03 D3): a memory search during a run checks
+   * labels as the run's person, as admission does with their own. Absent: runs cannot search memory.
+   */
+  actors?: Pick<ActorAuthority, 'authorize'>;
   logger?: HarnessLogger;
   now?: () => number;
 }
@@ -172,6 +183,7 @@ export class MemoryService {
     'readClaimSubject' | 'readEnding'
   >;
   private readonly choices: PersonalMemoryChoice | undefined;
+  private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
   private readonly logger: HarnessLogger;
   protected readonly now: () => number;
 
@@ -181,8 +193,38 @@ export class MemoryService {
     this.access = options.access;
     this.runs = options.runs;
     this.choices = options.choices;
+    this.actors = options.actors;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
+  }
+
+  /** Whether a run may search memory at all: the deployment can act as a run's person (ADR-MEM-03 D3). */
+  get searchable(): boolean {
+    return this.actors !== undefined;
+  }
+
+  /** What `subject`'s run may be given or find, before the label check: the actor's own, and the agent's. */
+  private async eligible(
+    orgId: string,
+    subject: RecallSubject,
+    policy: MemoryPolicy,
+  ): Promise<MemoryEntry[]> {
+    const own = await this.store.list(orgId, {
+      ownerId: subject.actorId,
+      scopes: OWN_SCOPES,
+      statuses: ['accepted'],
+      limit: MAX_MEMORY_LIST,
+    });
+    const agent =
+      policy.mode === 'agent' && subject.agentKey !== null
+        ? await this.store.list(orgId, {
+            agentKey: subject.agentKey,
+            scopes: AGENT_SCOPES,
+            statuses: ['accepted'],
+            limit: MAX_MEMORY_LIST,
+          })
+        : [];
+    return [...own, ...agent];
   }
 
   /** The org's policy; an unreadable one is off (fail closed). */
@@ -269,23 +311,8 @@ export class MemoryService {
     };
     let candidates: MemoryEntry[];
     try {
-      const own = await this.store.list(request.orgId, {
-        ownerId: request.actorId,
-        scopes: OWN_SCOPES,
-        statuses: ['accepted'],
-        limit: MAX_MEMORY_LIST,
-      });
-      const agent =
-        policy.mode === 'agent' && agentKey !== null
-          ? await this.store.list(request.orgId, {
-              agentKey,
-              scopes: AGENT_SCOPES,
-              statuses: ['accepted'],
-              limit: MAX_MEMORY_LIST,
-            })
-          : [];
       candidates = recallCandidates(
-        [...own, ...agent],
+        await this.eligible(request.orgId, subject, policy),
         subject,
         policy,
         request.query ?? '',
@@ -352,6 +379,90 @@ export class MemoryService {
    * deleted or narrowed since admission is not served; the policy turned off
    * since serves none.
    */
+  /**
+   * A run's model looking a memory up (ADR-MEM-03 D3, `recall_memories`): the memories its pin would allow that
+   * `query` matches, best first, at most `MAX_SEARCHED_MEMORIES`. The same gates as recall, read live: the org's
+   * policy and the person's switch now, no personal memory in a shared conversation, and each label passing for the
+   * run's person with a short-lived credential of theirs (a person who can no longer read a source no longer finds
+   * what was learned from it). A run with no memory pin finds nothing.
+   */
+  async searchForRun(
+    orgId: string,
+    runId: string,
+    query: string,
+  ): Promise<RecalledMemory[]> {
+    const started = performance.now();
+    const subject = await this.runs.readClaimSubject(orgId, runId);
+    if (subject === null) throw new HarnessNotFoundError();
+    if (pinnedMemory(subject.pinned) === null) return [];
+    const policy = await this.policy(orgId);
+    if (policy.mode === 'off') return [];
+    const run = subject.run;
+    if (await this.personOff(orgId, run.actorId)) return [];
+    if (this.actors === undefined) {
+      throw new HarnessUnavailableError('Memory search is not available here');
+    }
+    const owner = {
+      actorId: run.actorId,
+      agentKey: run.agentKey ?? null,
+      sessionId: run.sessionId,
+    };
+    const shared = run.sessionRole !== undefined;
+    const allowed = currentRecallable(
+      await this.eligible(orgId, owner, policy),
+      owner,
+      policy,
+    ).filter((entry) => !(shared && entry.scope === 'user'));
+    const scores = relevanceScores(allowed, query);
+    const matched = rankForRequest(
+      allowed.filter((entry) => scores.has(entry.memoryId)),
+      query,
+    ).slice(0, MAX_SEARCH_CANDIDATES);
+    let found: MemoryEntry[] = [];
+    if (matched.length > 0) {
+      const actor = await this.actors.authorize(orgId, run.actorId);
+      if ('refused' in actor) return [];
+      const passed = await this.passing(
+        {
+          orgId,
+          userId: run.actorId,
+          authorization: actor.authorization,
+        },
+        matched,
+        run.sessionId,
+      );
+      found = matched
+        .filter((entry) => passed.has(entry.memoryId))
+        .slice(0, MAX_SEARCHED_MEMORIES);
+    }
+    this.logger.info(
+      'memory.search_served',
+      harnessLogMeta('memory.search_served', {
+        orgId,
+        sessionId: run.sessionId,
+        runId,
+        candidates: allowed.length,
+        matched: matched.length,
+        served: found.length,
+        ms: elapsedMs(started),
+      }),
+    );
+    // Only a complete label passes, so every memory found has one.
+    return found.flatMap((entry) =>
+      entry.label === null
+        ? []
+        : [
+            {
+              memoryId: entry.memoryId,
+              scope: entry.scope,
+              kind: entry.kind,
+              content: entry.content,
+              label: entry.label,
+            },
+          ],
+    );
+  }
+
   async recallForRun(orgId: string, runId: string): Promise<RecalledMemory[]> {
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
