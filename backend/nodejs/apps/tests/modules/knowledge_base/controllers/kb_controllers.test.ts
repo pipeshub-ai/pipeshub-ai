@@ -2607,9 +2607,9 @@ describe('Knowledge Base Controller', () => {
 
       sinon.assert.notCalled(next)
       expect(res.writeHead.calledWith(200)).to.be.true
-      // the file fails with the error's own message; the response body's message is not surfaced
+      // the storage service's own message, not the error's
       const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
-      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['file.pdf', 'upload', ['Placeholder failed']]])
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['file.pdf', 'upload', ['Quota exceeded']]])
       expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
     })
 
@@ -2645,7 +2645,45 @@ describe('Knowledge Base Controller', () => {
 
       sinon.assert.notCalled(next)
       expect(res.writeHead.calledWith(200)).to.be.true
-      // the file fails with the error's own message; the response body's message is not surfaced
+      // the server's message when it gives no error object
+      const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
+      expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['big.pdf', 'upload', ['File too large']]])
+      expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
+    })
+
+    it("should report the error's own message when the placeholder error carries no server message", async () => {
+      stubFolderUploadPreValidationSuccess()
+      const err: any = new Error('Placeholder failed')
+      err.response = { data: '<html>proxy error</html>' }
+      sinon.stub(kbUtils, 'createPlaceholderDocument').rejects(err)
+
+      const handler = uploadRecords(
+        createMockKeyValueStore(),
+        createMockAppConfig(),
+      )
+      const req = createMockRequest({
+        params: { kbId: 'kb-1' },
+        body: {
+          fileBuffers: [
+            {
+              originalname: 'big.pdf',
+              mimetype: 'application/pdf',
+              size: 999999999,
+              filePath: 'big.pdf',
+              lastModified: Date.now(),
+              buffer: Buffer.from('data'),
+            },
+          ],
+        },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      sinon.assert.notCalled(next)
+      expect(res.writeHead.calledWith(200)).to.be.true
+      // a body that is no message object (a proxy's page) is never passed on
       const failed = getStreamedEvents(res).filter((e) => e.event === 'file:failed')
       expect(failed.map((e) => [e.data.fileName, e.data.stage, e.data.errors])).to.deep.equal([['big.pdf', 'upload', ['Placeholder failed']]])
       expect(getStreamedEvents(res).find((e) => e.event === 'done')?.data.summary).to.deep.equal({ total: 1, succeeded: 0, failed: 1 })
