@@ -18,12 +18,31 @@ export interface SourceDoc {
   doc: Doc;
   /** Set when the document cannot be carried as it is (a BSON value the store does not keep): why, with the path. */
   refused?: string;
+  /** With `oids` read: where the document held an ObjectId (now its lower-case hex), as path segments. */
+  oidPaths?: DocPath[];
 }
+
+/** A place in a document: keys and array positions. */
+export type DocPath = Array<string | number>;
+
+/**
+ * A filtered read: top-level fields, each equal to one of its values, all fields together (AND). Values are plain scalars; a field
+ * with no values matches nothing. Operator-shaped keys or values are refused (`filterQuery`).
+ */
+export type CarryFilter = Readonly<
+  Record<string, { $in: ReadonlyArray<string | number | boolean> }>
+>;
 
 /** The MongoDB side a carrier reads and, at a rollback, writes. A fake implements it in the unit tests. */
 export interface CarryMongo {
   /** Every document of the collection, read as `sourceDoc` reads it (with `pick`: only those fields and `_id`). */
   scan(collection: string, read?: SourceRead): AsyncIterable<SourceDoc>;
+  /** The documents of the collection that match `filter`, read as `scan` reads them (for carriers whose rows depend on other documents). */
+  find(
+    collection: string,
+    filter: CarryFilter,
+    read?: SourceRead,
+  ): AsyncIterable<SourceDoc>;
   /** Writes whole documents by `_id` (insert or replace). */
   replace(collection: string, docs: SourceDoc[]): Promise<void>;
   /** Sets and removes fields of the documents named. */
@@ -44,6 +63,11 @@ export interface SourceRead {
   idPaths?: readonly string[];
   /** `id`: in `_id` order (a table numbers its rows in the order they are inserted). */
   order?: 'id';
+  /**
+   * Every ObjectId anywhere in the document is read as its lower-case hex and its place listed in `oidPaths`, for a carrier that
+   * keeps the whole document and gives it back at a rollback with its ObjectIds (`withObjectIds`).
+   */
+  oids?: true;
 }
 
 export interface Restored {
@@ -66,10 +90,35 @@ export interface Carrier {
   readonly reads?: Readonly<Record<string, SourceRead>>;
   /** Tables its rows live in. */
   readonly tables: readonly string[];
-  /** Writes the rows of these documents (insert or replace); rows a document no longer yields are removed. */
-  write(k: KernelTx, collection: string, docs: SourceDoc[]): Promise<void>;
+  /**
+   * Its fields of a mapped collection are written in the unit that writes the documents (the copy, the follower, a repair), after
+   * the document's rows: a document is never in PostgreSQL without them, and a failure in either undoes both. The carrier step
+   * after the copy and the follower's carrier step leave those collections to that unit (a follower delete still reaches `remove`).
+   */
+  readonly withDocument?: true;
+  /**
+   * Writes the rows of these documents (insert or replace); rows a document no longer yields are removed. `mongo` reads the other
+   * documents a row depends on.
+   */
+  write(
+    k: KernelTx,
+    collection: string,
+    docs: SourceDoc[],
+    mongo: CarryMongo,
+  ): Promise<void>;
   /** The documents with these ids are gone from MongoDB: their rows go too (an erasure during the follow must not survive). */
-  remove(k: KernelTx, collection: string, ids: string[]): Promise<void>;
+  remove(
+    k: KernelTx,
+    collection: string,
+    ids: string[],
+    mongo: CarryMongo,
+  ): Promise<void>;
+  /** The follower saw these accounts (`users` ids, lower-case hex) written or removed: rows that depend on an account follow it. */
+  accountsChanged?(
+    k: KernelTx,
+    mongo: CarryMongo,
+    userIds: string[],
+  ): Promise<void>;
   /** What PostgreSQL must hold for one document, by key (none: nothing); `note` counts a listed transform it applied. */
   expected(
     collection: string,

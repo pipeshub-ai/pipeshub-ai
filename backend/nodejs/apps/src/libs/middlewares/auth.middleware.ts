@@ -38,6 +38,7 @@ import {
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import { setContextIdentity } from '../context/request-context';
 import { recordAgentCall } from './agent-call-recorder';
+import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
   auditAuthRefusal,
@@ -133,6 +134,10 @@ export class AuthMiddleware {
       accepted = true;
       recordAuthAttempt(method, 'success');
       recordAgentCall(req, res);
+
+      // A build may refuse the request here, after its token is accepted and before it runs.
+      const refusal = await admitRequest(req, this.logger);
+      if (refusal) throw refusal;
 
       // Bind the verified token's org for the rest of the request (never a client field).
       const orgId = req.user?.orgId as string | undefined;
