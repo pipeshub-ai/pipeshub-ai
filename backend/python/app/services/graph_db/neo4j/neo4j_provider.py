@@ -29089,6 +29089,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # they hold ──
             # One statement, locked as in step 7b: the last two agents of a toolset deleted at once each see the other's removed
             # link, so the last cleanup takes the toolset and its tools, and a failed cleanup keeps the links for a retry.
+            # A tool is kept while anything outside the orphaned toolsets links it: another toolset or an MCP server.
             result = await self.client.execute_query(
                 f"""
                 OPTIONAL MATCH (:{agent_label} {{id: $agent_id}})-[tsr:{has_toolset_rel}]->(linked:{toolset_label})
@@ -29110,7 +29111,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     WITH DISTINCT tool ORDER BY tool.id
                     SET tool.{_MATCH_LOCK} = true
                     REMOVE tool.{_MATCH_LOCK}
-                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<-[:{has_tool_rel}]-(other) WHERE NOT other.id IN orphan_ids }}
+                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<--(other) WHERE NOT (other:{toolset_label} AND other.id IN orphan_ids) }}
                     WITH tool, COUNT {{ (tool)<-[:{has_tool_rel}]-() }} as links
                     DETACH DELETE tool
                     RETURN count(tool) as tool_count, sum(links) as tool_links
@@ -29165,7 +29166,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     WITH DISTINCT tool ORDER BY tool.id
                     SET tool.{_MATCH_LOCK} = true
                     REMOVE tool.{_MATCH_LOCK}
-                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<-[:{mcp_tool_rel}]-(other) WHERE NOT other.id IN orphan_ids }}
+                    WITH tool WHERE NOT EXISTS {{ MATCH (tool)<--(other) WHERE NOT (other:{mcp_label} AND other.id IN orphan_ids) }}
                     WITH tool, COUNT {{ (tool)<-[:{mcp_tool_rel}]-() }} as links
                     DETACH DELETE tool
                     RETURN count(tool) as tool_count, sum(links) as tool_links

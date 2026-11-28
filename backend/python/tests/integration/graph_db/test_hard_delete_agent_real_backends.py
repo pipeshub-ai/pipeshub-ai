@@ -295,3 +295,32 @@ async def test_a_toolset_another_agent_links_keeps_its_tools(store: IGraphDBProv
         assert await store.get_edge(other_key, C.AGENT_INSTANCES.value, shared, C.AGENT_TOOLSETS.value, C.AGENT_HAS_TOOLSET.value) is not None
     finally:
         await seeded.remove()
+
+
+@pytest.mark.parametrize("deleted_holder", ["toolset", "mcp_server"])
+async def test_a_tool_another_kind_of_holder_links_stays(store: IGraphDBProvider, deleted_holder: str) -> None:
+    """A tool held by a toolset and by an MCP server, each used by a different agent. Deleting the agent of one holder takes
+    that holder; the tool and the other holder's link to it stay."""
+    seeded = Seeded(store)
+    run = uuid.uuid4().hex[:10]
+    agent_key, other_key = (seeded.key(f"{k}-kind-{run}", C.AGENT_INSTANCES.value) for k in ("agent", "other"))
+    toolset = seeded.key(f"ts-kind-{run}", C.AGENT_TOOLSETS.value)
+    server = seeded.key(f"s-kind-{run}", C.AGENT_MCP_SERVERS.value)
+    tool = seeded.key(f"tool-kind-{run}", C.AGENT_TOOLS.value)
+    toolset_agent, server_agent = (agent_key, other_key) if deleted_holder == "toolset" else (other_key, agent_key)
+    try:
+        await seeded.agents(agent_key, other_key)
+        await seeded.toolsets(toolset)
+        await seeded.servers(server)
+        await seeded.tools(tool)
+        await seeded.link_toolsets([(toolset_agent, toolset)], [(toolset, tool)])
+        await seeded.link([(server_agent, server)], [(server, tool)])
+        result = await store.hard_delete_agent(agent_key)
+        assert (result["agents_deleted"], result["tools_deleted"]) == (1, 0)
+        kept = {other_key, tool, server if deleted_holder == "toolset" else toolset}
+        assert set(await seeded.present()) == kept
+        link = ((server, C.AGENT_MCP_SERVERS.value, C.MCP_SERVER_HAS_TOOL.value) if deleted_holder == "toolset"
+                else (toolset, C.AGENT_TOOLSETS.value, C.TOOLSET_HAS_TOOL.value))
+        assert await store.get_edge(link[0], link[1], tool, C.AGENT_TOOLS.value, link[2]) is not None
+    finally:
+        await seeded.remove()

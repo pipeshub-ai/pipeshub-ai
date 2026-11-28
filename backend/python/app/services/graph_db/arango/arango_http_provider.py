@@ -29391,8 +29391,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
 
     async def _delete_agent_toolsets(self, agent_doc_id: str, transaction: str) -> tuple[int, int, int]:
-        """The agent's toolset links, then each of those toolsets no agent links any more: its tool links, the tools no other
-        toolset holds, and itself. Returns (links removed, tools removed, toolsets removed)."""
+        """The agent's toolset links, then each of those toolsets no agent links any more: its tool links, the tools nothing
+        else holds (no other toolset and no MCP server), and itself. Returns (links removed, tools removed, toolsets removed)."""
         edges = tools = 0
         linked_toolset_ids = await self.execute_query(
             f"""
@@ -29433,9 +29433,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f"""
                 FOR tid IN UNIQUE(@tool_ids)
                     FILTER LENGTH(
-                        FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
-                            FILTER edge._to == tid
-                            LIMIT 1 RETURN 1
+                        FOR edge IN UNION(
+                            (FOR e IN {CollectionNames.TOOLSET_HAS_TOOL.value} FILTER e._to == tid LIMIT 1 RETURN 1),
+                            (FOR e IN {CollectionNames.MCP_SERVER_HAS_TOOL.value} FILTER e._to == tid LIMIT 1 RETURN 1)
+                        ) RETURN edge
                     ) == 0
                     REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
                     RETURN OLD
@@ -29452,8 +29453,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return edges, tools, len(deleted_toolsets)
 
     async def _delete_agent_mcp_servers(self, agent_doc_id: str, transaction: str) -> tuple[int, int, int]:
-        """The agent's server links, then each of those servers no agent is attached to any more: its tool links, the tools no
-        other server holds, and itself. Returns (links removed, tools removed, servers removed)."""
+        """The agent's server links, then each of those servers no agent is attached to any more: its tool links, the tools
+        nothing else holds (no other server and no toolset), and itself. Returns (links removed, tools removed, servers removed)."""
         edges = tools = servers = 0
         attached_server_ids = await self.execute_query(
             f"""
@@ -29493,12 +29494,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             deleted_mcp_tools = await self.execute_query(
                 f"""
                 FOR tid IN UNIQUE(@mcp_tool_ids)
-                    LET remaining = FIRST(
-                        FOR edge IN {CollectionNames.MCP_SERVER_HAS_TOOL.value}
-                            FILTER edge._to == tid
-                            LIMIT 1
-                            RETURN 1
-                    )
+                    LET remaining = FIRST(UNION(
+                        (FOR edge IN {CollectionNames.MCP_SERVER_HAS_TOOL.value} FILTER edge._to == tid LIMIT 1 RETURN 1),
+                        (FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value} FILTER edge._to == tid LIMIT 1 RETURN 1)
+                    ))
                     FILTER remaining == null
                     REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
                     RETURN OLD
