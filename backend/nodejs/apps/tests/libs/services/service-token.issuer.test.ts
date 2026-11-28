@@ -3,7 +3,6 @@ import { expect } from 'chai'
 import jwt from 'jsonwebtoken'
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service'
 import { JwtServiceTokenIssuer } from '../../../src/libs/services/service-token.issuer'
-import { Logger } from '../../../src/libs/services/logger.service'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 
 const JWT_SECRET = 'issuer-test-jwt-secret'
@@ -13,9 +12,8 @@ describe('JwtServiceTokenIssuer', () => {
   let auth: AuthTokenService
   let issuer: JwtServiceTokenIssuer
 
-  before(() => {
-    Logger.getInstance({ service: 'test', level: 'error' })
-  })
+  // No logger set-up: neither service logs, and `Logger.getInstance({ level })` would set the level of the root that
+  // every module shares for the rest of the mocha worker, dropping later files' info and warning lines.
   beforeEach(() => {
     auth = new AuthTokenService(JWT_SECRET, SCOPED_SECRET)
     issuer = new JwtServiceTokenIssuer(auth)
