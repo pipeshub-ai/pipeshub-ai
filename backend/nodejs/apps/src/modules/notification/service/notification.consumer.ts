@@ -8,7 +8,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { injectable, inject, optional } from 'inversify';
 import mongoose from 'mongoose';
 import { Notifications } from '../schema/notification.schema';
-import { forOrg } from '../../../libs/context/orgContext';
+import { enforcing, forOrg } from '../../../libs/context/orgContext';
 import { isRetryableStoreError } from '../../../libs/repositories/errors';
 import {
   DuplicateEnvelope,
@@ -38,6 +38,7 @@ import { resolveNotificationRecipientUserIds } from '../utils/notification-recip
 import {
   messageFacts,
   notificationEventRefused,
+  notificationLegacySigned,
 } from './notification.delivery';
 import {
   PlatformAlertHandler,
@@ -45,10 +46,13 @@ import {
 } from './platform-alert.handler';
 import {
   buildNotificationDocForUser,
+  currentEnvelopeOrg,
   NotificationBrokerMessage,
   brokerMessageLogMeta,
+  notificationOf,
   toBrokerMessage,
 } from '../utils/notification-payload.resolver';
+import { alertFieldsInPayload } from '../utils/sandbox-capacity-alert';
 
 // Defined beside the delivery that counts it; exported here as before.
 export { notificationEventRefused } from './notification.delivery';
@@ -181,11 +185,33 @@ export class NotificationConsumer {
         async (message: StreamMessage<INotification>) => {
           let redeliver = false;
           try {
-            if (isPlatformAudience(message.value)) {
+            const { value, signedLegacy, signedBody } = notificationOf(
+              message.value,
+            );
+            // A signed notification is never routed by its unsigned top level (an added `audience`).
+            const platform = !signedBody && isPlatformAudience(message.value);
+            // Signed, but in the older shape: its top-level fields (text, recipients, an alert's type) are not covered
+            // by the signature. Counted; refused in enforce mode, read in shadow mode (its org is held to the signed
+            // one at delivery). A platform alert that carries its type in its payload is covered and goes on.
+            if (
+              signedLegacy &&
+              !(platform && alertFieldsInPayload(message.value))
+            ) {
+              notificationLegacySigned.inc();
+              if (enforcing()) {
+                notificationEventRefused.inc({ reason: 'legacy_signed' });
+                this.logger.warn(
+                  'Notification event refused: signed in the older shape',
+                  messageFacts(message.value),
+                );
+                return;
+              }
+            }
+            if (platform) {
               await this.handlePlatformEvent(message.value);
               return;
             }
-            const event = toBrokerMessage(message.value);
+            const event = toBrokerMessage(value);
             if (!event) {
               this.logger.warn(
                 'Notification event skipped: invalid orgId or type',
@@ -285,6 +311,22 @@ export class NotificationConsumer {
   }
 
   private deliver(event: NotificationBrokerMessage): Promise<void> {
+    // A signed message is for the org its signature names: an event naming any other org is refused before anything is
+    // read or written (the org binding below would refuse it too, as a mismatch).
+    const signedOrg = currentEnvelopeOrg();
+    if (signedOrg !== null && event.orgId !== signedOrg) {
+      notificationEventRefused.inc({ reason: 'org_not_signed' });
+      return Promise.reject(
+        new ValidationError('Notification event refused', [
+          {
+            field: 'orgId',
+            code: 'org_not_signed',
+            message:
+              'the event names another org than the one its signature names',
+          },
+        ]),
+      );
+    }
     // The org comes from the event, bound before any repository is touched.
     return forOrg(event.orgId, 'notification-consumer', () =>
       this.deliverForOrg(event),
