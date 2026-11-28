@@ -179,7 +179,18 @@ def gen_c(rng):
     return f
 
 
-GENERATORS = {"py": gen_py, "ts": gen_ts, "go": gen_go, "rust": gen_rust, "java": gen_java, "cs": gen_cs,
+def gen_govote(rng):
+    """Go module path is a majority vote over the repo's imports; cmd/a imports an outside module whose tail names pkg/util."""
+    f = {"go.mod": None, "pkg/util/u.go": "package util\n\nfunc U() int { return 1 }\n",
+         "pkg/conf/c.go": "package conf\n\nfunc C() int { return 2 }\n",
+         "cmd/a/a.go": 'package a\n\nimport "github.com/other/lib/pkg/util"\n\nfunc A() int { return util.U() }\n'}
+    for i in range(rng.randint(2, 4)):
+        f[f"cmd/z{i}/main.go"] = ('package main\n\nimport (\n\t"example.com/app/pkg/util"\n\t"example.com/app/pkg/conf"\n)\n\n'
+                                  "func main() { util.U(); conf.C() }\n")
+    return f
+
+
+GENERATORS = {"govote": gen_govote, "py": gen_py, "ts": gen_ts, "go": gen_go, "rust": gen_rust, "java": gen_java, "cs": gen_cs,
               "php": gen_php, "c": gen_c}
 
 
@@ -330,3 +341,26 @@ async def one(family: str, seed: int, ks: list[int], *, stale: bool = False, con
     return problems
 
 
+
+
+async def prepass_build(graph: FakeGraphProvider, batch: int, part: int) -> dict[tuple, tuple]:
+    """The product's partitioned build (pre-pass + partitions), final graph state."""
+    from app.modules.code_graph.partitioned_build import build_partitioned_edges
+    await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                  batch_files=batch, partition_files=part)
+    return {k: v for k, v in edge_rows(graph).items()}
+
+
+async def prepass_problems(family: str, seed: int, batch: int, part: int) -> list[str]:
+    files = GENERATORS[family](random.Random(seed))
+    whole_graph = FakeGraphProvider()
+    await project(whole_graph, files)
+    want = await whole_build(whole_graph)
+    graph = FakeGraphProvider()
+    await project(graph, files)
+    got = await prepass_build(graph, batch, part)
+    missing, extra = set(want) - set(got), set(got) - set(want)
+    meta = {k for k in set(want) & set(got) if want[k] != got[k]}
+    if not (missing or extra or meta):
+        return []
+    return [f"{family} seed={seed} B={batch} K={part} whole={len(want)} missing={len(missing)} extra={len(extra)} meta={len(meta)}"]

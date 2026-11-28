@@ -29,3 +29,23 @@ async def test_the_binding_chain_needs_the_fixed_point_loop(family: str) -> None
     """Negative control that bites: without the bindings loop the Python chain world loses edges (review r1: 2/2 seeds)."""
     bad = [p for seed in range(7700, 7703) for p in await one(family, seed, [1], control="no-loop")]
     assert bad, "removing the fixed-point loop changed nothing: the oracle cannot see a missing binding pass"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sizes", [(1, 1), (2, 7), (7, 1), (3, 2)], ids=lambda s: f"B{s[0]}K{s[1]}")
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+async def test_the_prepass_build_writes_the_edges_a_whole_build_writes(family: str, seed: int, sizes: tuple) -> None:
+    """The product's pre-pass + partitions (no fixed-point loop, no partner pull-in) against the whole build."""
+    from .partition_worlds import prepass_problems
+    problems = await prepass_problems(family, seed, *sizes)
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.asyncio
+async def test_a_per_unit_go_vote_writes_a_wrong_edge(monkeypatch) -> None:
+    """Negative control (R2-1): with the repo-wide vote not pinned, 1-file units vote alone and the oracle sees it."""
+    from app.modules.code_graph.import_resolution import ImportResolution
+    from .partition_worlds import prepass_problems
+    monkeypatch.setattr(ImportResolution, "pin_go_modules", lambda self, modules: None)
+    assert [p for seed in range(7700, 7704) for p in await prepass_problems("govote", seed, 1, 1)]
