@@ -1937,7 +1937,9 @@
     "question": {
       "copied": "Copiado",
       "edit": "Editar",
-      "pastedCode": "Código pegado"
+      "pastedCode": "Código pegado",
+      "showMore": "Mostrar más",
+      "showLess": "Mostrar menos"
     },
     "confidenceLevel": "Nivel de confianza",
     "runError": {

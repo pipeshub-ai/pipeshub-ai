@@ -1908,7 +1908,9 @@
     "question": {
       "copied": "Kopiert",
       "edit": "Bearbeiten",
-      "pastedCode": "Eingefügter Code"
+      "pastedCode": "Eingefügter Code",
+      "showMore": "Mehr anzeigen",
+      "showLess": "Weniger anzeigen"
     },
     "confidenceLevel": "Konfidenzniveau",
     "runError": {

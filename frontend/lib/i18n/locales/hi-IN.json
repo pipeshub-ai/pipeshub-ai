@@ -1908,7 +1908,9 @@
     "question": {
       "copied": "कॉपी हो गया",
       "edit": "संपादित करें",
-      "pastedCode": "पेस्ट किया गया कोड"
+      "pastedCode": "पेस्ट किया गया कोड",
+      "showMore": "अधिक दिखाएं",
+      "showLess": "कम दिखाएं"
     },
     "confidenceLevel": "विश्वास स्तर",
     "runError": {

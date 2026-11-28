@@ -1991,7 +1991,9 @@
     "question": {
       "copied": "복사됨",
       "edit": "편집",
-      "pastedCode": "붙여넣은 코드"
+      "pastedCode": "붙여넣은 코드",
+      "showMore": "더 보기",
+      "showLess": "간략히 보기"
     },
     "confidenceLevel": "신뢰도",
     "runError": {

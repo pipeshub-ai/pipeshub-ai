@@ -6,8 +6,9 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatPasteCount } from '../../utils/paste-attachment';
 import { ATTACHMENT_CHIP_HEIGHT, ATTACHMENT_CHIP_MAX_WIDTH } from '../selected-collections';
-import { TextPreviewDialog } from '../text-preview-dialog';
-import type { QuestionPasteKind } from './question-display';
+
+/** Pasted text, or pasted code. */
+type QuestionPasteKind = 'text' | 'code';
 
 interface SentPasteChipProps {
   kind: QuestionPasteKind;
@@ -101,30 +102,5 @@ export function SentPasteChip({ kind, chars, lines, onOpen }: SentPasteChipProps
         )}
       </button>
     </Card>
-  );
-}
-
-/** A paste whose text is already in hand (lifted out of the question), with its reader. */
-export function InlinePasteChip({ kind, text }: { kind: QuestionPasteKind; text: string }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <SentPasteChip kind={kind} chars={text.length} lines={text.split('\n').length} onOpen={() => setOpen(true)} />
-      {open && (
-        <TextPreviewDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setOpen(false);
-          }}
-          title={
-            kind === 'code'
-              ? t('chat.question.pastedCode')
-              : t('chat.attachments.pastedText', { defaultValue: 'Pasted text' })
-          }
-          loadText={() => Promise.resolve(text)}
-        />
-      )}
-    </>
   );
 }

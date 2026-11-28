@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Button, Flex, Heading, Text, IconButton, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Button, Flex, Heading, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { selectSkillsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -22,9 +22,12 @@ import { locateMentionNames, mentionLabel, withheldSourceSpans, withWithheldSpan
 import { CHAT_LINK_STYLE, cutOutsideUrl, findUrls, shortLinkLabel } from '@/chat/utils/link-label';
 import { parseQuotedSelection, readableQuotedSelection } from '@/chat/utils/quoted-selection';
 import { chatExtension, chatSlots } from '@/config';
-import { questionDisplay } from './question-display';
-import { InlinePasteChip } from './sent-paste-chip';
 import { SourceChip, WithheldSourceChip } from '../source-chip';
+
+/** A question longer than this shows its first characters and "…", with Show more. */
+export const QUESTION_CHAR_LIMIT = 250;
+/** How tall the whole question grows, shown, before it scrolls. */
+export const EXPANDED_MAX_HEIGHT_PX = 360;
 
 export interface ExpandableUserQueryProps {
   question: string;
@@ -47,8 +50,19 @@ export interface ExpandableUserQueryProps {
 
 const NO_MENTIONS: readonly MentionNode[] = [];
 
-/** Clips a long question for its heading without cutting a URL in half (the URL is kept whole), then as the extension clips. */
-const clipHeading = (text: string, limit: number) => chatExtension.question.truncate(text, cutOutsideUrl(text, limit));
+/** A named source in the question (`node`), or one the reader can't open (`node: null`), and where it sits. */
+type SourceSpan = ReturnType<typeof withWithheldSpans>[number];
+
+/**
+ * The first `limit` characters of a long question, for its folded heading. A URL, a named source or a source the reader
+ * can't open (`whole`, which never overlap) that the cut would split is kept whole, so the last is still its locked
+ * chip; the extension keeps a mention token whole.
+ */
+function clipHeading(text: string, limit: number, whole: readonly SourceSpan[]): string {
+  const outsideUrl = cutOutsideUrl(text, limit);
+  const cut = whole.find((span) => span.start < outsideUrl && span.end > outsideUrl)?.end ?? outsideUrl;
+  return chatExtension.question.truncate(text, cut);
+}
 
 /** The question's tracking at each of its two sizes. */
 const HEADLINE_TRACKING = { '4': '-0.04px', '5': '-0.08px' } as const;
@@ -61,13 +75,11 @@ const HEADLINE_TRACKING_VARS = Object.fromEntries(
   Object.entries(HEADLINE_TRACKING).map(([size, value]) => [`--letter-spacing-${size}`, value])
 ) as React.CSSProperties;
 
-/** The heading with each named source as its chip; the text between goes through `withLinks`. */
-function withSources(
-  text: string,
-  mentions: readonly MentionNode[],
-  withheld: ReadonlyArray<{ start: number; end: number }>,
-): React.ReactNode[] {
-  const spans = withWithheldSpans(mentions.length > 0 ? locateMentionNames(text, mentions) : [], withheld);
+/**
+ * The question with each named source as its chip and each source the reader can't open as a locked chip, at `spans`
+ * (found in the whole question); the text between goes through `withLinks`.
+ */
+function withSources(text: string, spans: readonly SourceSpan[]): React.ReactNode[] {
   if (spans.length === 0) return withLinks(text, 't0');
   const out: React.ReactNode[] = [];
   let cursor = 0;
@@ -174,6 +186,44 @@ function SaveAsCommandButton({ text, visible }: { text: string; visible: boolean
         <MaterialIcon name="bookmark_add" size={ICON_SIZES.PRIMARY} color="var(--slate-11)" />
       </Link>
     </IconButton>
+  );
+}
+
+function ToggleButton({
+  expanded,
+  onToggle,
+  ref,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  ref?: React.Ref<HTMLButtonElement>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Button
+      ref={ref}
+      color="gray"
+      size="2"
+      aria-expanded={expanded}
+      onClick={onToggle}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '2px',
+        cursor: 'pointer',
+        color: 'var(--text-secondary)',
+        background: 'none',
+        padding: 0,
+        fontFamily: 'inherit',
+        height: 'auto',
+      }}
+    >
+      {expanded ? t('chat.question.showLess') : t('chat.question.showMore')}
+      <MaterialIcon
+        name={expanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
+        size={ICON_SIZES.PRIMARY}
+      />
+    </Button>
   );
 }
 
@@ -357,10 +407,10 @@ function CommandQuery({ command }: { command: SentCommand }) {
 }
 
 /**
- * The question at the top of a turn: a 20 px `<h1>` (18 px on a narrow screen) whatever its length, with Copy
- * and Edit beside it (outside the heading, so its name is the question alone).
- * Long or fenced material is lifted out of the heading into "pasted" chips
- * under it; what was sent is unchanged.
+ * The question at the top of a turn: a 20 px `<h1>` (18 px on a narrow screen), with Copy and Edit beside it
+ * (outside the heading, so its name is the question alone). A question longer than `QUESTION_CHAR_LIMIT` shows its
+ * first characters and "…", with Show more; shown whole, it is a card that scrolls past `EXPANDED_MAX_HEIGHT_PX`,
+ * with Show less, Copy and Edit under it. What was sent is unchanged.
  */
 export function ExpandableUserQuery({
   question,
@@ -373,6 +423,7 @@ export function ExpandableUserQuery({
   mentions = NO_MENTIONS,
   withheldSources,
 }: ExpandableUserQueryProps) {
+  const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const catalog = useCommandCatalog((s) => s.commands);
   const skillsEnabled = useFeatureFlagsStore(selectSkillsEnabled);
@@ -380,18 +431,38 @@ export function ExpandableUserQuery({
   const canHover = useCanHover();
   // A question sent in this session settles in; one loaded with the chat is simply there.
   const [arrivesNow] = useState(isStreaming);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const focusToggle = useRef(false);
+
+  useEffect(() => setExpanded(false), [question]);
+  // Show more and Show less are two buttons in two places: one that had the focus hands it to the other.
+  useEffect(() => {
+    if (!focusToggle.current) return;
+    focusToggle.current = false;
+    toggleRef.current?.focus({ preventScroll: true });
+  }, [expanded]);
 
   // A follow-up that quotes an answer is stored with the excerpt first: the excerpt shows as a quote card above it.
   const quoted = parseQuotedSelection(question);
-  const display = questionDisplay(chatSlots.useQuestionHeading(quoted.question), clipHeading);
+  const shown = chatSlots.useQuestionHeading(quoted.question);
+  // Found in the whole question, so the folded heading draws the same chips as the whole one, up to its cut.
+  const spans = withWithheldSpans(
+    mentions.length > 0 ? locateMentionNames(shown, mentions) : [],
+    withheldSourceSpans(shown, question, withheldSources),
+  );
+  const isLong = Boolean(shown.trim()) && shown.length > QUESTION_CHAR_LIMIT;
 
   // While the turn streams the server's record is not back yet: the chip comes from the menu's list.
   const sentCommand = command ?? (isStreaming ? liveSentCommand(question, catalog) : null);
   if (sentCommand) return <CommandQuery command={sentCommand} />;
-  // The question is the turn's anchor, so it keeps one size: a long one folds into a chip instead of shrinking.
+  // The question is the turn's anchor, so it keeps one size: a long one folds instead of shrinking.
   const size = headline ? (headline.compact ? '4' : '5') : ({ initial: '4', md: '5' } as const);
   const showEdit = Boolean(!isStreaming && messageId && onEdit);
   const actionsVisible = hovered || focusWithin || isMobile || !canHover;
+  const toggle = () => {
+    focusToggle.current = document.activeElement === toggleRef.current;
+    setExpanded((prev) => !prev);
+  };
 
   const actions = (
     <span data-testid="user-query-inline-actions" style={{ display: 'inline-flex', verticalAlign: 'middle' }}>
@@ -426,21 +497,8 @@ export function ExpandableUserQuery({
     </Box>
   ) : null;
 
-  const heading = (
-    <Text size={size} weight="medium" asChild>
-      <h1
-        data-testid="user-query-heading"
-        style={{
-          display: 'inline',
-          margin: 0,
-          ...HEADLINE_TRACKING_VARS,
-          color: 'var(--text-primary)',
-        }}
-      >
-        {withSources(display.heading, mentions, withheldSourceSpans(display.heading, question, withheldSources))}
-      </h1>
-    </Text>
-  );
+  // Folded, a long question is its first characters and "…", with the chips that sit before the cut.
+  const folded = isLong && !expanded ? clipHeading(shown, QUESTION_CHAR_LIMIT, spans).trimEnd() : null;
 
   return (
     <Box
@@ -453,41 +511,94 @@ export function ExpandableUserQuery({
       }}
     >
       {quoteCard}
-      {display.headingHidden ? (
-        <VisuallyHidden asChild>
-          <h1 data-testid="user-query-heading">{display.heading}</h1>
-        </VisuallyHidden>
-      ) : (
-        // The line box around the heading carries its size, so the actions sit on its last line.
-        <Text size={size} weight="medium" asChild>
-          <div
+      {isLong && expanded ? (
+        <Box
+          data-testid="user-query-bubble"
+          style={{
+            backgroundColor: 'var(--slate-3)',
+            border: '1px solid var(--slate-a4)',
+            borderRadius: 'var(--radius-3)',
+            overflow: 'hidden',
+          }}
+        >
+          <Text size="2" weight="regular" asChild>
+            <h1
+              data-testid="user-query-text"
+              // It scrolls once it is taller than its card: focusable, so a keyboard scrolls it too.
+              tabIndex={0}
+              style={{
+                display: 'block',
+                margin: 0,
+                color: 'var(--text-primary)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                lineHeight: 1.55,
+                padding: 'var(--space-3)',
+                maxHeight: `${EXPANDED_MAX_HEIGHT_PX}px`,
+                overflowY: 'auto',
+              }}
+            >
+              {withSources(shown, spans)}
+            </h1>
+          </Text>
+          <Flex
+            data-testid="user-query-actions"
+            align="center"
+            justify="between"
             style={{
-              margin: 0,
-              ...HEADLINE_TRACKING_VARS,
-              color: 'var(--text-primary)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
+              padding: 'var(--space-2) var(--space-3)',
+              borderTop: '1px solid var(--slate-a4)',
+              backgroundColor: 'var(--slate-2)',
             }}
           >
-            {heading}
-            <span aria-hidden style={{ display: 'inline-block', width: 'var(--space-2)' }} />
-            {actions}
-          </div>
-        </Text>
-      )}
-      {display.pastes.length > 0 && (
-        <Flex
-          data-testid="user-query-pastes"
-          align="center"
-          gap="2"
-          wrap="wrap"
-          style={{ marginTop: display.headingHidden ? 0 : 'var(--space-3)' }}
-        >
-          {display.pastes.map((paste, index) => (
-            <InlinePasteChip key={`${paste.kind}-${index}`} kind={paste.kind} text={paste.text} />
-          ))}
-          {display.headingHidden && actions}
-        </Flex>
+            <ToggleButton expanded onToggle={toggle} ref={toggleRef} />
+            <QueryActions
+              question={question}
+              showEdit={showEdit}
+              onEdit={onEdit}
+              visible
+              reserveEdit={Boolean(isStreaming && onEdit)}
+            />
+          </Flex>
+        </Box>
+      ) : (
+        <>
+          {/* The line box around the heading carries its size, so the actions sit on its last line. */}
+          <Text size={size} weight="medium" asChild>
+            <div
+              style={{
+                margin: 0,
+                ...HEADLINE_TRACKING_VARS,
+                color: 'var(--text-primary)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+              }}
+            >
+              <Text size={size} weight="medium" asChild>
+                <h1
+                  data-testid="user-query-heading"
+                  style={{
+                    display: 'inline',
+                    margin: 0,
+                    ...HEADLINE_TRACKING_VARS,
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {folded === null
+                    ? withSources(shown, spans)
+                    : withSources(`${folded}…`, spans.filter((span) => span.end <= folded.length))}
+                </h1>
+              </Text>
+              <span aria-hidden style={{ display: 'inline-block', width: 'var(--space-2)' }} />
+              {actions}
+            </div>
+          </Text>
+          {isLong ? (
+            <Box style={{ marginTop: 'var(--space-2)' }}>
+              <ToggleButton expanded={false} onToggle={toggle} ref={toggleRef} />
+            </Box>
+          ) : null}
+        </>
       )}
     </Box>
   );

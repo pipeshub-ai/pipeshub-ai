@@ -1991,7 +1991,9 @@
     "question": {
       "copied": "已复制",
       "edit": "编辑",
-      "pastedCode": "粘贴的代码"
+      "pastedCode": "粘贴的代码",
+      "showMore": "显示更多",
+      "showLess": "收起"
     },
     "confidenceLevel": "置信度",
     "runError": {

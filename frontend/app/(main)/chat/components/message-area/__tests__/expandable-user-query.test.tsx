@@ -1,11 +1,14 @@
 import React from 'react';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
-import { ExpandableUserQuery } from '../expandable-user-query';
+import {
+  ExpandableUserQuery,
+  QUESTION_CHAR_LIMIT,
+  EXPANDED_MAX_HEIGHT_PX,
+} from '../expandable-user-query';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import '@/lib/__tests__/test-i18n';
-import { questionDisplay } from '../question-display';
 
 afterEach(() => cleanup());
 
@@ -15,9 +18,12 @@ function renderQuery(props: Partial<React.ComponentProps<typeof ExpandableUserQu
   return render(h(Theme, null, h(ExpandableUserQuery, props)));
 }
 
-function longQuestion(chars = 4990): string {
-  return 'x'.repeat(chars);
+function longQuestion(overBy = 20): string {
+  return 'x'.repeat(QUESTION_CHAR_LIMIT + overBy);
 }
+
+const chipsIn = (el: HTMLElement) =>
+  Array.from(el.querySelectorAll('[data-testid="source-chip"]')).map((c) => c.getAttribute('data-source-id'));
 
 describe('ExpandableUserQuery', () => {
   it('renders a short question as a heading without Show more', () => {
@@ -30,6 +36,110 @@ describe('ExpandableUserQuery', () => {
   it('treats whitespace-only as short (no Show more)', () => {
     renderQuery({ question: '   \n\t  ' });
     expect(screen.queryByText('Show more')).toBeNull();
+  });
+
+  it('keeps a question of exactly the limit whole, with no Show more', () => {
+    const q = 'y'.repeat(QUESTION_CHAR_LIMIT);
+    renderQuery({ question: q });
+    expect(screen.getByTestId('user-query-heading').textContent).toBe(q);
+    expect(screen.queryByText('Show more')).toBeNull();
+  });
+
+  it('shows truncated heading and Show more for a long question (no bubble)', () => {
+    const q = longQuestion();
+    const { container } = renderQuery({ question: q });
+    expect(screen.getByText('Show more')).toBeTruthy();
+    expect(container.querySelector('[data-testid="user-query-bubble"]')).toBeNull();
+    expect(container.querySelector('[data-testid="user-query-text"]')).toBeNull();
+    const preview = q.slice(0, QUESTION_CHAR_LIMIT).trimEnd() + '…';
+    expect(screen.getByText(preview)).toBeTruthy();
+  });
+
+  it('preserves newlines in the collapsed heading preview', () => {
+    const q = `Line one\nLine two\n${'x'.repeat(QUESTION_CHAR_LIMIT)}`;
+    const { container } = renderQuery({ question: q });
+    const heading = container.querySelector('[data-testid="user-query-heading"]') as HTMLElement;
+    expect(heading).toBeTruthy();
+    // The heading sits in its line box, which keeps the newlines.
+    expect((heading.parentElement as HTMLElement).style.whiteSpace).toBe('pre-wrap');
+    expect(heading.textContent).toContain('Line one\nLine two');
+  });
+
+  it('shows polished bubble with actions only after Show more, then collapses', () => {
+    const q = longQuestion();
+    const { container } = renderQuery({
+      question: q,
+      messageId: 'msg-1',
+      onEdit: vi.fn(),
+    });
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByText('Show less')).toBeTruthy();
+    expect(container.querySelector('[data-testid="user-query-bubble"]')).toBeTruthy();
+    const textBox = container.querySelector('[data-testid="user-query-text"]') as HTMLElement;
+    expect(textBox.textContent).toBe(q);
+    expect(textBox.style.maxHeight).toBe(`${EXPANDED_MAX_HEIGHT_PX}px`);
+    expect(textBox.style.overflowY).toBe('auto');
+    const actions = container.querySelector('[data-testid="user-query-actions"]') as HTMLElement;
+    expect(actions).toBeTruthy();
+    expect(actions.contains(screen.getByText('Show less'))).toBe(true);
+    expect(actions.contains(screen.getByRole('button', { name: /edit/i }))).toBe(true);
+    fireEvent.click(screen.getByText('Show less'));
+    expect(screen.getByText('Show more')).toBeTruthy();
+    expect(container.querySelector('[data-testid="user-query-bubble"]')).toBeNull();
+  });
+
+  it('keeps edit always visible in the bottom action row when expanded', () => {
+    const q = longQuestion();
+    renderQuery({
+      question: q,
+      messageId: 'msg-1',
+      isStreaming: false,
+      onEdit: vi.fn(),
+    });
+    fireEvent.click(screen.getByText('Show more'));
+    const editBtn = screen.getByRole('button', { name: /edit/i });
+    expect(editBtn.style.opacity).toBe('1');
+  });
+
+  it('resets expanded state when question changes', () => {
+    const q1 = longQuestion(20);
+    const q2 = longQuestion(30);
+    const { container, rerender } = renderQuery({ question: q1 });
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByText('Show less')).toBeTruthy();
+    rerender(h(Theme, null, h(ExpandableUserQuery, { question: q2 })));
+    expect(screen.getByText('Show more')).toBeTruthy();
+    expect(screen.queryByText('Show less')).toBeNull();
+    expect(container.querySelector('[data-testid="user-query-bubble"]')).toBeNull();
+  });
+
+  it('shows the whole question as a 14 px heading that a keyboard can scroll, and says whether it is open', () => {
+    renderQuery({ question: longQuestion(), headline: { compact: true } });
+    const more = screen.getByRole('button', { name: /Show more/ });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(more);
+    const whole = screen.getByRole('heading', { level: 1 });
+    expect(whole.getAttribute('data-testid')).toBe('user-query-text');
+    expect(whole.className).toContain('rt-r-size-2');
+    expect(whole.className).not.toMatch(/rt-r-size-[45]/);
+    expect(whole.tabIndex).toBe(0);
+    expect(screen.getByRole('button', { name: /Show less/ }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('hands the focus from Show more to Show less and back, when the toggle had it', () => {
+    renderQuery({ question: longQuestion() });
+    const more = screen.getByRole('button', { name: /Show more/ });
+    more.focus();
+    fireEvent.click(more);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Show less/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Show less/ }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Show more/ }));
+  });
+
+  it('leaves the focus alone when the toggle did not have it (a click that does not focus, as in Safari)', () => {
+    renderQuery({ question: longQuestion() });
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('calls onEdit when the edit control is clicked (not streaming, has messageId)', () => {
@@ -86,6 +196,31 @@ describe('ExpandableUserQuery', () => {
     expect(writeText).toHaveBeenCalledWith(q);
   });
 
+  it('copies the whole long question, folded or shown whole', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const q = `Summarise this transcript. ${'x'.repeat(600)}`;
+    renderQuery({ question: q, messageId: 'msg-1', onEdit: vi.fn() });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenLastCalledWith(q);
+    fireEvent.click(screen.getByText('Show more'));
+    fireEvent.click(within(screen.getByTestId('user-query-actions')).getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenLastCalledWith(q);
+  });
+
+  it('shows copy beside edit in the expanded action row', () => {
+    const q = longQuestion();
+    const { container } = renderQuery({
+      question: q,
+      messageId: 'msg-1',
+      onEdit: vi.fn(),
+    });
+    fireEvent.click(screen.getByText('Show more'));
+    const actions = container.querySelector('[data-testid="user-query-actions"]') as HTMLElement;
+    expect(actions.contains(screen.getByRole('button', { name: /copy/i }))).toBe(true);
+    expect(actions.contains(screen.getByRole('button', { name: /edit/i }))).toBe(true);
+  });
+
   it('shows a pasted URL as an underlined short link with the full URL on hover', () => {
     const url = 'https://github.com/pipeshub-ai/pipeshub-ai/pull/1234';
     renderQuery({ question: `Review ${url}, please` });
@@ -106,13 +241,12 @@ describe('ExpandableUserQuery', () => {
     expect(screen.getByRole('link', { name: 'example.com/a' }).getAttribute('href')).toBe('https://example.com/a');
   });
 
-  it('does not cut a URL in half when it clips a long question for its heading', () => {
+  it('does not cut a URL in half when truncating a long question', () => {
     const url = 'https://example.com/docs/guide';
-    // One long line: its heading is clipped at 140 characters, which falls inside the URL.
-    const q = 'x'.repeat(130) + ' ' + url + ' ' + 'y'.repeat(600);
+    const q = 'x'.repeat(QUESTION_CHAR_LIMIT - 10) + ' ' + url + ' ' + 'y'.repeat(40);
     renderQuery({ question: q });
-    const heading = screen.getByTestId('user-query-heading');
-    expect(Array.from(heading.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([url]);
+    // In the heading: "Save as command" beside it is a link too.
+    expect(within(screen.getByTestId('user-query-heading')).getByRole('link').getAttribute('href')).toBe(url);
   });
 
   it('copies the original URL, not its short label', () => {
@@ -194,69 +328,76 @@ describe('ExpandableUserQuery', () => {
     expect(heading.style.getPropertyValue('--letter-spacing-5')).toBe('-0.08px');
   });
 
-  it('lifts a long question into a Pasted text chip under a short heading, with no Show more', () => {
-    const q = `Summarise this transcript. ${'x'.repeat(600)}`;
+  it('keeps code fences inside the text, folded and whole, with no pasted chips', () => {
+    const q = `Fix this: \`\`\`js\n${'const a = 1;\n'.repeat(30)}\`\`\``;
     renderQuery({ question: q });
-    expect(screen.getByTestId('user-query-heading').textContent).toBe('Summarise this transcript.');
-    expect(screen.getByRole('button', { name: /^Pasted text, / })).toBeTruthy();
-    expect(screen.queryByText('Show more')).toBeNull();
+    expect(screen.getByTestId('user-query-heading').textContent).toMatch(/^Fix this: ```js\nconst a = 1;/);
+    expect(screen.queryByRole('button', { name: /^Pasted/ })).toBeNull();
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('user-query-text').textContent).toBe(q);
   });
 
-  it('opens the whole question from the chip', async () => {
-    const q = longQuestion();
-    renderQuery({ question: q });
-    fireEvent.click(screen.getByRole('button', { name: /^Pasted text, / }));
-    expect(await screen.findByText(q)).toBeTruthy();
-  });
-
-  it('copies the whole question, not its heading', () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    const q = `Summarise this transcript. ${'x'.repeat(600)}`;
-    renderQuery({ question: q, messageId: 'msg-1', onEdit: vi.fn() });
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
-    expect(writeText).toHaveBeenCalledWith(q);
-  });
-
-  it('keeps a 300-character question whole, with no chip', () => {
-    const q = `${'word '.repeat(60)}`.trim();
+  it('shows a short question of many lines whole, as written', () => {
+    const q = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n');
     renderQuery({ question: q });
     expect(screen.getByTestId('user-query-heading').textContent).toBe(q);
-    expect(screen.queryByTestId('user-query-pastes')).toBeNull();
+    expect(screen.queryByText('Show more')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Pasted/ })).toBeNull();
   });
-
-  it('shows a code-only question as a Pasted code chip with a hidden heading, no backticks on screen', () => {
-    renderQuery({ question: '```js\nconst a = 1;\n```' });
-    expect(screen.getByRole('button', { name: /^Pasted code, / })).toBeTruthy();
-    const heading = screen.getByTestId('user-query-heading');
-    expect(heading.textContent).toBe('const a = 1;');
-    expect(heading.textContent).not.toContain('`');
-  });
-
-  it('keeps the words around a fence as the heading', () => {
-    renderQuery({ question: 'Fix this: ```\nlet x = ;\n```' });
-    expect(screen.getByTestId('user-query-heading').textContent).toBe('Fix this:');
-    expect(screen.getByRole('button', { name: /^Pasted code, / })).toBeTruthy();
-  });
-
 });
 
-describe('questionDisplay', () => {
-  it('takes the first line as the heading when a body follows it', () => {
-    const body = 'line\n'.repeat(10);
-    expect(questionDisplay(`What changed here?\n${body}`)).toEqual({
-      heading: 'What changed here?',
-      pastes: [{ kind: 'text', text: body.trim() }],
-      headingHidden: false,
-    });
+describe('ExpandableUserQuery: what a long question names', () => {
+  const HANDBOOK = { id: 'k1', name: 'Engineering handbook', nodeType: 'kb', connector: 'KB' };
+  const REPORT = { id: 'r1', name: 'report.pdf', nodeType: 'record', connector: 'KB', extension: 'pdf' };
+
+  it('draws a source named before the cut as its chip folded and whole, and one named after it only whole', () => {
+    const q = `Compare ${HANDBOOK.name} with the plan ${'w '.repeat(130)}and then ${REPORT.name} please`;
+    renderQuery({ question: q, mentions: [HANDBOOK, REPORT] });
+    expect(chipsIn(screen.getByTestId('user-query-heading'))).toEqual(['k1']);
+    expect(screen.getByTestId('user-query-heading').textContent).not.toContain('report');
+    fireEvent.click(screen.getByText('Show more'));
+    expect(chipsIn(screen.getByTestId('user-query-text'))).toEqual(['k1', 'r1']);
   });
 
-  it('clips a single long line at 140 characters', () => {
-    const d = questionDisplay('y'.repeat(4990));
-    expect(d.heading).toBe(`${'y'.repeat(140)}…`);
-    expect(d.pastes[0].text.length).toBe(4990);
+  it('keeps a named source the cut would split whole, as its chip', () => {
+    const start = QUESTION_CHAR_LIMIT - 5;
+    const q = `${'p'.repeat(start - 1)} ${HANDBOOK.name} and more words after it`;
+    renderQuery({ question: q, mentions: [HANDBOOK] });
+    const heading = screen.getByTestId('user-query-heading');
+    expect(chipsIn(heading)).toEqual(['k1']);
+    expect(heading.textContent?.endsWith(`${HANDBOOK.name}…`)).toBe(true);
   });
 
+  it("draws a source the reader can't open as its locked chip folded and whole, never as words", () => {
+    const q = `${'w '.repeat(20)}compare a source with the plan ${'z '.repeat(150)}`;
+    const at = q.indexOf('a source');
+    renderQuery({ question: q, withheldSources: [at] });
+    const folded = screen.getByTestId('user-query-heading');
+    expect(folded.querySelectorAll('[data-testid="withheld-source-chip"]')).toHaveLength(1);
+    expect(folded.textContent).not.toContain('a source');
+    fireEvent.click(screen.getByText('Show more'));
+    const whole = screen.getByTestId('user-query-text');
+    expect(whole.querySelectorAll('[data-testid="withheld-source-chip"]')).toHaveLength(1);
+    expect(whole.textContent).not.toContain('a source');
+    expect(whole.textContent).toContain('Private source');
+  });
+
+  it("keeps a source the reader can't open whole where the cut would split it: a locked chip, not 'a sou…'", () => {
+    const at = QUESTION_CHAR_LIMIT - 3;
+    const q = `${'p'.repeat(at - 1)} a source and the rest of the question`;
+    renderQuery({ question: q, withheldSources: [at] });
+    const folded = screen.getByTestId('user-query-heading');
+    expect(folded.querySelectorAll('[data-testid="withheld-source-chip"]')).toHaveLength(1);
+    expect(folded.textContent).not.toMatch(/a sou/);
+    expect(folded.textContent?.endsWith('Private source…')).toBe(true);
+  });
+
+  it('keeps the same words typed by the author as words, folded and whole', () => {
+    const q = `Not a source, just words ${'z '.repeat(150)}`;
+    renderQuery({ question: q, withheldSources: [] });
+    expect(screen.queryByTestId('withheld-source-chip')).toBeNull();
+    expect(screen.getByTestId('user-query-heading').textContent).toContain('Not a source');
+  });
 });
 
 describe('ExpandableUserQuery quoted excerpt', () => {
@@ -266,6 +407,17 @@ describe('ExpandableUserQuery quoted excerpt', () => {
     expect(screen.getByTestId('user-query-quote').textContent).toBe('the SLA is 99.9%');
     expect(screen.getByTestId('user-query-heading').textContent).toContain('What does this cover?');
     expect(screen.queryByText(/Quoted excerpt/)).toBeNull();
+  });
+
+  it('keeps the quote card above a long follow-up, folded and whole, and folds only the follow-up', () => {
+    const follow = `Explain ${'v'.repeat(QUESTION_CHAR_LIMIT)}`;
+    const stored = formatQuotedSelection('the SLA is 99.9%', follow);
+    renderQuery({ question: stored });
+    expect(screen.getByTestId('user-query-quote').textContent).toBe('the SLA is 99.9%');
+    expect(screen.getByTestId('user-query-heading').textContent).toBe(`${follow.slice(0, QUESTION_CHAR_LIMIT)}…`);
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('user-query-quote').textContent).toBe('the SLA is 99.9%');
+    expect(screen.getByTestId('user-query-text').textContent).toBe(follow);
   });
 
   it('copies a readable quote plus the question', () => {

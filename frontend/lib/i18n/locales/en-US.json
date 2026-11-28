@@ -1998,7 +1998,9 @@
     "question": {
       "copied": "Copied",
       "edit": "Edit",
-      "pastedCode": "Pasted code"
+      "pastedCode": "Pasted code",
+      "showMore": "Show more",
+      "showLess": "Show less"
     },
     "confidenceLevel": "Confidence level",
     "runError": {

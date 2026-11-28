@@ -2078,7 +2078,9 @@
     "question": {
       "copied": "Zkopírováno",
       "edit": "Upravit",
-      "pastedCode": "Vložený kód"
+      "pastedCode": "Vložený kód",
+      "showMore": "Zobrazit více",
+      "showLess": "Zobrazit méně"
     },
     "confidenceLevel": "Míra jistoty",
     "runError": {
