@@ -1,4 +1,4 @@
-"""graph (on top of graph_0024, the owed-enrichment indexes: merge that change and its surface.snapshot.txt hunk first): the count of a record group's records by indexing status reads a partial index (graph.nodes_record_group_status) through a vetted function
+"""graph: the count of a record group's records by indexing status reads a partial index (graph.nodes_record_group_status) through a vetted function
 (graph.records_count_by_group), which row-level security cannot serve from the index of a plain statement"""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index

@@ -1166,15 +1166,18 @@ class IGraphDBProvider(ABC):
         match_field: str,
         match_value: Any,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """Write `node` over the existing document only while `match_field`
-        still equals `match_value`. One round-trip.
+        still equals `match_value`, and every field in `expected` still holds
+        its value (``None`` means absent). One round-trip.
 
         Used for optimistic concurrency: a caller that last observed
         `updatedAtTimestamp=T` must not clobber a write that already moved
         the timestamp. `batch_upsert_nodes` / `update_node` are unconditional
         and cannot express that. Returns True iff the write applied; False
-        if the document is missing or the field no longer matches (the
+        if the document is missing or a field no longer matches (the
         document is left unchanged). Does not insert a new document.
         """
         pass
@@ -5630,6 +5633,9 @@ class IGraphDBProvider(ABC):
         """
         Upsert a sync point.
 
+        Fields merge into the stored point. A field given as None is removed, so it reads back absent on
+        every store (not stored as null).
+
         Args:
             sync_point_key (str): Sync point key
             sync_point_data (Dict): Sync point data
@@ -5659,7 +5665,8 @@ class IGraphDBProvider(ABC):
     ) -> bool:
         """Update an existing sync point only if every ``expected`` field still holds its value.
 
-        A compare-and-set: ``None`` matches a missing or null field. Returns
+        A compare-and-set: ``None`` matches a missing or null field, and a None in
+        ``sync_point_data`` removes that field, as in ``upsert_sync_point``. Returns
         whether the update was applied; False when the sync point is missing
         or any expected field has changed since the caller read it.
         """
@@ -7831,6 +7838,12 @@ class IGraphDBProvider(ABC):
     # (a dict it fills as ``{app_id: granted ids}``): the global listing then lets
     # every connector's page read its grants beside the others.
     kh_grants_per_connector = False
+
+    async def kh_pages_read_grants(self, user_key: str, org_id: str, gated_app_ids: list[str]) -> bool:
+        """For a backend with ``kh_grants_per_connector``: whether this listing's pages read the grants themselves (True), or are given them, read once for all
+        (False: ``get_knowledge_hub_access_v3``), because a page could only read them as that read does, once per connector."""
+        return True
+
     # Rows one read of the rows before a numbered page may take (``KnowledgeHubService._walk_pages``); 0 is a page's worth, a read per page. Raised by a backend
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
@@ -8276,9 +8289,12 @@ class IGraphDBProvider(ABC):
         access: dict[str, Any],
         *,
         transaction: str | None = None,
+        user_key: str | None = None,
     ) -> None:
         """Name the parent of rows merged from several connector pages asked for
-        with ``name_parents=False``: one batch check for the whole page."""
+        with ``name_parents=False``: one batch check for the whole page.
+        ``user_key`` is the viewer, for a backend whose check can read their
+        grants itself when ``access`` lacks some (pages that did not report them)."""
         await self._kh_v3_name_parents(
             rows, org_id=org_id, apps=set(access.get("gated_app_ids") or ()), access=access,
             listed_under=None, transaction=transaction,
