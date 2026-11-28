@@ -198,6 +198,15 @@ async def _run_scope_checks(route: APIRoute, user: dict[str, Any]) -> None:
             await dependency.call(request)
 
 
+async def _run_every_dependency(request: Any) -> None:  # noqa: ANN401
+    """Every dependency of the run-definition route, in order, as FastAPI runs them."""
+    import inspect
+
+    for dependency in _route("/{agent_id}/run-definition", "GET").dependant.dependencies:
+        named = inspect.signature(dependency.call).parameters
+        await dependency.call(request, **({"agent_id": "agent-1"} if "agent_id" in named else {}))
+
+
 _EXECUTE_ONLY_PAT = {"userId": "u1", "orgId": "org-1", "isOAuth": True, "oauthScopes": ["agent:execute"]}
 # What Node's Slack hydration mints for a Slack user without a PipesHub account.
 _SLACK_SERVICE_TOKEN = {
@@ -227,8 +236,9 @@ class TestRunDefinitionRouteScopes:
         # SF-6: the Slack bot admits service-account agent runs; the route decides which agents. A build whose
         # agents run only as the identified person refuses every service token here.
         if agents_run_as_the_caller():
+            # the scopes admit it; the route's person check refuses it
             with pytest.raises(HTTPException) as refused:
-                await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), _SLACK_SERVICE_TOKEN)
+                await _run_every_dependency(_request(_SLACK_SERVICE_TOKEN))
             assert refused.value.status_code == 403
         else:
             await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), _SLACK_SERVICE_TOKEN)
@@ -313,8 +323,14 @@ class TestRunDefinitionRoute:
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         enrich, actions, mcp = _defining()
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
-             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock) as user_doc, \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value=None) as user_doc, \
              enrich, actions, mcp:
+            if agents_run_as_the_caller():
+                # the run is the caller's, and the synthetic Slack identity is no user
+                with pytest.raises(HTTPException) as refused:
+                    await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
+                assert refused.value.status_code == 404
+                return
             response = await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
         # The synthetic Slack identity has no user document and no share, as in legacy.
@@ -353,7 +369,9 @@ class TestRunDefinitionRoute:
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         enrich, actions, mcp = _defining()
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
              enrich, actions, mcp:
+            # where agents run as the caller the run reads the caller's user document, and still needs no share
             response = await get_agent_run_definition(_request(), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
 
@@ -429,8 +447,9 @@ _LIVE_DIGEST = "sha256:" + "d" * 64
 
 
 def _listed_as(*, service_account: bool) -> dict[str, bool]:
-    """The listing's credential kwarg: none where every agent lists with the caller's own credentials."""
-    return {} if agents_run_as_the_caller() else {"is_service_account": service_account}
+    """The listing's credential kwarg: a service-account agent lists with its own credentials only where agents do not
+    run as the caller."""
+    return {"is_service_account": service_account and not agents_run_as_the_caller()}
 
 
 class TestHubOffSavedAgentPins:
@@ -508,14 +527,10 @@ class TestRunDefinitionWhereAgentsRunAsTheCaller:
     @staticmethod
     async def _admitted(user: dict[str, Any], agent: dict[str, Any]) -> None:
         """Every dependency of the route, as FastAPI runs them, then the route."""
-        import inspect
-
         from app.api.routes.agent import get_agent_run_definition
 
         request = _request(user)
-        for dependency in _route("/{agent_id}/run-definition", "GET").dependant.dependencies:
-            named = inspect.signature(dependency.call).parameters
-            await dependency.call(request, **({"agent_id": "agent-1"} if "agent_id" in named else {}))
+        await _run_every_dependency(request)
         services = _services({"role": "READER"}, agent)
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
