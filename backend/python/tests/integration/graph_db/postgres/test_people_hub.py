@@ -190,7 +190,7 @@ async def merge_world(w: World) -> None:
     await w.edge("permission", ("users", "bystander"), ("records", "r"), type="USER", role="READER")
 
 
-async def test_a_merged_stub_s_grants_are_moved_under_their_app_s_lock(w: World) -> None:
+async def test_a_merged_stub_s_grants_are_moved_under_their_app_s_lock(w: World) -> None:  # noqa: F811 (the w fixture)
     """The merge moves stub1's grant on only_stub to the login user: a grant of APP like any other, so it waits for a reaper of APP deciding in
     an open transaction (the reaper holds APP's lock), and goes through once the reaper has committed."""
     await merge_world(w)
