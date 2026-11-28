@@ -15,6 +15,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { workspacePagesElsewhere } from '@/config';
+import { workspacePagesElsewhere as noPagesElsewhere } from '../workspace-pages-elsewhere';
 
 let pathname = '/workspace/general';
 vi.mock('next/navigation', () => ({
@@ -118,9 +120,11 @@ const ALL_FLAGGED = Object.values(FLAGGED).flat();
 
 /**
  * Settings pages with no sidebar entry of their own, and how people reach them. A new page goes
- * in the sidebar, or here with its way in.
+ * in the sidebar, or here with its way in. An edition adds the pages it reaches from outside this
+ * sidebar through `workspacePagesElsewhere` (config.ts).
  */
 const NOT_IN_SIDEBAR: Record<string, string> = {
+  ...workspacePagesElsewhere,
   '/workspace': 'redirects to General',
   '/workspace/actions': 'redirects to team or personal actions',
   '/workspace/connectors': 'redirects to team or personal connectors',
@@ -192,6 +196,10 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
     const linked = new Set([...entriesOn(WORKSPACE_PAGE), ...entriesOn(PERSONAL_PAGE)]);
     const unreachable = workspacePageRoutes().filter((route) => !linked.has(route) && !(route in NOT_IN_SIDEBAR));
     expect(unreachable).toEqual([]);
+  });
+
+  it('adds no pages reached from elsewhere by default', () => {
+    expect(noPagesElsewhere).toEqual({});
   });
 
   it('names only real pages that the sidebar does not link', () => {
