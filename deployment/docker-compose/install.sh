@@ -2172,7 +2172,8 @@ if $ENGINES_ONLY; then
     # The broker starts with credentials an .env from before it may lack (SEC-D-06, ADR-KEY-02).
     heal_regenerable_credentials
     SANDBOX_PLAN=migrate
-    export COMPOSE_PROFILES="$(derive_compose_profiles)"
+    COMPOSE_PROFILES="$(derive_compose_profiles)"
+    export COMPOSE_PROFILES
     info "Starting the sandbox broker before the app moves code execution to it..."
     engines_start_plane || die "The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s. Code execution stays on SANDBOX_MODE=${SANDBOX_MODE:-docker} and coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
     engines_set_env SANDBOX_MODE broker

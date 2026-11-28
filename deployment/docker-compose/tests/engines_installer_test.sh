@@ -388,7 +388,7 @@ contains "and fetches that commit's tarball" "$(cat "$CURL_LOG")" "tar.gz/$FAKE_
 new_install airgap curl
 allowlist_json >"$TMP_ROOT/app-allowlist.json"
 printf '%s\n' "$OPENCODE_IMAGE" "$CODEX_IMAGE" >"$STATE/images"
-RUN_ENV=(APP_ALLOWLIST="$TMP_ROOT/app-allowlist.json" UNREACHABLE=github.com,pypi.org,registry.npmjs.org)
+RUN_ENV=(APP_ALLOWLIST="$TMP_ROOT/app-allowlist.json" "UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
 run_install --enable-engines
 RUN_ENV=()
 eq "air-gapped with the images loaded: exits 0" "$RC" "0"
