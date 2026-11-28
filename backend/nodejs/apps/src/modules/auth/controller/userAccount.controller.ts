@@ -2522,7 +2522,9 @@ export class UserAccountController {
     }
     const statusCode = response?.statusCode;
     if (!statusCode || statusCode < 200 || statusCode >= 300) {
-      throw handleBackendError(response, 'sync verified email to graph');
+      throw handleBackendError(response, 'finish changing your email address', {
+        credential: 'service',
+      });
     }
   }
 }

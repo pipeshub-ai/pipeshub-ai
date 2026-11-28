@@ -36570,10 +36570,24 @@ paths:
         '500':
           description: |
             Internal server error. Also returned when the token's `userId` is not a valid
-            ObjectId; when the graph user's email could not be updated (the email in MongoDB is
-            already changed, and opening the link again retries).
+            ObjectId.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The graph user's email could not be updated: the connectors service failed, or refused the
+            credential PipesHub used for the update (`HTTP_BAD_GATEWAY`, "Something went wrong while
+            PipesHub tried to finish changing your email address. ..."). The email in MongoDB is already
+            changed, and the user-updated event that carries it to the graph was still published. Opening
+            the link again does not retry: it is refused as already used (`401`, "Password reset link
+            expired, please request for a new link"). Asking again for the same address answers
+            `emailChangeMailStatus: notNeeded` and sends no link, so there is nothing for the user to redo.
+            If the graph still shows the old address, the next update of the user's profile (name or
+            designation) publishes the address again.
           content:
             application/json:
               schema:
@@ -54773,6 +54787,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/messages:
     post:
       tags:
@@ -63216,6 +63239,15 @@ paths:
             Internal server error while deleting the agent conversation.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            A PipesHub service failed while cleaning up the conversation's files, or refused the credential
+            PipesHub used for that cleanup (`HTTP_BAD_GATEWAY`, a sentence naming what PipesHub tried to do). The
+            conversation is not deleted; retry.
           content:
             application/json:
               schema:

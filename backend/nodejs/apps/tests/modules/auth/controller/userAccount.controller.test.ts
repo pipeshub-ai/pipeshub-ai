@@ -43,13 +43,16 @@ import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { AgentPrincipalErasureModel } from '../../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import {
+  BadGatewayError,
   BadRequestError,
+  ConflictError,
   NotFoundError,
   UnauthorizedError,
   InternalServerError,
   ForbiddenError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 
@@ -4142,6 +4145,33 @@ describe('UserAccountController', () => {
         expect(error).to.be.instanceOf(Error)
       })
     }
+
+    // The call carries a token Node signed, so a 401/403 is about Node, not the person's link.
+    for (const statusCode of [401, 403]) {
+      it(`answers 502 in our words when the connectors service refuses Node's own token (${statusCode})`, async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode,
+          data: { detail: 'Could not validate credentials' },
+        } as any)
+
+        const error = await sync().then(() => undefined, (e: Error) => e)
+
+        expect(error).to.be.instanceOf(BadGatewayError)
+        expect(error!.message).to.equal(serverFailureMessage('finish changing your email address'))
+      })
+    }
+
+    it("keeps the graph's 409 about the address as a ConflictError with its words", async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 409,
+        data: { detail: 'Email already belongs to another login user in the graph' },
+      } as any)
+
+      const error = await sync().then(() => undefined, (e: Error) => e)
+
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(error!.message).to.equal('Email already belongs to another login user in the graph')
+    })
 
     it('fails the request when the connectors service gives no answer', async () => {
       sinon.stub(connectorUtils, 'executeConnectorCommand').resolves(undefined as any)
