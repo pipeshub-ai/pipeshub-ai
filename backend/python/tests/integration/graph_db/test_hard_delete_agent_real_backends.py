@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -327,12 +326,11 @@ async def test_a_tool_another_kind_of_holder_links_stays(store: IGraphDBProvider
         await seeded.remove()
 
 
+@pytest.mark.arango_only
 @pytest.mark.parametrize("missing", ["toolset_tool", "server_tool", "toolset", "server"])
 async def test_a_link_to_a_missing_node_does_not_block_the_delete(store: IGraphDBProvider, missing: str) -> None:
-    """ArangoDB keeps an edge whose node is gone (Neo4j cannot). The delete removes the dangling link and still deletes the
+    """ArangoDB keeps an edge whose node is gone (a Neo4j relationship cannot outlive its node, so the case is ArangoDB only). The delete removes the dangling link and still deletes the
     agent, instead of failing on the missing node and rolling back the link it would need to retry."""
-    if isinstance(store, Neo4jProvider):
-        pytest.skip("a Neo4j relationship cannot outlive its node")
     seeded = Seeded(store)
     run = uuid.uuid4().hex[:10]
     agent_key = seeded.key(f"agent-gone-{run}", C.AGENT_INSTANCES.value)
