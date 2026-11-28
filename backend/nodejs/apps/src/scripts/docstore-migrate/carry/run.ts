@@ -7,7 +7,7 @@ import { ObjectId, type Db } from 'mongodb';
 import type { Tx as KernelTx } from '../../../libs/db';
 import { CARRIERS, carriedSources } from './index';
 import { clearKeys } from './keymap';
-import { canonicalText, sourceDoc } from './plain';
+import { canonicalText, setOwn, sourceDoc } from './plain';
 import { idFilter } from '../mongo-read';
 import type {
   Carrier,
@@ -65,12 +65,12 @@ export function filterQuery(
     if (!vals.every((v) => SCALAR.has(typeof v)))
       throw new Error(`a carrier filter takes plain values only: ${field}`);
     if (!vals.length) return null;
-    out[field] = {
+    setOwn(out, field, {
       $in: (vals as Array<string | number | boolean>).flatMap((v) => {
         const oid = typeof v === 'string' && ids.has(field) ? idFilter(v) : v;
         return oid === v ? [v] : [v, oid];
       }),
-    };
+    });
   }
   return out;
 }

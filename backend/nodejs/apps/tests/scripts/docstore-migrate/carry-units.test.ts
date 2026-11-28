@@ -458,6 +458,15 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       expect(q?.n).to.deep.equal({ $in: [1] });
     });
 
+    it('keeps a field named __proto__ a field of the query, so it still filters', async () => {
+      const filter = JSON.parse('{"__proto__": {"$in": ["x"]}}') as CarryFilter;
+      const q = filterQuery(filter);
+      expect(Object.keys(q ?? {})).to.deep.equal(['__proto__']);
+      expect(Object.getPrototypeOf(q)).to.equal(Object.prototype);
+      const m = new FakeCarryMongo({ people: docs() });
+      expect(await ids(m.find('people', filter))).to.deep.equal([]);
+    });
+
     it('refuses anything but equality on top-level fields', () => {
       for (const bad of [
         { $where: { $in: ['1'] } },

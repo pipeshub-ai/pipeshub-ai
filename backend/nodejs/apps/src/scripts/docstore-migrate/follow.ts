@@ -394,7 +394,7 @@ export async function follow(
           if (c.upserts.size) await replaceDocs(rt, m, [...c.upserts.values()]);
           // the fields a carrier keeps elsewhere (the coding-engine choices of a user, an org, a chat) follow their document
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
             carryMongo(rt),
             m.collection,
             [...c.upserts.values()] as never[],
@@ -405,7 +405,7 @@ export async function follow(
         }
         for (const [coll, c] of carried) {
           await applyCarried(
-            carryPg(rt),
+            carryPg(rt, js),
             carryMongo(rt),
             coll,
             [...c.upserts.values()] as never[],
@@ -423,7 +423,7 @@ export async function follow(
         ])
           accounts.add(id);
         await syncCredentialRows(rt, accounts, credentialDeleted);
-        await accountsChangedCarried(carryPg(rt), carryMongo(rt), [
+        await accountsChangedCarried(carryPg(rt, js), carryMongo(rt), [
           ...(users?.upserts.keys() ?? []),
           ...(users?.deletes ?? []),
         ]);

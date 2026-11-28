@@ -88,10 +88,18 @@ function scriptedRun(events: Event[], slackDocs: Map<string, Record<string, unkn
   } as unknown as MigrationRuntime;
 }
 
-const job = (): JobState =>
-  ({ progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } }, checkpoint: async () => undefined }) as unknown as JobState;
+/** The follower's job; `guarded` counts the write units that checked it still holds the copy (`guardWrite`). */
+const job = (guarded: { n: number } = { n: 0 }): JobState =>
+  ({
+    progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } },
+    checkpoint: async () => undefined,
+    guardWrite: async () => {
+      guarded.n += 1;
+    },
+  }) as unknown as JobState;
 
-const runFollow = (rt: MigrationRuntime): ReturnType<typeof follow> => follow(rt, job(), { untilIdleMs: 300, log: () => undefined });
+const runFollow = (rt: MigrationRuntime, js: JobState = job()): ReturnType<typeof follow> =>
+  follow(rt, js, { untilIdleMs: 300, log: () => undefined });
 
 for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
   suite(`docstore-migrate: carriers on PostgreSQL (R45-CARRY, ${bin})`, function () {
@@ -289,7 +297,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       (CARRIERS as Carrier[]).push(listening);
       try {
         const gone = new ObjectId();
-        await runFollow(scriptedRun([event('delete', 'users', { _id: gone })]));
+        const guarded = { n: 0 };
+        await runFollow(scriptedRun([event('delete', 'users', { _id: gone })]), job(guarded));
+        // the hook's unit checks the job still holds the copy, so a reset that cancelled it is not written over
+        expect(guarded.n, 'the hook ran in a guarded unit').to.be.greaterThan(0);
         await runFollow(scriptedRun([event('delete', 'agentWorkspaceHeads', { _id: new ObjectId() })]));
         expect(heard).to.deep.equal([[gone.toHexString()]]);
       } finally {
