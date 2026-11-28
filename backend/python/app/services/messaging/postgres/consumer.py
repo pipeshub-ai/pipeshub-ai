@@ -990,14 +990,22 @@ class PgMessagingConsumer(IMessagingConsumer):
         let_go: list[tuple[str, str]] = []
 
         async def release(held: tuple[str, str] | None) -> None:
-            """Stop renewing a lease and release it, once."""
+            """Stop renewing a lease and release it, once. A cancel meanwhile is raised only after the release has finished."""
             if held is None or held in let_go:
                 return
             let_go.append(held)
             self._leases.discard(held)
             self._lease_tasks.pop(held, None)
-            with contextlib.suppress(Exception):  # shielded: a cancel arriving now must not leave the lease held until it expires
-                await asyncio.shield(self.concurrency_manager.release(*held))  # type: ignore[union-attr]
+            job = asyncio.ensure_future(self.concurrency_manager.release(*held))  # type: ignore[union-attr]
+            interrupted = False
+            while not job.done():
+                try:
+                    with contextlib.suppress(Exception):  # best effort: a lease not released expires with its lease time
+                        await asyncio.shield(job)
+                except asyncio.CancelledError:
+                    interrupted = True
+            if interrupted:
+                raise asyncio.CancelledError
 
         drain_task: list[asyncio.Task] = []
 
@@ -1120,10 +1128,16 @@ class PgMessagingConsumer(IMessagingConsumer):
                 raise RuntimeError("handler ended without INDEXING_COMPLETE")
         finally:
             pop_org(org_token)
+            cancelled: asyncio.CancelledError | None = None
             for held in (record_slot, slot):
-                await release(held)
+                try:
+                    await release(held)
+                except asyncio.CancelledError as e:  # the other lease is released too before the cancel goes on
+                    cancelled = e
             if (timeline := timing.current_timeline()) is not None:
                 timeline.mark(timing.RELEASED)  # held_ms ends with the leases, not after the queue write that settles the row
+            if cancelled is not None:
+                raise cancelled
 
     async def _take_slot(self, parsed: StreamMessage) -> tuple[str, str] | None:
         """Wait for one of the ``MAX_CONCURRENT_INDEXING`` cluster-wide indexing slots (a lease row in PostgreSQL). The slot is renewed

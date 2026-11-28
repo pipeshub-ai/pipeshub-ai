@@ -475,3 +475,37 @@ async def test_a_lease_lost_during_a_stop_still_waits_for_the_cleanup(worker, mo
     await asyncio.wait_for(stopping, 5)
     assert isinstance(run.exception(), RecordHeld)
     assert order.index("unwound") < order.index("release record"), order
+
+
+async def test_a_cancel_during_the_record_release_releases_both_leases_and_still_propagates() -> None:
+    """stop() cancels a delivery while it releases its record lease: the release finishes, the slot is released too, and only then
+    does the cancel go on."""
+
+    class SlowRecordRelease(_Leases):
+        def __init__(self) -> None:
+            super().__init__()
+            self.releasing = asyncio.Event()
+            self.gate = asyncio.Event()
+
+        async def release(self, pool: str, holder: str) -> None:
+            if pool.startswith("record:"):
+                self.releasing.set()
+                await self.gate.wait()
+            await super().release(pool, holder)
+
+    async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
+
+    c = _consumer(None, handler)
+    leases = SlowRecordRelease()
+    c.concurrency_manager = leases  # type: ignore[assignment]
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+    await asyncio.wait_for(leases.releasing.wait(), 5)
+    run.cancel()
+    await asyncio.sleep(0)   # the cancel reaches the release
+    assert not run.done()    # still finishing the release
+    leases.gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, 5)
+    assert sorted(leases.released) == sorted(leases.acquired) and len(leases.acquired) == 2
+    assert not c._leases
