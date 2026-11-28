@@ -65,6 +65,7 @@ class SweepGraph(FakeGraph):
         self.selected_rows = 0
         self.orgs_seen: set[str] = set()
         self.lists_every_org = False
+        self.apps_read_fails = False
 
     # The stores that keep each org apart (PostgreSQL) fail a read made outside an org; so does this one, and a read made in one org
     # lists that org's apps only. ``orgs_seen`` is what the reads were made in.
@@ -79,11 +80,17 @@ class SweepGraph(FakeGraph):
             return copy.deepcopy(self.apps.get(key))
         return await super().get_document(key, collection, transaction, raise_on_error=raise_on_error)
 
-    async def get_all_documents(self, collection: str, transaction: str | None = None) -> list[dict]:
-        assert collection == "apps"
+    async def get_documents_paginated(self, collection: str, skip: int = 0, limit: int = 50, filters: object = None,
+                                      sort_field: str | None = None, transaction: str | None = None, *,
+                                      raise_on_error: bool = False, after_key: str | None = None,
+                                      return_fields: object = None) -> list[dict]:
+        assert collection == "apps" and sort_field == "_key" and raise_on_error
         org = self._in_org()
+        if self.apps_read_fails:
+            raise RuntimeError("apps read failed")
         # ArangoDB and Neo4j list the apps of every org in one read; PostgreSQL only the bound org's
-        return copy.deepcopy([a for a in self.apps.values() if self.lists_every_org or a.get("orgId") == org])
+        rows = sorted((a for a in self.apps.values() if self.lists_every_org or a.get("orgId") == org), key=lambda a: a["_key"])
+        return copy.deepcopy([a for a in rows if after_key is None or a["_key"] > after_key][skip:skip + limit])
 
     async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, transaction: str | None = None) -> bool:
         self._in_org()

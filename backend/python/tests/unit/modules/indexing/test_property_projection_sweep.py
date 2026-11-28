@@ -577,7 +577,16 @@ async def test_an_app_of_another_org_is_not_a_scope_of_this_one() -> None:
 async def test_a_read_outside_an_org_fails_the_fake_as_it_fails_postgres() -> None:
     world = World()
     with pytest.raises(MissingOrgContext):
-        await world.graph.get_all_documents("apps")
+        await world.graph.get_documents_paginated("apps", sort_field="_key", raise_on_error=True)
+
+
+async def test_a_failed_read_of_the_apps_raises_instead_of_reading_as_no_scopes() -> None:
+    """Neo4j and ArangoDB answer ``get_all_documents`` with no rows on a failure. Kills: listing the scopes with it (an outage reads as an
+    org with nothing to sweep)."""
+    world = World()
+    world.graph.apps_read_fails = True
+    with pytest.raises(RuntimeError, match="apps read failed"):
+        await world.sweep(org_ids=lambda: _orgs([ORG])).scopes()
 
 
 async def _orgs(orgs: list[str]) -> list[str]:

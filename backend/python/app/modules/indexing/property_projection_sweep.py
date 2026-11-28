@@ -45,6 +45,7 @@ from uuid import uuid4
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import current_org_id, for_org, spawn_detached, system
 from app.events.processor import convert_record_dict_to_record
+from app.modules.indexing.connector_sweep import bound_org_apps
 from app.models.record_metadata import RecordMetadata
 from app.modules.record_metadata.projection import (
     CURRENT,
@@ -436,7 +437,7 @@ class PropertyProjectionSweep:
             # One org at a time, bound from the enumeration: a store that keeps each org's documents apart (PostgreSQL) reads only that org's
             # here, and one that lists them all is cut to the org it was asked for, so no document is taken from another org's read.
             with for_org(org, job="property_sweep"):
-                apps = await self._graph.get_all_documents(_APPS)
+                apps = await bound_org_apps(self._graph)
             for app in apps:
                 key, org_id, connector = app.get("_key") or app.get("id"), app.get("orgId"), connector_of_app(app)
                 if not isinstance(key, str) or not key or org_id != org or connector is None:
