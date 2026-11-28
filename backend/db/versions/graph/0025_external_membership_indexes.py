@@ -3,8 +3,8 @@ reads the few flagged ones and never every membership of a user or of an app"""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 
-revision = "graph_0024"
-down_revision = "graph_0023"
+revision = "graph_0025"
+down_revision = "graph_0024"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds indexes only; older code reads the same rows through the indexes it used"
