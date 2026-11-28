@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "es5",
     "downlevelIteration": true,
+    "ignoreDeprecations": "6.0",
     "lib": [
       "dom",
       "dom.iterable",
