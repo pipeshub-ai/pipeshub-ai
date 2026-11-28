@@ -16,7 +16,6 @@ import pytest
 
 from app.config.constants.arangodb import ExtensionTypes
 from app.events import processor as processor_module
-from app.models.entities import ProgressStatus  # noqa: F401  (kept for parity with sibling tests)
 from app.modules.parsers.html_parser.selectolax_html_parser import SelectolaxHtmlParser
 from app.modules.parsers.json import json_parser as json_parser_module
 from app.modules.parsers.json.json_parser import JSONParser
