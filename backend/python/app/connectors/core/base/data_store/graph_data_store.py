@@ -726,6 +726,10 @@ class GraphTransactionStore(TransactionStore):
         held = await self.graph_provider.lock_external_app_memberships(grants, transaction=self.txn)
         return await self._write_grant_alone(edges, grants, held, write)
 
+    def share_team_reads(self, carried: set[tuple[str, str, str]]) -> None:
+        """Use ``carried`` for what this transaction's team writes read: a runner passes one set to every attempt of a call."""
+        self._team_carried = carried
+
     async def _write_team_memberships(self, teams: list[tuple[str, str, str, str]], write: Callable[[], Awaitable[_T]]) -> _T:
         """A team's membership is written outside a sync (create_team, update_team), so no membership step follows it. It waits for any
         reaper of the org's apps (the org's lock), and one may have removed a flagged membership of an added user meanwhile, which the
@@ -1882,8 +1886,9 @@ class GraphDataStore(DataStoreProvider):
             attempts += 1
             try:
                 async with self.transaction(explicit=explicit) as tx_store:
-                    if isinstance(tx_store, GraphTransactionStore):
-                        tx_store._team_carried = carried
+                    share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
+                    if callable(share):
+                        share(carried)
                     return await func(tx_store, *args, **kwargs)
             except Exception as e:
                 if attempts >= _RETRY_ATTEMPTS or not self.is_transient_error(e, explicit=explicit):
@@ -1917,8 +1922,9 @@ class GraphDataStore(DataStoreProvider):
             attempts += 1
             try:
                 async with self.transaction(explicit=explicit) as tx_store:
-                    if isinstance(tx_store, GraphTransactionStore):
-                        tx_store._team_carried = carried
+                    share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
+                    if callable(share):
+                        share(carried)
                     return await func(tx_store, *args, **kwargs)
             except Exception as e:
                 if attempts >= _RETRY_ATTEMPTS or not (self.graph_provider.is_write_conflict(e) or isinstance(e, ScopeGenerationConflict)):
