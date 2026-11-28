@@ -554,6 +554,9 @@ class KhListingMixin(PgBase):
         # the gate of this snapshot, within the caller's: a connector the caller was gated into and this snapshot is not has no grant, as the read by id buckets them
         gated = set(gate["gated_app_ids"])
         apps = [a for a in gated_app_ids if a in gated]
+        # kg keys no source account (kg.model.PRINCIPALS): the closure holds none of its links, so a viewer linked to one in a gated connector is the read by id's
+        if any(coll == "sourceAccounts" for a in apps for coll, _ in gate["linked"].get(a, ())):
+            return None
         if apps and set(apps) - await drainer.serving_apps(tx, org, apps):
             return None
         keys = {r["sk"]: r["id"] for r in await tx.fetch(APP_KEYS, org, apps)} if apps else {}
