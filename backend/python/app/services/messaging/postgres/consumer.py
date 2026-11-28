@@ -38,7 +38,7 @@ from app.core.envelope import (
     refresh_envelope,
     within_lifetime,
 )
-from app.core.org_context import bind_optional, spawn_detached
+from app.core.org_context import bind_optional, spawn_detached, spawn_in_request
 from app.core.org_context import pop as pop_org
 from app.core.org_context import push as push_org
 from app.modules.indexing.embed_resume import stamp_delivery_id
@@ -996,7 +996,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             let_go.append(held)
             self._leases.discard(held)
             self._lease_tasks.pop(held, None)
-            job = asyncio.ensure_future(self.concurrency_manager.release(*held))  # type: ignore[union-attr]
+            job = spawn_in_request(self.concurrency_manager.release(*held))  # type: ignore[union-attr]  # the delivery's child: keeps its context
             interrupted = False
             while not job.done():
                 try:
