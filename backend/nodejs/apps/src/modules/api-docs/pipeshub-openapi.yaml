@@ -89633,7 +89633,7 @@ paths:
         run's actor's (or the run's agent's), in pin order, with their content and label. A
         memory deleted since admission is left out; a run in a shared conversation is never
         served personal memory. `proposed` lists what the run's turn has proposed so far, from
-        any of its runs, so a later pass does not propose the same fact again (ADR-MEM-02).
+        any of its runs, which a later pass is shown as known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:

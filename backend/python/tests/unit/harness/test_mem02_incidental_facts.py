@@ -308,6 +308,11 @@ def test_mem02_a_malformed_kind_skips_only_that_item() -> None:
 def test_mem02_two_different_facts_are_never_taken_for_one() -> None:
     reply = _reply(("The user uses JavaScript.", "fact"), ("the user uses java", "fact"))
     assert parse_memories(reply, ["The user uses Java."]) == [Fact("The user uses JavaScript.", "fact")]
+    # The symbols of a name are the name: C++, C# and Node.js are three facts; a repeat is still one.
+    named = _reply(("The user uses C#.", "fact"), ("The user uses Node.js.", "fact"), ('"The user uses C++!"', "fact"))
+    assert [f.content for f in parse_memories(named, ["The user uses C++."])] == [
+        "The user uses C#.", "The user uses Node.js.",
+    ]
 
 
 async def test_mem02_a_correction_names_the_memory_it_replaces_and_only_one_the_run_was_given() -> None:

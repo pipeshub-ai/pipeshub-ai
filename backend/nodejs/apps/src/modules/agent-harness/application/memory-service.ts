@@ -507,7 +507,7 @@ export class MemoryService {
   /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
   /**
    * What the run's turn has proposed so far, from any of its runs (a hand-off's engine child included, which
-   * proposes as its turn): a later pass in the turn does not propose the same fact again in other words (ADR-MEM-02).
+   * proposes as its turn): a later pass in the turn is shown them as known and drops an exact repeat (ADR-MEM-02).
    */
   async proposedInTurn(
     orgId: string,

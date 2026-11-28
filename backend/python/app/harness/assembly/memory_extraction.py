@@ -77,8 +77,10 @@ def _bounded(text: str) -> str:
 
 
 def _key(text: str) -> str:
-    """Case, punctuation and spacing aside: two wordings of one sentence, never two different facts."""
-    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+    """Case, spacing, quotes and sentence punctuation aside, never the symbols of a name: ``C++``, ``C#`` and
+    ``Node.js`` stay three facts."""
+    plain = re.sub(r"[\"'`“”‘’()\[\]]", " ", text.casefold())
+    return " ".join(re.sub(r"[.,;:!?…]+(?=\s|$)", " ", plain).split())
 
 
 def _contents(items: object) -> list[str]:

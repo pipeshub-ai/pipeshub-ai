@@ -33,12 +33,17 @@ So memory depended on one model decision, made mid-turn, under wording that argu
      review policy and the turn's integrity (ADR-MEM-01) decide whether it is kept or waits for review.
    - **Only the person's words.** The model sees the message and the memories already known, never a document, a
      tool's result or the answer, so content an outsider wrote cannot plant a memory through it.
-   - **No duplicates.** Facts already recalled, or proposed this turn by `remember`, are given as known and also
-     filtered after the call (case and punctuation insensitive, either one containing the other).
+   - **No duplicates.** Facts already recalled, and everything the turn has proposed from any of its runs (Node's
+     `proposed`, so a hand-off's engine child counts, plus `remember` and `code_task`'s `remember` items), are shown
+     to the model as known. After the call, a fact that is an exact repeat is dropped: equal once case, spacing,
+     quotes and sentence punctuation are set aside, never the symbols of a name, so `C++`, `C#` and `Node.js`, or
+     `Java` and `JavaScript`, stay different facts. A reworded repeat is left to the model and to the review.
+   - **Corrections.** Each recalled user memory is shown with its id; a fact that corrects one names it as
+     `replaces`, kept only when it is a user-scope memory the run was given, so Node retires the old one.
    - **No secrets.** A fact the secret redactor would change is dropped, never kept masked. The prompt also rules
      out credentials and sensitive personal details unless the person asks.
    - **Bounded.** One call on the run's own transport (charged to the run's ledger, as its turns are), a small
-     output limit and an 8 s deadline. A call that fails, times out or answers nonsense proposes nothing, and the
+     output limit and one 8 s deadline over the whole pass (the memory reads, the call and the proposals). A call that fails, times out or answers nonsense proposes nothing, and the
      step never changes how the run ends.
 3. **Which runs.** A person's own top-level turn that answered, whose pin grants user-scope writes: not a child run
    (an engine or sub-agent), not a run a schedule or event fired (no one wrote its message), not a `/run`. A routed
