@@ -30,7 +30,8 @@ import { contractClock, createContractHarness } from './support/execution-store-
 import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
-import { agentsRunAsTheCaller } from '../../../src/edition';
+import sinon from 'sinon';
+import * as edition from '../../../src/edition';
 
 const verified = (user: Record<string, unknown>, body: unknown = {}): Request =>
   ({ user, body, headers: {} }) as unknown as Request;
@@ -60,11 +61,22 @@ describe('OWD-2 run attribution: principal, initiator and on whose behalf', () =
       );
     });
 
-    it("an application's client_credentials token is a service where agents run only as the caller, else the app's; an OAuth app's user token is the person's", () => {
+    for (const [on, via] of [[true, 'service'], [false, 'oauth_app']] as const) {
+      it(`an application's client_credentials token is ${via} with agents run only as the caller ${on ? 'on' : 'off'}`, () => {
+        const stub = sinon.stub(edition, 'agentsRunAsTheCaller').returns(on);
+        try {
+          const app = { userId: 'u1', isOAuth: true, oauthClientId: 'client-app-1' };
+          expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal(via);
+          expect(requestVia(verified(app)), "an OAuth app's user token is the person's").to.equal('oauth_app');
+          expect(requestVia(verified({ ...app, isClientCredentials: 'true' })), 'only a verified true').to.equal('oauth_app');
+        } finally {
+          stub.restore();
+        }
+      });
+    }
+
+    it("an OAuth app's user token is the person's, and only a verified true marks a client_credentials token", () => {
       const app = { userId: 'u1', isOAuth: true, oauthClientId: 'client-app-1' };
-      expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal(
-        agentsRunAsTheCaller() ? 'service' : 'oauth_app',
-      );
       expect(requestVia(verified(app))).to.equal('oauth_app');
       expect(requestVia(verified({ ...app, isClientCredentials: 'true' }))).to.equal('oauth_app');
       expect(requestVia(verified({ userId: 'u1' }, { isClientCredentials: true }))).to.equal('session');
