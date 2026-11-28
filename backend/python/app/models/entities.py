@@ -2927,7 +2927,7 @@ class ArtifactRecord(Record):
     source_tool: str | None = Field(default=None, description="Tool that generated this artifact (e.g. coding_sandbox.execute_python)")
     conversation_id: str | None = Field(default=None, description="Conversation that produced this artifact")
     run_id: str | None = Field(default=None, description="Node-minted runId of the agent run that created this artifact")
-    service_agent_run: bool = Field(default=False, description="Made by a service-account agent's run; such an artifact is never shared on")
+    service_agent_run: bool = Field(default=False, description="Made by a service-account agent's run")
     is_temporary: bool = Field(default=False, description="Whether this artifact is eligible for automatic cleanup")
     expires_at: int | None = Field(default=None, description="Epoch ms timestamp for auto-cleanup of temporary artifacts")
     visibility: ArtifactVisibility = Field(

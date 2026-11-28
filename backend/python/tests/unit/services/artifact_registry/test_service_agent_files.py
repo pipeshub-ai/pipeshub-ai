@@ -1,7 +1,6 @@
-"""A file a service-account agent's run makes is stamped when it is written, and is never shared
-on: the agent's admin chose who may use what the agent can read, and the person chatting owns
-the file but may not grant it to anyone else. Runs over the real registry and sharing service
-with the in-memory graph and blob fakes."""
+"""A file a service-account agent's run makes is stamped when it is written. Its owner shares it
+from Artifacts as any other file. Runs over the real registry and sharing service with the
+in-memory graph and blob fakes."""
 
 from __future__ import annotations
 
@@ -13,16 +12,14 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType
+from app.services.artifact_registry.access import is_direct_share
 from app.services.artifact_registry.models import (
     Actor,
     artifact_owner,
     mark_service_agent_run,
 )
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from app.services.artifact_registry.sharing import (
-    ArtifactSharingService,
-    ShareNotAllowedError,
-)
+from app.services.artifact_registry.sharing import ArtifactSharingService
 
 from .fakes import FakeBlobStore, FakeGraphProvider
 
@@ -159,19 +156,29 @@ class TestStampedWhenWritten:
         assert _stamped(graph, copy.artifact_id)
 
 
-class TestNeverSharedOn:
-    async def test_bob_cannot_grant_a_service_agent_file_to_zed(self, world: tuple[_Graph, ArtifactRegistryService]) -> None:
+def _shared_with(graph: _Graph, artifact_id: str) -> set[str]:
+    """Graph user keys holding a direct share of the artifact."""
+    return {
+        edge["from_id"]
+        for edge in graph.edges[CollectionNames.PERMISSION.value]
+        if edge["to_id"] == artifact_id and is_direct_share(edge)
+    }
+
+
+class TestSharedAsAnyFile:
+    async def test_bob_grants_a_service_agent_file_to_zed(self, world: tuple[_Graph, ArtifactRegistryService]) -> None:
         graph, service = world
         artifact_id = await _in_service_agent_run(lambda: _register(service, _bob()))
-        edges_before = list(graph.edges[CollectionNames.PERMISSION.value])
+        assert _stamped(graph, artifact_id)
 
-        with pytest.raises(ShareNotAllowedError):
-            await ArtifactSharingService(graph).share(_bob(), artifact_id, [ZED])
+        assert await ArtifactSharingService(graph).share(_bob(), artifact_id, [ZED]) == 1
 
-        assert graph.edges[CollectionNames.PERMISSION.value] == edges_before
+        assert _shared_with(graph, artifact_id) == {"key-zed"}
 
-    async def test_a_file_bob_made_himself_is_still_shared(self, world: tuple[_Graph, ArtifactRegistryService]) -> None:
+    async def test_a_file_bob_made_himself_is_shared(self, world: tuple[_Graph, ArtifactRegistryService]) -> None:
         graph, service = world
         artifact_id = await _register(service, _bob())
 
         assert await ArtifactSharingService(graph).share(_bob(), artifact_id, [ZED]) == 1
+
+        assert _shared_with(graph, artifact_id) == {"key-zed"}

@@ -11,7 +11,6 @@ writes edges and nothing else. Graph access goes through
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -41,37 +40,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = [
-    "MAX_SHARE_TARGETS",
-    "ArtifactSharingService",
-    "InvalidShareTargetError",
-    "ShareGate",
-    "ShareNotAllowedError",
-    "ShareNotWidenableError",
-]
+__all__ = ["MAX_SHARE_TARGETS", "ArtifactSharingService", "InvalidShareTargetError"]
 
 MAX_SHARE_TARGETS = 100
 
 
 class InvalidShareTargetError(ValueError):
     """A target user does not exist in the actor's org, or there are too many."""
-
-
-class ShareNotAllowedError(PermissionError):
-    """The artifact is never shared on, whoever owns it: a service-account agent's run made it
-    (stamped when it was written), and who may use what that agent reads is its admin's choice."""
-
-
-class ShareNotWidenableError(PermissionError):
-    """The edition refused to show the content this file was made from to more people; ``code`` says why."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__("This file can't be shared: it was made from something you can't share.")
-        self.code = code
-
-
-# Why the owner may not grant this file to these people (an error code), or None. An exception refuses too.
-ShareGate = Callable[["Actor", str, dict[str, Any], list[str]], Awaitable[str | None]]
 
 
 def _user_key_from_edge(edge: dict) -> str | None:
@@ -85,15 +60,11 @@ def _user_key_from_edge(edge: dict) -> str | None:
 
 class ArtifactSharingService:
     def __init__(
-        self,
-        graph: IGraphDBProvider,
-        notification_service: NotificationService | None = None,
-        share_gate: ShareGate | None = None,
+        self, graph: IGraphDBProvider, notification_service: NotificationService | None = None
     ) -> None:
         self._graph = graph
         self._access = AccessPolicy(graph)
         self._notifications = notification_service
-        self._share_gate = share_gate
 
     async def list_members(self, actor: Actor, artifact_id: str) -> list[dict[str, str]]:
         """The owner and the users the artifact was shared with directly. Users
@@ -122,12 +93,8 @@ class ArtifactSharingService:
         """Grant READER to each target that cannot already read the artifact
         directly, and notify them. A READER edge from a shared conversation is
         tagged and keeps a note of that grant, so each outlives the other."""
-        artifact_doc, artifact_name, current = await self._authorize(actor, artifact_id)
-        if artifact_doc.get("serviceAgentRun") is True:
-            raise ShareNotAllowedError("A file a service account agent made can't be shared.")
+        artifact_name, current = await self._authorize(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
-        # The gate judges the file as it is now (the version the share is checked on), for the people it would reach.
-        await self._check_gate(actor, artifact_id, {**artifact_doc, "version": current}, list(targets))
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
         refreshed: list[dict[str, Any]] = []
@@ -138,8 +105,8 @@ class ArtifactSharingService:
             if edge and edge.get("role") != "READER":
                 continue
             if is_direct_share(edge):
-                # Shared again: the share now covers the version it was just checked on. One made before the version
-                # was recorded was checked on the first.
+                # Shared again: the share now records the file's current version. One made before the version was
+                # recorded counts as made on the first.
                 if (edge.get(SHARED_VERSION) or 1) != current:
                     refreshed.append(
                         reader_edge(
@@ -219,21 +186,9 @@ class ArtifactSharingService:
             await notify_principals_changed(actor.org_id, user_ids=user_ids)  # a narrowing PERMISSION write
         return len(to_keep_for_chat) + len(to_delete)
 
-    async def _check_gate(self, actor: Actor, artifact_id: str, artifact_doc: dict, targets: list[str]) -> None:
-        """Refuses the grant to ``targets`` when the edition's gate does, or when the gate itself fails."""
-        if self._share_gate is None:
-            return
-        try:
-            refusal = await self._share_gate(actor, artifact_id, artifact_doc, targets)
-        except Exception:
-            logger.warning("Artifact share gate failed; refusing the share", exc_info=True)
-            refusal = "SHARE_NOT_WIDENABLE"
-        if refusal is not None:
-            raise ShareNotWidenableError(refusal)
-
-    async def _authorize(self, actor: Actor, artifact_id: str) -> tuple[dict, str, int]:
+    async def _authorize(self, actor: Actor, artifact_id: str) -> tuple[str, int]:
         """Only the owner manages sharing, and only of an artifact the gallery
-        shows. Returns the artifact's document, its display name and its current version."""
+        shows. Returns the artifact's display name and its current version."""
         record = await self._access.authorize_write(actor, artifact_id)
         artifact_doc = await self._graph.get_document(
             artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True
@@ -242,7 +197,7 @@ class ArtifactSharingService:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         version = record.get("version")
         current = version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
-        return artifact_doc, artifact_doc.get("name") or record.get("recordName") or "", current
+        return artifact_doc.get("name") or record.get("recordName") or "", current
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor.

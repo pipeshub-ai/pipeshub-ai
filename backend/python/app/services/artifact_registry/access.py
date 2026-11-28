@@ -43,7 +43,7 @@ __all__ = [
 # share sets `grantedVia` to this value, and `chatGranted` when a conversation
 # grant covers the same pair too, so taking either grant away keeps the other.
 ARTIFACT_SHARE_GRANT = "ARTIFACT_SHARE"
-# On a direct share: the artifact's version when the owner shared it, the one the share was checked on.
+# On a direct share: the artifact's version when the owner shared it.
 SHARED_VERSION = "sharedVersion"
 
 

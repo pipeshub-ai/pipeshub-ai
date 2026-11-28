@@ -410,7 +410,7 @@ async def _stream_run(
         # Background tasks the run's tools start reach only this run's answer.
         set_task_run(run_id)
         if service_agent_run is not None:
-            # Files a service-account agent's run writes are stamped as its output, never shared on.
+            # Files a service-account agent's run writes are stamped as its output.
             mark_service_agent_run(active=service_agent_run)
         agent: Any = None
         result: Any = None

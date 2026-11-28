@@ -100,7 +100,7 @@ class Actor(BaseModel):
 def written_by_service_agent(actor: Actor) -> bool:
     """Whether what `actor` writes now is a service-account agent's output: its run's state says
     so, or it is written inside such a run (`mark_service_agent_run`), as by a tool that names
-    only the owner and the run id. Such an artifact is never shared on."""
+    only the owner and the run id."""
     return actor.service_agent or _service_agent_run.get()
 
 

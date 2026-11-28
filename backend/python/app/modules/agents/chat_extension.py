@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncIterator, Mapping
     from logging import Logger
 
     from pydantic import BaseModel
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from app.modules.agents.privacy.ledger import LabelLedger
     from app.modules.agents.service.agent_service import AgentService
     from app.modules.authz.chat_content_access import ChatContentAccess
-    from app.services.artifact_registry.models import Actor
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["ChatExtension", "HistoryTurnRenderer", "default_chat_extension", "get_chat_extension"]
@@ -192,21 +191,6 @@ class ChatExtension:
     def may_cancel_by_grant(self, owner: RunOwner, requester: RunOwner) -> bool:
         """Whether a cancel carrying a service grant may stop `owner`'s run."""
         return False
-
-    # ── files ───────────────────────────────────────────────────────────────
-    async def artifact_share_refusal(
-        self,
-        actor: Actor,
-        artifact_id: str,
-        artifact: Mapping[str, Any],
-        config_service: ConfigurationService,
-        caller: Mapping[str, Any] | None = None,
-        targets: Sequence[str] = (),
-    ) -> str | None:
-        """Why the owner may not grant this file to the people ``targets`` names, as an error code; None when nothing
-        refuses it. ``caller`` is what the request's credential says of itself (``tokenClass``, ``isOAuth``,
-        ``mcpRelay``)."""
-        return None
 
     # ── agents ──────────────────────────────────────────────────────────────
     def agent_service_class(self) -> type[AgentService]:
