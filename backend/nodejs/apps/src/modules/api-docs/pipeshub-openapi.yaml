@@ -65405,6 +65405,8 @@ paths:
                             invited:
                               type: boolean
                               description: True when an admin has asked the caller to connect.
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/user-access:
     parameters:
       - name: connectorId
