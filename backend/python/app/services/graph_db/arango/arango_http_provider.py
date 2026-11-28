@@ -89,6 +89,7 @@ from app.models.entities import (
     TicketRecord,
     User,
     WebpageRecord,
+    repo_key,
     substitute_user_email,
 )
 from app.models.permission import (
@@ -108,7 +109,9 @@ from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
 from app.schema.arango.documents import (
+    AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
@@ -431,6 +434,26 @@ _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
 _T = TypeVar("_T")
+# A code file carries its record's connectorId and recordGroupId (the scoped path lookup reads them).
+_CODE_FILE_SCOPE_FIELDS = ("connectorId", "recordGroupId")
+
+
+def _scope_changed_keys(docs: list[dict]) -> list[str]:
+    """The keys of the ``records`` documents whose write sets a field their code file copies."""
+    return [d["_key"] for d in docs if d.get("_key") and any(f in d for f in _CODE_FILE_SCOPE_FIELDS)]
+
+
+def _code_file_keys(docs: list[dict]) -> list[str]:
+    """The keys of the records among ``docs`` that are, or (a partial document naming no type) may be, code records whose write sets a
+    field their code file copies; the copy reads the stored type."""
+    return _scope_changed_keys([d for d in docs if d.get("recordType", "CODE_FILE") == "CODE_FILE"])
+
+
+# After an UPDATE of record ``n`` (NEW) in the same statement: its code file takes the record's scope where it differs. A subquery on the code
+# file's primary key, so a write of another record type reads nothing more.
+_AQL_CODE_FILE_SCOPE = """LET scope = (FOR c IN @@code_files FILTER n.recordType == "CODE_FILE" AND c._key == n._key AND c.orgId == n.orgId
+                    AND (c.connectorId != n.connectorId OR c.recordGroupId != n.recordGroupId)
+                    UPDATE c WITH { connectorId: n.connectorId, recordGroupId: n.recordGroupId } IN @@code_files RETURN 1)"""
 
 
 def _remove_opts(transaction: str | None) -> str:
@@ -1128,6 +1151,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self.logger = logger
         self.config_service = config_service
         self.http_client: ArangoHTTPClient | None = None
+        # The skills collections' schema guards for the current client (start and poll only), by collection name.
+        self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
         self._purge_walk_index = PURGE_WALK_INDEX
         # Edge collections per graph, read once: see _edge_collections_of_graph.
@@ -1310,6 +1335,20 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 self.http_client, self.logger, schema=app_schema, generation=APP_SCHEMA_GENERATION,
                 collection=CollectionNames.APPS.value,
             )
+            self.http_client.record_group_guard = RecordSchemaGuard(
+                self.http_client, self.logger, schema=record_group_schema, generation=RECORD_GROUP_SCHEMA_GENERATION,
+                collection=CollectionNames.RECORD_GROUPS.value,
+            )
+            self._skill_schema_guards = {
+                name: RecordSchemaGuard(
+                    self.http_client, self.logger, schema=schema, generation=AGENT_SKILLS_SCHEMA_GENERATION,
+                    collection=name,
+                )
+                for name, schema in (
+                    (CollectionNames.AGENT_SKILLS.value, agent_skills_schema),
+                    (CollectionNames.AGENT_SKILL_VERSIONS.value, agent_skill_versions_schema),
+                )
+            }
 
             # Ensure database exists
             if not await self.http_client.database_exists(arango_db):
@@ -1333,11 +1372,16 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.http_client = None
             return False
 
+    def _schema_guards(self) -> list[RecordSchemaGuard]:
+        client = self.http_client
+        if client is None:
+            return []
+        return [g for g in (client.record_guard, client.apps_guard, client.record_group_guard, *self._skill_schema_guards.values()) if g is not None]
+
     async def _stop_schema_guards(self) -> None:
         """Cancel the polls of the current client's schema guards (they hold the client, so they would keep polling after a disconnect)."""
-        for guard in (self.http_client.record_guard, self.http_client.apps_guard) if self.http_client else ():
-            if guard is not None:
-                await guard.stop()
+        for guard in self._schema_guards():
+            await guard.stop()
 
     async def disconnect(self) -> bool:
         """
@@ -1359,7 +1403,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return False
 
     async def _apply_schema(self, name: str, schema: dict[str, Any]) -> bool:
-        """Apply ``schema`` to a collection. The records and apps schemas are applied only while the live generation is
+        """Apply ``schema`` to a collection. The records, apps, record groups and agent skills schemas are applied only while the live generation is
         lower than this process's, through the guard's lock and last-look checks. That narrows, but cannot close, the window in which an
         older start puts its schema over a newer one (a schema change is not transactional with the lock); the newer process's poll
         repairs it, eventually (see ``record_schema_guard``)."""
@@ -1369,6 +1413,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             guard = client.record_guard
         elif client is not None and name == CollectionNames.APPS.value:
             guard = client.apps_guard
+        elif client is not None and name == CollectionNames.RECORD_GROUPS.value:
+            guard = client.record_group_guard
+        elif client is not None:
+            guard = self._skill_schema_guards.get(name)
         if guard is not None:
             # The guard's locked recheck decides from reads that can be out of date by the time the schema is written; the schema
             # update itself is not fenced, so a paused older start can still overwrite a newer schema, and the newer process's
@@ -1388,11 +1436,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return bool(guard and await guard.ensure_wide(trigger))
 
     def start_record_schema_poll(self, interval: float = 10.0) -> None:
-        """Check the live records and apps schemas every ``interval`` seconds on the running loop and widen each when it is
+        """Check the live guarded schemas (records, apps, record groups, agent skills) every ``interval`` seconds on the running loop and widen each when it is
         narrower than this process's."""
-        for guard in (self.http_client.record_guard, self.http_client.apps_guard) if self.http_client else ():
-            if guard is not None:
-                guard.start(interval)
+        for guard in self._schema_guards():
+            guard.start(interval)
 
     async def ensure_schema(self) -> bool:
         """
@@ -1414,7 +1461,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 schema_by_collection[col_name] = col_schema
 
             # 1. Create all collections (node + edge)
-            apps_schema_applied = True
+            required_schemas_applied = True
+            # Reported to the caller when not applied (it retries): an older schema refuses every write of the
+            # fields a newer one adds, and nothing else applies these later.
+            reported = {
+                CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+            }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS}
             for name in [*(col.value for col in CollectionNames), *extra_node_collections()]:
                 is_edge = name in edge_collection_names
@@ -1424,7 +1476,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         name, edge=is_edge, schema=col_schema
                     ):
                         self.logger.warning(f"Failed to create collection '{name}', continuing")
-                        apps_schema_applied = apps_schema_applied and name != CollectionNames.APPS.value
+                        required_schemas_applied = required_schemas_applied and name not in reported
                         continue
                     # A create that lost the race to another process answers 409, which counts as created: that
                     # process's schema may be older, so the schema is applied as to any existing collection.
@@ -1438,9 +1490,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         "The schema of collection '%s' was not updated; documents carrying fields "
                         "the previous schema does not list will be refused until it is", name,
                     )
-                    # Reported to the caller for apps: an older apps schema refuses every write to an app
+                    # Reported to the caller for `reported`: e.g. an older apps schema refuses every write to an app
                     # document, and a sync whose start is refused does not run (`run_sync_task`).
-                    apps_schema_applied = apps_schema_applied and name != CollectionNames.APPS.value
+                    required_schemas_applied = required_schemas_applied and name not in reported
 
             # 2. Create knowledge graph if it doesn't exist
             has_knowledge = await self.http_client.has_graph(GraphNames.KNOWLEDGE_GRAPH.value)
@@ -1469,9 +1521,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await self._ensure_departments_seed()
 
             self.start_record_schema_poll()
-            if apps_schema_applied:
+            if required_schemas_applied:
                 self.logger.info("✅ ArangoDB schema ensured successfully")
-            return apps_schema_applied
+            return required_schemas_applied
 
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="ensure_schema")
@@ -1888,6 +1940,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             ["orgId"],
         )
 
+        # COMPOSITE: a repo's candidate groups by repoKey, then their child groups (code_graph.ops._repo_groups),
+        # built in the background as the codeFiles path index above.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORD_GROUPS.value, ["orgId", "repoKey"], in_background=True,
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORD_GROUPS.value, ["orgId", "connectorId", "parentExternalGroupId"], in_background=True,
+        )
+
         # SINGLE: connectorId (cleanup operations, queried independently)
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORD_GROUPS.value,
@@ -1960,6 +2021,18 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self.http_client.ensure_persistent_index(
             CollectionNames.CODE_FILES.value,
             ["orgId", "filePath"],
+        )
+
+        # COMPOSITE: a code tool's path lookup within its connector, and its repo's record groups
+        # (code_graph.ops._code_files_at); the connector-only lookup uses its leftmost prefix. Built in the
+        # background: on a store that holds code files already, writes go on meanwhile. ArangoDB 3.12 docs,
+        # https://docs.arango.ai/arangodb/3.12/indexes-and-search/indexing/basics/ : a persistent index is used
+        # "if either all index attributes is provided in a query, or if a leftmost prefix of the index attributes
+        # is specified", and in the background it is built "not using an exclusive lock during the entire index creation".
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value,
+            ["orgId", "filePath", "connectorId", "recordGroupId"],
+            in_background=True,
         )
 
         # COMPOSITE: free-text symbol lookup, which is repo-agnostic — the agent
@@ -4184,16 +4257,55 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Translate nodes from generic format to ArangoDB format
             arango_nodes = self._translate_nodes_to_arango(nodes)
 
-            if collection == CollectionNames.RECORDS.value and record_created_at_insert_only():
+            if collection != CollectionNames.RECORDS.value:
+                result = await self.http_client.batch_insert_documents(
+                    collection, arango_nodes, txn_id=transaction, overwrite=True
+                )
+                return result.get("errors", 0) == 0
+            code = _code_file_keys(arango_nodes)
+            if not code:
+                return await self._upsert_record_nodes(arango_nodes, transaction)
+            if transaction is not None:
+                written = await self._upsert_record_nodes(arango_nodes, transaction)
+                await self._sync_code_file_scope(code, transaction)
+                return written
+            # The document API's upsert takes no AQL, so the copy is a second request: one stream transaction holds the written records
+            # to the commit, so the copy reads them as written and no writer commits between the two (a batch of other records needs none).
+            # A write conflict or a refusal by a narrow schema rolls the whole transaction back; it is run again, as a write outside one is.
+            attempt = 0
+            while True:
+                txn = await self.http_client.begin_transaction([], [CollectionNames.RECORDS.value, CollectionNames.CODE_FILES.value])
+                committed = False
+                try:
+                    written = await self._upsert_record_nodes(arango_nodes, txn)
+                    await self._sync_code_file_scope(code, txn)
+                    await self.http_client.commit_transaction(txn)
+                    committed = True
+                    return written
+                except Exception as exc:
+                    attempt += 1
+                    if attempt >= _WRITE_CONFLICT_ATTEMPTS or not self.is_transient_error(exc):
+                        raise
+                finally:
+                    if not committed:
+                        await asyncio.shield(self._abort_quietly(txn))
+                await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
+
+        except Exception:
+            raise
+
+    async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
+        """batch_upsert_nodes on ``records``."""
+        try:
+            if record_created_at_insert_only():
                 await self._upsert_record_base_docs(arango_nodes, transaction)
                 return True
 
-            if collection == CollectionNames.RECORDS.value:
-                # the insert-only switch is off: the older write, except that an update never writes the incarnation id
-                arango_nodes = [{k: v for k, v in n.items() if k != "incarnationId"} for n in arango_nodes]
+            # the insert-only switch is off: the older write, except that an update never writes the incarnation id
+            arango_nodes = [{k: v for k, v in n.items() if k != "incarnationId"} for n in arango_nodes]
 
             result = await self.http_client.batch_insert_documents(
-                collection, arango_nodes, txn_id=transaction, overwrite=True
+                CollectionNames.RECORDS.value, arango_nodes, txn_id=transaction, overwrite=True
             )
 
             return result.get("errors", 0) == 0
@@ -4369,10 +4481,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             bool: True if successful
         """
         try:
-            result = await self.http_client.update_document(
-                collection, key, updates, txn_id=transaction
-            )
-            return result is not None
+            if collection == CollectionNames.RECORDS.value and _scope_changed_keys([{**updates, "_key": key}]):
+                # one statement: the record, and its code file's copy of its scope
+                done = await self.http_client.execute_aql(f"""
+                    FOR d IN @@collection FILTER d._key == @key
+                        UPDATE d WITH @updates IN @@collection
+                        LET n = NEW
+                        {_AQL_CODE_FILE_SCOPE}
+                        RETURN 1
+                """, {"@collection": collection, "@code_files": CollectionNames.CODE_FILES.value, "key": key, "updates": updates}, txn_id=transaction)
+                return bool(done)
+            return await self.http_client.update_document(collection, key, updates, txn_id=transaction) is not None
         except Exception:
             raise
 
@@ -4430,30 +4549,32 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         match_field: str,
         match_value: Any,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """REPLACE the document only while `match_field` still equals
-        `match_value`. FILTER + REPLACE is one AQL statement so a concurrent
-        overwrite cannot sneak in between the check and the write."""
+        `match_value` and `expected` holds. FILTER + REPLACE is one AQL statement
+        so a concurrent overwrite cannot sneak in between the check and the write."""
         try:
             arango_node = self._translate_node_to_arango(node)
             arango_node["_key"] = key
-            query = """
+            bind_vars: dict[str, Any] = {
+                "@collection": collection,
+                "key": key,
+                "field": match_field,
+                "expected": match_value,
+                "node": arango_node,
+            }
+            filters = _aql_expectations(expected or {}, bind_vars)
+            newline = "\n                "
+            query = f"""
             FOR doc IN @@collection
                 FILTER doc._key == @key AND doc[@field] == @expected
+                {newline.join(filters)}
                 REPLACE doc WITH @node IN @@collection
                 RETURN NEW._key
             """
-            updated = await self.http_client.execute_aql(
-                query,
-                {
-                    "@collection": collection,
-                    "key": key,
-                    "field": match_field,
-                    "expected": match_value,
-                    "node": arango_node,
-                },
-                transaction,
-            )
+            updated = await self.http_client.execute_aql(query, bind_vars, transaction)
             return bool(updated)
         except Exception:
             raise
@@ -4502,6 +4623,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             bind_vars["@collection"] = collection
 
+            if collection == CollectionNames.RECORDS.value and _scope_changed_keys(arango_nodes):
+                # the same statement takes each code record's scope to its code file
+                aql_query = f"""
+                FOR doc IN @nodes
+                    FILTER DOCUMENT(@@collection, doc._key) != null
+                    UPDATE doc IN @@collection
+                    LET n = NEW
+                    {_AQL_CODE_FILE_SCOPE}
+                    RETURN n
+                """
+                bind_vars["@code_files"] = CollectionNames.CODE_FILES.value
             result = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=transaction)
 
             # Check if all updates succeeded
@@ -7410,7 +7542,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 INSERT @node INTO @@collection OPTIONS { overwriteMode: "ignore" }
                 RETURN NEW
                 """,
-                bind_vars={"@collection": collection, "node": {**node, "_key": key}},
+                # The generic `id` becomes the `_key`, as in `batch_upsert_nodes`: a collection with a
+                # strict schema refuses a document that carries both.
+                bind_vars={"@collection": collection, "node": {**self._translate_node_to_arango(node), "_key": key}},
                 txn_id=transaction,
             ),
             transaction,
@@ -11453,6 +11587,63 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             query, {"@blocks": CollectionNames.BLOCKS.value, "limit": limit}
         )
         return len(result or [])
+
+    async def _sync_code_file_scope(self, keys: list[str], transaction: str | None) -> None:
+        await self.http_client.execute_aql("""
+        FOR k IN @keys
+            FOR c IN @@files
+                FILTER c._key == k
+                LET r = DOCUMENT(@@records, k)
+                FILTER r != null AND r.recordType == "CODE_FILE" AND r.orgId == c.orgId AND (c.connectorId != r.connectorId OR c.recordGroupId != r.recordGroupId)
+                UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
+        """, {"keys": sorted(set(keys)), "@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value}, txn_id=transaction)
+
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        """Whether a row the backfill fills remains; see the interface."""
+        rows = await self.http_client.execute_aql("""
+        RETURN LENGTH(FOR c IN @@files FILTER c.connectorId == null AND (@org == null OR c.orgId == @org) LET r = DOCUMENT(@@records, c._key)
+                          FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null LIMIT 1 RETURN 1) > 0
+            OR LENGTH(FOR g IN @@groups FILTER g.repoKey == null AND g.groupName != null AND (@org == null OR g.orgId == @org) LIMIT 1 RETURN 1) > 0
+        """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "@groups": CollectionNames.RECORD_GROUPS.value,
+              "org": org_id})
+        return bool(rows and rows[0])
+
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+        """Copy a code file's scope from its record, and set a record group's repoKey; see the interface."""
+        # shortcut: each batch scans codeFiles from the start for rows still lacking connectorId, so a store of N files costs
+        # about N*N/limit reads once; key the walk by _key if a store with millions of code files needs it.
+        files = await self.http_client.execute_aql("""
+        FOR c IN @@files
+            FILTER c.connectorId == null AND (@org == null OR c.orgId == @org)
+            LET r = DOCUMENT(@@records, c._key)
+            FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null
+            LIMIT @limit
+            UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
+            RETURN 1
+        """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "limit": limit, "org": org_id})
+        done = len(files or [])
+        if done >= limit:
+            return done
+        groups = CollectionNames.RECORD_GROUPS.value
+        page = await self.http_client.execute_aql("""
+        FOR g IN @@groups
+            FILTER g.repoKey == null AND g.groupName != null AND (@org == null OR g.orgId == @org)
+            LIMIT @limit
+            RETURN { key: g._key, name: g.groupName }
+        """, {"@groups": groups, "limit": limit - done, "org": org_id})
+        if not page:
+            return done
+        # AQL LOWER is not str.casefold, so the key is computed here; the name is read again in the update, so a rename
+        # since the page keeps the key its writer gave it.
+        rows = [{**row, "repoKey": repo_key(row["name"])} for row in page]
+        written = await self.http_client.execute_aql("""
+        FOR row IN @rows
+            FOR g IN @@groups
+                FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey == null
+                UPDATE g WITH { repoKey: row.repoKey } IN @@groups
+                RETURN 1
+        """, {"@groups": groups, "rows": rows})
+        return done + len(written or [])
 
     async def update_sync_point_if(
         self,
@@ -29331,22 +29522,23 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="delete_agent")
             return False
 
-    async def _in_mcp_transaction(self, work: Callable[[str], Awaitable[_T]], transaction: str | None) -> _T:
-        """Run an MCP server cleanup all-or-nothing. In the caller's transaction it is the caller's; otherwise in a stream
-        transaction of its own that holds the agent-to-server links exclusively, so concurrent agent deletes clean up one at a
-        time and each sees the other's removals, and a failure leaves the links for a retry to find. Run again on a
-        write-write conflict or lock timeout with another writer."""
+    async def _in_agent_cleanup_transaction(self, work: Callable[[str], Awaitable[_T]], transaction: str | None) -> _T:
+        """Run an agent's toolset and MCP server cleanup all-or-nothing. In the caller's transaction it is the caller's;
+        otherwise in a stream transaction of its own that holds the agent-to-toolset and agent-to-server links exclusively,
+        so concurrent agent deletes clean up one at a time and each sees the other's removals, and a failure leaves the links
+        for a retry to find. Run again on a write-write conflict or lock timeout with another writer."""
         if transaction is not None:
             return await work(transaction)
-        write = [CollectionNames.AGENT_HAS_MCP_SERVER.value, CollectionNames.MCP_SERVER_HAS_TOOL.value,
-                 CollectionNames.AGENT_TOOLS.value, CollectionNames.AGENT_MCP_SERVERS.value]
+        exclusive = [CollectionNames.AGENT_HAS_TOOLSET.value, CollectionNames.AGENT_HAS_MCP_SERVER.value]
+        write = [*exclusive, CollectionNames.TOOLSET_HAS_TOOL.value, CollectionNames.MCP_SERVER_HAS_TOOL.value,
+                 CollectionNames.AGENT_TOOLS.value, CollectionNames.AGENT_TOOLSETS.value, CollectionNames.AGENT_MCP_SERVERS.value]
         attempt = 0
         while True:
             txn: str | None = None
             committed = False
             try:
                 # Taking the exclusive links is inside the retry: another delete holding them answers a lock timeout.
-                txn = await self.http_client.begin_transaction(read=write, write=write, exclusive=[CollectionNames.AGENT_HAS_MCP_SERVER.value])
+                txn = await self.http_client.begin_transaction(read=write, write=write, exclusive=exclusive)
                 result = await work(txn)
                 await self.http_client.commit_transaction(txn)
                 committed = True
@@ -29361,9 +29553,74 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     await asyncio.shield(self._abort_quietly(txn))
             await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
 
+    async def _delete_agent_toolsets(self, agent_doc_id: str, transaction: str) -> tuple[int, int, int]:
+        """The agent's toolset links, then each of those toolsets no agent links any more: its tool links, the tools nothing
+        else holds (no other toolset and no MCP server), and itself. Returns (links removed, tools removed, toolsets removed).
+        A link whose node is already gone is removed and the missing node skipped, so it cannot fail the delete for good."""
+        edges = tools = 0
+        linked_toolset_ids = await self.execute_query(
+            f"""
+            FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
+                FILTER edge._from == @agent_doc_id
+                REMOVE edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
+                RETURN OLD._to
+            """,
+            bind_vars={"agent_doc_id": agent_doc_id}, transaction=transaction) or []
+        if not linked_toolset_ids:
+            return 0, 0, 0
+        edges += len(linked_toolset_ids)
+        toolset_ids = await self.execute_query(
+            f"""
+            FOR tsid IN UNIQUE(@toolset_ids)
+                FILTER LENGTH(
+                    FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
+                        FILTER edge._to == tsid
+                        LIMIT 1 RETURN 1
+                ) == 0
+                RETURN tsid
+            """,
+            bind_vars={"toolset_ids": linked_toolset_ids}, transaction=transaction) or []
+        if not toolset_ids:
+            return edges, 0, 0
+        tool_ids = await self.execute_query(
+            f"""
+            FOR tsid IN @toolset_ids
+                FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
+                    FILTER edge._from == tsid
+                    REMOVE edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
+                    RETURN OLD._to
+            """,
+            bind_vars={"toolset_ids": toolset_ids}, transaction=transaction) or []
+        if tool_ids:
+            edges += len(tool_ids)
+            deleted_tools = await self.execute_query(
+                f"""
+                FOR tid IN UNIQUE(@tool_ids)
+                    FILTER LENGTH(
+                        FOR edge IN UNION(
+                            (FOR e IN {CollectionNames.TOOLSET_HAS_TOOL.value} FILTER e._to == tid LIMIT 1 RETURN 1),
+                            (FOR e IN {CollectionNames.MCP_SERVER_HAS_TOOL.value} FILTER e._to == tid LIMIT 1 RETURN 1)
+                        ) RETURN edge
+                    ) == 0
+                    FILTER DOCUMENT(tid) != null
+                    REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
+                    RETURN OLD
+                """,
+                bind_vars={"tool_ids": tool_ids}, transaction=transaction) or []
+            tools += len(deleted_tools)
+        deleted_toolsets = await self.execute_query(
+            f"""
+            FOR tsid IN @toolset_ids
+                FILTER DOCUMENT(tsid) != null
+                REMOVE PARSE_IDENTIFIER(tsid).key IN {CollectionNames.AGENT_TOOLSETS.value}
+                RETURN OLD
+            """,
+            bind_vars={"toolset_ids": toolset_ids}, transaction=transaction) or []
+        return edges, tools, len(deleted_toolsets)
+
     async def _delete_agent_mcp_servers(self, agent_doc_id: str, transaction: str) -> tuple[int, int, int]:
-        """The agent's server links, then each of those servers no agent is attached to any more: its tool links, the tools no
-        other server holds, and itself. Returns (links removed, tools removed, servers removed)."""
+        """The agent's server links, then each of those servers no agent is attached to any more: its tool links, the tools
+        nothing else holds (no other server and no toolset), and itself. Returns (links removed, tools removed, servers removed)."""
         edges = tools = servers = 0
         attached_server_ids = await self.execute_query(
             f"""
@@ -29403,13 +29660,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             deleted_mcp_tools = await self.execute_query(
                 f"""
                 FOR tid IN UNIQUE(@mcp_tool_ids)
-                    LET remaining = FIRST(
-                        FOR edge IN {CollectionNames.MCP_SERVER_HAS_TOOL.value}
-                            FILTER edge._to == tid
-                            LIMIT 1
-                            RETURN 1
-                    )
+                    LET remaining = FIRST(UNION(
+                        (FOR edge IN {CollectionNames.MCP_SERVER_HAS_TOOL.value} FILTER edge._to == tid LIMIT 1 RETURN 1),
+                        (FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value} FILTER edge._to == tid LIMIT 1 RETURN 1)
+                    ))
                     FILTER remaining == null
+                    FILTER DOCUMENT(tid) != null
                     REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
                     RETURN OLD
                 """,
@@ -29418,6 +29674,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         deleted_mcp_servers = await self.execute_query(
             f"""
             FOR msid IN @mcp_server_ids
+                FILTER DOCUMENT(msid) != null
                 REMOVE PARSE_IDENTIFIER(msid).key IN {CollectionNames.AGENT_MCP_SERVERS.value}
                 RETURN OLD
             """,
@@ -29432,12 +29689,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         This deletes (in order):
         1. Agent -> Knowledge edges (AGENT_HAS_KNOWLEDGE)
         2. Knowledge nodes (AGENT_KNOWLEDGE)
-        3. Toolset -> Tool edges (TOOLSET_HAS_TOOL)
-        4. Tool nodes (AGENT_TOOLS)
-        5. Agent -> Toolset edges (AGENT_HAS_TOOLSET)
-        6. Toolset nodes (AGENT_TOOLSETS)
-        7. MCP server -> Tool edges (MCP_SERVER_HAS_TOOL), tool nodes (AGENT_TOOLS),
-           Agent -> MCP server edges (AGENT_HAS_MCP_SERVER), MCP server nodes (AGENT_MCP_SERVERS)
+        3-6. Agent -> Toolset edges (AGENT_HAS_TOOLSET), then, for the toolsets no agent links any more, their
+           Toolset -> Tool edges (TOOLSET_HAS_TOOL), the tool nodes (AGENT_TOOLS) no other toolset holds, and the
+           toolset nodes (AGENT_TOOLSETS)
+        7. Agent -> MCP server edges (AGENT_HAS_MCP_SERVER), then the same for the MCP servers: MCP server -> Tool edges
+           (MCP_SERVER_HAS_TOOL), tool nodes (AGENT_TOOLS), MCP server nodes (AGENT_MCP_SERVERS). Steps 3 and 7 run in
+           one transaction (_in_agent_cleanup_transaction)
         8. Permission edges (PERMISSION) - user, org, team permissions
         9. The agent document itself (AGENT_INSTANCES)
 
@@ -29500,119 +29757,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         f"Skipped {skipped} knowledge node(s) still referenced by other agents for agent {agent_id}"
                     )
 
-            # Step 3: Find toolsets connected to this agent
-            find_toolset_ids_query = f"""
-            FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
-                FILTER edge._from == @agent_doc_id
-                RETURN edge._to
-            """
+            # Steps 3-7: toolsets, then MCP servers (see _delete_agent_toolsets and _delete_agent_mcp_servers), in one transaction.
+            async def cleanup(txn: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+                return await self._delete_agent_toolsets(agent_doc_id, txn), await self._delete_agent_mcp_servers(agent_doc_id, txn)
 
-            toolset_ids = await self.execute_query(
-                find_toolset_ids_query,
-                bind_vars={"agent_doc_id": agent_doc_id},
-                transaction=transaction
-            )
-
-            if toolset_ids:
-                # Step 4: Delete toolset -> tool edges and collect the _to IDs
-                delete_tool_edges_query = f"""
-                FOR tsid IN @toolset_ids
-                    FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
-                        FILTER edge._from == tsid
-                        REMOVE edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
-                        RETURN OLD._to
-                """
-
-                tool_ids = await self.execute_query(
-                    delete_tool_edges_query,
-                    bind_vars={"toolset_ids": toolset_ids},
-                    transaction=transaction
-                )
-
-                if tool_ids:
-                    edges_deleted += len(tool_ids)
-
-                    # Step 5: Delete orphaned tool nodes
-                    delete_orphaned_tools_query = f"""
-                    FOR tid IN @tool_ids
-                        LET remaining = FIRST(
-                            FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value}
-                                FILTER edge._to == tid
-                                LIMIT 1
-                                RETURN 1
-                        )
-                        FILTER remaining == null
-                        REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
-                        RETURN OLD
-                    """
-
-                    deleted_tools = await self.execute_query(
-                        delete_orphaned_tools_query,
-                        bind_vars={"tool_ids": tool_ids},
-                        transaction=transaction
-                    )
-
-                    if deleted_tools:
-                        tools_deleted = len(deleted_tools)
-
-                    skipped = len(tool_ids) - tools_deleted
-                    if skipped > 0:
-                        self.logger.warning(
-                            f"Skipped {skipped} tool node(s) still referenced by other toolsets for agent {agent_id}"
-                        )
-
-            # Step 6: Delete agent -> toolset edges
-            delete_toolset_edges_query = f"""
-            FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
-                FILTER edge._from == @agent_doc_id
-                REMOVE edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
-                RETURN OLD
-            """
-
-            deleted_toolset_edges = await self.execute_query(
-                delete_toolset_edges_query,
-                bind_vars={"agent_doc_id": agent_doc_id},
-                transaction=transaction
-            )
-
-            if deleted_toolset_edges:
-                edges_deleted += len(deleted_toolset_edges)
-
-            # Step 7: Delete orphaned toolset nodes
-            if toolset_ids:
-                delete_orphaned_toolsets_query = f"""
-                FOR tsid IN @toolset_ids
-                    LET remaining = FIRST(
-                        FOR edge IN {CollectionNames.AGENT_HAS_TOOLSET.value}
-                            FILTER edge._to == tsid
-                            LIMIT 1
-                            RETURN 1
-                    )
-                    FILTER remaining == null
-                    REMOVE PARSE_IDENTIFIER(tsid).key IN {CollectionNames.AGENT_TOOLSETS.value}
-                    RETURN OLD
-                """
-
-                deleted_toolsets = await self.execute_query(
-                    delete_orphaned_toolsets_query,
-                    bind_vars={"toolset_ids": toolset_ids},
-                    transaction=transaction
-                )
-
-                if deleted_toolsets:
-                    toolsets_deleted = len(deleted_toolsets)
-
-                skipped = len(toolset_ids) - toolsets_deleted
-                if skipped > 0:
-                    self.logger.warning(
-                        f"Skipped {skipped} toolset node(s) still referenced by other agents for agent {agent_id}"
-                    )
-
-            # Steps 7b-7f: MCP servers (see _delete_agent_mcp_servers).
-            mcp_edges, mcp_tools, mcp_servers_deleted = await self._in_mcp_transaction(
-                lambda txn: self._delete_agent_mcp_servers(agent_doc_id, txn), transaction)
-            edges_deleted += mcp_edges
-            tools_deleted += mcp_tools
+            (ts_edges, ts_tools, toolsets_deleted), (mcp_edges, mcp_tools, mcp_servers_deleted) = await self._in_agent_cleanup_transaction(
+                cleanup, transaction)
+            edges_deleted += ts_edges + mcp_edges
+            tools_deleted += ts_tools + mcp_tools
 
             # Step 8: Delete all permission edges pointing to this agent
             delete_permissions_query = f"""

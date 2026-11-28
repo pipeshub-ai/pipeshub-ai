@@ -1166,15 +1166,18 @@ class IGraphDBProvider(ABC):
         match_field: str,
         match_value: Any,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """Write `node` over the existing document only while `match_field`
-        still equals `match_value`. One round-trip.
+        still equals `match_value`, and every field in `expected` still holds
+        its value (``None`` means absent). One round-trip.
 
         Used for optimistic concurrency: a caller that last observed
         `updatedAtTimestamp=T` must not clobber a write that already moved
         the timestamp. `batch_upsert_nodes` / `update_node` are unconditional
         and cannot express that. Returns True iff the write applied; False
-        if the document is missing or the field no longer matches (the
+        if the document is missing or a field no longer matches (the
         document is left unchanged). Does not insert a new document.
         """
         pass
@@ -5653,6 +5656,24 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+        """Copy ``connectorId`` and ``recordGroupId`` from each code file's record onto up to ``limit`` ``codeFiles`` lacking ``connectorId``
+        (one whose record has a connector), and set ``repoKey`` (``entities.repo_key`` of ``groupName``) on record groups lacking it.
+        With ``org_id``, only that org's rows (under an org context it must be the bound org). Without it, every org's under a system context;
+        on PostgreSQL under an org context, only the bound org's.
+
+        Returns how many rows this batch updated. 0 does not mean none is left (a writer may have filled the rows the batch picked): ask
+        ``code_path_scope_pending``. Idempotent, and safe beside writers: a row a writer gave the fields is not touched.
+        """
+        pass
+
+    @abstractmethod
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        """Whether any row ``backfill_code_path_scope`` would fill remains, in the same orgs it would fill for that ``org_id``: a code file lacking
+        ``connectorId`` whose record has one, or a record group with a ``groupName`` and no ``repoKey``. Read directly, so the backfill is done only when this says so, whatever one batch updated."""
+        pass
+
+    @abstractmethod
     async def update_sync_point_if(
         self,
         sync_point_key: str,
@@ -7835,6 +7856,12 @@ class IGraphDBProvider(ABC):
     # (a dict it fills as ``{app_id: granted ids}``): the global listing then lets
     # every connector's page read its grants beside the others.
     kh_grants_per_connector = False
+
+    async def kh_pages_read_grants(self, user_key: str, org_id: str, gated_app_ids: list[str]) -> bool:
+        """For a backend with ``kh_grants_per_connector``: whether this listing's pages read the grants themselves (True), or are given them, read once for all
+        (False: ``get_knowledge_hub_access_v3``), because a page could only read them as that read does, once per connector."""
+        return True
+
     # Rows one read of the rows before a numbered page may take (``KnowledgeHubService._walk_pages``); 0 is a page's worth, a read per page. Raised by a backend
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
@@ -8280,9 +8307,12 @@ class IGraphDBProvider(ABC):
         access: dict[str, Any],
         *,
         transaction: str | None = None,
+        user_key: str | None = None,
     ) -> None:
         """Name the parent of rows merged from several connector pages asked for
-        with ``name_parents=False``: one batch check for the whole page."""
+        with ``name_parents=False``: one batch check for the whole page.
+        ``user_key`` is the viewer, for a backend whose check can read their
+        grants itself when ``access`` lacks some (pages that did not report them)."""
         await self._kh_v3_name_parents(
             rows, org_id=org_id, apps=set(access.get("gated_app_ids") or ()), access=access,
             listed_under=None, transaction=transaction,
