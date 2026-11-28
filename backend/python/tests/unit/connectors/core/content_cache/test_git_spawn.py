@@ -88,7 +88,9 @@ async def test_stop_kills_the_whole_group_and_a_member_that_left_it(tmp_path) ->
 
 
 @needs_setpriv
-async def test_silence_kills_a_stalled_fetch_but_growth_is_a_sign_of_life(tmp_path) -> None:
+async def test_a_fetch_is_killed_when_no_byte_arrives_in_time_and_bytes_received_are_life(tmp_path) -> None:
+    """Life is bytes received (``progress_of``): a command whose store grows has its first byte, one whose store never grows
+    is killed at ``first_byte_s`` and the kill says which limit ended it."""
     grow = {"n": 0}
 
     def progress() -> int:
@@ -96,13 +98,13 @@ async def test_silence_kills_a_stalled_fetch_but_growth_is_a_sign_of_life(tmp_pa
         return grow["n"]
 
     alive = await run_git(
-        ["-c", "sleep 1.2"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", silence_s=0.5, tick_s=0.1, progress_of=progress
+        ["-c", "sleep 1.2"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", first_byte_s=0.5, tick_s=0.1, progress_of=progress
     )
-    assert not alive.stalled and alive.returncode == 0
+    assert not alive.stalled and alive.returncode == 0 and alive.first_progress_s is not None
     stalled = await run_git(
-        ["-c", "sleep 30"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", silence_s=0.5, tick_s=0.1, progress_of=lambda: 0
+        ["-c", "sleep 30"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", first_byte_s=0.5, tick_s=0.1, progress_of=lambda: 0
     )
-    assert stalled.stalled
+    assert stalled.stalled and stalled.stall == "first_byte"
 
 
 def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:
@@ -168,92 +170,97 @@ def test_the_spawn_code_uses_neither_prlimit_nor_preexec_fn_nor_ctypes() -> None
 
 
 @needs_setpriv
-async def test_a_run_reports_the_first_sign_of_life_the_gap_between_signs_and_the_peak_anonymous_memory(tmp_path) -> None:
-    """What the cost model learns from a fetch is measured by the one process runner: time to the first sign of life
-    (connect plus the server's build), the p99 gap between signs, and the peak anonymous memory of the command group."""
+async def test_a_run_reports_the_first_byte_and_the_peak_anonymous_memory(tmp_path) -> None:
+    """What the cost model learns from a fetch is measured by the one process runner: the time to the first byte received
+    (connect plus the server's enumeration and build) and the peak anonymous memory of the command group."""
     from harness_core.repos.git_cli import git_env
 
+    store = tmp_path / "store"
+    store.write_bytes(b"")
     script = tmp_path / "slow-git"
     script.write_text(
-        "#!/usr/bin/env python3\nimport sys, time\n"
-        "time.sleep(0.5)\nsys.stderr.write('Receiving objects: 10%\\r'); sys.stderr.flush()\n"
-        "time.sleep(0.3)\nblock = bytes([1]) * (80 * 1024 * 1024)\n"
-        "time.sleep(0.6)\nsys.stderr.write('Receiving objects: 90%\\r'); sys.stderr.flush()\n"
+        "#!/usr/bin/env python3\nimport time\n"
+        f"time.sleep(0.5)\nopen({str(store)!r}, 'ab').write(b'x' * 100)\n"
+        "block = bytes([1]) * (80 * 1024 * 1024)\ntime.sleep(0.9)\n"
     )
     script.chmod(0o755)
-    result = await run_git(["x"], env=git_env(tmp_path), git_bin=str(script), tick_s=0.05, sample_memory=True)
+    result = await run_git(
+        ["x"], env=git_env(tmp_path), git_bin=str(script), tick_s=0.05, sample_memory=True, progress_of=lambda: store.stat().st_size
+    )
     assert result.returncode == 0
     assert result.first_progress_s is not None and 0.45 <= result.first_progress_s < 3.0
-    assert result.gap_p99_s >= 0.55, "the longest silence between two signs is the second gap"
     assert 0 < result.elapsed_s and result.peak_anon_bytes >= 70 * 1024 * 1024, result.peak_anon_bytes
     quiet = await run_git(["x"], env=git_env(tmp_path), git_bin=str(script), tick_s=0.05)
     assert quiet.peak_anon_bytes == 0, "memory is sampled only when asked"
 
 
-@needs_setpriv
-async def test_a_command_that_prints_nothing_and_writes_no_file_but_keeps_reading_is_alive(tmp_path) -> None:
-    """The silent phases of a fetch (the connectivity check of a received pack) are told from a hung command by the
-    group's I/O: a stall limit shorter than the command's run does not kill it while it works."""
-    from harness_core.repos.git_cli import git_env
-
-    data = tmp_path / "data"
-    data.write_bytes(bytes(64 * 1024 * 1024))
-    busy = tmp_path / "busy-git"
-    busy.write_text(
-        "#!/usr/bin/env python3\nimport sys, time\nend = time.monotonic() + 2.5\n"
-        f"while time.monotonic() < end:\n    open({str(data)!r}, 'rb').read(8 * 1024 * 1024)\n    time.sleep(0.05)\n"
-    )
-    busy.chmod(0o755)
-    hung = tmp_path / "hung-git"
-    hung.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
-    hung.chmod(0o755)
-    alive = await run_git(["x"], env=git_env(tmp_path), git_bin=str(busy), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0, weak_life_s=30.0)
-    assert alive.returncode == 0 and not alive.stalled, "a command doing I/O was killed as silent"
-    dead = await run_git(["x"], env=git_env(tmp_path), git_bin=str(hung), tick_s=0.05, silence_s=1.0, progress_of=lambda: 0, weak_life_s=30.0)
-    assert dead.stalled, "a command that does nothing is not killed"
+def _script(tmp_path, body: str) -> str:
+    path = tmp_path / "fake-git"
+    path.write_text("#!/usr/bin/env python3\nimport sys, time, os\n" + body)
+    path.chmod(0o755)
+    return str(path)
 
 
 @needs_setpriv
-async def test_a_build_whose_percentage_moves_is_alive_and_one_that_repeats_itself_is_not(tmp_path) -> None:
-    """The server's ``Compressing objects: 45%`` lines are progress of the work (a build of a large pack sends nothing
-    else for minutes); the same line, or a line without a percentage, repeated for ever is not."""
+async def test_nothing_git_prints_is_a_sign_of_life(tmp_path) -> None:
+    """R4-1: stderr is the host's text. Flipping percentages, new labels, a flood of lines: none moves the first-byte limit,
+    because none is a byte received; a fetch that prints a lot and receives nothing is killed at that limit."""
     from harness_core.repos.git_cli import git_env
 
-    def script(name: str, body: str) -> str:
-        path = tmp_path / name
-        path.write_text("#!/usr/bin/env python3\nimport sys, time\n" + body)
-        path.chmod(0o755)
-        return str(path)
-
-    moving = script(
-        "moving-git",
-        "for i in range(1, 31):\n    sys.stderr.write(f'remote: Compressing objects: {i:3d}% ({i}/30)\\r'); sys.stderr.flush(); time.sleep(0.1)\n",
+    noisy = _script(
+        tmp_path,
+        "n = 0\nwhile True:\n    n += 1\n"
+        "    sys.stderr.write(f'remote: Stage {n}: {n % 100}% ' + 'x' * 4096 + '\\r'); sys.stderr.flush(); time.sleep(0.02)\n",
     )
-    stuck = script(
-        "stuck-git",
-        "for i in range(300):\n    sys.stderr.write('remote: Compressing objects:  45% (3/7)\\r'); sys.stderr.flush(); time.sleep(0.1)\n",
-    )
-    kw = {"env": git_env(tmp_path), "tick_s": 0.05, "silence_s": 5.0, "progress_of": lambda: 0, "weak_life_s": 1.0}
-    alive = await run_git(["x"], git_bin=moving, **kw)
-    assert alive.returncode == 0 and not alive.stalled, "a build whose percentage moved was killed"
-    dead = await run_git(["x"], git_bin=stuck, **kw)
-    assert dead.stalled, "a line repeating one percentage kept the fetch alive"
+    started = time.monotonic()
+    result = await run_git(["x"], env=git_env(tmp_path), git_bin=noisy, tick_s=0.05, first_byte_s=0.5, deadline_s=30, progress_of=lambda: 0)
+    assert result.stalled and result.stall == "first_byte" and time.monotonic() - started < 5
 
 
 @needs_setpriv
-async def test_a_silent_phase_that_reads_megabytes_is_progress_but_a_byte_trickle_is_not(tmp_path) -> None:
-    """The connectivity check of a received pack prints nothing, changes no file and takes as long as the pack is big (under
-    a memory limit, minutes): its I/O volume is the progress. A few bytes a second is a sign of life, not progress."""
+async def test_a_host_that_drips_bytes_is_held_no_longer_than_the_deadline(tmp_path) -> None:
+    """R4-1 (drip): a byte every 0.05 s is a first byte and then life for ever; only the deadline bounds it."""
     from harness_core.repos.git_cli import git_env
 
-    data = tmp_path / "data"
-    data.write_bytes(bytes(32 * 1024 * 1024))
-    reader = tmp_path / "reader-git"
-    reader.write_text(f"#!/usr/bin/env python3\nimport time\nend = time.monotonic() + 4\nwhile time.monotonic() < end:\n    open({str(data)!r}, 'rb').read(4 * 1024 * 1024)\n    time.sleep(0.1)\n")
-    reader.chmod(0o755)
-    trickle = tmp_path / "trickle-git"
-    trickle.write_text(f"#!/usr/bin/env python3\nimport time\nend = time.monotonic() + 30\nwhile time.monotonic() < end:\n    open({str(data)!r}, 'rb').read(16)\n    time.sleep(0.1)\n")
-    trickle.chmod(0o755)
-    kw = {"env": git_env(tmp_path), "tick_s": 0.05, "silence_s": 5.0, "progress_of": lambda: 0, "weak_life_s": 1.0}
-    assert not (await run_git(["x"], git_bin=str(reader), **kw)).stalled
-    assert (await run_git(["x"], git_bin=str(trickle), **kw)).stalled
+    store = tmp_path / "store"
+    store.write_bytes(b"")
+    drip = _script(tmp_path, f"while True:\n    open({str(store)!r}, 'ab').write(b'x'); time.sleep(0.05)\n")
+    started = time.monotonic()
+    result = await run_git(
+        ["x"], env=git_env(tmp_path), git_bin=drip, tick_s=0.05, first_byte_s=5, deadline_s=1.5, progress_of=lambda: store.stat().st_size
+    )
+    assert result.stalled and result.stall == "deadline" and time.monotonic() - started < 6
+
+
+@needs_setpriv
+async def test_a_silent_phase_after_the_pack_is_in_lives_until_the_deadline_not_the_first_byte_limit(tmp_path) -> None:
+    """The connectivity check of a received pack prints nothing and writes nothing and takes as long as the pack is big (under
+    a memory limit, minutes): it is allowed by the deadline the expected bytes give, not killed at the first-byte limit."""
+    from harness_core.repos.git_cli import git_env
+
+    store = tmp_path / "store"
+    store.write_bytes(b"")
+    check = _script(tmp_path, f"open({str(store)!r}, 'ab').write(b'x' * 10)\ntime.sleep(2.5)\n")
+    result = await run_git(
+        ["x"], env=git_env(tmp_path), git_bin=check, tick_s=0.05, first_byte_s=0.5, deadline_s=30, progress_of=lambda: store.stat().st_size
+    )
+    assert result.returncode == 0 and not result.stalled
+
+
+@needs_setpriv
+async def test_an_honest_enumeration_is_not_killed_while_it_is_inside_its_first_byte_limit(tmp_path) -> None:
+    """R4-1 (honest): a server that enumerates for 3 s before it sends, printing a growing count, is alive at a limit that
+    is derived for that size of work; the same host is killed at one derived for a small repository."""
+    from harness_core.repos.git_cli import git_env
+
+    store = tmp_path / "store"
+    store.write_bytes(b"")
+    honest = _script(
+        tmp_path,
+        "for i in range(30):\n    sys.stderr.write(f'remote: Enumerating objects: {i * 1000}\\r'); sys.stderr.flush(); time.sleep(0.1)\n"
+        f"open({str(store)!r}, 'ab').write(b'pack')\n",
+    )
+    kw = {"env": git_env(tmp_path), "git_bin": honest, "tick_s": 0.05, "progress_of": lambda: store.stat().st_size}
+    assert not (await run_git(["x"], first_byte_s=6.0, **kw)).stalled
+    store.write_bytes(b"")
+    assert (await run_git(["x"], first_byte_s=1.0, **kw)).stall == "first_byte"

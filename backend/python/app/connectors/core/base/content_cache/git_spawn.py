@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache.rss_ledger import (
-    group_io_bytes,
     group_rss_anon,
 )
 from harness_core.repos.git_cli import (
@@ -58,8 +57,6 @@ FSCK_TOLERATED: Final = (
 FSCK_FATAL: Final = frozenset({"hasDotgit", "hasDotdot", "hasDot", "fullPathname", "duplicateEntries", "treeNotSorted"})
 
 _SHA: Final = re.compile(r"[0-9a-f]{40}")
-_MEANINGFUL_IO: Final = 1 << 20  # bytes of group I/O that count as the work moving (git reads and writes in blocks far larger)
-_PERCENT: Final = re.compile(r"([A-Za-z][A-Za-z ]+?):\s+(\d{1,3})%")
 
 
 def is_sha(value: str) -> bool:
@@ -178,10 +175,11 @@ class RunResult:
     stopped: bool = False
     stalled: bool = False
     pid: int = 0
+    # Which limit ended it: "first_byte" or "deadline" (empty when it was not killed for time).
+    stall: str = ""
     # What the run showed of the host and of git, measured here and fed to the cost model (never to a log):
     elapsed_s: float = 0.0
-    first_progress_s: float | None = None  # spawn to the first sign of life: connect plus the server's build
-    gap_p99_s: float = 0.0  # p99 of the gaps between signs of life
+    first_progress_s: float | None = None  # spawn to the first byte received: connect plus the server's enumeration and build
     peak_anon_bytes: int = 0  # peak anonymous memory of the command and its children
 
 
@@ -219,21 +217,22 @@ class FetchObservation:
     blob_bytes: int
     elapsed_s: float
     first_progress_s: float | None
-    gap_p99_s: float
     objects: int = 0
     largest: int = 0
     peak_anon_bytes: int = 0
     # The measured sizes of the blobs this fetch brought: what the next chunk's unknown members are priced at.
     blob_p99_bytes: int = 0
+    # The size of the work known before the fetch: tree entries of a listing, wants of a chunk.
+    units: int = 0
 
     @classmethod
     def of(
         cls, kind: str, run: RunResult, *, received: int, blob_bytes: int = 0, objects: int = 0, largest: int = 0,
-        blob_p99: int = 0,
+        blob_p99: int = 0, units: int = 0,
     ) -> FetchObservation:
         return cls(
-            kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, run.gap_p99_s, objects, largest,
-            run.peak_anon_bytes, blob_p99,
+            kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, objects, largest,
+            run.peak_anon_bytes, blob_p99, units,
         )
 
 
@@ -246,17 +245,26 @@ async def run_git(
     fsize_bytes: int | None = None,
     stop: Callable[[], bool] | None = None,
     tick_s: float = 0.25,
-    silence_s: float | None = None,
+    first_byte_s: float | None = None,
+    deadline_s: float | None = None,
     progress_of: Callable[[], int] | None = None,
     on_spawn: Callable[[int], None] | None = None,
     git_bin: str = "git",
     sample_memory: bool = False,
-    weak_life_s: float | None = None,
 ) -> RunResult:
-    """Runs one git command in its own session, draining stderr into a bounded tail. ``stop`` is asked every tick and
-    kills the whole group; ``silence_s`` kills it when neither stderr nor ``progress_of()`` (a size, for a growing
-    temporary pack) has moved for that long. Progress text, including the host's ``remote:`` lines, is only used as
-    a sign of life and is never kept."""
+    """Runs one git command in its own session, draining stderr into a bounded tail.
+
+    Life is measured one way only: **bytes received**, as ``progress_of()`` (the size of what git has written to its
+    object store: a growing temporary pack is the transport's data, which a host cannot fake with text). Nothing git prints
+    is a sign of life: stderr is attacker-controlled and size-blind, so it is read for the failure class and never
+    trusted for time. Two derived limits bound what a host can cost:
+
+    * ``first_byte_s``: no byte has arrived by then (the server enumerates before it sends; the limit scales with the work
+      and the account's own observed first-byte times, see ``source_choice.first_byte_limit_s``);
+    * ``deadline_s``: the whole command, from the bytes expected over a low percentile of the observed throughput
+      (``source_choice.deadline_s``). It covers the silent phases after the pack is in (the connectivity check) and a host
+      that drips bytes; a host can hold a fetch no longer than that.
+    ``stop`` is asked every tick and kills the whole group."""
     process = await asyncio.create_subprocess_exec(
         *spawn_argv(git_args, git_bin=git_bin, fsize_bytes=fsize_bytes),
         env=dict(env),
@@ -270,32 +278,9 @@ async def run_git(
     if on_spawn is not None:
         on_spawn(process.pid)
     started = time.monotonic()
-    seen = {"at": started}
-    signs: list[float] = []  # gaps between signs of life, spawn to the first included
-    first: list[float] = []
+    first: list[float] = []  # seconds from the spawn to the first byte received
     peak = 0
-
-    def alive(_line: str = "") -> None:
-        now = time.monotonic()
-        if not first:
-            first.append(now - started)
-        signs.append(now - seen["at"])
-        del signs[:-4096]
-        seen["at"] = now
-
-    percents: dict[str, str] = {}
-    data_mark = {"at": started}
-
-    def line(text: str) -> None:
-        """A progress line is a sign of life; one whose percentage moved (``Compressing objects: 45% (3/7)``) is also
-        progress of the work itself, which the host cannot fake with a byte every tenth of a second."""
-        alive(text)
-        found = _PERCENT.search(text)
-        if found and percents.get(found[1]) != found[2]:
-            percents[found[1]] = found[2]
-            data_mark["at"] = time.monotonic()
-
-    tail = drain_stderr(process.stderr, on_progress=line)
+    tail = drain_stderr(process.stderr)
 
     pipe = process.stdin
 
@@ -313,13 +298,8 @@ async def run_git(
     out = asyncio.ensure_future(collect())
     waiter = asyncio.ensure_future(process.wait())
     stopped = stalled = False
-    last_data: object = progress_of() if progress_of else 0
-    last_io = 0
-    io_mark = 0
-    data_at = started  # when the received data (a growing file) last moved
-    # Lines on stderr and I/O of the group are weak signs of life (a host can send them for ever without sending the
-    # pack): they extend the stall limit only while the data moves, or for ``weak_life_s`` since it last did.
-    weak_life = weak_life_s if weak_life_s is not None else (silence_s * 4 if silence_s is not None else None)
+    stall = ""
+    last_data = progress_of() if progress_of else 0
     try:
         while True:
             done, _ = await asyncio.wait({waiter}, timeout=tick_s)
@@ -328,25 +308,14 @@ async def run_git(
             if stop is not None and stop():
                 stopped = True
             else:
-                if progress_of is not None:
-                    # A file growing, or the group reading and writing at all: the process group's own I/O is a sign of
-                    # life in the phases that print nothing (checking the connectivity of a received pack).
-                    data_now, io_now = await asyncio.to_thread(lambda: (progress_of(), group_io_bytes(process.pid)))
-                    if data_now != last_data:
-                        last_data, data_at = data_now, time.monotonic()
-                        alive()
-                    elif io_now != last_io:
-                        alive()
-                    # Group I/O is progress of the work (a connectivity check reads the whole received pack, silently) only
-                    # when it is a real volume: a host's trickle of a few bytes a second is not.
-                    if io_now - io_mark >= _MEANINGFUL_IO:
-                        io_mark, data_at = io_now, time.monotonic()
-                    last_io = io_now
                 moment = time.monotonic()
-                if silence_s is not None and moment - seen["at"] > silence_s:
-                    stalled = True
-                elif weak_life is not None and progress_of is not None and moment - max(data_at, data_mark["at"]) > weak_life:
-                    stalled = True  # alive by its own account, but nothing of the data has arrived for that long
+                if progress_of is not None and not first:
+                    if await asyncio.to_thread(progress_of) != last_data:
+                        first.append(moment - started)
+                if first_byte_s is not None and not first and moment - started > first_byte_s:
+                    stalled, stall = True, "first_byte"
+                elif deadline_s is not None and moment - started > deadline_s:
+                    stalled, stall = True, "deadline"
             if sample_memory:
                 peak = max(peak, group_rss_anon(process.pid))
             if stopped or stalled:
@@ -367,19 +336,13 @@ async def run_git(
     text = tail.result().text() if tail in done else ""
     for task in (out, tail):
         task.cancel()
-    # A command that was killed can leave a pipe open (a straggler holding it): close the transport now, not in its
-    # destructor, which may run after the event loop is gone.
-    with contextlib.suppress(Exception):
-        process._transport.close()  # type: ignore[attr-defined]
     if stopped or stalled:
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
-    if not first:  # it ended between two looks: the end is the first sign of life it gave
-        first.append(time.monotonic() - started)
-        signs.append(first[0])
-    gaps = sorted(signs)
-    p99 = gaps[min(len(gaps) - 1, int(len(gaps) * 0.99))] if gaps else 0.0
+    if not first and progress_of is not None and not stopped and not stalled and process.returncode == 0:
+        # it ended between two looks, having received bytes: its end is the first byte's upper bound
+        if await asyncio.to_thread(progress_of) != last_data:
+            first.append(time.monotonic() - started)
     return RunResult(
-        process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid,
-        elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, gap_p99_s=p99,
-        peak_anon_bytes=peak,
+        process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid, stall,
+        elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, peak_anon_bytes=peak,
     )

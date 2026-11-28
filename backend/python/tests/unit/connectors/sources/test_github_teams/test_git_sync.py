@@ -329,7 +329,7 @@ async def test_trees_api_mode_keeps_doubtful_paths_and_never_creates_lossy_ones(
 async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
     repos, _ = rig.repos()
     task = asyncio.ensure_future(repos._full_sync(rig.repo(), rig.head()))
-    while not rig.host.paths:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
+    while not rig.host.paths:
         await asyncio.sleep(0.01)
     repos.git.registry.request_stop("org1", "conn1")
     assert await task is False
@@ -407,7 +407,7 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c._github_login = "Octo-Cat"
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rates = repos.git.rates
-    for kind in ("connect_s", "want_factor", "gap_s", "chunk_s", "listing_s", "paths_total"):
+    for kind in ("connect_s", "want_factor", "chunk_s", "listing_s", "paths_total"):
         assert rates.to_dict().get(kind), f"{kind} was never observed"
     assert 0 < rates.estimate("want_factor", -1) < 3
     saved = [k for k in rig.kv.data if k.startswith("/services/connectors/github/learned/")]
@@ -417,9 +417,11 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     c2._github_login = "octo-cat"  # the same account (a login is case-insensitive)
     await fresh.git._ensure_learned()
     assert fresh.git.rates.estimate("want_factor", -1) == rates.estimate("want_factor", -1)
-    plan = SimpleNamespace(known=(("a" * 40, 10_000_000),), unknown=0)
-    assert 0 < fresh.git._chunk_liveness(plan) < 120.0
-    assert fresh.git._chunk_liveness(SimpleNamespace(known=(("a" * 40, 10**12),), unknown=0)) > fresh.git._chunk_liveness(plan)
+    plan = SimpleNamespace(shas=("a" * 40,), known=(("a" * 40, 10_000_000),), unknown=0)
+    huge = SimpleNamespace(shas=("a" * 40,), known=(("a" * 40, 10**12),), unknown=0)
+    first, total = fresh.git._chunk_limits(plan)
+    assert 0 < first <= total < 600.0, "derived limits: the first byte then the whole fetch, from this account's history"
+    assert fresh.git._chunk_limits(huge)[1] > total, "a bigger chunk is allowed longer"
 
 
 async def test_the_delta_path_prices_content_with_the_same_observations(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -624,7 +626,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
     from app.connectors.core.base.content_cache import content_fetch
     from app.connectors.sources.github_teams import git_source
 
-    seen: list[tuple[str, int | None, float | None]] = []
+    seen: list[tuple[str, int | None, float | None, float | None]] = []
     progress: dict[str, bool] = {}
 
     def spy(module: object, name: str) -> None:
@@ -632,7 +634,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
 
         async def run_git(args: Sequence[str], **kw: object) -> object:
             if "fetch" in list(args):
-                seen.append((name, kw.get("fsize_bytes"), kw.get("silence_s")))
+                seen.append((name, kw.get("fsize_bytes"), kw.get("first_byte_s"), kw.get("deadline_s")))
                 progress[name] = "--progress" in args  # the server's build lines are a sign of life: both fetches ask for them
             return await real(args, **kw)
 
@@ -646,11 +648,11 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
     chunks = [s for s in seen if s[0] == "chunk"]
     assert listing and chunks
     assert progress == {"listing": True, "chunk": True}, progress
-    for _, fsize, silence in listing:
+    for _, fsize, first, deadline in listing:
         assert fsize is not None and fsize > 0, "the listing fetch has no disk bound"
-        assert silence is not None and 0 < silence < 120.0
-    for _, _fsize, silence in chunks:
-        assert silence is not None and 0 < silence != 120.0, "a chunk has no derived stall limit"
+        assert first is not None and deadline is not None and 0 < first <= deadline, "the listing has no derived limits"
+    for _, _fsize, first, deadline in chunks:
+        assert first is not None and deadline is not None and 0 < first <= deadline, "a chunk has no derived limits"
 
 
 async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_exists(rig: Rig) -> None:
@@ -732,19 +734,19 @@ async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later
 
 
 async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_closes_its_pipes(rig: Rig) -> None:
-    """R2-10 (CL1/TR1): the runner closes the transport of a killed command itself, and the cat-file server's restart closes
-    its stdin pipe: both are counted here (a destructor that runs after the event loop is gone is what these prevent)."""
+    """R2-10 (CL1): the cat-file server's restart closes its stdin pipe (a destructor that runs after the event loop is gone is
+    what that prevents). The runner itself needs no close of a killed command's transport: ``kill_group`` ends the group and
+    its stragglers, so every pipe reaches EOF and asyncio closes the transport; this module runs with
+    ``error::PytestUnraisableExceptionWarning``, which is the guard for that claim."""
     from app.connectors.core.base.content_cache import git_spawn
     from harness_core.repos.git_cli import git_env
 
-    closes: list[str] = []
+    transports: list[object] = []
     real = asyncio.create_subprocess_exec
 
     async def spy(*argv: str, **kw: object) -> object:
         process = await real(*argv, **kw)
-        transport = process._transport  # type: ignore[attr-defined]
-        original = transport.close
-        transport.close = lambda: (closes.append("transport"), original())[1]
+        transports.append(process._transport)  # type: ignore[attr-defined]
         return process
 
     hung = rig.tmp / "hung-git"
@@ -753,10 +755,12 @@ async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_cl
     original_exec = git_spawn.asyncio.create_subprocess_exec
     git_spawn.asyncio.create_subprocess_exec = spy  # type: ignore[assignment]
     try:
-        result = await git_spawn.run_git(["x"], env=git_env(rig.tmp), git_bin=str(hung), tick_s=0.05, silence_s=0.5)
+        result = await git_spawn.run_git(["x"], env=git_env(rig.tmp), git_bin=str(hung), tick_s=0.05, first_byte_s=0.5, progress_of=lambda: 0)
     finally:
         git_spawn.asyncio.create_subprocess_exec = original_exec  # type: ignore[assignment]
-    assert result.stalled and "transport" in closes, "the killed command's transport was left to its destructor"
+    assert result.stalled and transports
+    await asyncio.sleep(0.3)
+    assert all(t.is_closing() for t in transports), "a killed command's transport was left open"  # type: ignore[attr-defined]
 
     repos, _ = rig.repos()
     assert await repos._full_sync(rig.repo(), rig.head()) is True

@@ -19,7 +19,8 @@ from app.connectors.core.base.content_cache.content_fetch import ContentCache, G
 from app.connectors.core.base.content_cache.size_budget import BOOTSTRAP_P99, ChunkPlan
 from app.connectors.core.base.content_cache.source_choice import (
     ObservedRates,
-    chunk_liveness_s,
+    chunk_expected_bytes,
+    fetch_limits,
 )
 from app.connectors.core.base.content_cache.types import Budget, RepoKey
 
@@ -80,21 +81,23 @@ async def main(url: str, ca: str, cache: str, shas_file: str, result_file: str) 
     async def traced(*args: object, **kw: object) -> object:
         result = await real_run_git(*args, **kw)  # type: ignore[arg-type]
         runs.append({
-            "elapsed_s": result.elapsed_s, "first_progress_s": result.first_progress_s, "gap_p99_s": result.gap_p99_s,
-            "stalled": result.stalled, "returncode": result.returncode, "silence_s": kw.get("silence_s"),
+            "elapsed_s": result.elapsed_s, "first_progress_s": result.first_progress_s,
+            "stalled": result.stalled, "returncode": result.returncode, "first_byte_s": kw.get("first_byte_s"), "deadline_s": kw.get("deadline_s"),
         })
         return result
 
     content_fetch.run_git = traced  # type: ignore[assignment]
     content = ContentCache(
         Path(cache), remote, ca_file=ca, tick_s=0.2,
-        observer=lambda o: observed.append({"first_progress_s": o.first_progress_s, "gap_p99_s": o.gap_p99_s, "elapsed_s": o.elapsed_s}),
-        liveness=lambda plan: chunk_liveness_s(ObservedRates(), plan.known, plan.unknown, BOOTSTRAP_P99),
+        observer=lambda o: observed.append({"first_progress_s": o.first_progress_s, "elapsed_s": o.elapsed_s}),
+        liveness=lambda plan: fetch_limits(
+            ObservedRates(), units=len(plan.shas), expected_bytes=chunk_expected_bytes(ObservedRates(), plan.known, plan.unknown, BOOTSTRAP_P99), key="run_bps"
+        ),
     )
     key = RepoKey("org", "conn", "repo")
     plan = ChunkPlan(0, tuple(shas), 0, 0, False, len(shas), ())
     try:
-        result = await content.fetch_chunk(key, plan, stop=Never(), budget=Budget(1 << 40, 1 << 40, 0, 10**7), silence_s=None)
+        result = await content.fetch_chunk(key, plan, stop=Never(), budget=Budget(1 << 40, 1 << 40, 0, 10**7))
     finally:
         sampler.stop.set()
         sampler.join(2)

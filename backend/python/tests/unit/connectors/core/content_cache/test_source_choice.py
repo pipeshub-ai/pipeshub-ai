@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 GIT, API = ContentSource.GIT, ContentSource.API
 MB, GB = 10**6, 10**9
+KEY = RepoKey('o', 'c', '1')
 BIG = Budget(disk_bytes=50 * GB, mem_anon_bytes=GB, mem_cache_bytes=GB, inodes=10**6)
 RATES = GitRates(connect_s=1.0, build_s=50.0, throughput_bps=20 * MB, want_factor=2.4)
 
@@ -487,20 +488,23 @@ def test_a_malformed_ledger_value_counts_as_a_full_window() -> None:
 
 # ---- round 2: D2 learns from real fetches (QA-S8a-7), derived liveness, the owed reader ----------------------------------
 
-from app.connectors.core.base.content_cache import learned  # noqa: E402
-from app.connectors.core.base.content_cache.git_spawn import FetchObservation  # noqa: E402
-from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel  # noqa: E402
-from app.connectors.core.base.content_cache.source_choice import (  # noqa: E402
+from app.connectors.core.base.content_cache import learned
+from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel
+from app.connectors.core.base.content_cache.source_choice import (
     BOOTSTRAP_GIT,
     AmortisedOutstanding,
+    chunk_expected_bytes,
+    data_deadline_s,
+    fetch_limits,
+    first_byte_limit_s,
     git_rates,
-    liveness_s,
     observe_fetch,
 )
 
 
 def chunk_fetch(**kw) -> FetchObservation:
-    base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7, "gap_p99_s": 0.4}
+    base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7}
     return FetchObservation(**(base | kw))
 
 
@@ -517,14 +521,13 @@ def test_a_want_mode_fetch_feeds_every_rate_the_decision_reads() -> None:
     assert got.want_factor == pytest.approx(9_700_000 / 36_400_000)
     assert got.connect_s == pytest.approx(0.7) and got.build_s == 0.0
     assert got.throughput_bps == pytest.approx(9_700_000 / (2.7 - 0.7))
-    assert rates.estimate("gap_s", 99.0, 0.99) == pytest.approx(0.4)
     assert git_rates(ObservedRates()) == BOOTSTRAP_GIT, "what was never seen stays at the prior"
 
 
-def test_a_tree_only_listing_feeds_the_latency_and_gap_but_never_the_want_factor_or_throughput() -> None:
+def test_a_tree_only_listing_feeds_the_latency_and_its_own_rate_but_never_the_want_factor_or_throughput() -> None:
     rates = ObservedRates()
     observe_fetch(rates, chunk_fetch(kind="listing", blob_bytes=0))
-    assert rates.to_dict().keys() == {"connect_s", "gap_s"}
+    assert rates.to_dict().keys() == {"connect_s", "after_first_byte_s", "listing_bps"}
 
 
 def test_the_decision_changes_when_the_observed_want_factor_does() -> None:
@@ -536,22 +539,52 @@ def test_the_decision_changes_when_the_observed_want_factor_does() -> None:
     assert choose_source(inputs(n, known_bytes=5 * GB, git=light, acct=window(remaining=5000, reset_in=0))).source is GIT
 
 
-def test_liveness_is_the_gap_a_healthy_fetch_shows_plus_what_a_refetch_would_cost() -> None:
-    rates = replace(BOOTSTRAP_GIT, connect_s=0.5, build_s=0.5, throughput_bps=10 * MB, want_factor=1.0)
-    base = liveness_s(rates, 1.0, 0)
-    assert base == pytest.approx(3.0), "twice the gap p99 plus connect and build"
-    assert liveness_s(rates, 1.0, 50 * MB) == pytest.approx(3.0 + 5.0), "a bigger chunk is worth waiting longer for"
-    assert liveness_s(rates, 4.0, 0) > base, "a host with slower gaps gets more patience"
-    assert math.isfinite(liveness_s(BOOTSTRAP_GIT, 0.0, 10**12)) and liveness_s(BOOTSTRAP_GIT, 0.0, 10**12) != 120.0
+def _seen(first_bytes=(0.3, 0.35, 0.4, 0.3, 0.5), units=(7_000, 7_000, 40_000, 97_000, 20_000)) -> ObservedRates:
+    rates = ObservedRates()
+    for first, n in zip(first_bytes, units, strict=True):
+        observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=first, elapsed_s=first * 4, units=n, bytes_received=n * 35))
+    return rates
+
+
+def test_the_first_byte_wait_grows_with_the_size_of_the_work_and_never_with_anything_a_host_prints() -> None:
+    """R4-2: Chromium's first byte came at 1.4-1.75 s after small repositories had taught 0.3-0.5 s: the wait is a function of
+    the units of work (tree entries), from the account's own first-byte times and their growth per unit."""
+    rates = _seen()
+    small, linux, chromium = (first_byte_limit_s(rates, n) for n in (1_000, 97_000, 520_000))
+    assert small < linux < chromium
+    assert chromium >= 1.75, "a limit learned from small repositories must still pass a 520k-entry listing"
+    assert first_byte_limit_s(ObservedRates(), 0) == 2 * 12.5, "the prior until something has been seen"
+
+
+def test_the_data_deadline_is_the_expected_bytes_over_a_low_percentile_of_the_observed_rate() -> None:
+    rates = ObservedRates()
+    assert data_deadline_s(rates, 1_100_000_000, "run_bps") >= 2_000, "prior: the slowest gate measured (1.1 GB in about 1,000 s)"
+    for rate in (10e6, 8e6, 12e6, 9e6, 2e6, 11e6, 10e6, 9e6, 8e6, 10e6):
+        rates.observe("run_bps", rate)
+    fast = data_deadline_s(rates, 100e6, "run_bps")
+    after = 2 * 12.5  # the prior for the fixed work after the first byte, twice
+    assert 2 * 100e6 / 12e6 + after < fast <= 2 * 100e6 / 8e6 + after + 1e-9, "a low percentile of the rates, not the median"
+    assert data_deadline_s(rates, 200e6, "run_bps") - after == pytest.approx(2 * (fast - after))
+
+
+def test_fetch_limits_bound_what_a_hostile_host_can_cost() -> None:
+    """``first_byte <= deadline`` always, and a kill's factor cannot push the first-byte wait past the data deadline."""
+    rates = _seen()
+    first, total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps")
+    assert 0 < first <= total
+    grown, grown_total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps", factor=2**20)
+    data = data_deadline_s(rates, 20e6, "listing_bps")
+    assert grown <= max(2 * first, data) and grown_total <= grown + data + 1e-9
 
 
 @settings(max_examples=60, deadline=None)
-@given(st.floats(0, 60), st.floats(0, 5e9), st.floats(0.01, 5), st.floats(1e5, 1e9))
-def test_liveness_is_monotone_and_always_finite(gap, nbytes, factor, rate) -> None:
-    r = replace(BOOTSTRAP_GIT, want_factor=factor, throughput_bps=rate)
-    base = liveness_s(r, gap, nbytes)
-    assert math.isfinite(base) and base >= 2 * gap
-    assert liveness_s(r, gap + 1, nbytes) >= base and liveness_s(r, gap, nbytes * 2) >= base
+@given(st.integers(0, 2_000_000), st.floats(0, 5e9), st.floats(1, 2**20))
+def test_fetch_limits_are_finite_ordered_and_monotone(units, nbytes, factor) -> None:
+    rates = _seen()
+    first, total = fetch_limits(rates, units=units, expected_bytes=nbytes, key="run_bps", factor=factor)
+    assert math.isfinite(first) and math.isfinite(total) and 0 < first <= total
+    assert fetch_limits(rates, units=units + 1000, expected_bytes=nbytes, key="run_bps", factor=factor)[0] >= first
+    assert fetch_limits(rates, units=units, expected_bytes=nbytes * 2, key="run_bps", factor=factor)[1] >= total
 
 
 def test_the_rss_model_is_fitted_from_observed_peaks_and_never_below_the_bootstrap_it_cannot_estimate() -> None:
@@ -646,12 +679,6 @@ def test_throughput_is_read_only_from_runs_where_the_bytes_took_longer_than_the_
     assert rates.estimate("throughput_bps", -1) == pytest.approx(10_000_000)
 
 
-def test_liveness_is_never_below_the_longest_first_byte_wait_seen() -> None:
-    """R2-4: a host that answers after 1.5 s must not be killed by a limit learned from hosts that answered in 0.9 s."""
-    rates = replace(BOOTSTRAP_GIT, connect_s=0.1, build_s=0.0)
-    assert liveness_s(rates, gap_p99_s=0.2, chunk_bytes=0, first_byte_p99_s=1.5) >= 1.5
-
-
 def _bare_sync() -> object:
     from app.connectors.core.base.content_cache.rss_ledger import FittedRss
     from app.connectors.core.base.content_cache.size_budget import BootstrapRss
@@ -661,45 +688,64 @@ def _bare_sync() -> object:
     sync.rates = ObservedRates()
     sync.rss = FittedRss(BootstrapRss())
     sync._stall_factor = {}
-    for value in (0.3, 0.35, 0.4, 0.3, 0.5, 0.45, 0.3, 0.4):  # a healthy account: first sign and gaps under a second
-        sync.rates.observe("connect_s", value)
-        sync.rates.observe("gap_s", value)
+    sync.rates = _seen()  # a healthy account: first bytes under half a second for small repositories
+    sync._last_paths = {}
     return sync
 
 
 def test_a_stall_kill_doubles_the_next_limit_of_its_kind_and_is_not_fed_to_the_rates() -> None:
     sync = _bare_sync()
-    before = sync._listing_liveness()
+    before = sync._listing_limits(KEY)[0]
     seen = dict(sync.rates.to_dict())
     sync._learn_listing_stall()
-    assert sync._listing_liveness() == pytest.approx(2 * before)
+    assert sync._listing_limits(KEY)[0] == pytest.approx(2 * before)
     assert sync.rates.to_dict() == seen, "a kill is not a finished fetch: it is not evidence of how long a host takes"
 
 
-def test_a_host_that_stalls_every_time_does_not_grow_the_listing_limit_without_bound() -> None:
-    """R3-2: 8 kills in a row used to give limits of 1.9, 8.5, 35, 140 ... 36,000 s (4x per kill)."""
+def test_a_host_that_stalls_every_time_is_held_no_longer_than_the_data_deadline() -> None:
+    """R3-2 / R4-5: each kill doubles the first-byte wait, and ``fetch_limits`` stops it at the data deadline of the same
+    fetch (derived from the bytes expected and the account's low-percentile rate), on a slow account as on a fast one."""
+    for sync in (_bare_sync(), _slow_sync()):
+        limits = []
+        for _ in range(12):
+            limits.append(sync._listing_limits(KEY))
+            sync._learn_listing_stall()
+        assert limits[1][0] > limits[0][0] or limits[0][0] >= limits[0][1] / 2, "a kill did not raise the retry's limit"
+        assert max(first for first, _ in limits) <= max(total for _, total in limits)
+        assert limits[-1] == limits[-2], "the growth must stop"
+
+
+def _slow_sync() -> object:
     sync = _bare_sync()
-    limits = []
-    for _ in range(8):
-        limits.append(sync._listing_liveness())
-        sync._learn_listing_stall()
-    cap = 4 * liveness_s(BOOTSTRAP_GIT, 12.5, 0, 12.5)
-    assert max(limits) <= cap + 1e-6 and limits[-1] == pytest.approx(limits[-2]), limits
+    sync.rates = ObservedRates()
+    for first in (40.0, 55.0, 60.0, 45.0):  # a far or busy host: tens of seconds to the first byte
+        sync.rates.observe("connect_s", first)
+    for rate in (0.2e6, 0.3e6, 0.25e6):
+        sync.rates.observe("listing_bps", rate)
+    return sync
+
+
+def test_after_a_stall_the_retry_gets_a_longer_limit_even_on_a_slow_account() -> None:
+    """R4-5: the same-sync retry is bounded relative to the account's own limit, not to the priors'."""
+    sync = _slow_sync()
+    before = sync._listing_limits(KEY)[0]
+    sync._learn_listing_stall()
+    assert sync._listing_limits(KEY)[0] > before
 
 
 def test_a_stalled_chunk_does_not_stretch_the_listing_limit_nor_the_other_way() -> None:
     from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 
     sync = _bare_sync()
-    listing_before = sync._listing_liveness()
+    listing_before = sync._listing_limits(KEY)[0]
     big = ChunkPlan(0, tuple(f"{i:040x}" for i in range(2000)), 0, 0, False, 0, tuple((f"{i:040x}", 1 << 20) for i in range(2000)), 0)
-    chunk_before = sync._chunk_liveness(big)
+    chunk_before = sync._chunk_limits(big)[0]
     sync._learn_chunk_stall(big)
-    assert sync._listing_liveness() == listing_before
-    chunk_after = sync._chunk_liveness(big)
+    assert sync._listing_limits(KEY)[0] == listing_before
+    chunk_after = sync._chunk_limits(big)[0]
     assert chunk_after > chunk_before
     sync._learn_listing_stall()
-    assert sync._chunk_liveness(big) == chunk_after
+    assert sync._chunk_limits(big)[0] == chunk_after
 
 
 def test_a_finished_fetch_eases_the_factor_back() -> None:
@@ -713,15 +759,13 @@ def test_a_finished_fetch_eases_the_factor_back() -> None:
 
 def test_a_chunks_unknown_members_are_priced_at_the_observed_mean_not_at_the_floor() -> None:
     """L3: waiting for 1,000 members of unknown size as if each were 100 MiB would hold a stalled fetch for hours."""
-    from app.connectors.core.base.content_cache.source_choice import chunk_liveness_s
-
     rates = ObservedRates()
     for _ in range(5):
         rates.observe("blob_mean_bytes", 20_000.0)
-        rates.observe("throughput_bps", 5_000_000.0)
-    limit = chunk_liveness_s(rates, [], 1000, 1 << 20)
-    assert limit < 60.0, limit
-    assert chunk_liveness_s(rates, [], 1000, 1 << 20) < chunk_liveness_s(ObservedRates(), [], 1000, 1 << 20)
+        rates.observe("run_bps", 5_000_000.0)
+    assert chunk_expected_bytes(rates, [], 1000, 1 << 20) == 20_000_000
+    assert chunk_expected_bytes(ObservedRates(), [], 1000, 1 << 20) == 1000 * (1 << 20)
+    assert fetch_limits(rates, units=1000, expected_bytes=20e6, key="run_bps")[1] < 60.0
 
 
 def test_what_two_orgs_learned_about_one_account_is_kept_apart() -> None:

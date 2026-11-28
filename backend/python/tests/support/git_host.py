@@ -187,8 +187,6 @@ class GitHttpHost:
             while chunk := await process.stdout.read(1 << 20):
                 await response.write(chunk)
             await process.wait()
-            with contextlib.suppress(Exception):
-                process._transport.close()  # type: ignore[attr-defined]  # the pipes of a killed http-backend close now, not in a destructor
             await response.write_eof()
             return response
         finally:
@@ -196,6 +194,10 @@ class GitHttpHost:
             if process.returncode is None:
                 process.kill()
             await process.wait()
+            # closed here, on every path (a client that dies mid-answer raises out of ``response.write``), not by a destructor
+            # that may run after the event loop is gone
+            with contextlib.suppress(Exception):
+                process._transport.close()  # type: ignore[attr-defined]
 
 
 

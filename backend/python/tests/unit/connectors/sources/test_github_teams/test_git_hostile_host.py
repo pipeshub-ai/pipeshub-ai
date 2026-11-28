@@ -265,7 +265,7 @@ async def test_a_stalled_listing_fetch_is_killed_by_the_liveness_rule(tmp_path: 
     try:
         (tmp_path / "home").mkdir()
         runner = GitFetchRunner(
-            "/usr/bin/git", f"https://localhost:{port}/acme/x.git", lambda: None, tmp_path / "home", tick_s=0.05, silence_s=0.5,
+            "/usr/bin/git", f"https://localhost:{port}/acme/x.git", lambda: None, tmp_path / "home", tick_s=0.05, limits=lambda: (0.5, 5.0),
         )
         repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
         with pytest.raises(ListingError) as err:
@@ -360,60 +360,82 @@ async def slow_host(tmp_path: Path) -> AsyncIterator[tuple[GitHttpHost, str, str
 
 
 async def test_a_slower_host_is_killed_once_and_the_kill_teaches_a_limit_it_passes(slow_host: tuple[GitHttpHost, str, str], tmp_path: Path) -> None:
-    """R2-4: a host answering after 1.5 s when the hosts seen so far answered in 0.5 s. The first attempt may be killed (a
-    limit has to start somewhere); each kill doubles the next limit (``GitSync._learn_listing_stall``), bounded, so the
-    host is passed on a later attempt instead of falling to the Trees API for ever."""
+    """R2-4: a host answering after 1.2 s when the hosts seen so far answered within 0.5 s. The first attempt may be killed
+    (a limit has to start somewhere); each first-byte kill doubles the next limit (``GitSync._learn_listing_stall``) up to
+    what ``fetch_limits`` allows, so the host is passed on a later attempt instead of falling to the Trees API for ever."""
     from app.connectors.core.base.content_cache.source_choice import (
         ObservedRates,
-        git_rates,
-        liveness_s,
+        fetch_limits,
     )
 
     host, ca, head = slow_host
     rates = ObservedRates()
     for value in (0.23, 0.24, 0.28, 0.42, 0.5):
         rates.observe("connect_s", value)
-        rates.observe("gap_s", value)
     factor = {"v": 1.0}
 
-    def limit() -> float:
-        base = liveness_s(git_rates(rates), rates.estimate("gap_s", 12.5, 0.99), 0, rates.estimate("connect_s", 0.0, 0.99))
-        return base * factor["v"]
+    def limits() -> tuple[float, float]:
+        return fetch_limits(rates, units=100, expected_bytes=1e4, key="listing_bps", factor=factor["v"])
 
-    host.delay_s = 1.5
+    assert limits()[0] < 1.2, "the premise: the learned limit is below this host's answer time"
+    host.delay_s = 1.2
     (tmp_path / "home").mkdir()
-    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, silence_s=limit)
-    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, limits=limits)
     for _attempt in range(4):
         try:
-            await repo.refresh(KEY, head, stop=Never())
+            await repo_refresh(runner, tmp_path, head)
             break
         except ListingError as err:
-            assert err.failure.kind == "stalled", err.failure
+            assert err.failure.kind == "stalled" and err.failure.detail == "first_byte", err.failure
             factor["v"] *= 2
     else:
         pytest.fail("the host was killed four times: a kill did not raise the limit")
+
+
+async def repo_refresh(runner: GitFetchRunner, tmp_path: Path, head: str) -> None:
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    await repo.refresh(KEY, head, stop=Never())
     assert repo.current(KEY) is not None
 
 
-class TrickleHost(GitHttpHost):
-    """Answers a fetch with a ``packfile`` section and then one progress byte every 0.1 s, for ever."""
+class ChattyHost(GitHttpHost):
+    """A hostile host that answers a fetch with a ``packfile`` section and then, for ever, one of four things that make a fetch
+    look alive by what it prints or drips: a percentage that flips, a new progress label every line, 64 KiB of progress text
+    per tenth of a second, or a real pack header followed by one byte of an endless deflate stream every tenth of a second."""
+
+    mode = "flip"
 
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.read()
-        if request.method == "POST" and request.path.endswith("git-upload-pack") and b"command=fetch" in body:
-            response = web.StreamResponse(status=200, headers={"Content-Type": "application/x-git-upload-pack-result"})
-            await response.prepare(request)
-            await response.write(b"000dpackfile\n")
-            while True:
-                await response.write(b"0007\x02.\n")
-                await asyncio.sleep(0.1)
-        return await super()._handle(request)
+        if not (request.method == "POST" and request.path.endswith("git-upload-pack") and b"command=fetch" in body):
+            return await super()._handle(request)
+        response = web.StreamResponse(status=200, headers={"Content-Type": "application/x-git-upload-pack-result"})
+        await response.prepare(request)
+        await response.write(b"000dpackfile\n")
+
+        def band(channel: int, data: bytes) -> bytes:
+            return b"%04x" % (len(data) + 5) + bytes([channel]) + data
+
+        if self.mode == "drip":
+            # a pack of one blob that claims 1 TiB, then a stored deflate block that is dripped for ever
+            header = b"PACK\x00\x00\x00\x02\x00\x00\x00\x01" + b"\xb0\xff\xff\xff\xff\xff\x7f" + b"\x78\x01\x00\xff\xff\x00\x00"
+            await response.write(band(1, header))
+        n = 0
+        while True:
+            n += 1
+            if self.mode == "flip":
+                await response.write(band(2, b"Compressing objects: %3d%%\r" % (1 + n % 2)))
+            elif self.mode == "label":
+                await response.write(band(2, b"Stage %d: 5%%\r" % n))
+            elif self.mode == "volume":
+                await response.write(band(2, b"Enumerating objects: " + b"x" * 60000 + b"\r"))
+            else:
+                await response.write(band(1, b"x"))
+            await asyncio.sleep(0.1)
 
 
-async def test_a_host_that_trickles_progress_cannot_hold_a_listing_for_ever(tmp_path: Path) -> None:
-    """R3-3: every host is hostile. A progress byte every 0.1 s and never a pack is a sign of life by every weak sign (stderr
-    lines, the group's I/O); only data that arrives extends the stall limit beyond a few times its length."""
+@pytest.fixture
+async def chatty(tmp_path: Path) -> AsyncIterator[tuple[ChattyHost, str, str]]:
     seed = working_copy(tmp_path / "seed")
     (seed / "a.txt").write_bytes(b"alpha\n")
     git("add", "-A", cwd=seed)
@@ -426,22 +448,47 @@ async def test_a_host_that_trickles_progress_cannot_hold_a_listing_for_ever(tmp_
         (tmp_path / f"{name}.pem").write_text(text_)
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     tls.load_cert_chain(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
-    host = TrickleHost(tmp_path / "srv")
+    host = ChattyHost(tmp_path / "srv")
     await host.start("127.0.0.1", tls=tls)
-    try:
-        (tmp_path / "home").mkdir()
-        runner = GitFetchRunner(
-            "/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home",
-            ca_file=str(tmp_path / "ca.pem"), silence_s=0.5, tick_s=0.05,
-        )
-        repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
-        started = time.monotonic()
+    yield host, str(tmp_path / "ca.pem"), git("rev-parse", "HEAD", cwd=seed).strip()
+    await host.stop()
+
+
+@pytest.mark.parametrize("mode", ["flip", "label", "volume", "drip"])
+async def test_a_hostile_host_cannot_hold_a_listing_beyond_its_derived_limits(chatty: tuple[ChattyHost, str, str], tmp_path: Path, mode: str) -> None:
+    """R4-1: nothing the host prints or drips is a sign of life. With a first-byte wait of 0.5 s and a deadline of 3 s, every
+    shape ends the fetch within the deadline: the printing ones at the first-byte limit (no byte of pack arrives), the dripping
+    one at the deadline."""
+    host, ca, head = chatty
+    host.mode = mode
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, tick_s=0.05, limits=lambda: (0.5, 3.0))
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    started = time.monotonic()
+    with pytest.raises(ListingError) as err:
+        await asyncio.wait_for(repo.refresh(KEY, head, stop=Never()), 30)
+    assert err.value.failure.kind == "stalled" and err.value.failure.detail in {"first_byte", "deadline"}, err.value.failure
+    assert time.monotonic() - started < 10
+    if mode != "drip":
+        assert err.value.failure.detail == "first_byte"
+
+
+@pytest.mark.parametrize(("delay", "limit", "killed"), [(1.0, 5.0, False), (3.0, 8.0, False), (3.0, 1.0, True)])
+async def test_an_honest_host_that_enumerates_for_a_while_is_killed_only_beyond_its_first_byte_limit(
+    slow_host: tuple[GitHttpHost, str, str], tmp_path: Path, delay: float, limit: float, killed: bool
+) -> None:
+    """R4-1 (honest) / R4-2: a server that takes 3 s before its first byte is healthy at a limit derived for that size of work
+    and dead at one derived for a small repository; what it prints while it works changes neither."""
+    host, ca, head = slow_host
+    host.delay_s = delay
+    (tmp_path / "home").mkdir()
+    runner = GitFetchRunner("/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, tick_s=0.05, limits=lambda: (limit, 60.0))
+    if killed:
         with pytest.raises(ListingError) as err:
-            await asyncio.wait_for(repo.refresh(KEY, git("rev-parse", "HEAD", cwd=seed).strip(), stop=Never()), 40)
-        assert err.value.failure.kind == "stalled", err.value.failure
-        assert time.monotonic() - started < 20
-    finally:
-        await host.stop()
+            await repo_refresh(runner, tmp_path, head)
+        assert err.value.failure.detail == "first_byte"
+    else:
+        await repo_refresh(runner, tmp_path, head)
 
 
 async def test_a_stall_limit_shorter_than_the_tick_is_honoured_not_rounded_up_to_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,11 +499,11 @@ async def test_a_stall_limit_shorter_than_the_tick_is_honoured_not_rounded_up_to
     seen: dict[str, float | None] = {}
 
     async def fake(args: object, **kw: float | None) -> RunResult:
-        seen.update(tick=kw.get("tick_s"), silence=kw.get("silence_s"))
+        seen.update(tick=kw.get("tick_s"), first=kw.get("first_byte_s"))
         return RunResult(0, b"", "")
 
     monkeypatch.setattr(git_source, "run_git", fake)
-    runner = GitFetchRunner("/usr/bin/git", "https://localhost:1/x.git", lambda: None, tmp_path, tick_s=1.0, silence_s=0.3)
+    runner = GitFetchRunner("/usr/bin/git", "https://localhost:1/x.git", lambda: None, tmp_path, tick_s=1.0, limits=lambda: (0.3, 3.0))
     (tmp_path / "repo").mkdir()
     await runner(tmp_path / "repo", "a" * 40, stop=Never())
-    assert seen["silence"] == 0.3 and seen["tick"] is not None and seen["tick"] <= 0.3 / 4 + 1e-9, seen
+    assert seen["first"] == 0.3 and seen["tick"] is not None and seen["tick"] <= 0.3 / 4 + 1e-9, seen

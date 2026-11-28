@@ -168,13 +168,15 @@ def test_the_operator_cap_and_a_full_disk_are_respected(tmp_path, monkeypatch) -
     assert measure_budget(tmp_path, concurrent_fetches=1).disk_bytes == 0
 
 
-def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(tmp_path) -> None:
+def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(tmp_path, monkeypatch) -> None:
     """R3-6: the cursor sizes a chunk to what is free after the other fetches' commitments (``mem_anon_bytes``) and the
     ledger is asked about the same memory before them (``mem_anon_bytes + mem_committed``), taking the live commitments off
     itself: a chunk sized beside a committed fetch is admitted, one that no longer fits is refused, nothing is subtracted
     twice."""
+    from app.connectors.core.base.content_cache import rss_ledger
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
+    monkeypatch.setattr(rss_ledger, "children_rss_anon", lambda _pid: 0)  # nothing of the commitment is resident yet
     ledger = RssLedger(tmp_path / "ledger")
     held = ledger.admit(256 * MIB, available=10**15)
     assert held is not None
@@ -205,3 +207,44 @@ def test_a_chunk_is_priced_the_same_by_the_cursor_and_by_the_admission() -> None
 
 def test_effective_cpus_is_at_least_one() -> None:
     assert sb.effective_cpus() >= 1
+
+
+def test_a_chunk_the_budget_sized_is_admitted_when_two_fetches_share_the_memory(tmp_path, monkeypatch) -> None:
+    """R4-6: with ``concurrent_fetches=2`` each gets half of what is free after the commitments; the ledger takes off all the
+    commitments once, so admission must be asked about the gross figure whole (``mem_committed`` is the total, not a share)."""
+    from app.connectors.core.base.content_cache import rss_ledger
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
+
+    monkeypatch.setattr(rss_ledger, "children_rss_anon", lambda _pid: 0)
+    limit = 8 * GIB
+    monkeypatch.setattr(sb, "memory_limit", lambda: limit)
+    monkeypatch.setattr(sb, "_anonymous_in_use", lambda _limit: GIB)
+    ledger = RssLedger(tmp_path / "ledger")
+    assert ledger.admit(2 * GIB, available=limit) is not None
+    budget = measure_budget(tmp_path, concurrent_fetches=2, ledger=ledger)
+    assert ledger.admit(budget.mem_anon_bytes, available=budget.mem_anon_bytes + budget.mem_committed) is not None
+
+
+def test_a_running_fetch_at_its_peak_is_counted_once(tmp_path, monkeypatch) -> None:
+    """R4-6: what a fetch committed and its git children already hold is in the cgroup's anonymous memory; the ledger counts
+    only the part not yet resident, so the running fetch is not subtracted twice."""
+    import subprocess
+    import sys
+
+    from app.connectors.core.base.content_cache.rss_ledger import RssLedger
+
+    held = 200 * MIB
+    child = subprocess.Popen(
+        [sys.executable, "-c", f"import sys, time\nb = bytearray({held})\nfor i in range(0, len(b), 4096): b[i] = 1\nprint('up', flush=True)\ntime.sleep(60)"],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert child.stdout.readline().strip() == b"up"
+        ledger = RssLedger(tmp_path / "ledger")
+        assert ledger.admit(300 * MIB, available=10**15) is not None  # this process committed 300 MiB; its child holds 200 MiB
+        outstanding = ledger.committed()
+        assert outstanding <= 300 * MIB - 180 * MIB, f"the resident part was counted again: {outstanding / MIB:.0f} MiB outstanding"
+        assert outstanding >= 50 * MIB
+    finally:
+        child.kill()
+        child.wait()

@@ -334,15 +334,14 @@ async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_
     calls: list[float | None] = []
 
     async def stall_first(self: object, repo: object, sha: str, *, stop: object) -> object:
-        silence = self.silence_s() if callable(self.silence_s) else self.silence_s  # type: ignore[attr-defined]
-        calls.append(silence)
+        calls.append(self.limits()[0])  # type: ignore[attr-defined]
         if len(calls) == 1:
-            return git_source.FetchResult(0, git_cli.GitFailure("stalled"))
+            return git_source.FetchResult(0, git_cli.GitFailure("stalled", "first_byte"))
         return await real(self, repo, sha, stop=stop)  # type: ignore[arg-type]
 
     monkeypatch.setattr(git_source.GitFetchRunner, "__call__", stall_first)
     assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is True
-    assert len(calls) == 2 and calls[1] == pytest.approx(2 * calls[0]), calls
+    assert len(calls) == 2 and calls[1] > calls[0], calls
     assert not rig.rest.await_count, "the sync fell back to REST"
 
 
@@ -353,20 +352,18 @@ async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_
 
     repos, _ = rig.repos()
     sync = repos.git
-    before = sync._listing_liveness()
 
     async def stall(*_a: object, **_k: object) -> None:
-        raise ListingError(git_cli.GitFailure("stalled"))
+        raise ListingError(git_cli.GitFailure("stalled", "first_byte"))
 
     monkeypatch.setattr(sync, "_full_sync", stall)
     assert await sync.full_sync(rig.source.repo(), rig.source.head()) is None
-    assert sync._listing_liveness() == pytest.approx(4 * before), "one doubling per kill, two kills in the sync"
+    assert sync._stall_factor["listing"] == 4.0, "one doubling per kill, two kills in the sync"
     monkeypatch.undo()
     fresh, _ = rig.repos()  # the delta path on its own: its listing fetch stalls twice too
-    base = fresh.git._listing_liveness()
     monkeypatch.setattr(git_source.ListingRepo, "refresh", lambda self, key, sha, *, stop: stall())
     assert await fresh.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is None
-    assert fresh.git._listing_liveness() == pytest.approx(4 * base), "the delta path does not learn from a stall"
+    assert fresh.git._stall_factor["listing"] == 4.0, "the delta path does not learn from a stall"
 
 
 async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -380,9 +377,21 @@ async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypa
     repos, _ = rig.repos()
 
     async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
-        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled"))
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
 
     monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
     await repos._full_sync(rig.source.repo(), rig.source.head())
     assert repos.git._stall_factor.get("chunk", 1.0) >= 2.0
     assert repos.git._stall_factor.get("listing", 1.0) == 1.0, "a chunk's stall raised the listing's limit"
+
+
+async def test_a_finished_fetch_eases_a_raised_limit_back_through_the_observer(rig: SyncRig) -> None:
+    """SF4: the ease-back is wired to the observer the fetches report to, not only callable."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    repos.git._stall_factor["listing"] = 4.0
+    repos.git._observe(FetchObservation("chunk", 10, 10, 1.0, 0.1))
+    assert repos.git._stall_factor["listing"] == 4.0, "a chunk's success eased the listing's limit"
+    repos.git._observe(FetchObservation("listing", 10, 0, 1.0, 0.1, units=10))
+    assert repos.git._stall_factor["listing"] == 2.0

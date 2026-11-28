@@ -59,7 +59,6 @@ from app.connectors.core.base.content_cache.size_budget import (
 )
 from app.connectors.core.base.content_cache.source_choice import (
     BOOTSTRAP_GIT,
-    PRIOR_GAP_S,
     AccountWindow,
     AmortisedOutstanding,
     DeltaRates,
@@ -71,9 +70,11 @@ from app.connectors.core.base.content_cache.source_choice import (
     choose_delta,
     choose_source,
     chunk_capacity,
-    chunk_liveness_s,
+    chunk_expected_bytes,
+    data_deadline_s,
+    fetch_limits,
+    first_byte_limit_s,
     git_rates,
-    liveness_s,
     observe_fetch,
     use_size_walk,
     wait_or_defer,
@@ -134,6 +135,8 @@ _HEARTBEATS = HeartbeatWatcher()
 DELTA_BOOTSTRAP: Final = DeltaRates(delta_per_path_s=0.02, full_listing_s=10.0, full_per_path_s=0.0002)
 # The size assumed for a repository this account has never listed (replaced by the median of the ones it has).
 _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
+_PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 bytes a path (linux, chromium); until one is seen
+_MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
 class _Stalled:
     """A listing fetch was killed for silence; the limit has been raised: the same sync tries git once more."""
 
@@ -149,7 +152,7 @@ class _Named:
         self._repo = repo
         self.full_name = full_name
 
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._repo, name)
 
 
@@ -307,7 +310,7 @@ class GitSync:
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
-                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_liveness, server_timeout_s=self._read_timeout,
+                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, server_timeout_s=self._read_timeout,
             )
         return self._content
 
@@ -342,6 +345,8 @@ class GitSync:
     def _observe(self, fetch: FetchObservation) -> None:
         observe_fetch(self.rates, fetch)
         self._relearn_after_success(fetch.kind)
+        if fetch.kind == "listing" and fetch.units > 0 and fetch.bytes_received > 0:
+            self.rates.observe("listing_bytes_per_unit", fetch.bytes_received / fetch.units)
         if fetch.kind == "chunk":
             self.rates.observe("chunk_s", fetch.elapsed_s)
             if fetch.objects and fetch.blob_bytes:
@@ -364,39 +369,37 @@ class GitSync:
         return max(1, MAX_WANTS >> min(self._deferrals.get(key, 0), 20))
 
     def _read_timeout(self) -> float:
-        """How long one read from ``content.git`` may take: the stall limit of a fetch of the largest indexable blob."""
-        return liveness_s(git_rates(self.rates), self._gap_p99(), CODE_FILE_MAX_SIZE_BYTES, self._first_byte_p99())
+        """How long one read from ``content.git`` may take: the first byte, then the largest indexable blob at the low
+        percentile of the whole-run rate this account has shown."""
+        return first_byte_limit_s(self.rates, 0) + data_deadline_s(self.rates, CODE_FILE_MAX_SIZE_BYTES, "run_bps")
 
-    def _gap_p99(self) -> float:
-        return self.rates.estimate("gap_s", PRIOR_GAP_S, 0.99)
+    def _units(self, key: RepoKey) -> int:
+        """The size of a listing's work before it is fetched: the paths the last listing of this repository had, else the
+        median of the repositories this account has listed, else the prior."""
+        return self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL))
 
-    def _first_byte_p99(self) -> float:
-        return self.rates.estimate("connect_s", 0.0, 0.99)
+    def _listing_limits(self, key: RepoKey) -> tuple[float, float]:
+        units = self._units(key)
+        expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.99)
+        return fetch_limits(
+            self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0)
+        )
 
-    def _chunk_base(self, plan: ChunkPlan) -> float:
-        # The bytes a chunk is expected to bring: its known sizes plus its unknown members at the account's mean blob
-        # (the floor is the worst case for memory, not what to wait for).
-        return chunk_liveness_s(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
+    def _chunk_limits(self, plan: ChunkPlan) -> tuple[float, float]:
+        blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
+        expected = blob_bytes * git_rates(self.rates).want_factor
+        return fetch_limits(
+            self.rates, units=len(plan.shas), expected_bytes=expected, key="run_bps", factor=self._stall_factor.get("chunk", 1.0)
+        )
 
-    def _listing_base(self) -> float:
-        # A tree-only fetch's bytes are not known beforehand: its stall limit is the gap a healthy fetch shows (and the
-        # longest wait for a first sign seen) plus a refetch's fixed cost.
-        return liveness_s(git_rates(self.rates), self._gap_p99(), 0, self._first_byte_p99())
-
-    def _chunk_liveness(self, plan: ChunkPlan) -> float:
-        return self._chunk_base(plan) * self._stall_factor.get("chunk", 1.0)
-
-    def _listing_liveness(self) -> float:
-        return self._listing_base() * self._stall_factor.get("listing", 1.0)
-
-    def _learn_from_stall(self, kind: str, base_s: float, cap_s: float) -> None:
-        """A fetch of ``kind`` was killed for silence: too early for a slow host, or the host is dead. The next limit of that
-        kind is twice the last (a slow-but-alive host is not killed at the same point again) but never more than ``cap_s``,
-        four times what the same fetch would be given from the priors alone (two doublings past them): a host that hangs
-        every time is held for no more than that, not for four times as long after each stall. A kill is not fed to the rates (only fetches that finished are
-        evidence of how long a host takes), so one stalled chunk cannot stretch the listing's limit, and the other way."""
-        factor = self._stall_factor.get(kind, 1.0)
-        self._stall_factor[kind] = min(2.0 * factor, max(factor, 4.0 * cap_s / max(base_s, 1e-9)))
+    def _learn_from_stall(self, kind: str) -> None:
+        """A fetch of ``kind`` was killed for waiting too long for its first byte: the limit was too early for this host or
+        this size, or the host is dead. The next limit of that kind doubles (a slow-but-alive host is not killed at the same
+        point again). ``fetch_limits`` keeps the first-byte wait below the data deadline of the same fetch, which is derived
+        from the bytes expected and the account's low-percentile rate: that, not a ratio, is the most a dead host can cost.
+        A kill is not fed to the rates (only fetches that finished are evidence of how long a host takes), so one stalled chunk
+        cannot stretch the listing's limit, and the other way."""
+        self._stall_factor[kind] = min(2.0 * self._stall_factor.get(kind, 1.0), _MAX_STALL_FACTOR)
 
     def _relearn_after_success(self, kind: str) -> None:
         """A fetch of ``kind`` finished: its observed times are now in the rates, so the stall factor eases back."""
@@ -404,11 +407,10 @@ class GitSync:
             self._stall_factor[kind] = max(1.0, self._stall_factor[kind] / 2.0)
 
     def _learn_listing_stall(self) -> None:
-        self._learn_from_stall("listing", self._listing_base(), liveness_s(BOOTSTRAP_GIT, PRIOR_GAP_S, 0, PRIOR_GAP_S))
+        self._learn_from_stall("listing")
 
     def _learn_chunk_stall(self, plan: ChunkPlan) -> None:
-        expected = sum(size for _, size in plan.known) + plan.unknown * self._blob_mean()
-        self._learn_from_stall("chunk", self._chunk_base(plan), liveness_s(BOOTSTRAP_GIT, PRIOR_GAP_S, expected, PRIOR_GAP_S))
+        self._learn_from_stall("chunk")
 
     async def _refresh_own(self, key: RepoKey | None = None) -> None:
         """Measures (off the loop) this process's footprint in the cache and what the next listing refresh will need:
@@ -433,11 +435,12 @@ class GitSync:
         )
 
     def _listing(self, repo: GhObject) -> ListingRepo:
+        key = self.key_of(repo.id)
         runner = GitFetchRunner(
             self.git_bin, self._remote(repo).url, lambda: self._remote(repo).token, self.cache_root / ".git-home",
             on_spawn=self._spawn_hook, ca_file=self.ca_file,
             # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
-            fsize_bytes=lambda: self._measure().disk_bytes, silence_s=self._listing_liveness, observer=self._observe,
+            fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), units=self._units(key), observer=self._observe,
         )
         return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
 
@@ -557,7 +560,7 @@ class GitSync:
             return False
         except ListingError as err:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
-            if err.failure.kind == "stalled":
+            if err.failure.kind == "stalled" and err.failure.detail == "first_byte":
                 self._learn_listing_stall()
                 return _Stalled()
             if err.failure.kind == "redirect":
@@ -757,8 +760,6 @@ class GitSync:
                     continue
                 if step.kind is StepKind.REST:
                     self.stats.rest += len(step.shas)
-                    if step.failure.startswith("stalled"):
-                        self._learn_chunk_stall(step.plan)
                 if step.sizes:
                     index.set_sizes(step.sizes.items())
                 if step.kind is StepKind.OVERSIZE:
@@ -991,7 +992,7 @@ class GitSync:
             return None
         except ListingError as err:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
-            if err.failure.kind == "stalled":
+            if err.failure.kind == "stalled" and err.failure.detail == "first_byte":
                 self._learn_listing_stall()
                 return _Stalled()
             return _Redirected() if err.failure.kind == "redirect" else None

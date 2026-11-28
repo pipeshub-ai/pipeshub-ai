@@ -67,7 +67,10 @@ class RssLedger:
             return list(rows)
 
     def committed(self) -> int:
-        return sum(r.committed for r in self.rows())
+        """What the live rows have committed and not yet taken: a fetch's commitment is the peak it expects, and the part of it
+        its git children already hold shows in the cgroup's anonymous memory, which the budget has read; counting that part
+        here as well would count a running fetch twice."""
+        return _outstanding(self.rows())
 
     def reap(self) -> int:
         """Drop the rows of dead or recycled pids now; returns how many were dropped."""
@@ -80,7 +83,7 @@ class RssLedger:
     def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
         """Commit ``expected`` bytes for this process and return the ticket, or None when they do not fit now."""
         with self._locked() as rows:
-            if available - sum(r.committed for r in rows) < expected + reserve:
+            if available - _outstanding(rows) < expected + reserve:
                 return None
             pid = os.getpid()
             ticket = uuid.uuid4().hex
@@ -90,6 +93,15 @@ class RssLedger:
     def release(self, ticket: str) -> None:
         with self._locked() as rows:
             rows[:] = [r for r in rows if r.ticket != ticket]
+
+
+def _outstanding(rows: Sequence[LedgerRow]) -> int:
+    """Committed bytes not yet resident: per process, its rows' commitments less the anonymous memory its children (git and
+    its helpers; never the process itself, which also holds everything else) hold now."""
+    per_pid: dict[int, int] = {}
+    for row in rows:
+        per_pid[row.pid] = per_pid.get(row.pid, 0) + row.committed
+    return sum(max(0, held - children_rss_anon(pid)) for pid, held in per_pid.items())
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,3 +233,8 @@ def group_io_bytes(pid: int) -> int:
         total += _io_of(current)
         todo.extend(_children_of(current))
     return total
+
+
+def children_rss_anon(pid: int) -> int:
+    """``RssAnon`` of everything below ``pid``, not of ``pid`` itself."""
+    return sum(group_rss_anon(child) for child in _children_of(pid))

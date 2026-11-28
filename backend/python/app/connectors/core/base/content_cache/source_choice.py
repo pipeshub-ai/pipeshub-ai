@@ -220,7 +220,7 @@ def choose_source(inp: SourceInputs, mode: Mode = "auto") -> SourceDecision:
 # the live probe of 2,000 wants on a public repository measured 0.27.
 BOOTSTRAP_GIT = GitRates(connect_s=1.0, build_s=0.5, throughput_bps=20e6, want_factor=1.0, requests_per_chunk=1)
 # The gap between signs of life of a healthy fetch before one has been seen (the measured worst was 1.25 s).
-PRIOR_GAP_S = 12.5
+PRIOR_GAP_S = 12.5  # (kept for callers that name it)
 
 
 def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRates:
@@ -234,47 +234,76 @@ def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRa
     )
 
 
-def liveness_s(rates: GitRates, gap_p99_s: float, chunk_bytes: float, first_byte_p99_s: float = 0.0) -> float:
-    """How long a fetch may show no sign of life before it is killed and fetched again (D3 rule b): the p99 gap a
-    healthy fetch shows, plus what a refetch would cost (the server's build and the chunk's bytes at the flowing rate).
-    Waiting longer than a refetch costs is the worse trade; waiting less kills a fetch that was only slow."""
-    refetch = rates.connect_s + rates.build_s
-    if _finite_pos(rates.throughput_bps) and math.isfinite(chunk_bytes) and chunk_bytes > 0:
-        refetch += rates.want_factor * chunk_bytes / rates.throughput_bps
-    # Never below the longest wait for a first sign this account's hosts have shown (the server's build is silent
-    # without progress), and a kill that proved to be too early has been learned as a longer wait (``GitSync``).
-    # Twice the worst wait seen: a host (or a loaded machine) a little slower than anything observed is alive, and a
-    # limit set at the observed maximum would kill every second healthy fetch.
-    return 2.0 * max(gap_p99_s, first_byte_p99_s, 0.0) + refetch
+# What a host that has never been observed is given. They are priors, replaced by the first observations; they bound nothing
+# once the account has a history. The throughput prior is the slowest the slice's own gate has measured end to end
+# (1.1 GB of pack under a 300 MB memory limit, connectivity check included, took about 1,000 s).
+PRIOR_FIRST_BYTE_S = 12.5
+PRIOR_LOW_THROUGHPUT_BPS = 1e6
+LOW_QUANTILE = 0.1
+SLACK = 2.0  # a host a little slower than anything observed is alive: the limit is twice the worst expectation
 
 
-def chunk_liveness_s(observed: ObservedRates, known: Iterable[tuple[str, int]], unknown: int, prior_blob_bytes: int) -> float:
-    """The stall limit of a chunk from what ``observed`` knows: the bytes it is expected to bring (its known sizes plus its
-    unknown members at the observed mean blob, the prior until one has been seen) and the waits this account's hosts have
-    shown. The one rule for ``GitSync`` and for any harness that fetches a chunk."""
+def first_byte_limit_s(observed: ObservedRates, units: int) -> float:
+    """How long a fetch may take to show its first received byte. The server enumerates before it sends, so the wait grows
+    with the work (``units``: tree entries of a listing, wants of a chunk): the account's p99 of the first-byte times plus
+    the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
+    base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 0.99)
+    per_unit = observed.estimate("first_byte_per_unit_s", 0.0, 0.99)
+    return SLACK * (base + max(units, 0) * per_unit)
+
+
+def data_deadline_s(observed: ObservedRates, expected_bytes: float, key: str) -> float:
+    """How long the data phase (the pack, and the silent connectivity check after it) may take: the expected bytes over a
+    low percentile of the whole-run rate this account has shown for ``key``, the prior until one has been seen."""
+    rate = observed.estimate(key, PRIOR_LOW_THROUGHPUT_BPS, LOW_QUANTILE)
+    # plus the fixed work after the first byte (index-pack's resolve, the connectivity check): the account's p99 of it
+    after = observed.estimate("after_first_byte_s", PRIOR_FIRST_BYTE_S, 0.99)
+    return SLACK * (max(expected_bytes, 0.0) / rate + after) if _finite_pos(rate) else INF
+
+
+def fetch_limits(
+    observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0
+) -> tuple[float, float]:
+    """``(first_byte_s, deadline_s)`` of one fetch. ``factor`` is what earlier first-byte kills taught (doubling per kill). The
+    first-byte limit it scales never exceeds the data deadline of the same fetch (a host that needs longer to say its first
+    byte than the whole pack is allowed is dead), except that a retry always gets at least one doubling of the account's own
+    limit (on a slow account that limit is already above the data deadline). The whole fetch never exceeds first byte plus data
+    deadline: that is the most a hostile host can cost, in time, of this fetch."""
+    base = first_byte_limit_s(observed, units)
+    data = data_deadline_s(observed, expected_bytes, key)
+    first = min(base * max(factor, 1.0), max(2.0 * base, data))
+    return first, first + data
+
+
+def chunk_expected_bytes(observed: ObservedRates, known: Iterable[tuple[str, int]], unknown: int, prior_blob_bytes: int) -> float:
+    """The bytes a chunk is expected to bring: its known sizes plus its unknown members at this account's mean blob (the floor
+    is the worst case for memory, not what to wait for), times the pack's observed ratio to the blob bytes."""
     mean = int(observed.estimate("blob_mean_bytes", prior_blob_bytes))
-    expected = sum(size for _, size in known) + unknown * mean
-    return liveness_s(
-        git_rates(observed), observed.estimate("gap_s", PRIOR_GAP_S, 0.99), expected, observed.estimate("connect_s", 0.0, 0.99)
-    )
+    return sum(size for _, size in known) + unknown * mean
 
 
 def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
-    """Feeds one finished fetch to the rates: time to first byte (the server's build included, the client cannot
-    split them), the p99 gap between signs of life, and for a want-mode chunk the bytes per second once flowing and
-    the received bytes over the blob bytes wanted."""
+    """Feeds one finished fetch to the rates: the time to the first received byte (and its growth per unit of work beyond the
+    account's fastest), the whole-run rate, and for a want-mode chunk the bytes per second once flowing and the received
+    bytes over the blob bytes wanted."""
     if fetch.first_progress_s is not None:
+        fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)
+        if fetch.units > 0:
+            observed.observe("first_byte_per_unit_s", max(0.0, fetch.first_progress_s - fastest) / fetch.units)
         if fetch.kind == "chunk":
             observed.observe("build_s", 0.0)
-    if fetch.gap_p99_s > 0:
-        observed.observe("gap_s", fetch.gap_p99_s)
-    if fetch.kind != "chunk" or fetch.bytes_received <= 0:
+    if fetch.first_progress_s is not None:
+        observed.observe("after_first_byte_s", max(0.0, fetch.elapsed_s - fetch.first_progress_s))
+    if fetch.bytes_received <= 0:
         return
-    # Bandwidth is read only from a run in which the bytes took longer than the wait for them: a run that ended at or
-    # just after its first sign says how long the host takes to answer, not how fast it sends (dividing by a flowing
-    # time near zero gave 130 GB/s, a tiny chunk over a whole run gave 2 kB/s).
+    # Rates are read only from a run in which the bytes took longer than the wait for them: a run that ended at or just
+    # after its first byte says how long the host takes to answer, not how fast it sends.
     first = fetch.first_progress_s or 0.0
+    if fetch.elapsed_s > 2 * first and fetch.elapsed_s > 0:
+        observed.observe("run_bps" if fetch.kind == "chunk" else "listing_bps", fetch.bytes_received / fetch.elapsed_s)
+    if fetch.kind != "chunk":
+        return
     flowing = fetch.elapsed_s - first
     if flowing > first and flowing > 0:
         observed.observe("throughput_bps", fetch.bytes_received / flowing)

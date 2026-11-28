@@ -31,11 +31,19 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
-from app.connectors.core.registry.filters import FilterOption, FilterOptionsResponse, SyncFilterKey
+from app.connectors.core.registry.filters import (
+    FilterOption,
+    FilterOptionsResponse,
+    SyncFilterKey,
+)
 
 from .constants import (
     _FILTER_OPTIONS_MAX_PER_PAGE as _MAX_PER_PAGE,
+)
+from .constants import (
     _FILTER_OPTIONS_MAX_SCAN_PAGES as _MAX_SCAN_PAGES,
+)
+from .constants import (
     _ORG_SCOPE_CACHE_TTL_SECONDS,
     _SEARCH_PUBLIC_PAGES_PER_REQUEST,
     SEARCH_RESULTS_HARD_CAP,

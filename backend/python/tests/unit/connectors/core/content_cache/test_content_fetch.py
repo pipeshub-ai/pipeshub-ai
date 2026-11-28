@@ -367,10 +367,30 @@ async def test_stop_kills_the_fetch_leaves_no_staging_dir_and_no_process(rig: Ri
     assert [s.disposition for s in steps] == ["deferred"]
 
 
-async def test_a_stalled_fetch_is_killed_after_the_silence_threshold(rig: Rig) -> None:
+async def test_a_fetch_that_receives_no_byte_in_time_is_killed_at_the_first_byte_limit(rig: Rig) -> None:
     rig.host.delay_s = 4
-    result = await rig.cache().fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET, silence_s=1.0)
-    assert result.failure is not None and result.failure.kind == "stalled"
+    result = await rig.cache().fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET, limits=(1.0, 30.0))
+    assert result.failure is not None and result.failure.kind == "stalled" and result.failure.detail == "first_byte"
+
+
+async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_the_limit_the_kill_taught(rig: Rig) -> None:
+    """R4-2 (D3 rule b): refetch once before the members go to REST. The first attempt waits for a host that answers after
+    1.5 s with a 0.5 s limit; ``on_stall`` is what a caller learns from the kill, and the second attempt's limit is its doing."""
+    rig.host.delay_s = 1.5
+    asked: list[tuple[float, float]] = []
+    factor = {"v": 1.0}
+
+    def liveness(_plan: object) -> tuple[float, float]:
+        asked.append((0.5 * factor["v"], 60.0))
+        return asked[-1]
+
+    def learn(_plan: object) -> None:
+        factor["v"] *= 8
+
+    cache = rig.cache(liveness=liveness, on_stall=learn)
+    parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
+    assert [p.disposition for p in parts] == ["present"], parts
+    assert [a[0] for a in asked] == [0.5, 4.0], asked
 
 
 async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig: Rig) -> None:

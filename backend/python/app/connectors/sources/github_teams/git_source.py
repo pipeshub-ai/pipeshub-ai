@@ -134,14 +134,16 @@ class GitFetchRunner:
         fsize_bytes: int | Callable[[], int | None] | None = None,
         on_spawn: Callable[[Path, int], None] | None = None,
         tick_s: float = STOP_TICK_S,
-        silence_s: float | Callable[[], float | None] | None = None,
+        limits: Callable[[], tuple[float | None, float | None]] | None = None,
+        units: int = 0,
         observer: Callable[[FetchObservation], None] | None = None,
     ) -> None:
-        """``fsize_bytes`` (the disk the fetch may write) and ``silence_s`` (how long without a sign of life before the
-        fetch is killed) are numbers or callables read when the fetch starts: both come from measurements of the moment."""
+        """``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
+        ``source_choice.fetch_limits``) are numbers or callables read when the fetch starts: both come from measurements of
+        the moment. ``units`` is the size of the work (tree entries) the first-byte wait scales with."""
         self.git_bin, self.remote_url, self.token, self.home = git_bin, remote_url, token, home
         self.ca_file, self.threads, self.fsize_bytes = ca_file, threads, fsize_bytes
-        self.on_spawn, self.tick_s, self.silence_s = on_spawn, tick_s, silence_s
+        self.on_spawn, self.tick_s, self.limits, self.units = on_spawn, tick_s, limits, units
         self.observer = observer
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
@@ -164,7 +166,7 @@ class GitFetchRunner:
             "--no-auto-gc",
             # The commit the previous sync recorded is what the server is told we have; a first fetch has none.
             *([f"--negotiation-tip={SYNCED_REF}"] if (repo / SYNCED_REF).is_file() else []),
-            "--progress",  # the server's build then sends lines: a sign of life (read, never kept or logged)
+            "--progress",  # lets the server report its build; the text is read for the failure class only, never trusted for time
             "origin",
             sha,
         ]
@@ -175,16 +177,17 @@ class GitFetchRunner:
     async def __call__(self, repo: Path, sha: str, *, stop: StopSignal) -> FetchResult:
         before = await asyncio.to_thread(_tree_bytes, repo)
         fsize = self.fsize_bytes() if callable(self.fsize_bytes) else self.fsize_bytes
-        silence = self.silence_s() if callable(self.silence_s) else self.silence_s
-        tick = self.tick_s if not silence else max(0.02, min(self.tick_s, silence / 4))  # a limit under the tick is real
+        first_byte, deadline = self.limits() if self.limits is not None else (None, None)
+        tick = self.tick_s if not first_byte else max(0.02, min(self.tick_s, first_byte / 4))  # a limit under the tick is real
         run = await run_git(
             self.git_args(repo, sha),
             env=self.env(),
             fsize_bytes=fsize,
             stop=lambda: stop.reason() is not None,
             tick_s=tick,
-            silence_s=silence,
-            progress_of=lambda: _tree_bytes(repo),
+            first_byte_s=first_byte,
+            deadline_s=deadline,
+            progress_of=lambda: _tree_bytes(repo / "objects"),  # the pack git writes as it receives it: bytes received, not config or lock files
             on_spawn=(lambda pid, spawned=self.on_spawn: spawned(repo, pid)) if self.on_spawn else None,
             git_bin=self.git_bin,
         )
@@ -192,7 +195,7 @@ class GitFetchRunner:
         if run.stopped:
             return FetchResult(received, git_cli.GitFailure("stopped"))
         if run.stalled:
-            return FetchResult(received, git_cli.GitFailure("stalled"))
+            return FetchResult(received, git_cli.GitFailure("stalled", run.stall))
         if run.returncode:
             limit = bool(fsize) and await asyncio.to_thread(reached_file_limit, repo, fsize or 0)
             return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode, hit_file_limit=limit))
@@ -200,7 +203,7 @@ class GitFetchRunner:
             # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
             return FetchResult(received, filter_ignored=True)
         if self.observer is not None:
-            self.observer(FetchObservation.of("listing", run, received=received))
+            self.observer(FetchObservation.of("listing", run, received=received, units=self.units))
         return FetchResult(received)
 
 
@@ -700,7 +703,6 @@ async def content_steps(
     stop: StopSignal,
     members_for: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None,
     p99: int = BOOTSTRAP_P99,
-    silence_s: float | None = None,
     refresh: Callable[[], Awaitable[None]] | None = None,
     admission_wait: Callable[[float], float | None] | None = None,
     model: RssPricer | None = None,
@@ -712,7 +714,7 @@ async def content_steps(
 
     ``admission_wait(waited_s)`` answers a memory-admission refusal: seconds to wait before the chunk is tried again,
     or ``None`` to defer it to the next sync (see ``wait_or_defer``). A refusal never sends blobs to per-file REST.
-    ``silence_s=None`` leaves the stall limit to the cache's own liveness rule."""
+    The fetch's time limits come from the cache's own liveness rule (``ContentCache(liveness=...)``)."""
     cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model, max_wants=max_wants)
 
     async def budget() -> Budget:
@@ -729,7 +731,7 @@ async def content_steps(
         waited = 0.0
         while plan is not None:
             starved: list[ChunkPlan] = []
-            parts = cache.fetch_plan(key, plan, stop=stop, budget=await budget(), members=members, silence_s=silence_s)
+            parts = cache.fetch_plan(key, plan, stop=stop, budget=await budget(), members=members)
             async with contextlib.aclosing(parts):
                 async for part in parts:
                     _check(stop)

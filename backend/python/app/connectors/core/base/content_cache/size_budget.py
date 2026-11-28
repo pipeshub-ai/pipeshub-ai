@@ -222,7 +222,7 @@ def measure_budget(
     anon_free = max(0, gross - committed)
     anon_share = anon_free // share
     cache_headroom = max(0, limit - anon_used - gross) // share
-    return Budget(disk // share, anon_share, cache_headroom, inodes // share, committed // share)
+    return Budget(disk // share, anon_share, cache_headroom, inodes // share, committed)
 
 
 @dataclass(frozen=True, slots=True)

@@ -132,7 +132,8 @@ class ContentCache:
         rss: RssPricer | None = None,
         threads: int | None = None,
         observer: Callable[[FetchObservation], None] | None = None,
-        liveness: Callable[[ChunkPlan], float | None] | None = None,
+        liveness: Callable[[ChunkPlan], tuple[float | None, float | None]] | None = None,
+        on_stall: Callable[[ChunkPlan], None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float | Callable[[], float] = 30.0,
     ) -> None:
@@ -145,6 +146,7 @@ class ContentCache:
         self._rss = rss or BootstrapRss()
         self._observer = observer
         self._liveness = liveness
+        self._on_stall = on_stall
         self._threads = threads or effective_cpus()
         self._tick = tick_s
         self._server_timeout = server_timeout_s  # seconds, or a callable giving the limit of the moment
@@ -192,7 +194,7 @@ class ContentCache:
         stop: StopSignal,
         budget: Budget,
         members: Mapping[str, Sequence[str]] | None = None,
-        silence_s: float | None = None,
+        limits: tuple[float | None, float | None] | None = None,
     ) -> ChunkResult:
         """One chunk of ``plan.shas`` into ``content.git``; a failure is in the result, not raised."""
         wanted = tuple(dict.fromkeys(plan.shas))
@@ -205,8 +207,8 @@ class ContentCache:
         await self._init(content)
         remaining = wanted
         dropped: list[str] = []
-        if silence_s is None and self._liveness is not None:
-            silence_s = self._liveness(plan)
+        if limits is None and self._liveness is not None:
+            limits = self._liveness(plan)
         for attempt in (1, 2):
             ticket = None
             if self._ledger is not None:
@@ -218,7 +220,7 @@ class ContentCache:
                     held = self._ledger.committed()
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
-                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, silence_s)
+                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
@@ -252,7 +254,7 @@ class ContentCache:
         plan: ChunkPlan,
         stop: StopSignal,
         members: Mapping[str, Sequence[str]] | None,
-        silence_s: float | None,
+        limits: tuple[float | None, float | None] | None,
     ) -> _Once:
         staging = layout.staging_dir(self.cache_dir, key, uuid.uuid4().hex)
         try:
@@ -276,7 +278,8 @@ class ContentCache:
                 fsize_bytes=plan.fsize_bytes or None,
                 stop=lambda: stop.reason() is not None,
                 tick_s=self._tick,
-                silence_s=silence_s,
+                first_byte_s=limits[0] if limits else None,
+                deadline_s=limits[1] if limits else None,
                 progress_of=lambda: tree_size(staging / "objects"),
                 on_spawn=(lambda pid, spawned=self._on_spawn: spawned(staging, pid)) if self._on_spawn else None,
                 git_bin=self._git,
@@ -285,7 +288,7 @@ class ContentCache:
             if run.stopped:
                 return _Once(ChunkResult(0, (), 0, GitFailure("stopped")))
             if run.stalled:
-                return _Once(ChunkResult(0, (), 0, GitFailure("stalled")))
+                return _Once(ChunkResult(0, (), 0, GitFailure("stalled", run.stall)))
             if run.returncode != 0:
                 failure = classify_failure(
                     run.stderr,
@@ -358,7 +361,7 @@ class ContentCache:
         stop: StopSignal,
         budget: Budget,
         members: Mapping[str, Sequence[str]] | None = None,
-        silence_s: float | None = None,
+        limits: tuple[float | None, float | None] | None = None,
     ) -> AsyncGenerator[Resolved, None]:
         """Settles every member of ``plan``: yields ``present`` parts (in ``content.git``, sizes measured), ``rest``
         parts (per-file REST) and ``deferred`` parts. Never raises for size."""
@@ -366,10 +369,20 @@ class ContentCache:
             yield Resolved("rest", plan.shas, {}, plan, "below_floor")
             return
         queue = [plan]
+        retried: set[tuple[str, ...]] = set()
         ceiling: int | None = None
         while queue:
             part = queue.pop(0)
-            result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, silence_s=silence_s)
+            result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
+            if result.failure is not None and result.failure.kind == "stalled" and result.failure.detail == "first_byte" and part.shas not in retried:
+                # D3 rule b: a fetch killed for waiting too long for its first byte is fetched again once, with the limit that
+                # kill taught (``on_stall``), before its members go to REST. A kill at the deadline is not retried: the same
+                # limit would end the same way.
+                retried.add(part.shas)
+                if self._on_stall is not None:
+                    self._on_stall(part)
+                    limits = None  # re-derived by the liveness callback with what the kill taught
+                result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
             if result.not_our_ref:
                 yield Resolved("rest", result.not_our_ref, {}, part, "not_our_ref")
             failure = result.failure
