@@ -503,7 +503,11 @@ async function rollbackOnlineLocked(
     }
     // MongoDB is the store: the carriers let go of what only the move held (before the job ends, while its login still works); one that
     // does not keeps the job open, for a rollback run again
-    const { note: released, open } = await releaseAfterHandOver(rt, {
+    const {
+      note: released,
+      open,
+      unsaved,
+    } = await releaseAfterHandOver(rt, {
       js,
       failAt: o.failAt,
       phase: 'rolled_back',
@@ -520,8 +524,9 @@ async function rollbackOnlineLocked(
       if (!open) await js.finish('done');
       await clearMarkers(rt);
     } catch (e) {
+      // the release list was only in this job's memory, so nothing holds it for a rollback run again: not done
       return {
-        ok: true,
+        ok: !unsaved,
         stage: 'done',
         freezeMs: Date.now() - t0,
         message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): ${open ? '' : 'end the job and '}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${h.note}${released}`,

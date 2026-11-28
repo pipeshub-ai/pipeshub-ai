@@ -453,12 +453,13 @@ const named = (xs: Array<{ name: string; why: string }>): string =>
  * runs; the list then shrinks to the ones that did not, and a job this rollback ends is ended only after that write (a rollback run
  * again finishes either). When that first write fails the carriers still run (each may run twice): MongoDB is the store now, so a
  * rollback run again would find nothing to resume. `open`: the job stays open for the release (the caller must not end it); `left`:
- * a carrier did not let go and no job holds it for a retry (the rollback is not done); the sentence says what is left.
+ * a carrier did not let go and no job holds it for a retry (the rollback is not done); `unsaved`: the list is in the caller's job in
+ * memory only, so the caller's own save must write it or the rollback is not done; the sentence says what is left.
  */
 export async function releaseAfterHandOver(
   rt: MigrationRuntime,
   o: { js?: JobState; failAt?: string; phase?: string } = {},
-): Promise<{ note: string; open: boolean; left?: true }> {
+): Promise<{ note: string; open: boolean; left?: true; unsaved?: true }> {
   const carriers = carriersFor().filter((c) => c.released !== undefined);
   if (carriers.length === 0) return { note: '', open: false };
   const names = carriers.map((c) => c.name);
@@ -510,28 +511,34 @@ export async function releaseAfterHandOver(
     carriers,
     hookOn(o.failAt, 'released'),
   );
-  if (!js) {
-    // no job holds a list to retry from: say what is left, and `left` makes the rollback report it as not done
-    if (!failed.length)
-      return {
-        note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), but every carrier let go (${names.join(', ')}).`,
-        open: false,
-      };
-    return {
-      note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), and some did not let go of what the move held in PostgreSQL (${named(failed)}): nothing is left to retry them, so run \`reset --yes\` before a move again (it clears what every carrier holds).`,
-      open: false,
-      left: true,
-    };
-  }
+  // no job holds a list to retry from: say what is left, and `left` makes the rollback report it as not done
+  const unheld = (): { note: string; open: false; left?: true } =>
+    failed.length
+      ? {
+          note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), and some did not let go of what the move held in PostgreSQL (${named(failed)}): nothing is left to retry them, so run \`reset --yes\` before a move again (it clears what every carrier holds).`,
+          open: false,
+          left: true,
+        }
+      : {
+          note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), but every carrier let go (${names.join(', ')}).`,
+          open: false,
+        };
+  if (!js) return unheld();
   js.progress.release = { pending: failed.map((f) => f.name), end };
   try {
     await js.checkpoint();
   } catch (e) {
+    // the list was never written and no caller saves this job again (the offline rollback, attached to the move's job)
+    if (unrecorded !== undefined && !o.js) {
+      js.progress.release = undefined;
+      return unheld();
+    }
     // the job still names every carrier (each release may run twice): in memory too, so that no later save writes a list nobody named
     js.progress.release = { pending: names, end };
     return {
       note: ` The carriers' release could not be saved (${errText(e)})${failed.length ? `, and some did not let go (${named(failed)})` : ''}: job ${String(js.id)} stays open for ${names.join(', ')}: ${RETRY_RELEASE}.`,
       open: true,
+      ...(unrecorded !== undefined ? { unsaved: true as const } : {}),
     };
   }
   if (failed.length > 0)

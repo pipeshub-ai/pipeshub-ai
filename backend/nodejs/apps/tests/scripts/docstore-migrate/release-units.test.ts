@@ -9,9 +9,9 @@ import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
-import type {
+import {
   JobState,
-  Progress,
+  type Progress,
 } from '../../../src/scripts/docstore-migrate/state';
 
 describe('docstore-migrate: the online rollback lets the carriers go when its job cannot save the release', () => {
@@ -77,6 +77,9 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
     expect(ran).to.deep.equal(['qa-a', 'qa-b']);
     expect(r.open, r.note).to.equal(true);
     expect(r.left).to.equal(undefined);
+    expect(r.unsaved, "only the caller's save can write the list").to.equal(
+      true,
+    );
     expect(r.note).to.contain('stays open for qa-a, qa-b');
     expect(js.progress.release).to.deep.equal({
       pending: ['qa-a', 'qa-b'],
@@ -96,9 +99,63 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
     const r = await releaseAfterHandOver(rt, { js, phase: 'rolled_back' });
     expect(ran).to.deep.equal(['qa-a', 'qa-b']);
     expect(r.open, r.note).to.equal(true);
+    expect(r.unsaved).to.equal(undefined);
     expect(saved.map((p) => p.release)).to.deep.equal([
       { pending: ['qa-b'], end: true },
     ]);
     expect(ended).to.deep.equal([]);
+  });
+
+  describe('the offline rollback, attached to a running job it did not start', () => {
+    const orig = JobState.attachOrStart.bind(JobState);
+    afterEach(() => {
+      JobState.attachOrStart = orig;
+    });
+    const attach = (js: JobState): void => {
+      JobState.attachOrStart = (async () => ({
+        js,
+        created: false,
+      })) as typeof JobState.attachOrStart;
+    };
+
+    it('when neither save succeeds and a carrier did not let go: not done, and it names reset --yes (nothing would retry it)', async () => {
+      all.push(carrier('qa-a'), carrier('qa-b', true));
+      const { js, saved } = job(2);
+      attach(js);
+      const r = await releaseAfterHandOver(rt, {});
+      expect(ran).to.deep.equal(['qa-a', 'qa-b']);
+      expect(r.left, r.note).to.equal(true);
+      expect(r.open).to.equal(false);
+      expect(r.note)
+        .to.contain('qa-b: not this time')
+        .and.contain('reset --yes');
+      expect(saved).to.deep.equal([]);
+      expect(
+        js.progress.release,
+        'no list in memory that no row holds',
+      ).to.equal(undefined);
+    });
+
+    it('when neither save succeeds but every carrier let go: done, and it says so', async () => {
+      all.push(carrier('qa-a'), carrier('qa-b'));
+      const { js } = job(2);
+      attach(js);
+      const r = await releaseAfterHandOver(rt, {});
+      expect(r.left).to.equal(undefined);
+      expect(r.open).to.equal(false);
+      expect(r.note).to.contain('every carrier let go (qa-a, qa-b)');
+    });
+
+    it('when only the first save fails: the shrunk list is saved, and the job stays open for a rollback run again', async () => {
+      all.push(carrier('qa-a'), carrier('qa-b', true));
+      const { js, saved } = job(1);
+      attach(js);
+      const r = await releaseAfterHandOver(rt, {});
+      expect(r.left).to.equal(undefined);
+      expect(r.open).to.equal(true);
+      expect(saved.map((p) => p.release)).to.deep.equal([
+        { pending: ['qa-b'], end: false },
+      ]);
+    });
   });
 });
