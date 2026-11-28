@@ -60,6 +60,12 @@ class ChatExtension:
         """A stream that answers the request before the agent runs, or None."""
         return None
 
+    def offers_unconnected_tools(self, chat_query: BaseModel) -> bool:
+        """Whether an agent's run goes on without the toolsets and MCP servers the caller hasn't connected,
+        offering each to the model as a stub (`not_connected_tools`). Default: no, the run stops and names
+        them, as a service-account agent's always does."""
+        return False
+
     # ── agent context ───────────────────────────────────────────────────────
     def chat_state_fields(self, chat_query: Mapping[str, Any]) -> dict[str, Any]:
         """Keys `build_initial_state` copies from the query dict into chat state."""

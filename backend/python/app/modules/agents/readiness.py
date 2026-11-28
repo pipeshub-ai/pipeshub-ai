@@ -1,9 +1,10 @@
 """Which of an agent's toolsets and MCP servers a run can use right now.
 
 A run uses the credentials of the identity it acts as: the caller's own, or, for a
-service-account agent that runs as itself, the credentials kept for the agent. A
-normal agent leaves out what the caller has not connected and offers each one to the
-model as a stub (`not_connected_tools`). A service agent stops the run until they are set up.
+service-account agent that runs as itself, the credentials kept for the agent. A run
+that offers stubs (a group chat's) leaves out what the caller has not connected and
+offers each one to the model as a stub (`not_connected_tools`). Any other run, and a
+service agent's, stops until they are set up.
 """
 
 import asyncio
@@ -58,8 +59,8 @@ class UnavailableTool(BaseModel):
 class AgentReadiness(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    # False only for a service agent whose tools are not all set up: every
-    # other agent runs with the tools the caller has.
+    # False when the agent's tools are not all set up, unless the run offers stubs
+    # and the agent is not a service agent: then it runs with the tools the caller has.
     can_send: bool
     missing_toolsets: list[str] = Field(default_factory=list)
     unauthenticated_toolsets: list[str] = Field(default_factory=list)
@@ -294,10 +295,13 @@ async def compute_agent_readiness(
     prefetched_mcp: Mapping[str, dict[str, Any]] | None = None,
     bound: frozenset[str] = frozenset(),
     runs_as_agent: bool = False,
+    stubs: bool = True,
 ) -> AgentReadiness:
     """`toolsets` overrides the agent's own list (the chat route narrows it by the request's tool filter).
     `mcp_servers` are checked only when given (None skips MCP). `bound`: the instances whose credential the
-    turn's resolution already holds ready for the caller (CPD-10); their record is not read.
+    turn's resolution already holds ready for the caller (CPD-10); their record is not read. `stubs`: the run
+    offers what the caller has not connected as stubs (`ChatExtension.offers_unconnected_tools`); otherwise it
+    stops until it is set up.
 
     Credentials are read under the caller's own user id, never another person's; with
     `runs_as_agent` (a service-account agent that runs as itself) under the agent key.
@@ -341,7 +345,7 @@ async def compute_agent_readiness(
         items.extend(mcp_items)
 
     return AgentReadiness(
-        can_send=not (service_agent and items),
+        can_send=not ((service_agent or not stubs) and items),
         is_service_account=agent_owned,
         missing_toolsets=missing,
         unauthenticated_toolsets=unauthenticated,

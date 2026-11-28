@@ -3674,14 +3674,16 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         service_account=is_service_account,
                     ),
                     runs_as_agent=is_service_account,
+                    stubs=get_chat_extension().offers_unconnected_tools(chat_query),
                 )
                 toolset_configs = readiness.toolset_configs  # references to the caller's credentials
                 # MCP instances and references to the caller's credentials. An MCP server's instance
                 # (transport/url/authMode) is never stored on the graph node.
                 mcp_server_configs: dict[str, dict[str, Any]] = readiness.mcp_server_configs
 
-                # A service-account agent stops the run while one of its tools cannot be used. Everyone
-                # else runs with what they have connected; the model sees the rest as stubs.
+                # The run stops while one of the agent's tools cannot be used, as on main, unless it
+                # offers stubs (a group chat's) and the agent is no service agent: then it runs with
+                # what the caller has connected, and the model sees the rest as stubs.
                 if not readiness.can_send:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=readiness.blocked_code,
