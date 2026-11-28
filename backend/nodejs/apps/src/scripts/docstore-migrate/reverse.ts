@@ -454,12 +454,13 @@ const named = (xs: Array<{ name: string; why: string }>): string =>
  * again finishes either). When that first write fails the carriers still run (each may run twice): MongoDB is the store now, so a
  * rollback run again would find nothing to resume. `open`: the job stays open for the release (the caller must not end it); `left`:
  * a carrier did not let go and no job holds it for a retry (the rollback is not done); `unsaved`: the list is in the caller's job in
- * memory only, so the caller's own save must write it or the rollback is not done; the sentence says what is left.
+ * memory only, so the caller's own save must write it: if that save fails, this is what is left (instead of `note`, which promises a
+ * retry); the sentence says what is left.
  */
 export async function releaseAfterHandOver(
   rt: MigrationRuntime,
   o: { js?: JobState; failAt?: string; phase?: string } = {},
-): Promise<{ note: string; open: boolean; left?: true; unsaved?: true }> {
+): Promise<{ note: string; open: boolean; left?: true; unsaved?: string }> {
   const carriers = carriersFor().filter((c) => c.released !== undefined);
   if (carriers.length === 0) return { note: '', open: false };
   const names = carriers.map((c) => c.name);
@@ -538,7 +539,7 @@ export async function releaseAfterHandOver(
     return {
       note: ` The carriers' release could not be saved (${errText(e)})${failed.length ? `, and some did not let go (${named(failed)})` : ''}: job ${String(js.id)} stays open for ${names.join(', ')}: ${RETRY_RELEASE}.`,
       open: true,
-      ...(unrecorded !== undefined ? { unsaved: true as const } : {}),
+      ...(unrecorded !== undefined ? { unsaved: unheld().note } : {}),
     };
   }
   if (failed.length > 0)

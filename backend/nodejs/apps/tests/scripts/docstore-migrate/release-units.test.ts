@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
+import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse-follow';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import {
   JobState,
@@ -77,9 +78,11 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
     expect(ran).to.deep.equal(['qa-a', 'qa-b']);
     expect(r.open, r.note).to.equal(true);
     expect(r.left).to.equal(undefined);
-    expect(r.unsaved, "only the caller's save can write the list").to.equal(
-      true,
-    );
+    // only the caller's save can write the list; if it fails, this is what is left
+    expect(r.unsaved)
+      .to.contain('qa-b: not this time')
+      .and.contain('reset --yes');
+    expect(r.unsaved).to.not.contain('run `rollback` again');
     expect(r.note).to.contain('stays open for qa-a, qa-b');
     expect(js.progress.release).to.deep.equal({
       pending: ['qa-a', 'qa-b'],
@@ -156,6 +159,66 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
       expect(saved.map((p) => p.release)).to.deep.equal([
         { pending: ['qa-b'], end: false },
       ]);
+    });
+  });
+
+  describe('the online rollback whose job cannot be finished (unfinishedJob)', () => {
+    const base = {
+      why: 'the save failed',
+      after: '',
+      released: ' job 7 stays open for qa-b: run `rollback` again.',
+    };
+
+    it('a list only in memory whose checkpoint did not land: not done, the job is to be ended, and what is left replaces the retry', () => {
+      const r = unfinishedJob({
+        ...base,
+        open: true,
+        saved: false,
+        unsaved:
+          ' … (qa-b: still holding): … run `reset --yes` before a move again.',
+      });
+      expect(r.ok).to.equal(false);
+      expect(r.message)
+        .to.contain('end the job and')
+        .and.contain('reset --yes');
+      expect(r.message).to.not.contain('run `rollback` again');
+    });
+
+    it('a list only in memory, every carrier let go: not done, and the running job is to be ended', () => {
+      const r = unfinishedJob({
+        ...base,
+        open: true,
+        saved: false,
+        unsaved: ' … but every carrier let go (qa-a).',
+      });
+      expect(r.ok).to.equal(false);
+      expect(r.message)
+        .to.contain('end the job and')
+        .and.contain('every carrier let go');
+    });
+
+    it('the checkpoint landed and a later step failed: the list is in the row, so a rollback run again resumes it', () => {
+      const r = unfinishedJob({
+        ...base,
+        open: true,
+        saved: true,
+        unsaved: ' … reset --yes …',
+      });
+      expect(r.ok).to.equal(true);
+      expect(r.message)
+        .to.contain('run `rollback` again')
+        .and.not.contain('reset --yes');
+      expect(r.message).to.not.contain('end the job and');
+    });
+
+    it('a list the release saved itself: unchanged (the job stays open for the retry)', () => {
+      expect(unfinishedJob({ ...base, open: true, saved: false })).to.include({
+        ok: true,
+      });
+      expect(
+        unfinishedJob({ ...base, open: false, saved: false, released: '' })
+          .message,
+      ).to.contain('end the job and');
     });
   });
 });

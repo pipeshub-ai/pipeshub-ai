@@ -359,6 +359,26 @@ export interface OnlineRollbackReport {
 }
 
 /**
+ * An online rollback that handed the store back but could not finish its job. `saved`: its checkpoint landed, so a release list it
+ * carried is in the job row. `unsaved` (from `releaseAfterHandOver`): the list was only in memory; when the checkpoint did not land
+ * either, nothing holds it for a rollback run again, so the rollback is not done and the job, still running, must be ended.
+ */
+export function unfinishedJob(o: {
+  why: string;
+  open: boolean;
+  unsaved?: string;
+  saved: boolean;
+  after: string;
+  released: string;
+}): { ok: boolean; message: string } {
+  const lost = o.unsaved !== undefined && !o.saved;
+  return {
+    ok: !lost,
+    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved ?? '') : o.released}`,
+  };
+}
+
+/**
  * Rollback after the application has written to PostgreSQL (migration design section 8): freeze PostgreSQL (the exclusive barrier
  * lock and `readonly` in one transaction), drain the change log, write the collections that are swept and the outbox once more,
  * verify in the reverse direction, then make MongoDB the store again at a new epoch. A failed step unfreezes PostgreSQL: it stays the store.
@@ -513,6 +533,7 @@ async function rollbackOnlineLocked(
       phase: 'rolled_back',
     });
     // the move is over: end the job (the import login's exemption closes with it) and leave no markers behind
+    let saved = false;
     try {
       if (
         o.failAt === 'finalize-checkpoint' &&
@@ -521,15 +542,21 @@ async function rollbackOnlineLocked(
         throw new Error('injected failure after the store row');
       js.progress.phase = 'rolled_back';
       await js.checkpoint();
+      saved = true;
       if (!open) await js.finish('done');
       await clearMarkers(rt);
     } catch (e) {
-      // the release list was only in this job's memory, so nothing holds it for a rollback run again: not done
       return {
-        ok: !unsaved,
         stage: 'done',
         freezeMs: Date.now() - t0,
-        message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): ${open ? '' : 'end the job and '}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${h.note}${released}`,
+        ...unfinishedJob({
+          why: e instanceof Error ? e.message : String(e),
+          open,
+          unsaved,
+          saved,
+          after: h.note,
+          released,
+        }),
       };
     }
     return {
