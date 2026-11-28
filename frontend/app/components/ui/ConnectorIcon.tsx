@@ -113,6 +113,7 @@ export type ConnectorType =
   | 'lucid'
   | 'miro'
   | 'instantly'
+  | 'clay'
   // Generic / Fallback
   | 'web'
   | 'api'
@@ -231,6 +232,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'lucid': { svg: svg('lucid'), fallback: 'schema', needDarkModeInvert: true },
   'miro': { svg: svg('miro'), fallback: 'dashboard', needDarkModeInvert: true },
   'instantly': { svg: svg('instantly'), fallback: 'mail' },
+  'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
   // Generic / Fallback
   'web': { svg: svg('web'), fallback: 'language' },
   // API toolsets (admin-uploaded OpenAPI specs)
