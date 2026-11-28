@@ -2354,6 +2354,7 @@ describe('Knowledge Base Controller', () => {
   // -----------------------------------------------------------------------
   describe('uploadRecords (deep happy paths)', () => {
     it('should upload records successfully with placeholder creation', async () => {
+      stubFolderUploadPreValidationSuccess()
       const createPlaceholderStub = sinon.stub(kbUtils, 'createPlaceholderDocument').resolves({
         documentId: 'doc-123',
         documentName: 'test-file',
@@ -2385,17 +2386,17 @@ describe('Knowledge Base Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        const response = res.json.firstCall.args[0]
-        expect(response).to.have.property('status', 'processing')
-        expect(response).to.have.property('records')
-        expect(response.records).to.be.an('array').with.lengthOf(1)
-        expect(response.records[0]).to.have.property('recordName', 'test-file')
-        expect(response.records[0]).to.have.property('recordType')
-        expect(response.records[0]).to.have.property('origin')
-        expect(processUploadsStub.calledOnce).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.writeHead.calledWith(200)).to.be.true
+      expect(createPlaceholderStub.calledOnce).to.be.true
+      expect(processUploadsStub.calledOnce).to.be.true
+      // The placeholder the upload created, and the file it stands for, go to the background upload.
+      const [batch] = processUploadsStub.firstCall.args
+      expect(batch).to.have.lengthOf(1)
+      expect(batch[0]!.placeholderResult).to.deep.equal({ documentId: 'doc-123', documentName: 'test-file' })
+      expect(batch[0]!.metadata).to.include({ fileName: 'test.pdf', extension: 'pdf', filePath: 'docs/test.pdf' })
+      const done = getStreamedEvents(res).find((e) => e.event === 'done')
+      expect(done?.data.summary).to.deep.equal({ total: 1, succeeded: 1, failed: 0 })
     })
 
     it('should handle partial failures - some files fail placeholder creation', async () => {
