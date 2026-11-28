@@ -123,8 +123,8 @@ const ALL_FLAGGED = Object.values(FLAGGED).flat();
  * in the sidebar, or here with its way in. An edition adds the pages it reaches from outside this
  * sidebar through `workspacePagesElsewhere` (config.ts).
  */
-const NOT_IN_SIDEBAR: Record<string, string> = {
-  ...workspacePagesElsewhere,
+const notInSidebar = (elsewhere: Readonly<Record<string, string>>): Record<string, string> => ({
+  ...elsewhere,
   '/workspace': 'redirects to General',
   '/workspace/actions': 'redirects to team or personal actions',
   '/workspace/connectors': 'redirects to team or personal connectors',
@@ -137,7 +137,12 @@ const NOT_IN_SIDEBAR: Record<string, string> = {
   '/workspace/orgs/users': 'an edition page slot (config-pages)',
   '/workspace/orgs/groups': 'an edition page slot (config-pages)',
   '/workspace/orgs/feature-flags': 'an edition page slot (config-pages)',
-};
+});
+const NOT_IN_SIDEBAR = notInSidebar(workspacePagesElsewhere);
+
+/** The pages that neither the sidebar links nor the list names. */
+const unreachableOf = (routes: string[], linked: ReadonlySet<string>, named: Readonly<Record<string, string>>): string[] =>
+  routes.filter((route) => !linked.has(route) && !(route in named));
 
 function workspacePageRoutes(): string[] {
   const root = path.resolve(__dirname, '../..');
@@ -194,12 +199,17 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
 
   it('gives every settings page a way in', () => {
     const linked = new Set([...entriesOn(WORKSPACE_PAGE), ...entriesOn(PERSONAL_PAGE)]);
-    const unreachable = workspacePageRoutes().filter((route) => !linked.has(route) && !(route in NOT_IN_SIDEBAR));
-    expect(unreachable).toEqual([]);
+    expect(unreachableOf(workspacePageRoutes(), linked, NOT_IN_SIDEBAR)).toEqual([]);
   });
 
   it('adds no pages reached from elsewhere by default', () => {
     expect(noPagesElsewhere).toEqual({});
+  });
+
+  it('counts a page an edition reaches elsewhere as reachable, and still reports one with no way in', () => {
+    const named = notInSidebar({ '/workspace/reached-elsewhere': 'opened from its own layout' });
+    const routes = ['/workspace/general', '/workspace/reached-elsewhere', '/workspace/no-way-in'];
+    expect(unreachableOf(routes, new Set(['/workspace/general']), named)).toEqual(['/workspace/no-way-in']);
   });
 
   it('names only real pages that the sidebar does not link', () => {
