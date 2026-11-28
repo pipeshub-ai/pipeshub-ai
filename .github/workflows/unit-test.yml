@@ -153,6 +153,8 @@ jobs:
         env:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
+          # Known exceptions until the repository port: the chat files that still call Mongoose (the seam ratchet adds them).
+          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npm run test:coverage-gate
 
       - name: Generate Node.js coverage reports
@@ -783,6 +785,8 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
+          # As in nodejs-unit-tests: the known exceptions until the repository port.
+          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs
