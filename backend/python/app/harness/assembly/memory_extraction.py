@@ -106,7 +106,8 @@ def proposed_in_turn(ending: RunEnding) -> list[str]:
 def parse_memories(text: str, known: Sequence[str], replaceable: Mapping[str, str] | None = None) -> list[Fact]:
     """The model's facts, each one sentence within the memory limit, none known already and none carrying a secret;
     ``replaces`` kept only when it names a user-scope memory in ``replaceable``: one the run was given (Node retires
-    it as superseded) or one this turn proposed (Node withdraws that pending proposal and stores the fact alone)."""
+    it as superseded) or one this turn proposed (Node withdraws that pending proposal, and the new fact takes over
+    whatever it replaced, so a chain of corrections still retires the first memory)."""
     found = re.search(r"\{[\s\S]*\}", text)
     raw: object = None
     if found is not None:

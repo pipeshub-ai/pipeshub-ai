@@ -543,7 +543,8 @@ export class MemoryService {
    * What a correction replaces (FIX-R2 C2): a memory the run was given (its
    * pin names it, and it is still the actor's or the agent's), in the same
    * scope. A run correcting its own proposal, not yet settled, withdraws that
-   * proposal instead: it never became a memory, so there is nothing to keep.
+   * proposal instead (it never became a memory, so there is nothing to keep),
+   * and the correction takes over what that proposal replaced, if anything.
    */
   private async replaced(
     run: HarnessRun,
