@@ -4,10 +4,10 @@ export interface ConfigDocument<T> {
   /** Opaque; pass back to `replace` for compare-and-set. null when absent. */
   revision: string | null;
   /**
-   * Set when a store that may overwrite what it cannot open found a value its key does not open: `value` is then
-   * null and `revision` is that value, so a write replaces exactly it.
+   * Set by a store that holds a previous key (a key rotation) when only that key opened the value: `value` is then
+   * null and `revision` is that value, so the next write re-seals exactly it under the current key.
    */
-  unreadable?: 'undecryptable';
+  openedWith?: 'previous';
 }
 
 /**

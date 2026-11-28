@@ -98,20 +98,21 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     private readonly key: (component: SandboxPlaneComponent) => string | null,
     private readonly kvPrefix: string,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    /** The key the component is being rotated from (ADR-KEY-02): its user stays while components still use it. */
+    private readonly previousKey: (
+      component: SandboxPlaneComponent,
+    ) => string | null = () => null,
   ) {}
 
-  async apply(component: SandboxPlaneComponent): Promise<void> {
+  async apply(
+    component: SandboxPlaneComponent,
+    stillCurrent?: () => Promise<boolean>,
+  ): Promise<void> {
     const key = this.key(component);
     if (key === null) return;
-    const [command, ...args] = componentAclCommand(
-      component,
-      key,
-      this.provider.keyNamespace,
-      this.kvPrefix,
-    ) as [string, ...string[]];
     const { username, password } = componentRedisLogin(component, key);
     try {
-      await this.provider.getClient().call(command, ...args);
+      await this.setUser(component, key);
     } catch (refused) {
       // The operator manages the users on such a store (R38IDENT-FU-12): Node deletes none of them.
       if (await this.logsIn(username, password)) return;
@@ -119,27 +120,58 @@ export class RedisComponentLogins implements ComponentStoreLogins {
         cause: refused,
       });
     }
-    await this.retireOlderUsers(component, username);
+    const kept = [username];
+    const previous = this.previousKey(component);
+    if (previous !== null) {
+      await this.setUser(component, previous);
+      kept.push(componentRedisLogin(component, previous).username);
+    }
+    await this.retireOtherUsers(component, kept, stillCurrent);
   }
 
-  /** Deletes the users this install applied for `component` under an earlier key, and records the current one. */
-  private async retireOlderUsers(
+  private async setUser(
     component: SandboxPlaneComponent,
-    current: string,
+    key: string,
+  ): Promise<void> {
+    const [command, ...args] = componentAclCommand(
+      component,
+      key,
+      this.provider.keyNamespace,
+      this.kvPrefix,
+    ) as [string, ...string[]];
+    await this.provider.getClient().call(command, ...args);
+  }
+
+  /**
+   * Records the `kept` users (the current key's, and the previous key's while a rotation runs), then deletes the
+   * other users this install applied for `component`, but only when `stillCurrent` confirms, after the record was
+   * read, that the document is sealed under this process's key. A replica that writes the document does so before
+   * it records its user, so a replica still on an older key that finds the newer user in the record finds the newer
+   * document too, and deletes nothing.
+   */
+  private async retireOtherUsers(
+    component: SandboxPlaneComponent,
+    kept: readonly string[],
+    stillCurrent: (() => Promise<boolean>) | undefined,
   ): Promise<void> {
     const client = this.provider.getClient();
     const record = componentLoginRecordKey(
       component,
       this.provider.keyNamespace,
     );
-    await client.call('SADD', record, current);
+    await client.call('SADD', record, ...kept);
     const members = await client.call('SMEMBERS', record);
+    const others = (Array.isArray(members) ? members : []).filter(
+      (member): member is string =>
+        typeof member === 'string' && !kept.includes(member),
+    );
+    if (others.length === 0) return;
+    if (stillCurrent === undefined || !(await stillCurrent())) return;
     const shape = new RegExp(
       `^pipeshub-${COMPONENT_NAMES[component]}-[0-9a-f]{12}$`,
     );
     let retired = 0;
-    for (const member of Array.isArray(members) ? members : []) {
-      if (typeof member !== 'string' || member === current) continue;
+    for (const member of others) {
       if (shape.test(member)) {
         await client.call('ACL', 'DELUSER', member);
         retired += 1;

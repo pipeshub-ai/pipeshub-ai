@@ -3,6 +3,7 @@ import type { SecretKeyRing } from '../../../libs/encryptor/secret-key-ring';
 import {
   acceptedDigests,
   ComponentDocument,
+  ComponentDocumentForeignKey,
   egressSealingKeys,
   SealedEndpoints,
 } from '../domain/component-keys';
@@ -12,17 +13,22 @@ import {
   SANDBOX_PLANE_COMPONENTS,
   SandboxPlaneComponent,
 } from '../domain/credential-roles';
-import {
-  ConfigDocument,
-  ConfigDocumentStore,
-} from '../ports/config-document-store';
+import { ConfigDocumentStore } from '../ports/config-document-store';
 import { updateConfigDocument } from './config-documents';
 import { HarnessAuthority } from './harness-authority';
 import { HarnessLogger, silentHarnessLogger } from './harness-log';
 
 /** Gives a component its own store login (a Redis ACL user), scoped to the keys it may touch (ADR-KEY-02 D3). */
 export interface ComponentStoreLogins {
-  apply(component: SandboxPlaneComponent): Promise<void>;
+  /**
+   * `stillCurrent` answers whether the component's document is, now, sealed under this process's current key. A
+   * login that retires the users of earlier keys asks it after reading which users exist and deletes nothing unless
+   * it answers true, so a replica still on an old key never deletes the new key's user.
+   */
+  apply(
+    component: SandboxPlaneComponent,
+    stillCurrent?: () => Promise<boolean>,
+  ): Promise<void>;
 }
 
 /** A component's document store, sealed under that component's own key; absent when the deployment runs none. */
@@ -47,7 +53,8 @@ export interface ComponentCredentialPublisherOptions {
  * sealing keys derived from the ring, and the sandbox-plane addresses it calls (R38IDENT-FU-10), so a writer of the
  * plain endpoints document cannot redirect it. Run after every provisioning and rotation, and on a timer so a store restart
  * (a Redis that lost its ACL users) heals on its own. Idempotent: an unchanged document is not rewritten. A document
- * the component's current key cannot open (its key was rotated) is overwritten; a store that cannot be read fails.
+ * only the component's previous key opens (a rotation) is re-sealed under the current key; one neither key opens is
+ * left as it is and that component's publish fails (`ComponentDocumentForeignKey`); a store that cannot be read fails.
  */
 export class ComponentCredentialPublisher {
   private readonly logger: HarnessLogger;
@@ -67,11 +74,11 @@ export class ComponentCredentialPublisher {
       try {
         const document = await this.document(component);
         if (document === null) continue;
-        let replaced: ConfigDocument<ComponentDocument>['unreadable'];
+        const seen = { resealed: false };
         const observed: ConfigDocumentStore<ComponentDocument> = {
           read: async () => {
             const current = await store.read();
-            replaced = current.unreadable;
+            seen.resealed = current.openedWith === 'previous';
             return current;
           },
           replace: (expected, value) => store.replace(expected, value),
@@ -81,16 +88,25 @@ export class ComponentCredentialPublisher {
             ? null
             : document,
         );
-        if (replaced !== undefined) {
-          // The component key changed: what the old key sealed is Node's own output, regenerated above.
-          this.logger.warn('agent_harness.component_document_replaced', {
+        if (seen.resealed) {
+          this.logger.info('agent_harness.component_document_replaced', {
             component,
-            reason: replaced,
+            reason: 'previous_key',
           });
         }
-        await this.options.logins?.apply(component);
+        await this.options.logins?.apply(
+          component,
+          async () => (await store.read()).value !== null,
+        );
         published.push(component);
       } catch (error) {
+        if (error instanceof ComponentDocumentForeignKey) {
+          this.logger.warn('agent_harness.component_document_foreign_key', {
+            component,
+            action: error.message,
+          });
+          continue;
+        }
         this.logger.warn('agent_harness.component_publish_failed', {
           component,
           errorType: error instanceof Error ? error.name : typeof error,

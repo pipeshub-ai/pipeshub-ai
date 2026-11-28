@@ -29,9 +29,11 @@ import {
 } from '../../../src/modules/agent-harness/domain/authority';
 import {
   ComponentDocument,
+  ComponentDocumentForeignKey,
   componentCipherKey,
   ComponentKeyError,
   componentKey,
+  componentPreviousKey,
   componentRedisLogin,
   componentSubkey,
   credentialDigest,
@@ -39,7 +41,6 @@ import {
   EGRESS_STATE_LABEL,
 } from '../../../src/modules/agent-harness/domain/component-keys';
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
-import { DecryptionError } from '../../../src/libs/errors/encryption.errors';
 import { MemoryKv } from './support/model-accounts';
 
 /**
@@ -264,7 +265,7 @@ function aclRedis(namespace = '') {
     const [command, ...rest] = args;
     if (command === 'ACL' && rest[0] === 'SETUSER') { users.add(rest[1]!); return 'OK'; }
     if (command === 'ACL' && rest[0] === 'DELUSER') return users.delete(rest[1]!) ? 1 : 0;
-    if (command === 'SADD') { set(rest[0]!).add(rest[1]!); return 1; }
+    if (command === 'SADD') { for (const member of rest.slice(1)) set(rest[0]!).add(member); return 1; }
     if (command === 'SMEMBERS') return [...set(rest[0]!)];
     if (command === 'SREM') return set(rest[0]!).delete(rest[1]!) ? 1 : 0;
     throw new Error(`unexpected ${command}`);
@@ -272,7 +273,7 @@ function aclRedis(namespace = '') {
   return { provider: { keyNamespace: namespace, getClient: () => ({ call }) }, users, sets, calls };
 }
 
-describe('Key rotation: a new component key needs no hand repair', () => {
+describe('Key rotation: a component key moves through a ring, as SECRET_KEY does', () => {
   const recordingLogger = () => {
     const lines: Array<{ level: string; message: string; meta: Record<string, unknown> }> = [];
     const at = (level: string) => (message: string, meta?: Record<string, unknown>) => {
@@ -280,98 +281,149 @@ describe('Key rotation: a new component key needs no hand repair', () => {
     };
     return { lines, logger: { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') } };
   };
+  // A: the broker's old key. B: its new key, with A as the previous key while the deployment moves, then alone.
   const envA = { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY, SANDBOX_BROKER_COMPONENT_KEY: BROKER_KEY };
-  const envB = { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY, SANDBOX_BROKER_COMPONENT_KEY: ROTATED_BROKER_KEY };
+  const envB = { ...envA, SANDBOX_BROKER_COMPONENT_KEY: ROTATED_BROKER_KEY, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY };
+  const envBOnly = { ...envA, SANDBOX_BROKER_COMPONENT_KEY: ROTATED_BROKER_KEY };
+  const userA = componentRedisLogin('sandboxBroker', BROKER_KEY).username;
+  const userB = componentRedisLogin('sandboxBroker', ROTATED_BROKER_KEY).username;
+  const brokerPath = configPaths.agentHarness.componentSandboxBroker;
 
-  async function publishedUnder(kv: MemoryKv, authority: HarnessAuthority, env: Record<string, string>) {
+  /** One Node replica, with the env it was started with, over the shared configuration store and Redis. */
+  async function replica(kv: MemoryKv, redis: ReturnType<typeof aclRedis>, authority: HarnessAuthority, env: Record<string, string>) {
     const log = recordingLogger();
     const publisher = new ComponentCredentialPublisher({
       authority,
       documents: createComponentDocumentStores(kv, env),
       ring: () => secretKeyRing({ PIPESHUB_HARDENED: 'true', SECRET_KEY: SECRET }),
+      logins: new RedisComponentLogins(
+        redis.provider as never,
+        (component) => componentKey(component, env),
+        'pipeshub:kv:',
+        log.logger,
+        (component) => componentPreviousKey(component, env),
+      ),
       logger: log.logger,
     });
     return { published: await publisher.publish(), lines: log.lines };
   }
+  const brokerUsers = (redis: ReturnType<typeof aclRedis>) =>
+    [...redis.users].filter((user) => user.startsWith('pipeshub-sandbox-broker-')).sort();
+  const opensUnder = async (kv: MemoryKv, env: Record<string, string>) =>
+    (await createComponentDocumentStores(kv, env).sandboxBroker!.read()).value;
 
-  it('a document sealed under the old key is replaced by one the new key opens, logged once without key or error text', async () => {
+  async function provisioned() {
     const w = world();
     await w.authority.provisionWorkerCredential(null);
-    const kv = new MemoryKv();
-    expect((await publishedUnder(kv, w.authority, envA)).published).to.deep.equal(['egressProxy', 'sandboxBroker']);
+    return { authority: w.authority, kv: new MemoryKv(), redis: aclRedis() };
+  }
 
-    const rotated = await publishedUnder(kv, w.authority, envB);
-    expect(rotated.published).to.deep.equal(['egressProxy', 'sandboxBroker']);
-    expect(rotated.lines).to.deep.equal([
-      { level: 'warn', message: 'agent_harness.component_document_replaced', meta: { component: 'sandboxBroker', reason: 'undecryptable' } },
+  it('a replica on the new key, with the old one as previous, re-seals the old document and keeps both users', async () => {
+    const { authority, kv, redis } = await provisioned();
+    await replica(kv, redis, authority, envA);
+    const moved = await replica(kv, redis, authority, envB);
+    expect(moved.published).to.deep.equal(['egressProxy', 'sandboxBroker']);
+    expect(moved.lines).to.deep.equal([
+      { level: 'info', message: 'agent_harness.component_document_replaced', meta: { component: 'sandboxBroker', reason: 'previous_key' } },
     ]);
-    const doc = (await createComponentDocumentStores(kv, envB).sandboxBroker!.read()).value!;
-    expect(doc.role).to.equal('sandbox-broker');
-    expect(doc.credential.current).to.equal(await w.authority.credentialFor('sandbox-broker'));
-    const oldKeyRead = await createComponentDocumentStores(kv, envA).sandboxBroker!.read();
-    expect(oldKeyRead.value, 'the old key opens nothing now').to.equal(null);
+    const doc = (await opensUnder(kv, envBOnly))!;
+    expect(doc.credential.current).to.equal(await authority.credentialFor('sandbox-broker'));
+    expect(brokerUsers(redis), 'the broker, still on the old key, keeps its login').to.deep.equal([userA, userB].sort());
+    expect((await replica(kv, redis, authority, envB)).lines, 'the next publish finds the document current').to.deep.equal([]);
+  });
 
-    expect((await publishedUnder(kv, w.authority, envB)).lines, 'the next publish finds the document readable').to.deep.equal([]);
+  it('two replicas mid-roll: one still on the old key leaves the new document and the new user in place', async () => {
+    const { authority, kv, redis } = await provisioned();
+    await replica(kv, redis, authority, envA);
+    await replica(kv, redis, authority, envB);
+    const sealed = await kv.get<string>(brokerPath);
+
+    for (let tick = 0; tick < 2; tick += 1) {
+      const behind = await replica(kv, redis, authority, envA);
+      expect(behind.published).to.deep.equal(['egressProxy']);
+      expect(behind.lines.map((line) => line.message)).to.deep.equal(['agent_harness.component_document_foreign_key']);
+      expect(behind.lines[0]!.meta).to.deep.equal({ component: 'sandboxBroker', action: behind.lines[0]!.meta.action });
+      expect(String(behind.lines[0]!.meta.action)).to.contain('roll this one');
+      expect(await kv.get<string>(brokerPath), 'the new document is untouched').to.equal(sealed);
+      expect(brokerUsers(redis)).to.deep.equal([userA, userB].sort());
+      expect((await replica(kv, redis, authority, envB)).lines, 'and the new replica has nothing to redo').to.deep.equal([]);
+    }
+    expect(await opensUnder(kv, envBOnly)).to.not.equal(null);
+    expect(JSON.stringify(redis.calls)).to.not.include(componentRedisLogin('sandboxBroker', BROKER_KEY).password);
+  });
+
+  it('without the previous key a document sealed under another key is refused with the next step, and nothing changes', async () => {
+    const { authority, kv, redis } = await provisioned();
+    await replica(kv, redis, authority, envA);
+    const before = await kv.get<string>(brokerPath);
+    const callsBefore = redis.calls.length;
+
+    const refused = await replica(kv, redis, authority, envBOnly);
+    expect(refused.published).to.deep.equal(['egressProxy']);
+    expect(refused.lines).to.have.length(1);
+    const { message, meta } = refused.lines[0]!;
+    expect([message, meta.component]).to.deep.equal(['agent_harness.component_document_foreign_key', 'sandboxBroker']);
+    for (const step of ['SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS', brokerPath]) expect(String(meta.action)).to.contain(step);
+    for (const secret of [BROKER_KEY, ROTATED_BROKER_KEY]) expect(String(meta.action)).to.not.contain(secret);
+    expect(await kv.get<string>(brokerPath)).to.equal(before);
+    expect(await opensUnder(kv, envA), 'the old key still opens it').to.not.equal(null);
+    expect(brokerUsers(redis)).to.deep.equal([userA]);
+    expect(redis.calls.slice(callsBefore).some((call) => call.includes(userB) || call[1] === 'DELUSER')).to.equal(false);
+
+    const read = await createComponentDocumentStores(kv, envBOnly).sandboxBroker!.read().catch((error: unknown) => error);
+    expect(read).to.be.instanceOf(ComponentDocumentForeignKey);
+  });
+
+  it("the old user goes only once the previous key is removed; another install's user on the same Redis stays", async () => {
+    const { authority, kv } = await provisioned();
+    const redis = aclRedis('tenant-a');
+    const otherInstall = componentRedisLogin('sandboxBroker', crypto.randomBytes(32).toString('base64')).username;
+    redis.users.add(otherInstall);
+    await replica(kv, redis, authority, envA);
+    await replica(kv, redis, authority, envB);
+    expect(brokerUsers(redis)).to.deep.equal([userA, userB, otherInstall].sort());
+
+    const done = await replica(kv, redis, authority, envBOnly);
+    expect(done.published).to.deep.equal(['egressProxy', 'sandboxBroker']);
+    expect(done.lines).to.deep.equal([
+      { level: 'info', message: 'agent_harness.component_login_retired', meta: { component: 'sandboxBroker', retired: 1 } },
+    ]);
+    expect(brokerUsers(redis)).to.deep.equal([userB, otherInstall].sort());
+    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'tenant-a'))!]).to.deep.equal([userB]);
+    expect(componentLoginRecordKey('sandboxBroker', 'tenant-a')).to.equal('tenant-a:harness:component-logins:sandboxBroker');
+
+    await replica(kv, redis, authority, envBOnly);
+    expect(redis.calls.filter((call) => call[1] === 'DELUSER')).to.have.length(1);
+  });
+
+  it('a replica deletes no user unless the document is still sealed under its own key once it has read the record', async () => {
+    const redis = aclRedis();
+    const record = componentLoginRecordKey('sandboxBroker', '');
+    // A replica on the new key wrote the document, then recorded its user, after this one last read the document.
+    redis.users.add(userB);
+    redis.sets.set(record, new Set([userB]));
+    const onA = new RedisComponentLogins(redis.provider as never, () => BROKER_KEY, 'pipeshub:kv:');
+    await onA.apply('sandboxBroker', async () => false);
+    expect(redis.users.has(userB)).to.equal(true);
+    await onA.apply('sandboxBroker');
+    expect(redis.users.has(userB), 'no confirmation, no deletion').to.equal(true);
+    expect(redis.calls.filter((call) => call[1] === 'DELUSER')).to.deep.equal([]);
   });
 
   it('a store that cannot be read still fails the publish: an outage is not an absence', async () => {
-    const w = world();
-    await w.authority.provisionWorkerCredential(null);
-    const kv = new MemoryKv();
-    await publishedUnder(kv, w.authority, envA);
-    const before = await kv.get<string>(configPaths.agentHarness.componentSandboxBroker);
+    const { authority, kv, redis } = await provisioned();
+    await replica(kv, redis, authority, envA);
+    const before = await kv.get<string>(brokerPath);
     kv.down = true;
-    const failed = await publishedUnder(kv, w.authority, envB);
+    const failed = await replica(kv, redis, authority, envB);
     expect(failed.published).to.deep.equal([]);
     expect(failed.lines.map((line) => line.message)).to.deep.equal([
       'agent_harness.component_publish_failed',
       'agent_harness.component_publish_failed',
     ]);
     kv.down = false;
-    expect(await kv.get<string>(configPaths.agentHarness.componentSandboxBroker)).to.equal(before);
-  });
-
-  it('a document Node cannot open is overwritten only by the component stores; any other encrypted document still refuses', async () => {
-    const kv = new MemoryKv();
-    await createComponentDocumentStores(kv, envA).sandboxBroker!.replace(null, {
-      role: 'sandbox-broker',
-      credential: { current: 'phw_x', previous: null, previousValidUntil: null, rotateId: null },
-      accepts: {},
-    });
-    const plain = new EncryptedConfigDocumentStore(
-      kv,
-      EncryptionService.withKey('aes-256-gcm', componentCipherKey('sandboxBroker', ROTATED_BROKER_KEY)),
-      configPaths.agentHarness.componentSandboxBroker,
-      componentDocumentSchema,
-    );
-    const refused = await plain.read().catch((error: unknown) => error);
-    expect(refused).to.be.instanceOf(DecryptionError);
-  });
-
-  it("only the current key's Redis user remains; another install's user on the same Redis is left alone", async () => {
-    const redis = aclRedis('tenant-a');
-    const otherInstall = componentRedisLogin('sandboxBroker', crypto.randomBytes(32).toString('base64')).username;
-    redis.users.add(otherInstall);
-    let key = BROKER_KEY;
-    const { lines, logger } = recordingLogger();
-    const logins = new RedisComponentLogins(redis.provider as never, (component) => (component === 'sandboxBroker' ? key : null), 'pipeshub:kv:', logger);
-    await logins.apply('sandboxBroker');
-    const oldUser = componentRedisLogin('sandboxBroker', BROKER_KEY).username;
-    expect([...redis.users].sort()).to.deep.equal([oldUser, otherInstall].sort());
-
-    key = ROTATED_BROKER_KEY;
-    await logins.apply('sandboxBroker');
-    const newUser = componentRedisLogin('sandboxBroker', ROTATED_BROKER_KEY).username;
-    expect([...redis.users].sort()).to.deep.equal([newUser, otherInstall].sort());
-    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'tenant-a'))!]).to.deep.equal([newUser]);
-    expect(componentLoginRecordKey('sandboxBroker', 'tenant-a')).to.equal('tenant-a:harness:component-logins:sandboxBroker');
-    expect(lines).to.deep.equal([
-      { level: 'info', message: 'agent_harness.component_login_retired', meta: { component: 'sandboxBroker', retired: 1 } },
-    ]);
-    expect(JSON.stringify(redis.calls)).to.not.include(componentRedisLogin('sandboxBroker', BROKER_KEY).password);
-
-    await logins.apply('sandboxBroker');
-    expect(redis.calls.filter((call) => call[1] === 'DELUSER')).to.have.length(1);
+    expect(await kv.get<string>(brokerPath)).to.equal(before);
+    expect(brokerUsers(redis)).to.deep.equal([userA]);
   });
 
   it("never deletes a name in the record that is not this component's user shape", async () => {
@@ -379,10 +431,31 @@ describe('Key rotation: a new component key needs no hand repair', () => {
     redis.users.add('default');
     redis.sets.set(componentLoginRecordKey('sandboxBroker', ''), new Set(['default', 'pipeshub-egress-proxy-0123456789ab']));
     redis.users.add('pipeshub-egress-proxy-0123456789ab');
-    await new RedisComponentLogins(redis.provider as never, () => BROKER_KEY, 'pipeshub:kv:').apply('sandboxBroker');
+    await new RedisComponentLogins(redis.provider as never, () => BROKER_KEY, 'pipeshub:kv:').apply('sandboxBroker', async () => true);
     expect(redis.users.has('default')).to.equal(true);
     expect(redis.users.has('pipeshub-egress-proxy-0123456789ab')).to.equal(true);
     expect(redis.calls.filter((call) => call[1] === 'DELUSER')).to.deep.equal([]);
+  });
+
+  it('the previous key is held to the current key\'s rules, must differ from it, and needs one; messages name no value', () => {
+    expect(componentPreviousKey('sandboxBroker', envA)).to.equal(null);
+    expect(componentPreviousKey('sandboxBroker', envB)).to.equal(BROKER_KEY);
+    const refusal = (env: Record<string, string>) => {
+      try {
+        componentPreviousKey('sandboxBroker', env);
+      } catch (error) {
+        expect(error).to.be.instanceOf(ComponentKeyError);
+        return (error as Error).message;
+      }
+      return '';
+    };
+    expect(refusal({ ...envA, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY })).to.contain('a rotation needs a new key');
+    expect(refusal({ SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY })).to.contain('set without SANDBOX_BROKER_COMPONENT_KEY');
+    expect(refusal({ ...envA, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: 'changeme' })).to.contain('not a random key');
+    for (const env of [envB, { SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY }]) {
+      for (const secret of [BROKER_KEY, ROTATED_BROKER_KEY]) expect(refusal(env)).to.not.contain(secret);
+    }
+    expect(() => createComponentDocumentStores(new MemoryKv(), { ...envA, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY })).to.throw(ComponentKeyError);
   });
 });
 

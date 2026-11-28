@@ -23,7 +23,7 @@ import { ComponentCredentialPublisher } from '../application/component-credentia
 import { RedisComponentLogins } from '../adapters/redis/redis-component-logins';
 import { AllComponentLogins } from '../adapters/etcd/etcd-component-roles';
 import { sandboxPlaneEndpoints } from '../adapters/configuration/sandbox-plane-endpoints';
-import { componentKey } from '../domain/component-keys';
+import { componentKey, componentPreviousKey } from '../domain/component-keys';
 import { brokerBindingKeys } from '../domain/sandbox-binding';
 import { loadConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import {
@@ -154,6 +154,7 @@ export const bindAuthority: HarnessBinder = ({
                 loadConfigurationManagerConfig().redisConfig.keyPrefix ??
                   'pipeshub:kv:',
                 logger,
+                (component) => componentPreviousKey(component),
               ),
               ...(kvLogins !== undefined ? [kvLogins] : []),
             ]),

@@ -1,7 +1,6 @@
 import type { EndpointsSource } from './sandbox-broker-endpoint';
 import { z } from 'zod/v3';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
-import { DecryptionError } from '../../../../libs/errors/encryption.errors';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import {
   SecretCipher,
@@ -23,6 +22,8 @@ import {
   componentCipherKey,
   ComponentDocument,
   componentKey,
+  componentPreviousKey,
+  openComponentDocument,
 } from '../../domain/component-keys';
 import {
   HARNESS_CREDENTIAL_ROLES,
@@ -59,12 +60,6 @@ export class EncryptedConfigDocumentStore<T> implements ConfigDocumentStore<T> {
     private readonly cipher: SecretCipher,
     private readonly path: string,
     private readonly schema: z.ZodType<T>,
-    /**
-     * Read a value this cipher cannot open as absent (`unreadable`), so the next write replaces it. Only for a
-     * document Node derives whole from other state, which loses nothing when overwritten: a component document
-     * after its key was rotated. A store that cannot be read still throws.
-     */
-    private readonly replaceUndecryptable = false,
   ) {}
 
   async read(): Promise<ConfigDocument<T>> {
@@ -72,17 +67,10 @@ export class EncryptedConfigDocumentStore<T> implements ConfigDocumentStore<T> {
     if (typeof stored !== 'string' || stored.length === 0) {
       return { value: null, revision: null };
     }
-    let plaintext: string;
-    try {
-      plaintext = this.cipher.decrypt(storedCiphertext(stored));
-    } catch (error) {
-      if (this.replaceUndecryptable && error instanceof DecryptionError) {
-        return { value: null, revision: stored, unreadable: 'undecryptable' };
-      }
-      throw error;
-    }
     return {
-      value: this.schema.parse(JSON.parse(plaintext)),
+      value: this.schema.parse(
+        JSON.parse(this.cipher.decrypt(storedCiphertext(stored))),
+      ),
       revision: stored,
     };
   }
@@ -188,6 +176,62 @@ export const componentDocumentPath = (
     ? configPaths.agentHarness.componentEgressProxy
     : configPaths.agentHarness.componentSandboxBroker;
 
+/**
+ * A component's document, sealed under that component's key, with the key ring of ADR-KEY-01 for its rotation
+ * (ADR-KEY-02, "Rotating a component key"): the current key writes, a previous key only reads. A value only the
+ * previous key opens is Node's own output under the old key, so it reads as absent (`openedWith: 'previous'`) and the
+ * next write re-seals it whole under the current key. A value neither key opens is refused
+ * (`ComponentDocumentForeignKey`), never overwritten: in a roll, a replica still on the old key must not take the
+ * document back from one already on the new key. A store that cannot be read throws as it is.
+ */
+export class ComponentDocumentStore implements ConfigDocumentStore<ComponentDocument> {
+  private readonly cipher: EncryptionService;
+  private readonly path: string;
+
+  constructor(
+    private readonly store: ConfigKeyValueStore,
+    private readonly component: SandboxPlaneComponent,
+    key: string,
+    previousKey: string | null,
+  ) {
+    this.cipher = EncryptionService.withRing('aes-256-gcm', [
+      componentCipherKey(component, key),
+      ...(previousKey !== null
+        ? [componentCipherKey(component, previousKey)]
+        : []),
+    ]);
+    this.path = componentDocumentPath(component);
+  }
+
+  async read(): Promise<ConfigDocument<ComponentDocument>> {
+    const stored = await this.store.get<string>(this.path);
+    if (typeof stored !== 'string' || stored.length === 0) {
+      return { value: null, revision: null };
+    }
+    const opened = openComponentDocument(
+      this.cipher,
+      storedCiphertext(stored),
+      this.component,
+      this.path,
+    );
+    if (!opened.current) {
+      return { value: null, revision: stored, openedWith: 'previous' };
+    }
+    return {
+      value: componentDocumentSchema.parse(JSON.parse(opened.plaintext)),
+      revision: stored,
+    };
+  }
+
+  replace(expected: string | null, value: ComponentDocument): Promise<boolean> {
+    return this.store.compareAndSet<string>(
+      this.path,
+      expected,
+      this.cipher.encrypt(JSON.stringify(componentDocumentSchema.parse(value))),
+    );
+  }
+}
+
 export function createComponentDocumentStores(
   store: ConfigKeyValueStore,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -200,16 +244,11 @@ export function createComponentDocumentStores(
   ) as SandboxPlaneComponent[]) {
     const key = componentKey(component, env);
     if (key === null) continue;
-    stores[component] = new EncryptedConfigDocumentStore(
+    stores[component] = new ComponentDocumentStore(
       store,
-      EncryptionService.withKey(
-        'aes-256-gcm',
-        componentCipherKey(component, key),
-      ),
-      componentDocumentPath(component),
-      componentDocumentSchema,
-      // A rotated component key leaves the old document sealed under the old key (ADR-KEY-02 D2).
-      true,
+      component,
+      key,
+      componentPreviousKey(component, env),
     );
   }
   return stores;

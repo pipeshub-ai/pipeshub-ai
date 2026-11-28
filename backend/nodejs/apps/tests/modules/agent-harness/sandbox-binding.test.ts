@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { componentSubkey } from '../../../src/modules/agent-harness/domain/component-keys';
@@ -114,6 +115,17 @@ describe('R38IDENT-FU-7: the broker’s sandbox binding proof', () => {
     // Once the previous key is retired, what it signed is no longer honoured.
     const retired = brokerBindingKeys(() => ({ current: STRONG, other: null }), () => null);
     expect(verifyBindingProof(bindingProof(ringBindingKey(OTHER), binding), binding, retired)).to.equal(false);
+  });
+
+  it('while the broker key is rotated, a broker not yet recreated is still honoured under the previous key', () => {
+    const binding = { orgId: 'org-1', runId: 'run-1', attemptId: 'run-1.a1' };
+    const previous = crypto.createHash('sha256').update('broker key, before rotation').digest('base64');
+    const signedBefore = bindingProof(componentSubkey('sandboxBroker', previous, 'binding'), binding);
+    const during = brokerBindingKeys(() => null, () => VECTORS.brokerComponentKey, () => previous);
+    expect(during).to.have.length(2);
+    expect(verifyBindingProof(signedBefore, binding, during)).to.equal(true);
+    const after = brokerBindingKeys(() => null, () => VECTORS.brokerComponentKey, () => null);
+    expect(verifyBindingProof(signedBefore, binding, after)).to.equal(false);
   });
 
   it('the proxy’s own key subkeys open nothing: its config and redis subkeys are not the binding key', () => {

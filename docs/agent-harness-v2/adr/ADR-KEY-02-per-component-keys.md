@@ -44,14 +44,34 @@ every publish (`ACL SETUSER … reset on #<sha256>`), so a Redis restart heals w
 Every other key and every other command is refused (`NOPERM`). The component gets no Redis password in its
 environment.
 
-**Rotating a component key (amendment 2026-11-28).** Node replaces a component document its current key cannot open
-(an AES-GCM refusal only; a store that cannot be read still fails the publish), since the document is Node's own
-output and is regenerated whole, and logs `agent_harness.component_document_replaced`. After setting the current
-user, Node deletes the users it applied for that component under earlier keys, which it records in the set
-`harness:component-logins:<component>` under the install's key namespace: user names carry only the key's
-fingerprint, so name alone cannot tell this install's old user from another install's on the same Redis. The old
-user goes at once, not after a grace: a component still running with the old key cannot open the new document
-either, and a leaked key must lose its store access. Procedure: runbooks.md, "Rotating a component key". `contracts/secret-key/component-acl.json` holds both languages to the same rules and derivations.
+**Rotating a component key (amendment 2026-11-28).** A component key moves through a ring, as `SECRET_KEY` does
+(ADR-KEY-01 D1, D3): Node may hold the old key as `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` or
+`SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS`, held to the same strength rule as the current key and refused when equal
+to it. The component holds one key only.
+
+- **The document.** Node opens it with the current key, then the previous one. A document only the previous key
+  opens is Node's own output and is re-sealed whole under the current key (`agent_harness.component_document_replaced`,
+  `reason: previous_key`). A document neither opens is never overwritten: that component's publish fails with
+  `ComponentDocumentForeignKey`, logged as `agent_harness.component_document_foreign_key` with the operator's
+  `action`. A store that cannot be read still fails the publish as before.
+- **The Redis users.** While the previous key is set, Node applies its user beside the current one, since the component
+  keeps logging in with the old key until it is recreated. Node records each user it applies in the set
+  `harness:component-logins:<component>` under the install's key namespace (user names carry only the key's
+  fingerprint, so name alone cannot tell this install's old user from another install's on the same Redis) and
+  deletes the recorded users that are neither the current nor the previous key's. It deletes them only after reading
+  the record and then confirming that the document is still sealed under its own current key; a replica writes the
+  document before it records its user, so a replica that finds a newer user in the record finds the newer document
+  too and deletes nothing.
+
+Why a ring and not "overwrite what the current key cannot open" (this amendment's first form, PR #6782 review): with
+more than one Node replica (Helm's default is two, rolled with `maxUnavailable: 0`), a replica still on the old key
+read the new document as absent, sealed it back under the old key, and deleted the new key's user; replicas fought
+every five minutes until the roll ended, and the document could end under the old key. Under the ring, a replica on
+the old key cannot open the new document, so it changes nothing, and the old user goes only when the operator
+removes the previous key (an explicit step, as `SECRET_KEY_PREVIOUS` is). For the same window the sandbox broker's
+binding proofs are verified under the previous key's binding subkey too (`brokerBindingKeys`). Procedure:
+runbooks.md, "Rotating a component key". `contracts/secret-key/component-acl.json` holds both languages to the same
+rules and derivations.
 
 **D4. `SECRET_KEY` must be random.** Both rings refuse, at start, a key that:
 
