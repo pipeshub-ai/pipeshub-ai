@@ -1,0 +1,31 @@
+"""TC-3 (G-43): a path-ordered partitioned build leaves the edges a whole build leaves, in every family.
+
+Compares every edge field the gate names (key, confidence, resolution, line, context), from an empty graph and from a
+graph holding a different state of the same repo (a crash-retry). Seeds: ``CODE_GRAPH_PARTITION_SEEDS`` (default 3 per
+family at T0; the nightly job passes a fresh base seed in ``CODE_GRAPH_PARTITION_SEED0`` and prints it).
+"""
+import os
+
+import pytest
+
+from .partition_worlds import GENERATORS, one
+
+SEED0 = int(os.environ.get("CODE_GRAPH_PARTITION_SEED0", "7700"))
+SEEDS = range(SEED0, SEED0 + int(os.environ.get("CODE_GRAPH_PARTITION_SEEDS", "3")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True], ids=["empty-graph", "stale-graph"])
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+async def test_partitions_write_the_edges_a_whole_build_writes(family: str, seed: int, stale: bool) -> None:
+    problems = await one(family, seed, [1, 2, 7], stale=stale)
+    assert not problems, f"seed {seed}\n" + "\n".join(problems)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["py"])
+async def test_the_binding_chain_needs_the_fixed_point_loop(family: str) -> None:
+    """Negative control that bites: without the bindings loop the Python chain world loses edges (review r1: 2/2 seeds)."""
+    bad = [p for seed in range(7700, 7703) for p in await one(family, seed, [1], control="no-loop")]
+    assert bad, "removing the fixed-point loop changed nothing: the oracle cannot see a missing binding pass"

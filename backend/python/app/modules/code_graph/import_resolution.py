@@ -81,6 +81,9 @@ class ImportResolution:
         self._go_packages: dict[str, list[str]] = {}
         self._go_roots: list[str] = []
         self._go_modules: dict[str, str] = {}
+        # True once the repo-wide vote was taken and handed in: later calls to learn_go_modules (a build step that
+        # sees only part of the repo's imports) must not replace it.
+        self._go_modules_pinned = False
         for path in file_paths:
             if path.endswith(".go"):
                 if not path.endswith("_test.go"):
@@ -219,6 +222,18 @@ class ImportResolution:
         closest = [m for m, n in shared.items() if n == best]
         return closest[0] if len(closest) == 1 else None
 
+    def has_go(self) -> bool:
+        return bool(self._go_roots and self._go_packages)
+
+    @property
+    def go_modules(self) -> dict[str, str]:
+        return dict(self._go_modules)
+
+    def pin_go_modules(self, modules: dict[str, str]) -> None:
+        """Fix each go.mod folder's module path to a vote taken over the whole repo (``RepoGlobals``)."""
+        self._go_modules = dict(modules)
+        self._go_modules_pinned = True
+
     def learn_go_modules(self, specifiers: Iterable[str]) -> None:
         """Each go.mod folder's module path, by majority over the repo's imports.
 
@@ -227,6 +242,8 @@ class ImportResolution:
         an external import whose tail happens to name a repo folder
         (`k8s.io/api/core/v1` beside `kubernetes/typed/core/v1`) is outvoted.
         """
+        if self._go_modules_pinned:
+            return
         votes: Counter[tuple[str, str]] = Counter()
         for specifier in set(specifiers):
             parts = specifier.split("/")

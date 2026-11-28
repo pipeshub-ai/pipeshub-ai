@@ -1,0 +1,128 @@
+"""One build of a replayed repo in a fresh process: wall time and peak RSS per phase, as JSON on stdout.
+
+    python -m tests.perf.code_graph_build.measure --db corpus.db --files 4000 [--no-facts] [--keep-edges f.db]
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import threading
+import time
+
+from app.modules.code_graph import edge_builder as eb
+from tests.perf.code_graph_build.replay import GROUP, ORG, ReplayProvider
+
+
+def rss_mb() -> float:
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e6
+
+
+class Phases:
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+        self.cur = 0.0
+        self.peak = 0.0
+        self._stop = False
+        threading.Thread(target=self._sample, daemon=True).start()
+
+    def _sample(self) -> None:
+        while not self._stop:
+            self.cur = rss_mb()
+            self.peak = max(self.peak, self.cur)
+            time.sleep(0.05)
+
+    def wrap(self, owner, name, label, is_async):
+        orig = getattr(owner, name)
+
+        def record(t0, r0):
+            self.cur = rss_mb()
+            self.rows.append({"phase": label, "secs": round(time.monotonic() - t0, 2), "rss_start_mb": round(r0),
+                              "rss_end_mb": round(self.cur), "rss_peak_mb": round(max(self.peak, self.cur))})
+
+        if is_async:
+            async def w(*a, **k):
+                t0, r0 = time.monotonic(), rss_mb()
+                self.peak = r0
+                try:
+                    return await orig(*a, **k)
+                finally:
+                    record(t0, r0)
+        else:
+            def w(*a, **k):
+                t0, r0 = time.monotonic(), rss_mb()
+                self.peak = r0
+                try:
+                    return orig(*a, **k)
+                finally:
+                    record(t0, r0)
+        setattr(owner, name, w)
+
+
+async def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", required=True)
+    ap.add_argument("--files", type=int, default=None)
+    ap.add_argument("--no-facts", action="store_true")
+    ap.add_argument("--keep-edges")
+    ap.add_argument("--max-blocks", type=int, default=10**9)
+    a = ap.parse_args()
+    logging.disable(logging.CRITICAL)
+    eb.MAX_BLOCKS_PER_BUILD = a.max_blocks
+    prov = ReplayProvider(a.db, a.files, a.keep_edges)
+    ph = Phases()
+    base_rss = rss_mb()
+    ph.wrap(eb, "_scan_repo_files", "scan_files", True)
+    ph.wrap(eb, "_index_blocks", "scan_blocks+symbol_index", True)
+    ph.wrap(eb, "_Builder", "builder_init", False) if False else None
+    orig_init = eb._Builder.__init__
+
+    def init(self, *args, **kw):
+        t0, r0 = time.monotonic(), rss_mb()
+        ph.peak = r0
+        orig_init(self, *args, **kw)
+        ph.rows.append({"phase": "builder_init", "secs": round(time.monotonic() - t0, 2), "rss_start_mb": round(r0),
+                        "rss_end_mb": round(rss_mb()), "rss_peak_mb": round(max(ph.peak, rss_mb()))})
+    eb._Builder.__init__ = init
+    ph.wrap(eb, "_load_facts", "load_facts", True)
+    ph.wrap(eb, "_resolve", "resolve", False)
+    ph.wrap(eb, "_write_external_refs", "write_external_refs", True)
+    # writes: wrap the provider's write call
+    orig_write = prov.batch_upsert_node_relations
+    wt = {"secs": 0.0}
+
+    async def timed_write(edges, transaction=None):
+        t0 = time.monotonic()
+        r = await orig_write(edges, transaction)
+        wt["secs"] += time.monotonic() - t0
+        return r
+    prov.batch_upsert_node_relations = timed_write
+    t0 = time.monotonic()
+    err = None
+    try:
+        res = await eb.build_code_graph_edges(
+            graph_provider=prov, org_id=ORG, record_group_id=GROUP,
+            facts_source=None if a.no_facts else prov)
+    except Exception as exc:  # reported, not hidden
+        err, res = repr(exc), None
+    total = time.monotonic() - t0
+    peak_kb = int([l for l in open("/proc/self/status") if l.startswith("VmHWM")][0].split()[1])
+    out = {
+        "files": a.files, "facts": not a.no_facts, "base_rss_mb": round(base_rss), "error": err,
+        "wall_s": round(total, 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
+        "edge_write_s": round(wt["secs"], 2), "edges_written": prov.edges_written, "edge_digest": f"{prov.edge_digest:016x}",
+        "write_chunks": prov.write_calls, "max_write_chunk": prov.max_write_chunk,
+    }
+    if res is not None:
+        out["result"] = res.as_log_fields()
+        out["blocks"] = res.blocks
+        out["bytes_per_block_peak"] = round((peak_kb / 1024 - base_rss) * 1e6 / max(1, res.blocks))
+    prov.close()
+    print("RESULT " + json.dumps(out))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

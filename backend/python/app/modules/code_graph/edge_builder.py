@@ -31,6 +31,7 @@ from app.modules.code_graph.module_refs import (
     MODULE_PREFIX,
     module_refs_of_path,
 )
+from app.modules.code_graph.repo_globals import take_repo_globals
 from app.modules.code_graph.symbol_index import BlockRow, SymbolIndex
 from app.modules.code_graph.ts_config import TsConfigs, is_ts_config
 from app.modules.parsers.code_parser.languages import c_family as c_family_parser
@@ -2932,6 +2933,10 @@ async def build_code_graph_edges(
     ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
     builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
     builder.result.ts_configs_unread = len(ts_configs.unread)
+    # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
+    # files would otherwise vote alone and bind a Go import the whole build does not).
+    repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
+    repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
     builder.result.files_total = len(index.blocks_by_record)
 
@@ -3014,6 +3019,7 @@ async def build_code_graph_edges(
                          edges_by_type={}, external_refs=0, unresolved=0,
                          files_reresolved=len(reresolve))
         builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
+        repo_globals.apply(builder.imports)
         builder.result = result
         builder.track_unloaded(reresolve, loaded)
         edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
