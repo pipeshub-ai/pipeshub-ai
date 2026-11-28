@@ -99,6 +99,23 @@ def test_the_vetted_reads_list_organisations_and_connectors_across_organisations
         assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-b')")] == [B]
 
 
+def test_the_cross_organisation_reads_answer_no_rows_to_a_unit_bound_to_an_organisation(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed(c, A, "organizations", A, '{"isActive": true}')
+        _seed(c, A, "apps", "app-a", '{"isActive": true}')
+        for role in ("pipeshub_connectors", "pipeshub_indexing"):
+            as_role(c, role, B)
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_apps(false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_app('app-a')").fetchall() == []
+            as_role(c, role, A)                                                       # its own org too: these are system reads only
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            as_role(c, role)
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_orgs(true, false, '', '', 10)")] == [A]
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-a')")] == [A]
+
+
 def test_each_table_has_sixteen_hash_partitions_and_a_row_lands_in_one(rdb):
     cluster, name = rdb
     with connect(cluster, name) as c:
@@ -1589,7 +1606,7 @@ _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b",
 
 
 def _populate(c, n: int = 3000) -> str:
-    """Rows every online index of graph_0014..0024 holds; returns the leaf they are in."""
+    """Rows every online index of graph_0014..0025 holds; returns the leaf they are in."""
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
               "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i) "
@@ -1622,7 +1639,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0024 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0025 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -1661,7 +1678,7 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
         assert not any(_exists(c, i) for i in RETIRED) and _whole_and_valid(c, "nodes_codefile_path")
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (24, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (25, 0)
 
 
 def test_an_online_build_a_stopped_run_left_invalid_is_rebuilt(db):
@@ -1753,7 +1770,7 @@ def test_an_upgrade_that_raised_keeps_its_indexes_unless_it_did_not_commit(db, m
     assert ("committed although it raised" if outcome == "committed" else "could not tell whether the upgrade committed") in out, out
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (24 if outcome == "committed" else 13)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (25 if outcome == "committed" else 13)
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
@@ -1785,7 +1802,7 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
         assert f"WARNING index graph.{index} was not dropped" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert all(_exists(c, i) for i in RETIRED)
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (24, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (25, 0)
     r = run_doctor(url)                                                 # the health check accepts them as the migrate run did
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
     r = run_migrate(url)
