@@ -46,12 +46,14 @@ export class FakeCarryMongo implements CarryMongo {
     yield* this.read(collection, this.docs(collection), read);
   }
 
-  /** As MongoDB matches `{field: {$in: values}}` on scalar fields: equal to one of the values, every field. */
+  /** As MongoDB matches `{field: {$in: values}}`: equal to one of the values (an ObjectId to an ObjectId), every field. */
   async *find(collection: string, filter: CarryFilter, read: SourceRead = {}): AsyncIterable<SourceDoc> {
-    const query = filterQuery(filter);
+    const query = filterQuery(filter, read);
     if (!query) return;
+    const same = (a: unknown, b: unknown): boolean =>
+      a instanceof ObjectId || b instanceof ObjectId ? a instanceof ObjectId && b instanceof ObjectId && a.equals(b) : a === b;
     const docs = this.docs(collection).filter((raw) =>
-      Object.entries(query).every(([f, c]) => (c.$in as unknown[]).includes(raw[f])),
+      Object.entries(query).every(([f, c]) => c.$in.some((v) => same(v, raw[f]))),
     );
     yield* this.read(collection, docs, read);
   }

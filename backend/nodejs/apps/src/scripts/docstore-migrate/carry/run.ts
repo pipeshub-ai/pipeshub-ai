@@ -8,6 +8,7 @@ import type { Tx as KernelTx } from '../../../libs/db';
 import { CARRIERS, carriedSources } from './index';
 import { clearKeys } from './keymap';
 import { canonicalText, sourceDoc } from './plain';
+import { idFilter } from '../mongo-read';
 import type {
   Carrier,
   CarryFilter,
@@ -34,14 +35,21 @@ const mongoId = (id: string, oid: boolean): ObjectId | string =>
 
 const SCALAR = new Set(['string', 'number', 'boolean']);
 
+/** A value of a filter's `$in` as MongoDB is sent it. */
+export type FilterValue = string | number | boolean | ObjectId;
+
 /**
  * The MongoDB query of a `CarryFilter` (null: a field has no values, so nothing matches and no query is sent). Refuses a key that
- * is not a plain top-level field name and any value that is not a scalar, so a filter can only ever be equality on fields.
+ * is not a plain top-level field name and any value that is not a scalar, so a filter can only ever be equality on fields. On `_id`
+ * and the read's `idPaths`, which may hold an ObjectId that the carriers read as lower-case hex, a 24-hex value matches both the
+ * text and the ObjectId.
  */
 export function filterQuery(
   filter: CarryFilter,
-): Record<string, { $in: Array<string | number | boolean> }> | null {
-  const out: Record<string, { $in: Array<string | number | boolean> }> = {};
+  read: SourceRead = {},
+): Record<string, { $in: FilterValue[] }> | null {
+  const ids = new Set(['_id', ...(read.idPaths ?? [])]);
+  const out: Record<string, { $in: FilterValue[] }> = {};
   // checked as untyped: a filter can be built from document values at run time
   for (const [field, cond] of Object.entries(
     filter as Record<string, unknown>,
@@ -57,7 +65,12 @@ export function filterQuery(
     if (!vals.every((v) => SCALAR.has(typeof v)))
       throw new Error(`a carrier filter takes plain values only: ${field}`);
     if (!vals.length) return null;
-    out[field] = { $in: [...(vals as Array<string | number | boolean>)] };
+    out[field] = {
+      $in: (vals as Array<string | number | boolean>).flatMap((v) => {
+        const oid = typeof v === 'string' && ids.has(field) ? idFilter(v) : v;
+        return oid === v ? [v] : [v, oid];
+      }),
+    };
   }
   return out;
 }
@@ -85,7 +98,7 @@ export function mongoCarry(source: Db | (() => Db)): CarryMongo {
   return {
     scan: (collection, r = {}) => read(collection, {}, r),
     async *find(collection, filter, r = {}) {
-      const query = filterQuery(filter);
+      const query = filterQuery(filter, r);
       if (query) yield* read(collection, query, r);
     },
     async replace(collection, docs) {

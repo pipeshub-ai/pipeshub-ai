@@ -440,6 +440,24 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       expect(one?.doc).to.deep.equal({ kind: 'p' });
     });
 
+    it('matches an ObjectId _id, and an ObjectId field the read marks, by the hex the carriers read ids as', async () => {
+      const u1 = new ObjectId();
+      const u2 = new ObjectId();
+      const org = new ObjectId();
+      const m = new FakeCarryMongo({ users: [{ _id: u1, orgId: org }, { _id: u2, orgId: new ObjectId() }, { _id: u1.toHexString(), orgId: 'x' }] });
+      expect(await ids(m.find('users', { _id: { $in: [u1.toHexString()] } }))).to.deep.equal([u1.toHexString(), u1.toHexString()]);
+      expect(await ids(m.find('users', { _id: { $in: [u2.toHexString().toUpperCase()] } }))).to.deep.equal([u2.toHexString()]);
+      expect(await ids(m.find('users', { orgId: { $in: [org.toHexString()] } }, { idPaths: ['orgId'] }))).to.deep.equal([u1.toHexString()]);
+      expect(await ids(m.find('users', { orgId: { $in: [org.toHexString()] } })), 'a field not marked compares as text').to.deep.equal([]);
+      const q = filterQuery({ _id: { $in: [u1.toHexString(), 'plain'] }, n: { $in: [1] } });
+      expect(q?._id?.$in).to.have.length(3);
+      expect(q?._id?.$in[0]).to.equal(u1.toHexString());
+      expect(String(q?._id?.$in[1])).to.equal(u1.toHexString());
+      expect(q?._id?.$in[1]).to.be.instanceOf(ObjectId);
+      expect(q?._id?.$in[2]).to.equal('plain');
+      expect(q?.n).to.deep.equal({ $in: [1] });
+    });
+
     it('refuses anything but equality on top-level fields', () => {
       for (const bad of [
         { $where: { $in: ['1'] } },
@@ -476,6 +494,9 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       };
       const m = mongoCarry(db as never);
       expect(await ids(m.find('people', { email: { $in: ['a@x.test'] }, kind: { $in: ['p'] } }, { pick: ['kind'], order: 'id' }))).to.deep.equal(['a']);
+      const hex = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      await ids(m.find('people', { _id: { $in: [hex] } }));
+      expect(calls.pop()?.query).to.deep.equal({ _id: { $in: [hex, new ObjectId(hex)] } });
       expect(await ids(m.find('people', { email: { $in: [] } }))).to.deep.equal([]);
       expect(await ids(m.scan('people', { pick: ['kind'], order: 'id' }))).to.deep.equal(['a']);
       expect(calls).to.deep.equal([
