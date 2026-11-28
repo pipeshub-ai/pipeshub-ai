@@ -157,6 +157,20 @@ async def test_ms2_a_floor_above_every_broker_mode_is_refused_before_acquire(clo
     assert broker.acquired == [] and broker.sandboxes == {}
 
 
+async def test_ms2b_gvisor_added_after_the_client_opened_is_used(
+    clock: ManualClock, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client still holds the modes it learned at open; the broker now offers gVisor."""
+    broker = make_broker(clock, modes=frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR}))
+    monkeypatch.setattr(broker, "modes", lambda: frozenset({RuntimeMode.DOCKER_HARDENED}))
+    runner = make_runner(broker, clock)
+    rpc = await session(runner, request(env, spec=spec_with(env, isolation_floor=RuntimeMode.GVISOR)))
+    (state,) = broker.sandboxes.values()
+    assert state.spec.mode is RuntimeMode.GVISOR
+    await rpc.aclose()
+    _ = await runner.stop_all()
+
+
 async def test_ms3_egress_hosts_become_exactly_the_allowlist(clock: ManualClock, env: Env) -> None:
     proxy = FakeEgressProxy(clock=clock, gateways={})
     broker = make_broker(clock, egress_proxy=proxy)

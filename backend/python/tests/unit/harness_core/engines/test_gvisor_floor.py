@@ -91,3 +91,27 @@ def test_gv5_an_org_floor_above_gvisor_keeps_the_plain_reason() -> None:
     refused = isolation_refusal(RuntimeMode.MICROVM)
     assert refused.reason == "mode_unavailable"
     assert isolation_refusal(RuntimeMode.K8S).reason == GVISOR_UNAVAILABLE
+
+
+async def test_gv6_gvisor_installed_after_the_worker_started_is_used_at_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client still holds the modes it learned at open; the broker's answer this turn offers gVisor."""
+    world = World(modes=BOTH)
+    monkeypatch.setattr(world.broker, "modes", lambda: HARDENED)
+    run = _release_floor_run(world, monkeypatch, override=False)
+    outcome = await world.controller.run_turn(run, task(0, "say ok"))
+    assert outcome.reason == "completed"
+    [(spec, _)] = world.broker.acquired
+    assert spec.mode is RuntimeMode.GVISOR
+
+
+async def test_gv7_gvisor_gone_from_the_host_is_refused_before_any_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reverse: the client still holds gVisor, the broker no longer offers it."""
+    world = World(modes=HARDENED)
+    monkeypatch.setattr(world.broker, "modes", lambda: BOTH)
+    run = _release_floor_run(world, monkeypatch, override=False)
+    with pytest.raises(IsolationUnavailable) as refused:
+        await world.controller.run_turn(run, task(0, "say ok"))
+    assert refused.value.reason == GVISOR_UNAVAILABLE
+    assert world.broker.acquired == [] and world.host.mounted == 0

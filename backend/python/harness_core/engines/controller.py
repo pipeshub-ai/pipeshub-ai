@@ -178,6 +178,7 @@ from harness_core.repos.fetch import HAND_OFF_SLACK_MB, MIB
 from harness_core.sandbox.egress.sealed import new_placeholder
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
+    SandboxError,
     SandboxOutOfMemory,
     memory_limit_text,
 )
@@ -700,6 +701,21 @@ def engine_mode(offered: Iterable[RuntimeMode], floor: RuntimeMode = RuntimeMode
     return next(
         (m for m in _MODE_PREFERENCE if m in available and isolation_rank(m) >= isolation_rank(floor)), None
     )
+
+
+async def modes_for_floor(broker: SandboxBroker, floor: RuntimeMode) -> frozenset[RuntimeMode]:
+    """The broker's modes, asked again when the ones it gave at open offer nothing at or above ``floor``.
+
+    A remote broker client learns the modes once, when it opens, so a runtime installed while the process runs (gVisor
+    added to a running host) was refused until a restart. A broker that does not answer leaves the modes it gave
+    before; its acquire decides."""
+    cached = broker.modes()
+    if engine_mode(cached, floor) is not None:
+        return cached
+    try:
+        return (await broker.health()).modes
+    except SandboxError:
+        return cached
 
 
 def _gateway_host(url: str) -> tuple[str, int]:
@@ -1591,8 +1607,9 @@ class EngineController:
 
     async def run_turn(self, run: EngineRunContext, task: EngineTask | FollowUp) -> EngineTurnOutcome:
         log = self._log.bind(**run.correlation(), fence=run.fence)
-        adapter, image, mode = self._admit(run, log)
+        adapter, image = self._admit(run, log)
         health = await self._broker.health()
+        mode = self._admit_mode(run, health, log)
         self._admit_image(run, health, log)
         image_pin = self._image_pin(run, health, log)
         bundles = await self._resolve_skills(run, log)
@@ -1764,7 +1781,7 @@ class EngineController:
         """The largest input copied in at a turn's start; a larger one waits for its first read (C5.01)."""
         return self._config.input_stage_max_bytes
 
-    def _admit(self, run: EngineRunContext, log: HarnessLog) -> tuple[EngineAdapter, str, RuntimeMode]:
+    def _admit(self, run: EngineRunContext, log: HarnessLog) -> tuple[EngineAdapter, str]:
         profile = run.profile
         adapter = self._registry.adapter_for(profile.engine)  # the registry logs its own refusal
         try:
@@ -1782,10 +1799,15 @@ class EngineController:
         image = self._config.images.get(profile.engine)
         if image is None:
             raise self._refused(log, EngineImageNotConfigured("no sandbox image for this engine version"))
-        mode = engine_mode(self._broker.modes(), profile.isolation_min)
+        return adapter, image
+
+    def _admit_mode(self, run: EngineRunContext, health: BrokerHealth, log: HarnessLog) -> RuntimeMode:
+        """The runtime the run gets, from the broker's answer this turn rather than the modes its client learned at
+        open: gVisor installed on a running host is used at the next turn, not after a restart."""
+        mode = engine_mode(health.modes, run.profile.isolation_min)
         if mode is None:
-            raise self._refused(log, isolation_refusal(profile.isolation_min))
-        return adapter, image, mode
+            raise self._refused(log, isolation_refusal(run.profile.isolation_min))
+        return mode
 
     async def _resolve_skills(self, run: EngineRunContext, log: HarnessLog) -> list[SkillBundleRef]:
         try:
