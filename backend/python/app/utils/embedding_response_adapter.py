@@ -1,18 +1,30 @@
-"""Make an OpenAI-protocol embeddings client decode its responses with ``embedding_response_decoder``.
+"""Make an embeddings client decode its responses with ``embedding_response_decoder``.
 
-LangChain's ``OpenAIEmbeddings`` calls ``client.create`` and ``async_client.create`` and reads either a model or a dict.
-The adapter swaps those two calls on the instance for ones that send the same request through the SDK's raw-response
-path (so headers, retries, timeouts, status errors and the HTTP client are the SDK's own) and decode the body here,
-on a thread when it is large, instead of in the SDK's per-float model constructor on the event loop.
+Three families of client send the OpenAI wire protocol through the OpenAI SDK, and all three parse the reply with the
+SDK's per-float model constructor on whichever thread awaits it (the event loop, for the async ones):
+
+- LangChain's ``OpenAIEmbeddings`` (openAI, azureAI, azureOpenAI, openAICompatible, openRouter, lmStudio, litellmProxy),
+  which reads a dict reply (``response["data"][i]["embedding"]``);
+- the repo's ``TogetherEmbeddings`` (``app.utils.custom_embeddings``), which reads a dict reply as well;
+- LangChain's ``FireworksEmbeddings``, which reads attributes (``response.data[i].embedding``) and has a sync client only.
+
+The adapter swaps the ``create`` of each SDK embeddings resource on the instance for one that sends the same request
+through the SDK's raw-response path (so headers, retries, timeouts, status errors and the HTTP client are the SDK's own)
+and decodes the body here, on a thread when it is large, instead of in the SDK's constructor. A client that reads
+attributes gets a reply built without validating each float (``model_construct``), one object per vector.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any, TypeVar, cast
+import sys
+from typing import Any, Literal, TypeVar, cast
 
+import openai
 from langchain_openai.embeddings import OpenAIEmbeddings
 from openai.resources.embeddings import AsyncEmbeddings, Embeddings
+from openai.types import CreateEmbeddingResponse, Embedding
+from openai.types.create_embedding_response import Usage
 
 from app.utils.embedding_response_decoder import (
     OFF_LOOP_BODY_BYTES,
@@ -21,6 +33,9 @@ from app.utils.embedding_response_decoder import (
 )
 
 _Model = TypeVar("_Model")
+
+# How a client reads the reply: as a dict, or as the SDK's model (attributes).
+_Shape = Literal["dict", "model"]
 
 
 def _expected_count(kwargs: dict[str, Any]) -> int | None:
@@ -31,49 +46,100 @@ def _expected_count(kwargs: dict[str, Any]) -> int | None:
     return len(cast("list[Any]", inputs)) if isinstance(inputs, list) and inputs else None
 
 
-def _decode(body: bytes, expected: int | None) -> dict[str, Any]:
+def _sdk_model(decoded: DecodedEmbeddings) -> CreateEmbeddingResponse:
+    """The SDK's own reply type around already validated vectors: no per-float work, one small object per vector."""
+    usage = decoded.usage or {}
+    return CreateEmbeddingResponse.model_construct(
+        object="list",
+        model=decoded.model or "",
+        data=[
+            Embedding.model_construct(object="embedding", index=index, embedding=vector)
+            for index, vector in enumerate(decoded.embeddings)
+        ],
+        usage=Usage.model_construct(
+            prompt_tokens=usage.get("prompt_tokens", 0), total_tokens=usage.get("total_tokens", 0)
+        ),
+    )
+
+
+def _decode(body: bytes, expected: int | None, shape: _Shape) -> Any:  # noqa: ANN401 - a dict or the SDK's model
     decoded: DecodedEmbeddings = decode_embedding_response(body, expected_count=expected)
-    return decoded.as_response()
+    return decoded.as_response() if shape == "dict" else _sdk_model(decoded)
 
 
-def _decoding_create(resource: Embeddings) -> Any:  # noqa: ANN401 - replaces a method of an SDK resource
+def _decoding_create(resource: Embeddings, shape: _Shape) -> Any:  # noqa: ANN401 - replaces a method of an SDK resource
     send = resource.with_raw_response.create
 
-    def create(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - the SDK's own keyword arguments
+    def create(**kwargs: Any) -> Any:  # noqa: ANN401 - the SDK's own keyword arguments
         raw = send(**kwargs)
-        return _decode(raw.http_response.content, _expected_count(kwargs))
+        return _decode(raw.http_response.content, _expected_count(kwargs), shape)
 
     return create
 
 
-def _async_decoding_create(resource: AsyncEmbeddings, off_loop_bytes: int) -> Any:  # noqa: ANN401 - replaces a method of an SDK resource
+def _async_decoding_create(resource: AsyncEmbeddings, off_loop_bytes: int, shape: _Shape) -> Any:  # noqa: ANN401 - replaces a method of an SDK resource
     send = resource.with_raw_response.create
 
-    async def create(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - the SDK's own keyword arguments
+    async def create(**kwargs: Any) -> Any:  # noqa: ANN401 - the SDK's own keyword arguments
         raw = await send(**kwargs)
         body = raw.http_response.content
         expected = _expected_count(kwargs)
         if len(body) < off_loop_bytes:
-            return _decode(body, expected)
-        return await asyncio.to_thread(_decode, body, expected)
+            return _decode(body, expected, shape)
+        return await asyncio.to_thread(_decode, body, expected, shape)
 
     return create
 
 
-def decode_embedding_responses(model: _Model, *, off_loop_bytes: int = OFF_LOOP_BODY_BYTES) -> _Model:
-    """Install the decoding ``create`` on the ``client`` and ``async_client`` of an OpenAI-protocol embeddings model.
+def _named_class(module: str, name: str) -> type | None:
+    """A class of a module only if it is loaded: an instance of it cannot exist otherwise, and importing it here
+    would load a vendor package (or the custom embeddings) for every model built."""
+    loaded = sys.modules.get(module)
+    found = getattr(loaded, name, None)
+    return found if isinstance(found, type) else None
 
-    Idempotent. Only LangChain's ``OpenAIEmbeddings`` (and its Azure subclass) is adapted, since only it reads the
-    dict a decoded response is returned as; any other model, and a client the model does not have (an unavailable
-    sync client), is left as it is. On the async path a body of ``off_loop_bytes`` or more is decoded on a thread, a
-    smaller one inline (the hop would cost more than the decode).
+
+def _sync_resource(client: object) -> Embeddings | None:
+    """The embeddings resource of a client that is either that resource or the SDK's root client."""
+    if isinstance(client, openai.OpenAI):
+        client = client.embeddings
+    return client if isinstance(client, Embeddings) else None
+
+
+def _async_resource(client: object) -> AsyncEmbeddings | None:
+    if isinstance(client, openai.AsyncOpenAI):
+        client = client.embeddings
+    return client if isinstance(client, AsyncEmbeddings) else None
+
+
+def _shape_of(model: object) -> _Shape | None:
+    """How ``model`` reads a reply, or ``None`` when this adapter does not know the model."""
+    if isinstance(model, OpenAIEmbeddings):
+        return "dict"
+    together = _named_class("app.utils.custom_embeddings", "TogetherEmbeddings")
+    if together is not None and isinstance(model, together):
+        return "dict"
+    fireworks = _named_class("langchain_fireworks.embeddings", "FireworksEmbeddings")
+    if fireworks is not None and isinstance(model, fireworks):
+        return "model"
+    return None
+
+
+def decode_embedding_responses(model: _Model, *, off_loop_bytes: int = OFF_LOOP_BODY_BYTES) -> _Model:
+    """Install the decoding ``create`` on the SDK embeddings resources of an OpenAI-protocol embeddings model.
+
+    Idempotent. Only the models named in the module docstring are adapted, each answered in the shape it reads; any
+    other model, and a client the model does not have (an unavailable sync client), is left as it is. On the async
+    path a body of ``off_loop_bytes`` or more is decoded on a thread, a smaller one inline (the hop would cost more
+    than the decode).
     """
-    if not isinstance(model, OpenAIEmbeddings):
+    shape = _shape_of(model)
+    if shape is None:
         return model
-    client = getattr(model, "client", None)
-    if isinstance(client, Embeddings) and "create" not in vars(client):
-        client.create = _decoding_create(client)  # type: ignore[method-assign]
-    async_client = getattr(model, "async_client", None)
-    if isinstance(async_client, AsyncEmbeddings) and "create" not in vars(async_client):
-        async_client.create = _async_decoding_create(async_client, off_loop_bytes)  # type: ignore[method-assign]
+    sync = _sync_resource(getattr(model, "client", None))
+    if sync is not None and "create" not in vars(sync):
+        sync.create = _decoding_create(sync, shape)  # type: ignore[method-assign]
+    asynchronous = _async_resource(getattr(model, "async_client", None))
+    if asynchronous is not None and "create" not in vars(asynchronous):
+        asynchronous.create = _async_decoding_create(asynchronous, off_loop_bytes, shape)  # type: ignore[method-assign]
     return model

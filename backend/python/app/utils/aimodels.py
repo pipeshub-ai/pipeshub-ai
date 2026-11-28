@@ -700,12 +700,42 @@ def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, An
     return kwargs
 
 
+FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
+
+
+def _fireworks_base_url(endpoint: object) -> str:
+    """The base URL a Fireworks embeddings client dials, from the stored ``endpoint``.
+
+    Before the endpoint was honoured the stored value was ignored, so installs hold values nobody validated. None of
+    them may stop working on upgrade: a blank, non-text or scheme-less value falls back to the stock base URL (with a
+    warning for the scheme-less one, which is a mistake the admin should fix), and a value on Fireworks' own host
+    (the bare host, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
+    another host is used as given, minus a trailing ``/embeddings``.
+    """
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return FIREWORKS_BASE_URL
+    value = endpoint.strip().rstrip("/")
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        logger.warning(
+            "Fireworks embedding endpoint %r is not an http(s) URL; using %s. Set it to a full URL such as %s",
+            value, FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,
+        )
+        return FIREWORKS_BASE_URL
+    if value.endswith("/embeddings"):
+        value = value[: -len("/embeddings")].rstrip("/")
+        parsed = urlparse(value)
+    if (parsed.hostname or "").lower() == "api.fireworks.ai" and parsed.path in ("", "/inference", "/inference/v1"):
+        return FIREWORKS_BASE_URL
+    return value
+
+
 def get_embedding_model(
     provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
 ) -> Embeddings:
     """Build the embeddings client of a configured provider. ``sdk_retries`` is how many times its SDK repeats a failed
     request on its own (``None``: the SDK's default). Providers whose clients are already built without retries
-    (every OpenAI-protocol one, see ``_set_openai_client_limits_kwargs``) keep that whatever the value."""
+    (every OpenAI-protocol one, Fireworks and Together included, see ``_set_openai_client_limits_kwargs``) keep that whatever the value."""
     embeddings = _get_embedding_model_impl(provider, config, model_name, sdk_retries)
     return _decorate_embeddings(embeddings, provider, model_name, config)
 
@@ -780,14 +810,20 @@ def _get_embedding_model_impl(
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
+        fireworks_endpoint = _fireworks_base_url(configuration.get('endpoint'))
         fireworks_embeddings = FireworksEmbeddings(
             model=model_name,
             api_key=configuration['apiKey'],
-            base_url=configuration['endpoint'],
+            base_url=fireworks_endpoint,
         )
-        if sdk_retries is not None:
-            fireworks_embeddings.client.max_retries = sdk_retries  # an OpenAI client: read on every request
-        return _guard_clients(fireworks_embeddings, ("client",), configuration['endpoint'])
+        # Same limits as every OpenAI-protocol embeddings client; the SDK client reads both on every request.
+        limits: dict[str, Any] = {}
+        _set_openai_client_limits_kwargs(limits, provider, fireworks_endpoint)
+        # FireworksEmbeddings builds its client against api.fireworks.ai and drops the base_url it is given.
+        fireworks_embeddings.client.base_url = fireworks_endpoint
+        fireworks_embeddings.client.timeout = limits["timeout"]
+        fireworks_embeddings.client.max_retries = limits["max_retries"]
+        return _guard_clients(fireworks_embeddings, ("client",), fireworks_endpoint)
 
     elif provider == EmbeddingProvider.GEMINI.value:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -943,8 +979,7 @@ def _get_embedding_model_impl(
             base_url=configuration['endpoint'],
         )
         _set_embedding_dimensions_kwarg(together_kwargs, dimensions)
-        if sdk_retries is not None:
-            together_kwargs["max_retries"] = sdk_retries
+        _set_openai_client_limits_kwargs(together_kwargs, provider, configuration.get("endpoint"))
         return _guard_clients(TogetherEmbeddings(**together_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.VOYAGE.value:

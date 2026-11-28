@@ -61,8 +61,8 @@ class FakeEmbeddingServer:
         return make_vectors(count, self.dims)
 
     def _vectors(self, inputs: object, count: int) -> list[list[float]]:
-        if self.by_content and isinstance(inputs, list):
-            vectors = [content_vector(str(text), self.dims) for text in inputs]
+        if self.by_content and isinstance(inputs, (list, str)):
+            vectors = [content_vector(str(text), self.dims) for text in ([inputs] if isinstance(inputs, str) else inputs)]
         else:
             vectors = self.vectors_for(count)
         return vectors[:-1] if self.short and len(vectors) > 1 else vectors
