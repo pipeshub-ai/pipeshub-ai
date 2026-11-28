@@ -73,7 +73,9 @@ describe('AuthMiddleware binds the OrgContext', () => {
   it("a scoped token's request (the services' own traffic) is outside the build's request admission", async () => {
     tokens.verifyScopedToken.resolves({ userId: 'svc', orgId: 'org_a', iat: Math.floor(Date.now() / 1000) } as any)
     const admit = sinon.stub(edition, 'admitRequest').resolves(new Error('refused'))
-    const seen = await run((next) => mw.scopedTokenValidator('storage:token')({ headers: { authorization: 'Bearer t' } } as any, {} as any, next as any))
+    const seen = await run(async (next) => {
+      await mw.scopedTokenValidator('storage:token')({ headers: { authorization: 'Bearer t' } } as any, {} as any, next as any)
+    })
     expect(seen.err).to.equal(undefined)
     expect(seen.after).to.include({ orgId: 'org_a', kind: 'service' })
     expect(admit.called).to.equal(false)
