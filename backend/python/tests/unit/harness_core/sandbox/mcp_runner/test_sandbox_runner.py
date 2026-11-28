@@ -25,6 +25,7 @@ from harness_core.sandbox.mcp_runner.sandboxed import bridge_source
 from harness_core.sandbox.mcp_runner.types import BRIDGE_DIR, BRIDGE_PATH, BRIDGE_PORT
 from harness_core.sandbox.types import (
     LIFETIME_LABEL,
+    BrokerHealth,
     CredentialInjection,
     EgressDefault,
     RuntimeMode,
@@ -155,6 +156,40 @@ async def test_ms2_a_floor_above_every_broker_mode_is_refused_before_acquire(clo
         _ = await runner.open(request(env, spec=spec_with(env, isolation_floor=RuntimeMode.GVISOR)))
     assert refused.value.reason_code == "runner_isolation_unavailable"
     assert broker.acquired == [] and broker.sandboxes == {}
+
+
+class CachingBroker(RecordingBroker):
+    """Holds its modes as the remote client does: learned once, replaced only by a ``health`` that answers."""
+
+    def __init__(self, *, cached: frozenset[RuntimeMode], **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self.cached = cached
+
+    @override
+    def modes(self) -> frozenset[RuntimeMode]:
+        return self.cached
+
+    @override
+    async def health(self) -> BrokerHealth:
+        answer = await super().health()
+        self.cached = answer.modes
+        return answer
+
+
+async def test_ms2b_gvisor_added_after_the_client_opened_is_used(clock: ManualClock, env: Env) -> None:
+    """The client learned hardened runc at open; the host has gained runsc since."""
+    broker = CachingBroker(
+        cached=frozenset({RuntimeMode.DOCKER_HARDENED}),
+        clock=clock,
+        programs={**FAKE_PROGRAMS, "python3": fake_bridge()},
+        modes=frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR}),
+    )
+    runner = make_runner(broker, clock)
+    rpc = await session(runner, request(env, spec=spec_with(env, isolation_floor=RuntimeMode.GVISOR)))
+    (state,) = broker.sandboxes.values()
+    assert state.spec.mode is RuntimeMode.GVISOR
+    await rpc.aclose()
+    _ = await runner.stop_all()
 
 
 async def test_ms3_egress_hosts_become_exactly_the_allowlist(clock: ManualClock, env: Env) -> None:

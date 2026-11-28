@@ -1600,6 +1600,7 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm")
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app")      # graph_0026, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 
@@ -1618,11 +1619,11 @@ def _populate(c, n: int = 3000) -> str:
     return c.execute("SELECT DISTINCT tableoid::regclass::text FROM graph.nodes WHERE org_id = %s", (A,)).fetchone()[0]
 
 
-def _whole_and_valid(c, index: str) -> bool:
-    """An index on every table of graph.nodes' tree, the root included, and every one valid."""
+def _whole_and_valid(c, index: str, table: str = "graph.nodes") -> bool:
+    """An index on every table of the table's tree (graph.nodes by default), the root included, and every one valid."""
     n, ok = c.execute("SELECT count(*), bool_and(i.indisvalid) FROM pg_partition_tree(%s::regclass) t JOIN pg_index i ON i.indexrelid = t.relid",
                       (f"graph.{index}",)).fetchone()
-    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree('graph.nodes')").fetchone()[0]
+    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree(%s::regclass)", (table,)).fetchone()[0]
 
 
 def _exists(c, index: str) -> bool:
@@ -1636,7 +1637,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0022 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0026 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -1651,7 +1652,7 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         leaf = _populate(c).split(".")[1]
-        assert not any(_exists(c, i) for i in ONLINE) and all(_exists(c, i) for i in RETIRED)
+        assert not any(_exists(c, i) for i in (*ONLINE, *ONLINE_EDGES)) and all(_exists(c, i) for i in RETIRED)
     seen: list[tuple[bool, str]] = []
 
     def spy(conn, _cursor, statement, *_):
@@ -1670,10 +1671,14 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     for index in ONLINE:
         assert any(re.match(rf"CREATE INDEX CONCURRENTLY {leaf}_\w*_{index} ON graph\.{leaf} ", s) for s in online), (index, online)
         assert f"index graph.{index}: built in" in out
+    for index in ONLINE_EDGES:
+        assert any(re.match(rf"CREATE INDEX (IF NOT EXISTS )?\w*{index} ON ", s) for s in online), index      # empty leaves: built plainly, still online
+        assert f"index graph.{index}: built in" in out
     for index in RETIRED:
         assert f"DROP INDEX IF EXISTS graph.{index}" in online
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
+        assert all(_whole_and_valid(c, i, "graph.edges") for i in ONLINE_EDGES)
         assert not any(_exists(c, i) for i in RETIRED) and _whole_and_valid(c, "nodes_codefile_path")
         assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (26, 0)
 
