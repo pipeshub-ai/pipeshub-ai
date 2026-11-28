@@ -3,6 +3,7 @@ import { isNativeId } from '../../../libs/repositories/ids';
 import { PAT_APP_CLIENT_ID_PREFIX } from '../../oauth_provider/constants/constants';
 import type { PrincipalKind } from '../domain/principal';
 import { RunVia } from '../domain/run-spec';
+import { AGENTS_RUN_AS_THE_CALLER } from '../../../edition';
 
 export const identityString = (value: unknown): string | null => {
   if (typeof value === 'string' && value.length > 0) return value;
@@ -32,11 +33,12 @@ export const KNOWLEDGE_LIMITED_MESSAGE =
 
 /**
  * How the caller authenticated (x.pipeshub `via`, audited), read only from
- * what the auth middleware verified: a scoped service token (the Slack bot),
- * a service-account identity or an application's client_credentials token
- * (it acts as an identity the app names, not for a person) is `service`; any
- * other OAuth access token is `pat` or `oauth_app` by its client, acting for
- * the user who granted it; anything else a user session. The body is never
+ * what the auth middleware verified: a scoped service token (the Slack bot)
+ * or a service-account identity is `service`, and so is an application's
+ * client_credentials token (it acts as an identity the app names, not for a
+ * person) where agents run only as the identified caller
+ * (`AGENTS_RUN_AS_THE_CALLER`); any other OAuth access token is `pat` or
+ * `oauth_app` by its client; anything else a user session. The body is never
  * consulted.
  */
 export function requestVia(req: Request): RunVia {
@@ -48,7 +50,7 @@ export function requestVia(req: Request): RunVia {
   if (
     (verified.tokenPayload !== undefined && verified.tokenPayload !== null) ||
     user?.['isServiceAccount'] === true ||
-    user?.['isClientCredentials'] === true
+    (AGENTS_RUN_AS_THE_CALLER && user?.['isClientCredentials'] === true)
   ) {
     return 'service';
   }

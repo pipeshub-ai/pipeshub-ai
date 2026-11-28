@@ -30,6 +30,7 @@ import { contractClock, createContractHarness } from './support/execution-store-
 import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
+import { AGENTS_RUN_AS_THE_CALLER } from '../../../src/edition';
 
 const verified = (user: Record<string, unknown>, body: unknown = {}): Request =>
   ({ user, body, headers: {} }) as unknown as Request;
@@ -59,9 +60,11 @@ describe('OWD-2 run attribution: principal, initiator and on whose behalf', () =
       );
     });
 
-    it("an application's client_credentials token is a service; an OAuth app's user token is the person's", () => {
+    it("an application's client_credentials token is a service where agents run only as the caller, else the app's; an OAuth app's user token is the person's", () => {
       const app = { userId: 'u1', isOAuth: true, oauthClientId: 'client-app-1' };
-      expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal('service');
+      expect(requestVia(verified({ ...app, isClientCredentials: true }))).to.equal(
+        AGENTS_RUN_AS_THE_CALLER ? 'service' : 'oauth_app',
+      );
       expect(requestVia(verified(app))).to.equal('oauth_app');
       expect(requestVia(verified({ ...app, isClientCredentials: 'true' }))).to.equal('oauth_app');
       expect(requestVia(verified({ userId: 'u1' }, { isClientCredentials: true }))).to.equal('session');

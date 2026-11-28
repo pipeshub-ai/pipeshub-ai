@@ -16,6 +16,13 @@ export const TELEMETRY_DEFAULT_ENABLED = true;
  */
 export const VECTOR_STORE_REBUILD_AVAILABLE = true;
 
+/**
+ * Whether every agent run is the identified person asking, as `app.edition.AGENTS_RUN_AS_THE_CALLER` says on the
+ * Python side (the two are set together). When it is, an application's client_credentials token is recorded as a
+ * `service` caller, which such a build refuses; otherwise it is the `oauth_app` caller of the identity its app names.
+ */
+export const AGENTS_RUN_AS_THE_CALLER = false;
+
 /** Sign-in methods this edition does not offer; saved policies that name them are rewritten. */
 export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['samlSso', 'oauth'];
 
