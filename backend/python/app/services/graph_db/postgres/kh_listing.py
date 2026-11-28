@@ -552,7 +552,7 @@ class KhListingMixin(PgBase):
         try:
             return await self._q(lambda tx: self._kh_kg_grants(tx, org, "", user_key, gated_app_ids), None, isolation="repeatable_read") is not None
         except Exception as e:      # kg's read is optional, as on the page (``_kh_grants``): a failed one is the read by id's
-            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="kh_pages_read_grants", step="kg_grants")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING, op="kh_pages_read_grants", step="kg_grants")
             return False
 
     async def name_knowledge_hub_parents(self, rows: list[dict[str, Any]], org_id: str, access: dict[str, Any], *, transaction: str | None = None,
