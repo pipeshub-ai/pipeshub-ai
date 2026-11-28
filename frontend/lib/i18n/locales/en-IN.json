@@ -1878,6 +1878,7 @@
   "workspaceMenu": {
     "appearance": "Appearance",
     "language": "Language",
+    "personalSettings": "Personal settings",
     "workspaceSettings": "Workspace settings",
     "logOut": "Log out",
     "system": "System",
@@ -2830,6 +2831,9 @@
       "sections": {
         "overview": "Overview",
         "workspace": "Workspace",
+        "ai": "AI",
+        "integrations": "Integrations",
+        "system": "System",
         "usageAndCredits": "Usage & billing",
         "security": "Security",
         "personal": "Personal",
@@ -5587,6 +5591,7 @@
         "deleteTitle": "Delete \"{{name}}\"?",
         "deleteBody": "Are you sure you want to delete this skill? This action cannot be undone.",
         "cannotDeleteTitle": "Cannot delete this skill",
+        "notVisibleCount": "{{count}} you can't see",
         "requiredBy": "This skill is required by other skill(s): {{names}}. Deprecate it instead so dependents still resolve.",
         "usedByAgents": "This skill is assigned to: {{names}}. Deleting will unassign it from them."
       },

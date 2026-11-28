@@ -1878,6 +1878,7 @@
   "workspaceMenu": {
     "appearance": "Darstellung",
     "language": "Sprache",
+    "personalSettings": "Persönliche Einstellungen",
     "workspaceSettings": "Arbeitsbereich-Einstellungen",
     "logOut": "Abmelden",
     "system": "System",
@@ -2835,6 +2836,9 @@
       "sections": {
         "overview": "Übersicht",
         "workspace": "Arbeitsbereich",
+        "ai": "KI",
+        "integrations": "Integrationen",
+        "system": "System",
         "usageAndCredits": "Nutzung & Abrechnung",
         "security": "Sicherheit",
         "personal": "Persönlich",
@@ -5581,6 +5585,7 @@
         "deleteTitle": "„{{name}}“ löschen?",
         "deleteBody": "Möchten Sie diesen Skill wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
         "cannotDeleteTitle": "Dieser Skill kann nicht gelöscht werden",
+        "notVisibleCount": "{{count}}, die Sie nicht sehen können",
         "requiredBy": "Andere Skills benötigen diesen Skill: {{names}}. Markieren Sie ihn stattdessen als veraltet, damit diese Abhängigkeiten weiterhin aufgelöst werden können.",
         "usedByAgents": "Dieser Skill ist folgenden Agenten zugewiesen: {{names}}. Beim Löschen werden diese Zuweisungen entfernt."
       },
