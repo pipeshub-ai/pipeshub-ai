@@ -36,6 +36,8 @@ import {
   handOver,
   notPostgresStore,
   releasePostgres,
+  releaseAfterHandOver,
+  resumeRelease,
   whileExclusive,
 } from './reverse';
 import { VerifyReport, verifyAll } from './verify';
@@ -357,6 +359,27 @@ export interface OnlineRollbackReport {
 }
 
 /**
+ * An online rollback that handed the store back but could not finish its job. `saved`: its checkpoint landed, so a release list it
+ * carried is in the job row. `unsaved` (from `releaseAfterHandOver`): the list was only in memory; when the checkpoint did not land
+ * either, nothing holds it for a rollback run again: the job, still running, must be ended, and the rollback is not done while a
+ * carrier still holds (`left`, the sentence names `reset --yes`); when every carrier let go only the job record is unfinished.
+ */
+export function unfinishedJob(o: {
+  why: string;
+  open: boolean;
+  unsaved?: { note: string; left?: true };
+  saved: boolean;
+  after: string;
+  released: string;
+}): { ok: boolean; message: string } {
+  const lost = o.unsaved !== undefined && !o.saved;
+  return {
+    ok: !(lost && o.unsaved?.left === true),
+    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}`,
+  };
+}
+
+/**
  * Rollback after the application has written to PostgreSQL (migration design section 8): freeze PostgreSQL (the exclusive barrier
  * lock and `readonly` in one transaction), drain the change log, write the collections that are swept and the outbox once more,
  * verify in the reverse direction, then make MongoDB the store again at a new epoch. A failed step unfreezes PostgreSQL: it stays the store.
@@ -389,6 +412,8 @@ async function rollbackOnlineLocked(
     (previous
       ? "PostgreSQL is read-only again, as it was when this rollback started, and remains the store (if an earlier attempt froze it, reopen it with `UPDATE platform.store_epoch SET readonly = false WHERE backend = 'postgres'`)."
       : 'PostgreSQL is writable again and remains the store.');
+  const resumed = await resumeRelease(rt, o.failAt);
+  if (resumed) return { ...resumed, stage: 'released' };
   const notStore = await notPostgresStore(rt);
   if (notStore) return { ok: false, stage: 'fence', message: notStore };
   if ((await lastMilestone(rt)) === 'finalised')
@@ -497,7 +522,19 @@ async function rollbackOnlineLocked(
       stage = 'before';
       throw new Error(h.why);
     }
+    // MongoDB is the store: the carriers let go of what only the move held (before the job ends, while its login still works); one that
+    // does not keeps the job open, for a rollback run again
+    const {
+      note: released,
+      open,
+      unsaved,
+    } = await releaseAfterHandOver(rt, {
+      js,
+      failAt: o.failAt,
+      phase: 'rolled_back',
+    });
     // the move is over: end the job (the import login's exemption closes with it) and leave no markers behind
+    let saved = false;
     try {
       if (
         o.failAt === 'finalize-checkpoint' &&
@@ -506,14 +543,21 @@ async function rollbackOnlineLocked(
         throw new Error('injected failure after the store row');
       js.progress.phase = 'rolled_back';
       await js.checkpoint();
-      await js.finish('done');
+      saved = true;
+      if (!open) await js.finish('done');
       await clearMarkers(rt);
     } catch (e) {
       return {
-        ok: true,
         stage: 'done',
         freezeMs: Date.now() - t0,
-        message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${e instanceof Error ? e.message : String(e)}): end the job and remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${h.note}`,
+        ...unfinishedJob({
+          why: e instanceof Error ? e.message : String(e),
+          open,
+          unsaved,
+          saved,
+          after: h.note,
+          released,
+        }),
       };
     }
     return {
@@ -522,7 +566,7 @@ async function rollbackOnlineLocked(
       verify: v,
       applied: r.applied,
       freezeMs: Date.now() - t0,
-      message: `MongoDB is the store again at a new epoch and PostgreSQL is closed: roll the application back to DOC_STORE=mongo now.${h.note}`,
+      message: `MongoDB is the store again at a new epoch and PostgreSQL is closed: roll the application back to DOC_STORE=mongo now.${h.note}${released}`,
     };
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);

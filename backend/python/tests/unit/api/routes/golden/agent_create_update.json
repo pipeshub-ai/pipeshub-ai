@@ -2362,6 +2362,22 @@
     {}
    ],
    [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
     "batch_create_edges",
     [
      [
@@ -14707,6 +14723,22 @@
     "get_document",
     [
      "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
      "agentSkills"
     ],
     {}

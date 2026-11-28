@@ -90,6 +90,7 @@ import { useHydrateUnreadConversations } from '@/chat/hooks/use-hydrate-unread-c
 import { engineKinds } from '@/chat/sandbox-commands';
 import { agentGatesOf } from '@/app/(main)/agents/agent-gates';
 import { chatPreviewProps } from './preview-props';
+import { scheduleOriginOf } from './schedule-origin';
 
 /** Empties the agent fields the chat page fills from the agent detail. */
 function clearAgentContext(): void {
@@ -832,6 +833,7 @@ function ChatContent() {
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
+          scheduleOrigin: scheduleOriginOf(detail.conversation),
           forks: detail.conversation.forks ?? [],
           ...chatExtension.history.detailFields(detail.conversation, slotBefore),
           messagePagination: {

@@ -173,6 +173,10 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
+import {
+  scheduledConversationOrigin,
+  type ScheduledConversationOrigin,
+} from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
 import { MongoTx } from '../../../libs/repositories/mongo';
@@ -262,6 +266,14 @@ const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
 const convRepo = (): ConversationRepository => getConversationRepository();
+
+/** `origin` on a conversation a schedule's firing made (ADR-SCH-02 D3); nothing on any other. */
+const scheduleOriginField = (
+  metadata: Map<string, unknown> | Record<string, unknown> | undefined,
+): { origin?: ScheduledConversationOrigin } => {
+  const origin = scheduledConversationOrigin(metadata);
+  return origin === null ? {} : { origin };
+};
 
 /**
  * A chat deleted or archived for everyone takes its Compare models branches with it. Run after the change commits:
@@ -1768,6 +1780,7 @@ export const getConversationById =
           ...conversationResponse,
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
+          ...scheduleOriginField(session.metadata),
         },
         filters: filtersMetadata,
         meta: {
@@ -6928,6 +6941,7 @@ export const getAgentConversationById =
           ...conversationResponse,
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
+          ...scheduleOriginField(session.metadata),
         },
         filters: filtersMetadata,
         meta: {

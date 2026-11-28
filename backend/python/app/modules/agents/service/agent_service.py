@@ -513,7 +513,7 @@ class AgentService:
             # skill node, only edges to skills that already exist.
             if skill_names:
                 linked_skills = await _create_skill_edges(
-                    agent_key, skill_names, org_key, user_key, graph_provider, logger,
+                    agent_key, skill_names, user_key, graph_provider, logger,
                     transaction=transaction_id,
                 )
 
@@ -1095,7 +1095,7 @@ class AgentService:
                 )
                 if skill_names:
                     await _create_skill_edges(
-                        agent_id, skill_names, org_key, user_key, graph_provider, logger,
+                        agent_id, skill_names, user_key, graph_provider, logger,
                         transaction=transaction_id,
                     )
                 await graph_provider.commit_transaction(transaction_id)

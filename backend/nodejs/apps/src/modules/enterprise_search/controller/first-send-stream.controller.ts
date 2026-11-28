@@ -12,6 +12,10 @@ import { catchAsync } from '../../../libs/middlewares/catch-async.middleware';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
+import {
+  scheduledTurnDetachMs,
+  scheduledTurnHeaders,
+} from '../../agent-harness/transport/scheduled-turn-mark';
 import { expandedChatCommand } from '../utils/chat-command';
 import { RunLostError } from '../services/conversation/domain/errors';
 import { extendedTurnFor } from '../services/conversation/http/conversation-context';
@@ -40,7 +44,10 @@ import {
   resolveProjectLink,
 } from '../utils/project-context';
 import { refuseRunWhileShuttingDown } from '../utils/active-runs';
-import { attachUpstreamAbort } from '../utils/stream-lifecycle';
+import {
+  attachUpstreamAbort,
+  DETACHED_RUN_MAX_MS,
+} from '../utils/stream-lifecycle';
 import { ChatStreamRun } from '../utils/chat-stream-run';
 import {
   TurnStreamPump,
@@ -89,9 +96,16 @@ export const firstSendStream = (
     let gate: TurnGate = unleasedGate();
     // Once the request is checked: a throw before this point reaches the error middleware as it is.
     const streamRun = new ChatStreamRun(req, res);
-    const upstreamAbort = attachUpstreamAbort(res, () => {
-      void live.pump?.onDisconnect();
-    });
+    // A schedule's turn has no browser: it is detached from the start, its firing's deadline the cap (ADR-SCH-02 D3).
+    const scheduledDetachMs = scheduledTurnDetachMs(req);
+    const upstreamAbort = attachUpstreamAbort(
+      res,
+      () => {
+        void live.pump?.onDisconnect();
+      },
+      scheduledDetachMs ?? DETACHED_RUN_MAX_MS,
+      { detached: scheduledDetachMs !== null },
+    );
 
     try {
       const preparation = await turns.prepareFirstSend({
@@ -223,18 +237,26 @@ export const firstSendStream = (
           'Content-Type': 'application/json',
         },
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
+        scheduledTurnHeaders: scheduledTurnHeaders(req),
       };
 
-      const stream = await streamRun.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          responder.target.kind === 'agent'
-            ? 'Agent Chat Stream'
-            : 'Chat Stream',
-          upstreamAbort.signal,
-        ),
-      );
+      // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
+      const stream = await streamRun
+        .open(() =>
+          startAIStream(
+            aiCommandOptions,
+            responder.target.kind === 'agent'
+              ? 'Agent Chat Stream'
+              : 'Chat Stream',
+            upstreamAbort.signal,
+          ),
+        )
+        .catch((error: unknown) => {
+          upstreamAbort.dispose();
+          throw error;
+        });
       if (!stream) {
+        upstreamAbort.dispose();
         // The lost-lease or abandon path already ended the turn.
         if (upstreamAbort.isAborted()) return;
         throw new Error('Failed to get stream from AI service');

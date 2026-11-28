@@ -12,6 +12,7 @@ import {
   ForkOriginHeader,
   ForkOriginLine,
 } from './fork-origin-line';
+import { ScheduleOriginHeader } from './schedule-origin-header';
 import {
   chatResponseProps,
   useLatestArtifactVersions,
@@ -203,6 +204,9 @@ export function MessageList({
   const { streamingContent, currentStatusMessage, streamingCitationMaps, streamingArtifacts, streamingParts } = streaming;
   const messagePagination = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.messagePagination ?? null : null
+  );
+  const scheduleOrigin = useChatStore((s) =>
+    s.activeSlotId ? s.slots[s.activeSlotId]?.scheduleOrigin ?? null : null
   );
   const forkedFrom = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.forkedFrom ?? null : null
@@ -1630,6 +1634,7 @@ export function MessageList({
       renderResponse={renderResponse}
       setMessageRef={setMessageRef}
       renderDefault={() => (<>
+        {scheduleOrigin && <ScheduleOriginHeader origin={scheduleOrigin} />}
         {forkedFrom && (
           <ForkOriginHeader origin={forkedFrom} agentId={threadAgentId} projectId={slotProjectId} />
         )}

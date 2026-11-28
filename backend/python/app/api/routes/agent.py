@@ -28,6 +28,7 @@ from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
@@ -61,6 +62,7 @@ from app.agents.versions import (
     definition_digest,
     pinned_agent,
 )
+from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     connection_limit,
     is_request_admin,
@@ -141,6 +143,7 @@ from app.modules.retrieval.selection_scope import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above
 )
+from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
 from app.services.featureflag.platform_settings import is_agent_harness_on
 from app.services.graph_db.common.utils import (
@@ -1169,6 +1172,38 @@ async def _refuse_unapproved_mcp_tools(services: dict[str, Any], mcp_servers_wit
         )
 
 
+# What an agent shows of a skill on it that the caller cannot see: which skill it runs, and
+# whether that skill still works (the builder warns on a disabled or replaced one). The skill's
+# content, resources, usage and the rest of its metadata stay with its owner.
+_SKILL_FIELDS_SHOWN_WITH_AN_AGENT = ("name", "description", "status", "replacedBy")
+
+
+async def _skills_as_the_caller_may_see_them(
+    skills: list[dict[str, Any]],
+    user_key: str,
+    graph_provider: IGraphDBProvider,
+) -> list[dict[str, Any]]:
+    """The agent's skill entries, each skill the caller cannot see (the skill store's read in
+    the bound org, scoped to the caller, or no longer readable) cut to
+    `_SKILL_FIELDS_SHOWN_WITH_AN_AGENT`."""
+    if not skills:
+        return []
+    org_id = current_org_id()
+    try:
+        teams = [str(r["teamId"]) for r in await graph_provider.get_user_team_roles(user_key, org_id) or []]
+    except Exception:
+        teams = []  # an unreadable membership shows no team's skill
+    store = GraphSkillStore(graph_provider, org_id, user_key, visibility=SkillVisibility.of([user_key], teams=teams))
+    shown: list[dict[str, Any]] = []
+    for skill in skills:
+        name = skill.get("name")
+        if name and await store.exists(name):
+            shown.append(skill)
+        else:
+            shown.append({field: skill.get(field) for field in _SKILL_FIELDS_SHOWN_WITH_AN_AGENT})
+    return shown
+
+
 def _stored_default_effort(llm_config: dict[str, Any], model_key: str, logger: Logger) -> dict[str, str]:
     try:
         effort = model_default_reasoning_effort(llm_config)
@@ -1790,9 +1825,15 @@ async def get_agent_internal(request: Request, agent_id: str) -> JSONResponse:
         raise _route_failure(request, e, "load this agent") from e
 
 
-@router.get("/web-search-usage/{provider}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Admins only: these answer "which agents still use this?" before an admin deletes a
+# web search provider or a model, and they list every agent in the org by name and
+# creator, private ones included. A member must not learn about agents they can't open.
+@router.get(
+    "/web-search-usage/{provider}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
+)
 async def get_web_search_provider_usage(request: Request, provider: str) -> JSONResponse:
-    """Return agents in the org that use a specific web search provider."""
+    """Return agents in the org that use a specific web search provider. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -1819,9 +1860,12 @@ async def get_web_search_provider_usage(request: Request, provider: str) -> JSON
         raise _route_failure(request, e, "check where this web search provider is used") from e
 
 
-@router.get("/model-usage/{model_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+@router.get(
+    "/model-usage/{model_key}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
+)
 async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
-    """Return agents in the org that use a specific AI model."""
+    """Return agents in the org that use a specific AI model. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -1878,6 +1922,9 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = None
 
         agent.update(perm)
+        agent["skills"] = await _skills_as_the_caller_may_see_them(
+            agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
+        )
         if versioning is not None:
             agent["versioning"] = versioning
         from app.edition_services import skills_shown_with_an_agent
@@ -1992,7 +2039,15 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
         found = await AgentVersionStore(services["graph_provider"]).get(current_org_id(), agent_id, version)
         if found is None:
             raise HTTPException(status_code=404, detail="This agent has no such version")
-        return JSONResponse(status_code=200, content={"version": found.wire()})
+        wire = found.wire()
+        if wire["definition"].get("skills"):
+            graph = services["graph_provider"]
+            user_doc = await _get_user_document(user_context["userId"], graph, services["logger"])
+            wire["definition"]["skills"] = await _skills_as_the_caller_may_see_them(
+                [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
+                user_doc["_key"], graph,
+            )
+        return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
     except Exception as e:
@@ -3898,6 +3953,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolApproval": chat_query.toolApproval,
                     "aclVersion": chat_query.aclVersion,
                     **caller_policy.run_query_fields(service_agent=service_agent),
+                    "scheduleFiring": scheduled_turn(request.headers),
+                    "nodeAuthorization": request.headers.get("authorization"),
                 }
                 query_info.update(extension_fields)
 

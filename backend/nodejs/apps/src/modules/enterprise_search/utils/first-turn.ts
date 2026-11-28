@@ -1,4 +1,8 @@
 import mongoose, { Types } from 'mongoose';
+import {
+  scheduledTurnOf,
+  scheduledTurnOrigin,
+} from '../../agent-harness/transport/scheduled-turn-mark';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { IChatSession } from '../types/conversation.interfaces';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
@@ -13,11 +17,27 @@ import { buildUserQueryMessage, extractModelInfo } from './utils';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
 
+/**
+ * A schedule's classic turn (ADR-SCH-02 D3): its conversation takes the id derived from the firing, so a second start
+ * of the firing meets the one the first made, is named after the schedule and records which schedule made it.
+ */
+const scheduledSessionFields = (
+  input: FirstTurnInput,
+): Partial<IChatSession> & { _id?: Types.ObjectId } => {
+  const mark = scheduledTurnOf(input.req);
+  if (mark === null) return {};
+  return {
+    _id: new Types.ObjectId(mark.conversationId),
+    title: mark.title,
+    metadata: new Map(Object.entries({ origin: scheduledTurnOrigin(mark) })),
+  };
+};
+
 const sessionFields = (
   input: FirstTurnInput,
   authorUserId: Types.ObjectId,
   orgId: Types.ObjectId,
-): Partial<IChatSession> => {
+): Partial<IChatSession> & { _id?: Types.ObjectId } => {
   const { target, link } = input;
   const body = input.body as FollowUpBody;
   return {
@@ -36,6 +56,7 @@ const sessionFields = (
           conversationSource: 'agent_chat',
         }
       : { sessionType: 'chat' }),
+    ...scheduledSessionFields(input),
     ...(link.projectId
       ? {
           projectId: new mongoose.Types.ObjectId(link.projectId),

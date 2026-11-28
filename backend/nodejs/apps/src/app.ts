@@ -49,7 +49,11 @@ import { IMessageProducer } from './libs/types/messaging.types';
 import { xssSanitizationMiddleware } from './libs/middlewares/xss-sanitization.middleware';
 import { operatorKeyGuardMiddleware } from './libs/middlewares/operator-key-guard.middleware';
 
-import { loadConfigurationManagerConfig } from './modules/configuration_manager/config/config';
+import {
+  isPlaceholderSecretKey,
+  loadConfigurationManagerConfig,
+} from './modules/configuration_manager/config/config';
+import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/telemetry/process-metrics';
@@ -397,6 +401,12 @@ export class Application {
 
       // Loads configuration
       const configurationManagerConfig = loadConfigurationManagerConfig();
+      // Once per process. Existing installs cannot change the key yet, so log and continue.
+      if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {
+        this.logger.error(
+          'SECRET_KEY is a placeholder, shorter than 16 characters or too repetitive. Set a random value of at least 16 characters.',
+        );
+      }
       const appConfig = await loadAppConfig();
       configureEnvelopeFromSecret(appConfig.scopedJwtSecret, () =>
         ConfigService.getInstance().getScopedJwtSecret(),
@@ -888,6 +898,10 @@ export class Application {
     // chat speech (TTS/STT) proxy routes to the Python AI backend
     this.app.use('/api/v1/chat', createChatSpeechRouter(this.esAgentContainer));
 
+    // Scheduling is not the harness's (ADR-SCH-02 D1): mounted on every install, ahead of the harness namespace's
+    // guard; each request answers 404 while the org's Labs scheduled runs is off.
+    this.app.use(SCHEDULES_PREFIX, createScheduleRouter(this.esAgentContainer));
+    this.app.use(TRIGGERS_PREFIX, createTriggerRouter(this.esAgentContainer));
     this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceWhileOff());
     this.app.use(AGENT_HARNESS_INTERNAL_PREFIX, internalRoutesElsewhere());
     if (internalListenerWanted()) {
@@ -932,7 +946,6 @@ export class Application {
         agentHarnessSwitchedOn() ? this.edition.controlPlaneRoutes : [],
       ),
     );
-    this.app.use(SCHEDULES_PREFIX, whenHarnessSwitchedOn(createScheduleRouter(this.esAgentContainer)));
     this.app.use(
       PUBLICATIONS_PREFIX,
       whenHarnessSwitchedOn(createPublicationRouter(this.esAgentContainer)),
@@ -941,7 +954,6 @@ export class Application {
       CAPABILITY_SYNC_PATH,
       createHarnessCapabilitySyncRouter(this.esAgentContainer),
     );
-    this.app.use(TRIGGERS_PREFIX, whenHarnessSwitchedOn(createTriggerRouter(this.esAgentContainer)));
     this.app.use(MEMORIES_PREFIX, whenHarnessSwitchedOn(createMemoryRouter(this.esAgentContainer)));
     this.app.use(INBOX_PREFIX, whenHarnessSwitchedOn(createInboxRouter(this.esAgentContainer)));
 

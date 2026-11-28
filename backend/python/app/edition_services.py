@@ -148,7 +148,7 @@ async def pre_sync_hook(app_container, logger) -> None:
 
 def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, **options: object) -> "GraphSkillStore":
     """The agent skill store a request or the builtin seeder opens. OSS: the graph store, whose builtins
-    are builtin-sourced skills and whose other skills are their creator's."""
+    are the skills the seeder wrote and whose other skills are their creator's."""
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 
     return GraphSkillStore(graph_provider, org_id, user_id, **options)

@@ -22,12 +22,14 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Optional
 
 from app.models.blocks import BlockType
+from app.utils.cooperative_yield import ROW_SLICE_CELLS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from logging import Logger
 
     from app.models.blocks import BlocksContainer
+    from app.utils.cooperative_yield import CooperativeYield
 
 #: Where a table row block keeps its digest. Left out of the block's content hashes (``hashed_block_data``).
 ROW_DIGEST_KEY = "row_digest"
@@ -37,22 +39,47 @@ _DIGEST_VERSION = b"table-row-v2"
 
 def row_digest(header: Optional[Sequence[str]], cells: Sequence[str]) -> str:
     """The digest of one data row: the table's header row (``None`` for a table without one) and the row's cells, in order."""
-    sha = hashlib.sha256(_DIGEST_VERSION)
-    sha.update(b"\x00" if header is None else b"\x01")
+    sha = _row_hasher(has_header=header is not None)
     for part in (header or (), cells):
-        # Counted and length-prefixed, so no cell's text (a separator character included) can move a boundary.
         sha.update(len(part).to_bytes(8, "big"))
-        for cell in part:
-            raw = cell.encode("utf-8", "surrogatepass")
-            sha.update(len(raw).to_bytes(8, "big"))
-            sha.update(raw)
+        _hash_cells(sha, part)
     return sha.hexdigest()[:32]
+
+
+def _row_hasher(*, has_header: bool) -> hashlib._Hash:
+    sha = hashlib.sha256(_DIGEST_VERSION)
+    sha.update(b"\x01" if has_header else b"\x00")
+    return sha
+
+
+def _hash_cells(sha: hashlib._Hash, cells: Iterable[str]) -> None:
+    # Counted (by the caller) and length-prefixed, so no cell's text (a separator character included) can move a boundary.
+    for cell in cells:
+        raw = cell.encode("utf-8", "surrogatepass")
+        sha.update(len(raw).to_bytes(8, "big"))
+        sha.update(raw)
 
 
 def dict_row_digest(row: Mapping[object, object]) -> str:
     """The digest of a row given as one dict per row (CSV, Excel): its keys are the table's header (an Excel header can be a
     number or a date), its values the cells."""
     return row_digest([_cell_text(key) for key in row], [_cell_text(value) for value in row.values()])
+
+
+async def paced_dict_row_digest(row: Mapping[object, object], pacer: CooperativeYield) -> str:
+    """``dict_row_digest`` hashed in slices of ``ROW_SLICE_CELLS`` with a ``pacer`` check after each, so a 16,000-column row
+    lets the event loop run while it is hashed."""
+    sha = _row_hasher(has_header=True)
+    for part in (list(row), list(row.values())):
+        sha.update(len(part).to_bytes(8, "big"))
+        for start in range(0, len(part), ROW_SLICE_CELLS):
+            piece = part[start : start + ROW_SLICE_CELLS]
+            _hash_cells(sha, map(_cell_text, piece))
+            if pacer.due(len(piece)):
+                await pacer.pause()
+    if not row and pacer.due():
+        await pacer.pause()
+    return sha.hexdigest()[:32]
 
 
 def _cell_text(value: object) -> str:

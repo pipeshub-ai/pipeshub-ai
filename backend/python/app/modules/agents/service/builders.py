@@ -1304,7 +1304,6 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
 async def _create_skill_edges(
     agent_key: str,
     skill_names: list[str],
-    org_id: str,
     user_key: str,
     graph_provider: IGraphDBProvider,
     logger: Logger,
@@ -1315,34 +1314,32 @@ async def _create_skill_edges(
     never creates a skill node: skills are owned by the Skills management
     API, this only links to ones that already exist.
 
-    A name is only linked when it resolves to an existing skill in this org
-    that the acting user's own view allows (`skill_visible_to`, the rule
-    every skill read uses: their skill or a builtin): assignment is how a
-    custom skill is shared, so only its owner can share it. Any name that
-    doesn't resolve is logged
+    A name is only linked when the skill store, scoped to the acting user in
+    the bound org, reads it as theirs or a builtin: assignment is how a custom skill is shared, so only its owner
+    can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
     """
     if not skill_names:
         return []
 
-    from app.edition_services import skill_visible_to
+    from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.core.org_context import current_org_id
 
+    org_id = current_org_id()
+    store = GraphSkillStore(graph_provider, org_id, user_key)
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
     linked_names: list[str] = []
 
     for name in skill_names:
-        skill_key = f"{org_id}_{name}"
-        skill_doc = await graph_provider.get_document(skill_key, skills_collection, transaction=transaction)
-        if not skill_doc or skill_doc.get("orgId") != org_id:
-            log_event(logger, "agent.skill.skipped", reason="unknown", skill=name)
+        status = await store.get_status(name, transaction=transaction)
+        if status is None:
+            log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
-        if not skill_visible_to(skill_doc, user_key):
-            log_event(logger, "agent.skill.skipped", reason="not_owned", skill=name)
-            continue
-        if (skill_doc.get("status") or "active") != "active":
+        if status != SkillStatus.ACTIVE.value:
             # Mirrors the picker (`GET /skills?status=active`, see
             # `SkillsApi.listAssignableSkills`) — closes the gap where a
             # direct API call could still newly assign a disabled or
@@ -1351,7 +1348,7 @@ async def _create_skill_edges(
             continue
         edges.append({
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
-            "_to": f"{skills_collection}/{skill_key}",
+            "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
             "createdAtTimestamp": time,
             "updatedAtTimestamp": time,

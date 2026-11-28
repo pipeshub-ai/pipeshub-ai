@@ -876,8 +876,10 @@ export class InMemoryChatStore {
       })
     }
     // Only a matched filter writes, so a lost race or a failed fence leaves `writes` untouched.
+    // `stamp`: every matched write also moves `updatedAt`, as Mongoose's timestamps middleware does for a schema with
+    // `timestamps: true` (as `save()` does), unless the update sets it. `modifiedCount` counts the caller's own operators.
     const updateStub =
-      <D extends SessionDoc | MessageDoc>(find: (filter: Filter) => D[], label: string, many: boolean) =>
+      <D extends SessionDoc | MessageDoc>(find: (filter: Filter) => D[], label: string, many: boolean, stamp = false) =>
       (filter: Filter, update: Doc, options?: UpdateOptions) => {
         assertSessionUsable(options)
         assertNoUpsert(options)
@@ -886,10 +888,12 @@ export class InMemoryChatStore {
             assertArrayFilters(update, options?.arrayFilters)
             const matched = many ? find(filter) : find(filter).slice(0, 1)
             let modifiedCount = 0
+            const setsUpdatedAt = 'updatedAt' in ((update.$set as Doc | undefined) ?? {})
             for (const doc of matched) {
               const before = JSON.stringify(plain(doc))
               applyUpdate(doc, update, { filter, arrayFilters: options?.arrayFilters })
               if (JSON.stringify(plain(doc)) !== before) modifiedCount += 1
+              if (stamp && !setsUpdatedAt) applyUpdate(doc, { $set: { updatedAt: new Date() } }, { filter })
             }
             if (matched.length > 0) store.writes.push(label)
             return { acknowledged: true, matchedCount: matched.length, modifiedCount }
@@ -897,8 +901,8 @@ export class InMemoryChatStore {
           options,
         )
       }
-    sinon.stub(ChatSession, 'updateOne').callsFake(updateStub((f) => store.findSessions(f), 'chatSession.updateOne', false) as never)
-    sinon.stub(ChatSession, 'updateMany').callsFake(updateStub((f) => store.findSessions(f), 'chatSession.updateMany', true) as never)
+    sinon.stub(ChatSession, 'updateOne').callsFake(updateStub((f) => store.findSessions(f), 'chatSession.updateOne', false, true) as never)
+    sinon.stub(ChatSession, 'updateMany').callsFake(updateStub((f) => store.findSessions(f), 'chatSession.updateMany', true, true) as never)
     sinon.stub(ChatSessionMessage, 'updateOne').callsFake(updateStub((f) => store.findMessages(f), 'message.updateOne', false) as never)
     sinon.stub(ChatSessionMessage, 'updateMany').callsFake(updateStub((f) => store.findMessages(f), 'message.updateMany', true) as never)
     sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(((filter: Filter, update: Doc, options?: UpdateOptions) => {

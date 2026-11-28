@@ -157,7 +157,7 @@ AGENT = "agent and skill edges, not records: no viewer scope reads them"
 # with a literal, without bumping itself. An entry that no longer matches a flagged function fails the test.
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
-    "agents/agent_loop/skills/graph_store.py::detach_from_agents": AGENT,
+    "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
     "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
@@ -174,9 +174,8 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::delete_edges_to_groups": STORE,
     "connectors/core/base/data_store/graph_data_store.py::delete_inherit_permissions_relation_record": STORE,
     "agents/agent_loop/skills/graph_store.py::delete_skill": AGENT,
+    "agents/agent_loop/skills/graph_store.py::create_skill": AGENT,  # undoes its own insert when its edges fail
     "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
-    # A skill candidate (a learned skill not yet saved), deleted with its edges: no viewer scope reads it.
-    "agents/agent_loop/skills/graph_store.py::remove_candidate": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (

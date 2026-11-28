@@ -905,7 +905,6 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
-            config:write: Update system configuration
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             crawl:delete: Delete crawling jobs
@@ -958,7 +957,6 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
-            config:write: Update system configuration
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             skill:read: Read custom agent skills
@@ -2548,13 +2546,20 @@ components:
       required: [name, input, trigger]
       properties:
         name: { type: string, minLength: 1, maxLength: 200 }
+        fromConversation:
+          type: object
+          additionalProperties: false
+          required: [conversationId]
+          description: "ADR-SCH-03 D3: the caller's own chat it is made from (classic chat's `schedule_create`), recorded as its `origin`; a chat that is not the caller's is refused `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`"
+          properties:
+            conversationId: { type: string, maxLength: 128 }
         agentKey: { type: string, maxLength: 128, description: The agent to run; absent runs the assistant }
         agentVersion:
           allOf: [{ $ref: '#/components/schemas/AgentVersionPin' }]
           description: "A published version of the agent to run, checked against what the caller may run; `latest` follows every publish. Absent: the agent's latest version now, pinned (OWD-14). Only with `agentKey`"
         input: { $ref: '#/components/schemas/AgentScheduleTemplate' }
         trigger: { $ref: '#/components/schemas/AgentScheduleTrigger' }
-        maxCostUsd: { type: number, minimum: 0, exclusiveMinimum: true, description: "Each firing's budget, at most the per-run ceiling (5 USD) and any further ceiling the deployment holds its runs to" }
+        maxCostUsd: { type: number, minimum: 0, exclusiveMinimum: true, description: "Each firing's budget, at most the per-run ceiling (5 USD) and any further ceiling the deployment holds its runs to. Enforced only on a firing that runs on the agent harness; one that runs as a classic chat turn records `costCapIgnored` (ADR-SCH-02 D6)" }
         deadlineS: { type: integer, minimum: 300, maximum: 86400, description: "Each firing's run deadline (default 8 h); an approval nobody answers expires with it" }
         overlap: { $ref: '#/components/schemas/AgentScheduleOverlap' }
         notify:
@@ -2577,7 +2582,7 @@ components:
     AgentSchedule:
       type: object
       additionalProperties: false
-      required: [id, name, actorId, agentKey, agentVersion, trigger, maxCostUsd, deadlineS, status, statusReason, nextFireAt, overlap, notify, createdAt, updatedAt]
+      required: [id, name, actorId, agentKey, agentVersion, trigger, maxCostUsd, deadlineS, status, statusReason, nextFireAt, overlap, notify, revision, lastChangedFrom, skipNextAt, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
@@ -2599,12 +2604,26 @@ components:
         origin:
           type: object
           additionalProperties: false
-          required: [conversationId, runId, interactionId]
-          description: "Absent unless made in a harness chat on its person's approval (ADR-SCH-01): the conversation, run and approval it came from"
+          required: [conversationId]
+          description: "Absent unless made in a chat: on the harness on its person's approval (ADR-SCH-01), with the run and the approval; on classic chat (ADR-SCH-03 D3) the conversation and its agent only"
           properties:
             conversationId: { type: string }
             runId: { type: string }
             interactionId: { type: string }
+            agentKey: { type: string, description: "The agent of the chat it was made in; absent for the assistant" }
+        revision: { type: integer, minimum: 0, description: "ADR-SCH-03 D5: bumped by every change; a change names the one it read and is refused `HTTP_AGENT_HARNESS_SCHEDULE_CHANGED` when another came first" }
+        lastChangedFrom:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [conversationId, agentKey, at]
+          description: "ADR-SCH-03 D3: the chat its owner last changed it from; null when never changed from a chat"
+          properties:
+            conversationId: { type: string }
+            agentKey: { type: string, nullable: true }
+            at: { type: string, format: date-time }
+        skipNextAt: { type: string, format: date-time, nullable: true, description: "ADR-SCH-03 D4: the next run its owner asked to skip (it is recorded skipped, `skipped_by_owner`); null when none is" }
+        madeHere: { type: boolean, description: "List answers for a chat (`conversationId`) only: whether that chat made it" }
         overlap: { $ref: '#/components/schemas/AgentScheduleOverlap' }
         notify:
           type: array
@@ -2796,15 +2815,17 @@ components:
     AgentScheduleFiring:
       type: object
       additionalProperties: false
-      required: [id, kind, slotAt, status, reason, runId, conversationId, missed, attempts, createdAt, settledAt]
+      required: [id, kind, slotAt, status, reason, runId, conversationId, runner, costCapIgnored, missed, attempts, createdAt, settledAt]
       properties:
         id: { type: string }
         kind: { type: string, enum: [cron, once, manual, event] }
         slotAt: { type: string, format: date-time }
         status: { type: string, enum: [pending, admitted, refused, skipped] }
-        reason: { type: string, nullable: true, description: "Why refused or skipped: `scheduled_runs_disabled`, `actor_disabled`, `agent_forbidden`, `rollout_legacy`, `unavailable`, `catch_up_skip`, `once_too_late` (a one-time slot more than 24 hours late), an admission code" }
-        runId: { type: string, nullable: true }
-        conversationId: { type: string, nullable: true, description: Each firing runs in a new conversation of the schedule's user }
+        reason: { type: string, nullable: true, description: "Why refused or skipped: `scheduled_runs_disabled`, `actor_disabled`, `agent_forbidden`, `runner_unavailable` (no runner for the org's path on this deployment), `turn_invalid` (the classic chat route refused the request), `unavailable`, `catch_up_skip`, `once_too_late` (a one-time slot more than 24 hours late), an admission code" }
+        runId: { type: string, nullable: true, description: "The durable run's id; null for a firing run as a classic chat turn" }
+        conversationId: { type: string, nullable: true, description: "Each firing runs in a new conversation of the schedule's user, named after the schedule; a classic turn's conversation records it as `metadata.origin` (`{kind: schedule, scheduleId, firingId}`)" }
+        runner: { type: string, enum: [harness, classic], nullable: true, description: "ADR-SCH-02: who ran it, chosen when it fired by whether the org's agent harness was on (`harness`: a durable run; `classic`: the classic chat turn). Null until admitted" }
+        costCapIgnored: { type: boolean, description: "The schedule's `maxCostUsd` did not apply: the run was a classic chat turn, which has no budget ledger" }
         missed: { type: integer, description: Slots before this one that never fired (an outage) }
         attempts: { type: integer }
         createdAt: { type: string, format: date-time }
@@ -16107,6 +16128,18 @@ components:
         replayed:
           type: boolean
           description: True when this key had already made the copy.
+    ConversationScheduleOrigin:
+      type: object
+      additionalProperties: false
+      description: >-
+        ADR-SCH-02: the schedule whose firing made this conversation (a classic chat turn run as the schedule's
+        owner). Absent on every other conversation.
+      required: [kind, scheduleId, firingId, scheduleName]
+      properties:
+        kind: { type: string, enum: [schedule] }
+        scheduleId: { type: string }
+        firingId: { type: string }
+        scheduleName: { type: string, description: "The schedule's name when it fired (the conversation is named after it)" }
     ConversationForkOrigin:
       type: object
       additionalProperties: false
@@ -20776,6 +20809,8 @@ components:
           description: The caller's own forks of this conversation, oldest first. Absent when there are none.
           items:
             $ref: '#/components/schemas/ConversationFork'
+        origin:
+          $ref: '#/components/schemas/ConversationScheduleOrigin'
         messages:
           type: array
           items:
@@ -23218,8 +23253,13 @@ components:
         requiresAgentHarness:
           type: boolean
           description: |
-            When true, the flag is a switch of the agent harness (beta). It is listed only while the
-            install's harness switch (AGENT_HARNESS_WORKER_ENABLED) is on, and Labs marks it Beta.
+            When true, the flag is a switch of the agent harness. It is listed only while the
+            install's harness switch (AGENT_HARNESS_WORKER_ENABLED) is on.
+        beta:
+          type: boolean
+          description: |
+            When true, Labs marks the flag Beta: a feature still in beta, whether or not it is the
+            agent harness's (Scheduled runs is Beta and listed on every install, ADR-SCH-02).
 
     # -------------------- Skills Schemas --------------------
       additionalProperties: false
@@ -23765,19 +23805,32 @@ components:
           type: string
     SkillUsage:
       type: object
-      description: Referential-integrity snapshot used to gate `DELETE /skills/{name}`.
-      required: [usedByAgents, requiredBySkills]
+      description: |
+        Referential-integrity snapshot used to gate `DELETE /skills/{name}`, as the caller may
+        see it. Only agents the caller can open are named, and only skills the caller can see;
+        the others are counted in `otherAgentCount` and `otherSkillCount`, without ids or names.
+      required: [usedByAgents, requiredBySkills, otherAgentCount, otherSkillCount]
       properties:
         usedByAgents:
           type: array
           items:
             $ref: '#/components/schemas/SkillUsageReference'
-          description: Agents this skill is currently assigned to via Agent Builder.
+          description: Agents this skill is currently assigned to via Agent Builder that the caller can open.
         requiredBySkills:
           type: array
           items:
             type: string
-          description: Other skill names whose frontmatter declares `requires` on this one — these can NEVER be force-deleted, only deprecated.
+          description: Other skill names, among those the caller can see, whose frontmatter declares `requires` on this one — these can NEVER be force-deleted, only deprecated.
+        otherAgentCount:
+          type: integer
+          minimum: 0
+          description: Agents the skill is assigned to that the caller cannot open. `detach=true` unassigns these too.
+          example: 0
+        otherSkillCount:
+          type: integer
+          minimum: 0
+          description: Skills the caller cannot see that declare `requires` on this one. While it is not 0 the skill cannot be deleted, even with `detach=true`.
+          example: 0
     CustomSystemPrompt:
       type: object
       description: Custom system prompt configuration
@@ -26955,7 +27008,7 @@ components:
         detail:
           type: object
           additionalProperties: false
-          required: [message, usedByAgents, requiredBySkills]
+          required: [message, usedByAgents, requiredBySkills, otherAgentCount, otherSkillCount]
           properties:
             message:
               type: string
@@ -26964,12 +27017,20 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/SkillUsageReference'
-              description: Agents the skill is assigned to. `detach=true` unassigns them and deletes.
+              description: Agents the skill is assigned to that the caller can open. `detach=true` unassigns them and deletes.
             requiredBySkills:
               type: array
               items:
                 type: string
-              description: Skills that declare `requires` on this one. While this list is not empty the skill cannot be deleted, even with `detach=true`.
+              description: Skills the caller can see that declare `requires` on this one. While this list is not empty the skill cannot be deleted, even with `detach=true`.
+            otherAgentCount:
+              type: integer
+              minimum: 0
+              description: Agents the skill is assigned to that the caller cannot open, counted without ids or names. `detach=true` unassigns them too.
+            otherSkillCount:
+              type: integer
+              minimum: 0
+              description: Skills the caller cannot see that declare `requires` on this one. While it is not 0 the skill cannot be deleted, even with `detach=true`.
 
     # Custom System Prompt Schema
     AIModelProviderErrorEnvelope:
@@ -34673,7 +34734,7 @@ paths:
       description: |
         Returns the OAuth scopes the signed-in user is permitted to register on new or updated apps, grouped by category. Use this to populate scope-picker UIs and to validate `allowedScopes` client-side before submitting to `createOAuthApp` / `updateOAuthApp`.
 
-        The result is role-aware. Org admins (members of an admin user group) receive every registered scope; everyone else is filtered to exclude admin-only scopes: `org:write`, `org:admin`, `user:invite`, `user:delete`, `usergroup:write`, `team:write`, `config:write`, `crawl:write`, `crawl:delete`.
+        The result is role-aware. Org admins (members of an admin user group) receive every registered scope; everyone else is filtered to exclude admin-only scopes: `org:write`, `org:admin`, `user:invite`, `user:delete`, `usergroup:write`, `team:write`, `crawl:write`, `crawl:delete`. `config:write` is not offered to anyone: organization configuration changes only from an interactive session.
 
         Each key in the `scopes` map matches the `category` field on the `OAuthScopeInfo` entries it contains. A category may appear with an empty array when every scope it contains is restricted for the caller — treat empty buckets as "no permitted scopes in this group", not as a missing category.
 
@@ -37761,6 +37822,8 @@ paths:
             The caller is not an admin of this organization (`You need admin access to do this...`).
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
+
+            Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
               schema:
@@ -38135,6 +38198,8 @@ paths:
 
             An OAuth access token without the `user:write` scope is also refused with `403`
             (`Insufficient scope. Required: user:write`), before the request is validated.
+
+            Also returned when the bearer token is an OAuth access token or a personal access token and the body sets `email` or sets `role` to anything other than the user's current role, which includes taking `admin` away (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). Other fields stay open to tokens, and a `role` equal to the current one is accepted but not written.
           content:
             application/json:
               schema:
@@ -38406,7 +38471,6 @@ paths:
       operationId: updateEmail
       security:
         - bearerAuth: []
-        - oauth2: [user:write]
       parameters:
         - name: id
           in: path
@@ -38482,16 +38546,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Only the account owner can change its email address: the request's `email`
-            differs from the stored address and the caller isn't that user. Checked after
-            the user is loaded, so a missing id is `404`.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
 
-            A caller who is neither an org admin nor that user is refused earlier, before the
-            lookup (so a member gets it for an unknown id too), by the admin-or-self check
-            (`You don't have admin access and can't change other users`).
+            An admin is refused with `403` when the address is another user's: only the account owner can change its email address (checked after the user is loaded, so a missing id is `404`).
 
-            An OAuth access token without the `user:write` scope is also refused with `403`
-            (`Insufficient scope. Required: user:write`), before the request is validated.
+            A caller who is neither an org admin nor that user is refused earlier, before the lookup, by the admin-or-self check (`You don't have admin access and can't change other users`).
           content:
             application/json:
               schema:
@@ -38949,6 +39008,8 @@ paths:
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
+
+            Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
               schema:
@@ -39543,7 +39604,6 @@ paths:
       operationId: unblockUser
       security:
         - bearerAuth: []
-        - oauth2: [user:write]
       parameters:
         - name: id
           in: path
@@ -39588,9 +39648,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
             The caller is not an admin of this organization (`You need admin access to do this...`).
-            An OAuth access token without the `user:write` scope is also refused with `403`
-            (`Insufficient scope. Required: user:write`), before the request is validated.
           content:
             application/json:
               schema:
@@ -40774,7 +40834,6 @@ paths:
       operationId: createServiceAccount
       security:
         - bearerAuth: []
-        - oauth2: [user:invite]
       requestBody:
         required: true
         content:
@@ -40810,7 +40869,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Token lacks the required scope, or the caller is not an admin of this organization
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -40905,7 +40967,6 @@ paths:
       operationId: updateServiceAccount
       security:
         - bearerAuth: []
-        - oauth2: [user:write]
       requestBody:
         required: true
         content:
@@ -40939,7 +41000,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Token lacks the required scope, or the caller is not an admin of this organization
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -41106,7 +41170,6 @@ paths:
       operationId: createServiceToken
       security:
         - bearerAuth: []
-        - oauth2: [user:invite]
       requestBody:
         required: true
         content:
@@ -41148,7 +41211,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Token lacks the required scope, or the caller is not an admin of this organization
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -42588,7 +42654,6 @@ paths:
       operationId: deleteOrganization
       security:
         - bearerAuth: []
-        - oauth2: [org:admin]
       requestBody:
         required: false
         content:
@@ -42630,7 +42695,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization.
           content:
             application/json:
               schema:
@@ -53866,6 +53934,11 @@ paths:
                         type: string
                         enum: [private, project]
                         description: Who in the project sees the conversation. Absent when never set.
+                      durable:
+                        type: boolean
+                        description: |
+                          The conversation runs on the durable agent harness. A client reads
+                          which harness the chat is on from this, not from its latest answer.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
@@ -53873,6 +53946,8 @@ paths:
                         description: The caller's own forks of this conversation, oldest first. Absent when there are none.
                         items:
                           $ref: '#/components/schemas/ConversationFork'
+                      origin:
+                        $ref: '#/components/schemas/ConversationScheduleOrigin'
                       messages:
                         type: array
                         description: Page of messages, sliced by `pagination` and ordered by `sortingMessages`
@@ -63708,6 +63783,8 @@ paths:
             `Beta connectors are not enabled. The connector '<type>' is a beta connector and cannot be accessed. ...`
             Also returned to a non-admin for a connector type that only supports team
             scope, with the message `Only administrators can set up <type> connectors`.
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `authType` and `connectorId`, even with an empty value; `auth` may be sent only when empty, so the check runs against the stored settings (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -64084,7 +64161,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Team scope needs an admin, or a missing scope
+          description: |-
+            Team scope needs an admin, or a missing scope.
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `connectorType`, `instanceName`, `scope`, `authType` and `config` holding only `sync` and `filters`, even with an empty value; `config.auth` may be sent only when empty (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -67132,7 +67212,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: |
+            The token lacks a required scope, or the caller may not use this connector
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `sync` and `filters`, even with an empty value (so `auth`, `baseUrl` and `oauthConfigId` are refused, an empty `auth` included) (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -67244,7 +67327,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: |
+            The token lacks a required scope, or the caller may not use this connector
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key, even with an empty value (this route changes only the connector's `auth`, and an empty `auth` clears the stored credentials, so a token has nothing it may send here) (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -67283,7 +67369,8 @@ paths:
         `400`. Past that check, a `sync` value that is not an object, and a
         falsy `filters` value (`null`, `false`, `0`, `""` or `[]`), is
         skipped without an error; any other `filters` value that is not an object, such as
-        `true`, `[null]` or a non-empty string, is answered `500`. Fields
+        `true`, `[null]` or a non-empty string, is answered `502` (the connector
+        service fails on it). Fields
         other than `sync` and `filters`, `baseUrl`
         included, are dropped without an error.<br><br>
         The connector must be disabled (`400` otherwise).
@@ -67364,7 +67451,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Internal error, for example when `filters` is neither an object nor falsy, such as `true`, `[null]` or a non-empty string. A body the app-wide parsers refuse is not answered here: malformed JSON is a `400`, a body past the size limits a `413` and an unsupported encoding a `415` (see Body parsers in the introduction).
+            Internal error. A body the app-wide parsers refuse is not answered here: malformed JSON is a `400`, a body past the size limits a `413` and an unsupported encoding a `415` (see Body parsers in the introduction).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connector service failed (`HTTP_BAD_GATEWAY`), for example when `filters` is neither an object nor falsy, such as `true`, `[null]` or a non-empty string. The message is generic; the service's own words are in its log under the same request id (see Relayed failures in the introduction).
           content:
             application/json:
               schema:
@@ -70259,6 +70353,8 @@ paths:
             The caller's OAuth access token does not carry the `toolset:write` scope (`Insufficient scope.
             Required: toolset:write`). Session tokens are not scope-checked. Not being an administrator
             is not refused: the instance is created as personal.
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `instanceName`, `toolsetType`, `authType` and `scope`, even with an empty value (so `authConfig`, `baseUrl`, `oauthConfigId`, `oauthInstanceName` and credential keys such as `clientId` are refused) (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -70499,6 +70595,8 @@ paths:
             is looked up, so an unknown id or another user's personal instance also gets 403), or the
             caller's OAuth access token does not carry the `toolset:write` scope (`Insufficient scope.
             Required: toolset:write`). Session tokens are not scope-checked.
+
+            Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `instanceName`, even with an empty value (so `authConfig`, `baseUrl` and `oauthConfigId` are refused) (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
             application/json:
               schema:
@@ -71605,6 +71703,8 @@ paths:
             The caller is not an administrator (`Only administrators can update OAuth configurations.`,
             checked before the configuration is looked up), or the caller's OAuth access token does not
             carry the `toolset:write` scope (`Insufficient scope. Required: toolset:write`).
+
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
             application/json:
               schema:
@@ -71678,6 +71778,8 @@ paths:
             The caller is not an administrator (`Only administrators can delete OAuth configurations.`), or
             the caller's OAuth access token does not carry the `toolset:delete` scope (`Insufficient
             scope. Required: toolset:delete`).
+
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
             application/json:
               schema:
@@ -72201,6 +72303,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
+            - the bearer token is an OAuth access token, a personal access token or a service token and the body sets a key other than `name`, `description`, `typeId`, `scope`, `transport`, `authMode`, `useAdminAuth` or `scopes`, or sets `transport` to `stdio` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - an org server requested by a non-administrator, or a custom `stdio` server while the deployment does not allow them (`MCP_ALLOW_CUSTOM_STDIO`)
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
           content:
@@ -72360,6 +72463,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
+            - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance, or a custom `stdio` server was requested and the deployment does not allow them (`MCP_ALLOW_CUSTOM_STDIO`)
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
           content:
@@ -73564,6 +73668,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
+            - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
           content:
@@ -74687,6 +74792,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
+            - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator, or API Toolsets are disabled
           content:
             application/json:
@@ -74792,6 +74898,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
+            - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator
           content:
             application/json:
@@ -75705,6 +75812,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /skills/admin/skills:
+    get:
+      tags:
+        - Skills
+      summary: List every skill in the organization (admin)
+      description: |
+        For an organization admin to find the skills they may disable (`POST /skills/{name}/disable`)
+        or delete (`DELETE /skills/{name}`), including custom skills of other members. Metadata
+        only: no body and no resources. The role is checked on every request; any other caller
+        gets `403`.
+      operationId: listOrgSkills
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:read]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, deprecated, disabled]
+        - name: source
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Free-text filter on name and description.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Every skill in the organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skills]
+                properties:
+                  skills:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillMetadata'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an organization admin, skills are disabled for this organization, or the OAuth token lacks the `skill:read` scope."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '503':
+          description: The skills service could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /skills/search:
     get:
       tags:
@@ -76505,7 +76674,9 @@ paths:
         force-deleted — deprecate it instead so dependents still resolve.
         `detach=true` unassigns the skill from any agents (removing the
         `agentHasSkill` edges) before deleting; call `GET /skills/{name}/usage`
-        first to show the user which agents will be affected.
+        first to show the user which agents will be affected. The creator,
+        or an organization admin, can delete a custom skill; a built-in
+        skill cannot be deleted.
       operationId: deleteSkill
       security:
         - bearerAuth: []
@@ -76559,11 +76730,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
         '409':
-          description: "Skill is in use: agents are assigned to it and `detach` is not `true`, or another skill requires it"
+          description: "Skill is in use: agents are assigned to it and `detach` is not `true`, or another skill requires it; or it changed, or was deleted and created again, while the request was handled"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillInUseError'
+                oneOf:
+                  - $ref: '#/components/schemas/SkillInUseError'
+                  - $ref: '#/components/schemas/SkillEditConflictError'
         '422':
           description: "The `detach` query parameter is not a boolean, or is empty (failed validation in the skills service)"
           content:
@@ -76911,6 +77084,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: The request body failed validation in the skills service
           content:
@@ -76944,9 +77125,10 @@ paths:
         judgment (no reason, no replacement) and is undone with `POST
         /skills/{name}/enable`.
 
-        Custom skills: only the creator can disable (a non-owner gets 404,
-        matching GET). Builtin skills: only an organization admin; members
-        get 403. Content edits of builtins remain 403.
+        Custom skills: the creator, or an organization admin (any other
+        non-owner gets 404, matching GET). Builtin skills: only an
+        organization admin; members get 403. Content edits of builtins
+        remain 403.
       operationId: disableSkill
       security:
         - bearerAuth: []
@@ -77020,7 +77202,8 @@ paths:
         Reverses `POST /skills/{name}/disable` — restores catalog/search
         visibility and loadability. Only valid from `disabled`; does not
         undeprecate a deprecated skill. Same authorization as disable:
-        creator for custom skills, organization admin for builtins.
+        creator or organization admin for custom skills, organization
+        admin for builtins.
       operationId: enableSkill
       security:
         - bearerAuth: []
@@ -77090,7 +77273,10 @@ paths:
       tags:
         - Skills
       summary: Get a skill's usage
-      description: Referential-integrity snapshot (agents it's assigned to, skills that require it) — call before a safe delete to show the user what will be affected.
+      description: |
+        Referential-integrity snapshot (agents it's assigned to, skills that require it) — call before a safe delete to show the user what will be affected.
+
+        The skill is looked up as `GET /skills/{name}` looks it up: the caller's own custom skills and the organization's built-in ones. Another user's custom skill is answered exactly as a missing one (404, same body). Agents the caller cannot open and skills the caller cannot see are only counted (`otherAgentCount`, `otherSkillCount`).
       operationId: getSkillUsage
       security:
         - bearerAuth: []
@@ -77103,7 +77289,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Usage retrieved. A name that matches no skill yields two empty lists, not a 404. The lookup is by name across the org and is not creator-scoped, so a member also sees the usage of another user's custom skill.
+          description: Usage retrieved, as the caller may see it.
           content:
             application/json:
               schema:
@@ -77131,6 +77317,12 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: No skill with this name, or one the caller cannot see (the same answer for both)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
         '500':
           description: |
             Internal server error.
@@ -77354,6 +77546,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: The request body failed validation in the skills service
           content:
@@ -77525,7 +77725,14 @@ paths:
           description: The caller does not govern the command or the scope
         '404':
           description: Skill or team not found
-
+        '409':
+          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
   /skills/{name}/resource:
     get:
       tags:
@@ -77689,6 +77896,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: The request body failed validation in the skills service
           content:
@@ -77771,6 +77986,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
         '422':
           description: "The `path` query parameter is missing, empty, or sent more than once (failed validation in the skills service)"
           content:
@@ -78257,6 +78480,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `connector:write` scope
             - the token lacks `connector:write`, or the caller is not an admin
+
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
             application/json:
               schema:
@@ -78453,6 +78678,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `connector:write` scope
             - the token lacks `connector:write`, or the caller is not an admin
+
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
             application/json:
               schema:
@@ -78471,6 +78698,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: |
+            The connector service failed (`HTTP_BAD_GATEWAY`), for example when `config` is not an object, such as `[null]`. The message is generic; the service's own words are in its log under the same request id (see Relayed failures in the introduction).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       tags:
         - OAuth Configuration
@@ -78529,6 +78763,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `connector:delete` scope
             - the token lacks `connector:delete`, or the caller is not an admin
+
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
             application/json:
               schema:
@@ -78642,7 +78878,6 @@ paths:
       operationId: createStorageConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: Storage configuration payload (discriminated by storageType)
@@ -78942,9 +79177,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -78990,7 +79225,6 @@ paths:
       operationId: createSMTPConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Create or update SMTP configuration"
@@ -79063,9 +79297,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -79142,7 +79374,6 @@ paths:
       operationId: deleteSMTPConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       responses:
         '200':
           description: SMTP configuration deleted
@@ -79166,9 +79397,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -79193,7 +79422,6 @@ paths:
       operationId: setSMTPConfigEnabled
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -79234,9 +79462,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -79318,7 +79544,6 @@ paths:
       operationId: setMicrosoftAuthConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Configure Microsoft authentication"
@@ -79358,9 +79583,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -79439,7 +79662,6 @@ paths:
       operationId: setGoogleAuthConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Configure Google authentication"
@@ -79479,9 +79701,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -79863,7 +80083,6 @@ paths:
       operationId: discoverAIModels
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -79907,9 +80126,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Admin access required
           content:
             application/json:
               schema:
@@ -79938,7 +80157,6 @@ paths:
       operationId: batchAddAIModels
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -80030,9 +80248,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden.
           content:
             application/json:
               schema:
@@ -80060,7 +80278,6 @@ paths:
       operationId: rotateConnectionCredentials
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       parameters:
         - name: connectionId
           in: path
@@ -80124,9 +80341,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden.
           content:
             application/json:
               schema:
@@ -80157,7 +80374,6 @@ paths:
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       parameters:
         - name: connectionId
           in: path
@@ -80227,7 +80443,10 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
         '404':
           description: Connection not found
   /configurationManager/ai-models/identity-policy:
@@ -80267,7 +80486,6 @@ paths:
       operationId: putAIGatewayIdentityPolicy
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -80291,7 +80509,10 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
         '409':
           description: The policy changed while saving
   /configurationManager/ai-models/identity/preview:
@@ -80382,7 +80603,6 @@ paths:
       operationId: addAIModelProvider
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Add new AI model provider"
@@ -80418,9 +80638,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Admin access required
           content:
             application/json:
               schema:
@@ -80458,7 +80678,6 @@ paths:
       operationId: updateAIModelProvider
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       parameters:
         - name: modelType
           in: path
@@ -80514,9 +80733,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -80568,7 +80787,6 @@ paths:
       operationId: deleteAIModelProvider
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       parameters:
         - name: modelType
           in: path
@@ -80650,9 +80868,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Admin access required
           content:
             application/json:
               schema:
@@ -80721,7 +80939,6 @@ paths:
       operationId: setDefaultAIModel
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       parameters:
         - name: modelType
           in: path
@@ -80794,9 +81011,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -80848,7 +81065,6 @@ paths:
       operationId: prepareEmbeddingModel
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -80904,12 +81120,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, the caller's
-            OAuth token lacks the `config:write` scope, or the embedding
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization, or the embedding
             server rejected the request under its own policy: `model` is not
             in `EMBEDDING_SERVER_ALLOWED_MODELS`, or `trustRemoteCode: true`
             was requested while `EMBEDDING_SERVER_ALLOW_REMOTE_CODE` is
-            disabled on the server. The admin and scope refusals use the
+            disabled on the server. The admin and session refusals use the
             Node.js `ErrorResponse` shape. Only the embedding-server
             rejection is proxied verbatim in FastAPI's `{"detail": ...}`
             envelope.
@@ -81095,12 +81312,11 @@ paths:
         are kept. When `maxImages` is left out, the stored value (default 3) is kept. Body
         fields other than the two settings are dropped by the validator.
 
-        This route has no OAuth scope check: a token without `config:write` is accepted
-        (only the admin check applies).
+        Takes an interactive session: an OAuth access token, a personal access token or a
+        service token is refused, whatever its scopes.
       operationId: updateWebSearchSettings
       security:
         - bearerAuth: []
-        - oauth2: []
       requestBody:
         required: true
         content:
@@ -81145,7 +81361,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -81173,12 +81392,11 @@ paths:
         only reads pages (crawl4ai) cannot be the default and never becomes it on its own. Body
         fields other than the three below are dropped by the validator.
 
-        This route has no OAuth scope check: a token without `config:write` is accepted
-        (only the admin check applies).
+        Takes an interactive session: an OAuth access token, a personal access token or a
+        service token is refused, whatever its scopes.
       operationId: addWebSearchProvider
       security:
         - bearerAuth: []
-        - oauth2: []
       requestBody:
         required: true
         content:
@@ -81249,7 +81467,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -81280,12 +81501,11 @@ paths:
         provider is made the default then). Body fields other than the three below are dropped
         by the validator.
 
-        This route has no OAuth scope check: a token without `config:write` is accepted
-        (only the admin check applies).
+        Takes an interactive session: an OAuth access token, a personal access token or a
+        service token is refused, whatever its scopes.
       operationId: updateWebSearchProvider
       security:
         - bearerAuth: []
-        - oauth2: []
       parameters:
         - name: providerKey
           in: path
@@ -81358,7 +81578,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -81398,12 +81621,11 @@ paths:
         none, web search is not set up until an admin chooses a provider). Refused with 409 while any agent of the organization uses a web search
         provider of the same type (`provider`), whichever stored entry it was set up with.
 
-        This route has no OAuth scope check: a token without `config:write` is accepted
-        (only the admin check applies).
+        Takes an interactive session: an OAuth access token, a personal access token or a
+        service token is refused, whatever its scopes.
       operationId: deleteWebSearchProvider
       security:
         - bearerAuth: []
-        - oauth2: []
       parameters:
         - name: providerKey
           in: path
@@ -81448,7 +81670,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -81519,12 +81744,11 @@ paths:
         check; if DuckDuckGo blocks or rate limits the test search it is still chosen and the answer carries a `warning`. It is stored with an empty
         `configuration`, and becomes the default.
 
-        This route has no OAuth scope check: a token without `config:write` is accepted
-        (only the admin check applies).
+        Takes an interactive session: an OAuth access token, a personal access token or a
+        service token is refused, whatever its scopes.
       operationId: updateDefaultWebSearchProvider
       security:
         - bearerAuth: []
-        - oauth2: []
       parameters:
         - name: providerKey
           in: path
@@ -81593,7 +81817,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -81635,7 +81862,6 @@ paths:
       operationId: setFrontendPublicUrl
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Set frontend public URL"
@@ -81678,9 +81904,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required, or the OAuth token does not carry `config:write`
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -81835,7 +82059,6 @@ paths:
       operationId: setConnectorPublicUrl
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Set connector public URL"
@@ -81878,9 +82101,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required, or the OAuth token does not carry `config:write`
-
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), or the caller is not an admin.
           content:
             application/json:
               schema:
@@ -81991,7 +82212,6 @@ paths:
       operationId: putMcpAccessPolicy
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -82018,7 +82238,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Admin access required
           content:
             application/json:
               schema:
@@ -82110,7 +82333,6 @@ paths:
       operationId: setPlatformSettings
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Update platform settings"
@@ -82205,9 +82427,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Admin access required
           content:
             application/json:
               schema:
@@ -82493,7 +82715,6 @@ paths:
       operationId: setCustomSystemPrompt
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request body for Update custom system prompt"
@@ -82566,9 +82787,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Admin access required
           content:
             application/json:
               schema:
@@ -82715,7 +82936,6 @@ paths:
       operationId: toggleMetricsCollection
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -82771,9 +82991,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -82799,6 +83019,7 @@ paths:
       operationId: getSlackBotConfigs
       security:
         - bearerAuth: []
+        - oauth2: [config:read]
       parameters:
         - $ref: '#/components/parameters/RevealStoredSecrets'
       responses:
@@ -82898,7 +83119,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -83368,7 +83592,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -83428,7 +83655,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -83462,7 +83692,6 @@ paths:
       operationId: setMetricsCollectionPushInterval
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -83506,9 +83735,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -83534,7 +83763,6 @@ paths:
       operationId: setMetricsCollectionRemoteServer
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: "Request payload"
@@ -83595,9 +83823,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden - Admin access required
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -83675,7 +83903,6 @@ paths:
       operationId: createAIModelsConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: The model entries, one list per model type
@@ -83716,9 +83943,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -83864,7 +84091,6 @@ paths:
       operationId: updateModelRoles
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -83923,9 +84149,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token does not carry `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -84758,7 +84984,6 @@ paths:
       operationId: removeAllCrawlingJob
       security:
         - bearerAuth: []
-        - oauth2: [crawl:delete]
       responses:
         '200':
           description: All crawling jobs removed successfully
@@ -84782,7 +85007,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Token lacks the required scope, or the caller is not an admin of this organization
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -89179,7 +89407,6 @@ paths:
         Applies to turns admitted after the change. Org admins only.
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         content:
@@ -90603,7 +90830,7 @@ paths:
         digest. A one-time `at` the person approved after it came is accepted up to 24 hours
         late and fires at the next tick. The schedule is the
         run's person's, made with every check of `POST /agent-harness/schedules` (Labs
-        `ENABLE_SCHEDULED_RUNS`, durable chat, limits, the 5-minute cron floor, notice channels)
+        `ENABLE_SCHEDULED_RUNS`, limits, the 5-minute cron floor, notice channels)
         with the agent, model and chat mode the run used, and records its origin. One decision
         makes one schedule, once: its id derives from the decision, a repeat answers the same
         schedule with `created: false` while it exists, and deleting it leaves a tombstone under that
@@ -90628,6 +90855,7 @@ paths:
                 interactionId: { type: string, maxLength: 256 }
                 toolId: { type: string, enum: ['pipeshub@schedules/create'] }
                 callArgsDigest: { type: string, pattern: '^sha256:[0-9a-f]{64}$', description: "The call's own arguments digest; needed only when the person edited the call" }
+                calledAs: { type: string, minLength: 1, maxLength: 256, description: "The name the model's call_tool wrapper named, when the tool was called through it; callArgsDigest is then the wrapper's digest over these arguments" }
                 arguments: { $ref: '#/components/schemas/AgentHarnessScheduleCreateArguments' }
       responses:
         '201':
@@ -90644,8 +90872,166 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person in its journal, a denial, another call or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: the person can no longer make schedules" }
         '404': { description: "Run not found in the token tenant; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
-        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_UNAVAILABLE`; `HTTP_AGENT_HARNESS_SCHEDULE_APPROVAL_USED`: this approval already made its schedule and its person deleted it (its tombstone holds the id), so nothing is made again" }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`; `HTTP_AGENT_HARNESS_SCHEDULE_APPROVAL_USED`: this approval already made its schedule and its person deleted it (its tombstone holds the id), so nothing is made again" }
         '429': { description: "More than 30 schedule requests for this run in a minute" }
+    get:
+      tags: [Agent Harness Internal]
+      summary: Find the run's person's schedules
+      operationId: internalAgentHarnessFindChatSchedules
+      x-internal: true
+      description: "ADR-SCH-03 D2, attempt token: `schedule_find` (`contracts/harness/ext/pipeshub/api/schedule-find-arguments.schema.json`) as the run's person, their own schedules only, at most 20, this chat's first and then the next to run, each with `madeHere`. A read: no approval."
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: query, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: status, in: query, schema: { type: string, enum: [active, paused, disabled] } }
+        - { name: madeHere, in: query, schema: { type: string, enum: ['true', 'false'] } }
+      responses:
+        '200':
+          description: The schedules
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schedules]
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: '#/components/schemas/AgentSchedule' }
+        '400': { description: Malformed query }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '429': { description: "More than 30 schedule reads for this run in a minute" }
+  /agent-harness/internal/runs/{runId}/schedules/{scheduleId}:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Read one of the run's person's schedules
+      operationId: internalAgentHarnessReadChatSchedule
+      x-internal: true
+      description: "ADR-SCH-03 D5, attempt token: the current values a change's approval card shows; only the run's person's own schedule."
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: scheduleId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: The schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND`; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '429': { description: "More than 30 schedule reads for this run in a minute" }
+  /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/update:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Change a schedule the run's person approved changing in chat
+      operationId: internalAgentHarnessUpdateChatSchedule
+      x-internal: true
+      description: |
+        ADR-SCH-03 D6, attempt token: the `schedule_update` call (`pipeshub@schedules/update`) its
+        run's person approved, checked against the run's journal exactly as a create is. Then made
+        as the person with every check of `PATCH /agent-harness/schedules/{scheduleId}` (or pause,
+        resume, skip next, run now), recording this chat and the call as `lastChangedFrom`, so a
+        repeat of the same decision changes nothing.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: scheduleId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        description: The approved call
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, interactionId, toolId, arguments]
+              properties:
+                attemptId: { type: string, maxLength: 128 }
+                fence: { type: integer, minimum: 0 }
+                interactionId: { type: string, maxLength: 256 }
+                toolId: { type: string, enum: ['pipeshub@schedules/update'] }
+                callArgsDigest: { type: string, pattern: '^sha256:[0-9a-f]{64}$', description: "The call's own arguments digest; needed only when the person edited the call" }
+                calledAs: { type: string, minLength: 1, maxLength: 256, description: "The name the model's call_tool wrapper named, when the tool was called through it; callArgsDigest is then the wrapper's digest over these arguments" }
+                arguments: { type: object, description: "Exactly `contracts/harness/ext/pipeshub/api/schedule-update-arguments.schema.json`, its `id` the path's" }
+      responses:
+        '200':
+          description: "The schedule as it is now (null once deleted) and whether this call changed it (`false`: a repeat of the same decision)"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schedule, changed]
+                properties:
+                  schedule:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
+                  changed: { type: boolean }
+        '400': { description: "Malformed body, or `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` as for the public route (an action with field changes, nothing to change)" }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
+        '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
+        '429': { description: "More than 30 schedule changes for this run in a minute" }
+  /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/delete:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Delete a schedule the run's person approved deleting in chat
+      operationId: internalAgentHarnessDeleteChatSchedule
+      x-internal: true
+      description: "ADR-SCH-03 D6, attempt token: the `schedule_delete` call (`pipeshub@schedules/delete`) its run's person approved, checked as a create is; deleted as the person. A repeat once it is gone answers `changed: false`."
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: scheduleId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        description: The approved call
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, interactionId, toolId, arguments]
+              properties:
+                attemptId: { type: string, maxLength: 128 }
+                fence: { type: integer, minimum: 0 }
+                interactionId: { type: string, maxLength: 256 }
+                toolId: { type: string, enum: ['pipeshub@schedules/delete'] }
+                callArgsDigest: { type: string, pattern: '^sha256:[0-9a-f]{64}$', description: "The call's own arguments digest; needed only when the person edited the call" }
+                calledAs: { type: string, minLength: 1, maxLength: 256, description: "The name the model's call_tool wrapper named, when the tool was called through it; callArgsDigest is then the wrapper's digest over these arguments" }
+                arguments: { type: object, description: "Exactly `contracts/harness/ext/pipeshub/api/schedule-delete-arguments.schema.json`, its `id` the path's" }
+      responses:
+        '200':
+          description: "The schedule as it is now (null once deleted) and whether this call changed it (`false`: a repeat of the same decision)"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schedule, changed]
+                properties:
+                  schedule:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
+                  changed: { type: boolean }
+        '400': { description: "Malformed body, or `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` as for the public route (an action with field changes, nothing to change)" }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
+        '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
+        '429': { description: "More than 30 schedule changes for this run in a minute" }
   /agent-harness/internal/runs/{runId}/gateway-token:
     post:
       tags: [Agent Harness Internal]
@@ -91452,8 +91838,8 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; or the token lacks agent:execute" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`: the org's Labs flag is off" }
-        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`: 50 per user or 500 per org; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_UNAVAILABLE` (UX3): durable agent chat is off for the org, so the schedule could never run" }
-        '503': { description: Scheduled runs are not configured on this deployment }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`: 50 per user or 500 per org. A schedule is made whether or not the org's agent harness is on (ADR-SCH-02): its firings run on the harness where it is on and as classic chat turns where it is off" }
+        '503': { description: "Scheduled runs are not configured on this deployment; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set (`REPLICA_SET_AVAILABLE=false`), which scheduling needs (ADR-SCH-02); the person is told to ask their administrator" }
     get:
       tags: [Agents]
       summary: List schedules
@@ -91469,9 +91855,13 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - { name: query, in: query, description: "ADR-SCH-03 D2: a case-insensitive part of the name", schema: { type: string, minLength: 1, maxLength: 200 } }
+        - { name: status, in: query, schema: { type: string, enum: [active, paused, disabled] } }
+        - { name: conversationId, in: query, description: "The chat asking: its schedules first, then the next to run, each with `madeHere`", schema: { type: string, maxLength: 128 } }
+        - { name: madeHere, in: query, description: "With `conversationId`: only the schedules that chat made", schema: { type: string, enum: ['true', 'false'] } }
       responses:
         '200':
-          description: Schedules, newest first
+          description: Schedules, newest first (for a `conversationId`, that chat's first, then by next run)
           content:
             application/json:
               schema:
@@ -91565,11 +91955,74 @@ paths:
         - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
+        - { name: revision, in: query, required: false, description: "ADR-SCH-03 D5: the revision its person was shown, checked in the store's own delete: a schedule another change moved on is never removed (`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`, 409)", schema: { type: integer, minimum: 0 } }
       responses:
         '204': { description: Deleted }
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:execute }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND`" }
+        '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
+    patch:
+      tags: [Agents]
+      summary: Change a schedule
+      operationId: updateAgentSchedule
+      description: |
+        ADR-SCH-03 D4: its name, what it asks, when, and its notices, each checked exactly as a
+        create checks it (the cron floor, the one-off's window, the time zone, channels the org
+        allows). Its owner only (an admin who may pause it may not change it). A one-off that ran
+        or was skipped is refused `SCHEDULE_RAN_ONCE`; a moved one-off keeps its one slot; a new
+        time of a recurring schedule counts from its next slot (a paused one keeps none until
+        resumed); a new ask or notice applies from the next firing, a firing already claimed runs
+        as it was. `revision` is the one the caller read.
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:execute]
+      parameters:
+        - { name: scheduleId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 0 }
+                name: { type: string, minLength: 1, maxLength: 200 }
+                input:
+                  type: object
+                  additionalProperties: false
+                  required: [query]
+                  properties:
+                    query: { type: string, minLength: 1, maxLength: 10000 }
+                trigger:
+                  description: "`cron` or `once` only, as for a create"
+                  allOf: [{ $ref: '#/components/schemas/AgentScheduleTrigger' }]
+                notify:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  uniqueItems: true
+                  items: { $ref: '#/components/schemas/AgentScheduleNotifyChannel' }
+                fromConversation:
+                  type: object
+                  additionalProperties: false
+                  required: [conversationId]
+                  description: "The caller's own chat the change is made from, recorded as `lastChangedFrom`"
+                  properties:
+                    conversationId: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The changed schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
+        '401': { description: Not authenticated }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's" }
+        '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
   /agent-harness/schedules/{scheduleId}/firings:
     get:
@@ -91610,6 +92063,22 @@ paths:
         - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: { type: integer, minimum: 0, description: "ADR-SCH-03 D5: the revision read, checked in the store's own write; another is `HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`" }
+                fromConversation:
+                  type: object
+                  additionalProperties: false
+                  required: [conversationId]
+                  description: "The caller's own chat it is asked from, recorded as `lastChangedFrom`"
+                  properties:
+                    conversationId: { type: string, maxLength: 128 }
       responses:
         '200':
           description: The paused schedule
@@ -91632,6 +92101,22 @@ paths:
         - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: { type: integer, minimum: 0, description: "ADR-SCH-03 D5: the revision read, checked in the store's own write; another is `HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`" }
+                fromConversation:
+                  type: object
+                  additionalProperties: false
+                  required: [conversationId]
+                  description: "The caller's own chat it is asked from, recorded as `lastChangedFrom`"
+                  properties:
+                    conversationId: { type: string, maxLength: 128 }
       responses:
         '200':
           description: The active schedule
@@ -91643,6 +92128,45 @@ paths:
         '403': { description: The token lacks agent:execute }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
+        '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
+  /agent-harness/schedules/{scheduleId}/skip:
+    post:
+      tags: [Agents]
+      summary: Skip a schedule's next run
+      operationId: skipAgentScheduleNext
+      description: "ADR-SCH-03 D4: the next slot of an active recurring schedule is recorded skipped (`skipped_by_owner`) instead of running; the one after runs. Asking again for the same slot changes nothing. Its owner only. A one-off, a paused or an event schedule has no next run to skip."
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:execute]
+      parameters:
+        - { name: scheduleId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: { type: integer, minimum: 0, description: "ADR-SCH-03 D5: the revision read, checked in the store's own write; another is `HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`" }
+                fromConversation:
+                  type: object
+                  additionalProperties: false
+                  required: [conversationId]
+                  description: "The caller's own chat it is asked from, recorded as `lastChangedFrom`"
+                  properties:
+                    conversationId: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The schedule, `skipNextAt` set
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID`: a one-off, a paused or an event schedule" }
+        '401': { description: Not authenticated }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner" }
+        '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
   /agent-harness/schedules/{scheduleId}/agent-version:
     put:
@@ -91707,6 +92231,7 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user, or the token lacks agent:execute" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
+        '503': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set, which scheduling needs (ADR-SCH-02)" }
   /agent-harness/triggers/{scheduleId}/webhook:
     post:
       tags: [Agents]
@@ -94287,6 +94812,15 @@ paths:
 
         Query parameters are not accepted: any one is refused with `400`
         (`VALIDATION_ERROR` on `query`, "These fields aren't accepted here").
+
+        Requires org-admin privileges (`userAdminCheck`): the list names every
+        agent in the organization and its creator, including agents the caller
+        cannot open, so only an admin, who is the one removing the web search
+        provider configuration, may read it. A non-admin caller gets
+        `403` (`ForbiddenError`, message "You need admin access to do this.
+        Ask an admin in your organisation.").
+        The admin check runs after the scope check and before the request is
+        validated, so a non-admin gets `403` even for an unknown query parameter.
       operationId: getAgentWebSearchProviderUsage
       security:
         - bearerAuth: []
@@ -94330,7 +94864,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token lacks the `agent:read` scope
+          description: |
+            The caller is not an admin of this organization (`You need admin access to do this...`).
+            An OAuth access token without the `agent:read` scope is also refused with `403`
+            (`Insufficient scope. Required: agent:read`), before the admin check.
           content:
             application/json:
               schema:
@@ -94374,6 +94911,15 @@ paths:
 
         Query parameters are not accepted: any one is refused with `400`
         (`VALIDATION_ERROR` on `query`, "These fields aren't accepted here").
+
+        Requires org-admin privileges (`userAdminCheck`): the list names every
+        agent in the organization and its creator, including agents the caller
+        cannot open, so only an admin, who is the one removing the AI model
+        configuration, may read it. A non-admin caller gets
+        `403` (`ForbiddenError`, message "You need admin access to do this.
+        Ask an admin in your organisation.").
+        The admin check runs after the scope check and before the request is
+        validated, so a non-admin gets `403` even for an unknown query parameter.
       operationId: getAgentModelUsage
       security:
         - bearerAuth: []
@@ -94416,7 +94962,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token lacks the `agent:read` scope
+          description: |
+            The caller is not an admin of this organization (`You need admin access to do this...`).
+            An OAuth access token without the `agent:read` scope is also refused with `403`
+            (`Insufficient scope. Required: agent:read`), before the admin check.
           content:
             application/json:
               schema:
@@ -94702,7 +95251,6 @@ paths:
       operationId: setAtlassianOauthConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: Atlassian OAuth client to store
@@ -94742,9 +95290,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token lacks `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -94832,7 +95380,6 @@ paths:
       operationId: setOneDriveCredentials
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: Microsoft app credentials to store for OneDrive
@@ -94869,9 +95416,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token lacks `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -94959,7 +95506,6 @@ paths:
       operationId: setSharePointCredentials
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: Microsoft app credentials to store for SharePoint
@@ -94996,9 +95542,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token lacks `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -95084,7 +95630,6 @@ paths:
       operationId: setGoogleWorkspaceOauthConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: Google Workspace OAuth client and Gmail real-time update settings to store
@@ -95158,9 +95703,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token lacks `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:
@@ -95271,7 +95816,6 @@ paths:
       operationId: createGoogleWorkspaceCredentials
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         required: true
         description: A multipart key-file upload (business organization) or a JSON token body (individual organization)
@@ -95429,9 +95973,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The caller is not an admin of this organization, or the OAuth token lacks `config:write`
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
-            Also returned when the bearer token is an OAuth access token without the `config:write` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:write"), checked right after authentication; session tokens are never scope-checked.
+            The caller is not an admin of this organization
           content:
             application/json:
               schema:

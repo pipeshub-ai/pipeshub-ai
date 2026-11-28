@@ -234,6 +234,9 @@ export interface ShareMarkRow {
   labelHistory?: Array<{ ver?: unknown; consent?: unknown }>;
 }
 
+/** The most question ids one `findAnswers` call takes; a caller with more sends them in batches. */
+export const MAX_ANSWER_LOOKUP = 100;
+
 /** A message as the store returns it. */
 export interface MessageRow {
   dto: MessageDto;
@@ -526,13 +529,24 @@ export interface UserSessionDto {
   updatedAt?: Date;
 }
 
+/** A caller-allocated session id that a session already holds (`NewSession.id`): nothing was written. */
+export class SessionExistsError extends Error {
+  constructor(readonly id: string) {
+    super('A conversation with this id already exists');
+    this.name = 'SessionExistsError';
+  }
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
   /** A session by id alone, for reloading a row the caller already authorised. */
   findById(id: string): Promise<ChatSessionDto | null>;
   // ---- sessions: create and read
-  /** Creates the session and its first message together (one `Tx` when given). */
+  /**
+   * Creates the session and its first message together (one `Tx` when given). A `fields.id` some session already
+   * holds is refused `SessionExistsError` and writes nothing, so a caller-derived id makes a create happen once.
+   */
   openSession(
     fields: NewSession,
     firstMessage: NewMessage,
@@ -918,6 +932,21 @@ export interface ConversationRepository {
     lastSeq: number,
   ): Promise<string[]>;
   countMessages(sessionId: string, orgId: string): Promise<number>;
+  /** The newest question of the session asked at or before `at`, or null. */
+  findLatestQuestionBefore(
+    sessionId: string,
+    orgId: string,
+    at: Date,
+  ): Promise<string | null>;
+  /**
+   * The answer to each of these questions of the session: the message right after the question, among questions and
+   * answers, when it is an answer. At most `MAX_ANSWER_LOOKUP` ids per call; other ids are skipped.
+   */
+  findAnswers(
+    sessionId: string,
+    orgId: string,
+    questionIds: string[],
+  ): Promise<Map<string, string>>;
   /** Attachment ids and the cited record of each citation, for permission sync. */
   listAttachmentsAndCitedRecords(
     sessionId: string,

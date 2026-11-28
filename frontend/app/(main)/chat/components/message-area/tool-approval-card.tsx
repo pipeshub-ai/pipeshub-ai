@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Checkbox, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -11,9 +11,12 @@ import {
   approvalArgumentLines,
   approvalToolLabel,
   builtInToolKey,
+  scheduleToolOfApproval,
   toolApprovalResumeQuery,
   type SettledToolApproval,
 } from '../../tool-approval';
+import { scheduleTitle } from '../../interaction-wording';
+import { ScheduleChangeSummary, ScheduleSummary, useScheduleChangeWords } from './schedule-summary';
 import type { ApprovalStubStatus, ToolApprovalDecision, ToolApprovalDetails } from '../../types';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { useMinutesLeft } from './use-minutes-left';
@@ -47,12 +50,30 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
   const ownerRule = useChatStore((s) => (answerSlotId ? s.slots[answerSlotId]?.isOwner ?? null : null)) !== false;
   const canSend = readOnlyFor === undefined ? ownerRule : readOnlyFor === null;
 
-  const builtIn = builtInToolKey(approval.toolName, approval.serverName);
-  const tool = builtIn ? t(builtIn) : approvalToolLabel(approval);
-  const server = builtIn ? null : approval.serverName;
+  // ADR-SCH-02 D5, ADR-SCH-03 D5: PipesHub's own schedule tools are said as the schedule, and ask every time (no
+  // "Don't ask again").
+  const scheduleTool = scheduleToolOfApproval(approval);
+  const schedule = scheduleTool !== null;
+  const callArgs = useMemo(() => (approval.arguments ? JSON.stringify(approval.arguments) : ''), [approval.arguments]);
+  const changeWords = useScheduleChangeWords(
+    scheduleTool === 'update' || scheduleTool === 'delete' ? scheduleTool : null,
+    callArgs,
+    approval.schedule,
+  );
+  const builtIn = schedule ? undefined : builtInToolKey(approval.toolName, approval.serverName);
+  const tool =
+    scheduleTool !== null
+      ? (changeWords?.title ?? scheduleTitle(t, scheduleTool))
+      : builtIn
+        ? t(builtIn)
+        : approvalToolLabel(approval);
+  const server = builtIn || schedule ? null : approval.serverName;
   // Its asker asked something else before it expired: that is why it didn't run, for good.
   const askedElse = !isLatest && closedAt !== undefined && closedAt < approval.expiresAt;
   const expired = minutesLeft === 0 && !askedElse;
+  // A restricted card shows the whole call: what it would send is the decision.
+  const restricted = approval.restricted === true;
+  const canRemember = !schedule && !restricted && approval.canRemember !== false;
 
   if (expired || !isLatest || !canSend) {
     // Someone else's card: "Ask again" is its asker's to do.
@@ -61,16 +82,20 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
     const notice = expired ? expiredNotice : readOnlyFor ? (isLatest ? 'waitingFor' : passed) : canSend ? passed : 'waiting';
     const name = readOnlyFor?.name || t('askUserQuestion.unknownPerson');
     const group = server === null && notice !== 'requestExpired' ? 'noticeAlone' : 'notice';
+    // A schedule's own words where it has them; the other notices name the schedule as the tool.
+    const scheduleNotice = schedule && (notice === 'expired' || notice === 'passed' || notice === 'waiting');
     return (
       <Flex data-testid="tool-approval-card" align="start" gap="2" style={{ color: 'var(--text-secondary)' }}>
         <MaterialIcon name={expired ? 'timer_off' : 'pending_actions'} size={16} color="var(--text-secondary)" style={{ marginTop: 3 }} />
-        <Text size="2">{t(`chat.toolApproval.${group}.${notice}`, { tool, server, name })}</Text>
+        <Text size="2">
+          {scheduleNotice
+            ? t(`chat.toolApproval.schedule.notice.${scheduleTool}.${notice}`)
+            : t(`chat.toolApproval.${group}.${notice}`, { tool, server, name })}
+        </Text>
       </Flex>
     );
   }
 
-  // A restricted card shows the whole call: what it would send is the decision.
-  const restricted = approval.restricted === true;
   const lines = approval.arguments ? approvalArgumentLines(approval.arguments, { full: showAll || restricted }) : [];
   const anyCut = !showAll && lines.some((line) => line.cut);
   // Where it goes as it reads and as it is reached, so a look-alike name can't pass for another.
@@ -85,11 +110,59 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
     const request = buildStreamChatRequestForSlot(slotId, query, undefined, {
       approvalId: approval.approvalId,
       decision,
-      ...(remember && approval.canRemember !== false && !restricted ? { remember: true } : {}),
+      ...(remember && canRemember ? { remember: true } : {}),
     });
     if (!request) return;
     void streamMessageForSlot(slotId, query, request, { reuseRowId: rowId });
   };
+
+  const argumentList = (
+    <>
+      <Box
+        style={{
+          border: '1px solid var(--gray-a5)',
+          borderRadius: 'var(--radius-3)',
+          backgroundColor: 'var(--color-panel-solid)',
+          padding: 'var(--space-2) var(--space-3)',
+          maxHeight: showAll || restricted ? 360 : 220,
+          overflowY: 'auto',
+        }}
+      >
+        {approval.argumentsPreview ? (
+          <>
+            <Text as="p" size="1" style={{ fontFamily: 'var(--code-font-family)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {approval.argumentsPreview}
+            </Text>
+            <Text as="p" size="1" mt="1" style={{ color: 'var(--slate-11)' }}>
+              {t('chat.toolApproval.partial')}
+            </Text>
+          </>
+        ) : lines.length === 0 ? (
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            {t('chat.toolApproval.noArguments')}
+          </Text>
+        ) : (
+          <Box style={{ display: 'grid', gridTemplateColumns: 'minmax(72px, max-content) 1fr', columnGap: 'var(--space-4)', rowGap: 'var(--space-1)' }}>
+            {lines.map((line) => (
+              <React.Fragment key={line.name}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--code-font-family)', lineHeight: 'var(--line-height-2)' }}>
+                  {line.name}
+                </Text>
+                <Text size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 'var(--line-height-2)' }}>
+                  {line.value}
+                </Text>
+              </React.Fragment>
+            ))}
+          </Box>
+        )}
+      </Box>
+      {!restricted && (anyCut || showAll) && (
+        <Button size="1" variant="ghost" mt="2" onClick={() => setShowAll((value) => !value)}>
+          {showAll ? t('chat.toolApproval.showLess') : t('chat.toolApproval.showAll')}
+        </Button>
+      )}
+    </>
+  );
 
   return (
     <Box
@@ -156,50 +229,16 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
         </Box>
       )}
 
-      <Box
-        mt="3"
-        style={{
-          border: '1px solid var(--gray-a5)',
-          borderRadius: 'var(--radius-3)',
-          backgroundColor: 'var(--color-panel-solid)',
-          padding: 'var(--space-2) var(--space-3)',
-          maxHeight: showAll || restricted ? 360 : 220,
-          overflowY: 'auto',
-        }}
-      >
-        {approval.argumentsPreview ? (
-          <>
-            <Text as="p" size="1" style={{ fontFamily: 'var(--code-font-family)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-              {approval.argumentsPreview}
-            </Text>
-            <Text as="p" size="1" mt="1" style={{ color: 'var(--slate-11)' }}>
-              {t('chat.toolApproval.partial')}
-            </Text>
-          </>
-        ) : lines.length === 0 ? (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {t('chat.toolApproval.noArguments')}
-          </Text>
+      <Box mt="3">
+        {/* A restricted card shows the whole call, a schedule's summary never stands in for it. */}
+        {!restricted && scheduleTool === 'create' && approval.arguments ? (
+          <ScheduleSummary args={callArgs} fallback={argumentList} />
+        ) : !restricted && changeWords !== null ? (
+          <ScheduleChangeSummary words={changeWords} />
         ) : (
-          <Box style={{ display: 'grid', gridTemplateColumns: 'minmax(72px, max-content) 1fr', columnGap: 'var(--space-4)', rowGap: 'var(--space-1)' }}>
-            {lines.map((line) => (
-              <React.Fragment key={line.name}>
-                <Text size="1" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--code-font-family)', lineHeight: 'var(--line-height-2)' }}>
-                  {line.name}
-                </Text>
-                <Text size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 'var(--line-height-2)' }}>
-                  {line.value}
-                </Text>
-              </React.Fragment>
-            ))}
-          </Box>
+          argumentList
         )}
       </Box>
-      {!restricted && (anyCut || showAll) && (
-        <Button size="1" variant="ghost" mt="2" onClick={() => setShowAll((value) => !value)}>
-          {showAll ? t('chat.toolApproval.showLess') : t('chat.toolApproval.showAll')}
-        </Button>
-      )}
 
       <Flex mt="3" align="center" gap="4" wrap="wrap">
         <Flex gap="2">
@@ -215,7 +254,7 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
             {t('chat.toolApproval.deny')}
           </Button>
         </Flex>
-        {approval.canRemember !== false && !restricted && (
+        {canRemember && (
           <Text as="label" size="1" style={{ color: 'var(--text-secondary)', cursor: 'pointer' }}>
             <Flex gap="2" align="center">
               <Checkbox size="1" checked={remember} onCheckedChange={(value) => setRemember(value === true)} />
@@ -285,9 +324,11 @@ export function ToolApprovalReceipts({ items }: { items: SettledToolApproval[] }
         <Flex key={item.key} align="center" gap="2">
           <MaterialIcon name={RECEIPT_ICON[item.answer].name} size={16} color={RECEIPT_ICON[item.answer].color} />
           <Text size="2" style={{ color: 'var(--text-secondary)' }}>
-            {t(`chat.toolApproval.receipt.${item.answer}`, { tool: item.toolKey ? t(item.toolKey) : item.tool })}
+            {item.schedule && item.answer !== 'accessLost'
+              ? t(`chat.toolApproval.schedule.receipt.${item.schedule}.${item.answer}`)
+              : t(`chat.toolApproval.receipt.${item.answer}`, { tool: item.toolKey ? t(item.toolKey) : item.tool })}
           </Text>
-          {item.server && <Badge size="1" variant="soft" color="gray">{item.server}</Badge>}
+          {item.server && !item.schedule && <Badge size="1" variant="soft" color="gray">{item.server}</Badge>}
         </Flex>
       ))}
     </Flex>

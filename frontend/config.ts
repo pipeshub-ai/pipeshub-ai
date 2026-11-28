@@ -130,6 +130,8 @@ export { workspaceNavExtras } from '@/app/(main)/workspace/sidebar/workspace-nav
 export type { WorkspaceNavExtra, WorkspaceNavSection } from '@/app/(main)/workspace/sidebar/workspace-nav';
 // Pages an edition adds that shared views link to, by name (OSS: none; the views show no link)
 export { workspacePageLinks } from '@/app/(main)/workspace/sidebar/workspace-page-links';
+// Settings pages an edition reaches from outside the workspace sidebar, with the way in (OSS: none)
+export { workspacePagesElsewhere } from '@/app/(main)/workspace/sidebar/workspace-pages-elsewhere';
 // An org MCP server's panel: a tab and settings an edition adds (OSS: none)
 export { McpInstanceConfigExtras, useMcpInstanceAdminTab } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
 export type { McpInstanceAdminProps } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';

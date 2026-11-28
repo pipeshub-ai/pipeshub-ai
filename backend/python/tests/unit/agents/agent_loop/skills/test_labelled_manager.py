@@ -116,13 +116,15 @@ class TestWhereASkillCameFrom:
         assert origins.closed("x")
 
     async def test_a_builtin_is_one_the_stores_rule_calls_builtin(self) -> None:
-        """This store's rule: a builtin-sourced skill is the org's (`GraphSkillStore.is_builtin`)."""
+        """This store's rule: a builtin the seeder wrote is the org's (`GraphSkillStore.is_builtin`); a skill
+        that only says builtin stays its creator's."""
         graph = await _graph()
         graph._col("agentSkills")[f"{ORG}_comp-bands"]["source"] = "builtin"
 
         _manager, origins = await _run_manager(graph)
 
-        assert origins.of("comp-bands") is SkillOrigin.BUILTIN
+        assert origins.of("pdf-tools") is SkillOrigin.BUILTIN
+        assert origins.of("comp-bands") is SkillOrigin.PERSON
 
 
 class TestWhatTheLedgerIsTold:
