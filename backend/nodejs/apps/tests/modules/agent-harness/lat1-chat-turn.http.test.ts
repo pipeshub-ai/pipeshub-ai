@@ -22,7 +22,7 @@ import { AGENT_MODES, type RoutingWorld } from './support/routing-decider-contra
 import { ResolvedRoutingDecider } from '../../../src/modules/agent-harness/application/resolved-routing';
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract';
 import { controlPlaneOfWorld, factsOfWorld } from './support/routing-vectors';
-import { AGENTS_RUN_AS_THE_CALLER } from '../../../src/edition';
+import { agentsRunAsTheCaller } from '../../../src/edition';
 
 describe('LAT1: one request on the existing chat routes', () => {
   let conversation: Record<string, unknown>;
@@ -113,7 +113,7 @@ describe('LAT1: one request on the existing chat routes', () => {
   it("an assistant chat-mode turn records an application's client_credentials token as a service where agents run only as the caller, and its user token as the app", async () => {
     // The worker refuses a service run where agents run only as the identified caller; the user's own grant runs.
     http = await start();
-    const client = AGENTS_RUN_AS_THE_CALLER ? 'service' : 'oauth_app';
+    const client = agentsRunAsTheCaller() ? 'service' : 'oauth_app';
     for (const [identity, via] of [['client', client], ['oauth', 'oauth_app']] as const) {
       const reply = await http.post('/conversations/stream', identity, { query: 'q', chatMode: 'internal_search' });
       await reply.text();

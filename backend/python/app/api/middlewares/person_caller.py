@@ -29,7 +29,7 @@ NOT_A_PERSON_DETAIL = (
 # How a durable run's actor reached it (``x.pipeshub`` ``via``), where the actor is a person: a session, their own
 # personal access token, an OAuth app's user token, or a trigger they set. A service identity is not, and where agents
 # run only as the caller Node records an application's client-credentials token as one (request-identity
-# ``requestVia``, ``AGENTS_RUN_AS_THE_CALLER`` in src/edition.ts), so ``oauth_app`` here is then always the user's own
+# ``requestVia``, ``agentsRunAsTheCaller`` in src/edition.ts), so ``oauth_app`` here is then always the user's own
 # grant.
 PERSON_VIAS = frozenset({"session", "pat", "oauth_app", "trigger"})
 

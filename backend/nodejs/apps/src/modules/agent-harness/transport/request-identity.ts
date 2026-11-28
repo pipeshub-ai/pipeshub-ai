@@ -3,7 +3,7 @@ import { isNativeId } from '../../../libs/repositories/ids';
 import { PAT_APP_CLIENT_ID_PREFIX } from '../../oauth_provider/constants/constants';
 import type { PrincipalKind } from '../domain/principal';
 import { RunVia } from '../domain/run-spec';
-import { AGENTS_RUN_AS_THE_CALLER } from '../../../edition';
+import { agentsRunAsTheCaller } from '../../../edition';
 
 export const identityString = (value: unknown): string | null => {
   if (typeof value === 'string' && value.length > 0) return value;
@@ -37,7 +37,7 @@ export const KNOWLEDGE_LIMITED_MESSAGE =
  * or a service-account identity is `service`, and so is an application's
  * client_credentials token (it acts as an identity the app names, not for a
  * person) where agents run only as the identified caller
- * (`AGENTS_RUN_AS_THE_CALLER`); any other OAuth access token is `pat` or
+ * (`agentsRunAsTheCaller`); any other OAuth access token is `pat` or
  * `oauth_app` by its client; anything else a user session. The body is never
  * consulted.
  */
@@ -50,7 +50,7 @@ export function requestVia(req: Request): RunVia {
   if (
     (verified.tokenPayload !== undefined && verified.tokenPayload !== null) ||
     user?.['isServiceAccount'] === true ||
-    (AGENTS_RUN_AS_THE_CALLER && user?.['isClientCredentials'] === true)
+    (agentsRunAsTheCaller() && user?.['isClientCredentials'] === true)
   ) {
     return 'service';
   }
