@@ -126,7 +126,7 @@ const AGENT = { key: 'X', kind: 'config' }
 const everyoneUsesIt: WorldOptions = { agents: { X: [DANA, CAROL, BOB, PRIYA] } }
 
 /**
- * A chat as saas-test held it (room 6b06db32): two answers of Dana's that used her own tools, the second built on the
+ * A chat as a test deployment held it (chat A): two answers of Dana's that used her own tools, the second built on the
  * first; her note; her question replying to the note, whose answer (6b0831a9) was given the note at `legacy` (a note
  * never has a version of its own); and two answers of the room's agent thread (6b083c99), the second replying to the
  * first, each given every earlier answer of hers.
@@ -146,7 +146,7 @@ const replyToANote = () => {
 }
 
 /**
- * The other chat saas-test held (room 6b087998): an answer that used R; one given it in full and a note as text
+ * The other chat that deployment held (chat B): an answer that used R; one given it in full and a note as text
  * (d6f2c5); and one given the first in full and that one as text (d6f2c7), so the note is behind an answer behind it.
  */
 const behindAnAnswer = () => {
@@ -188,7 +188,7 @@ describe('why a share is refused', () => {
 
   describe("built on a person's message, which never carries a label", () => {
     describe('one of the room the share lands in, there now and answering no card: every member reads it, so it stops nothing', () => {
-      it("the room's answer that replied to a note, and its agent thread's answers built on that one (saas-test 6b06db32)", async () => {
+      it("the room's answer that replied to a note, and its agent thread's answers built on that one (chat A)", async () => {
         const { rows, replied, a1, a2 } = replyToANote()
         const inRoom = await widenEachWay(rows, replied)
         expect(inRoom.result).to.deep.equal({ ok: true })
@@ -209,7 +209,7 @@ describe('why a share is refused', () => {
         }
       })
 
-      it('an answer behind an answer behind the note, and the one given it, are shared (saas-test 6b087998)', async () => {
+      it('an answer behind an answer behind the note, and the one given it, are shared (chat B)', async () => {
         const { rows, onNote, onThat } = behindAnAnswer()
         for (const [label, row] of [['given the note', onNote], ['given that answer', onThat]] as const) {
           const everyone = await widenEachWay(rows, row)
