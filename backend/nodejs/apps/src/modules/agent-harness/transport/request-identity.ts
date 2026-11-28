@@ -50,6 +50,8 @@ export function requestVia(req: Request): RunVia {
   if (
     (verified.tokenPayload !== undefined && verified.tokenPayload !== null) ||
     user?.['isServiceAccount'] === true ||
+    // a service account's own OAuth token (principal-kind.ts): no person granted it, so it is never an app's user token
+    user?.['principalKind'] === 'service_account' ||
     (agentsRunAsTheCaller() && user?.['isClientCredentials'] === true)
   ) {
     return 'service';
