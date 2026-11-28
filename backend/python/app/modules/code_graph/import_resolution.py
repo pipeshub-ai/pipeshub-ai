@@ -12,7 +12,7 @@ from __future__ import annotations
 import posixpath
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.resolvers import IN_REPO, RESOLVERS
 from app.modules.code_graph.ts_config import TsConfigs
@@ -51,6 +51,13 @@ _JVM_SOURCE_EXTENSIONS = (".java", ".kt", ".scala", ".groovy")
 _MAX_BARREL_HOPS = 8
 
 
+def _app(table: Any, key: str, item: str) -> None:
+    if hasattr(table, "append"):
+        table.append(key, item)
+    else:
+        table.setdefault(key, []).append(item)
+
+
 class ImportResolution:
     """Resolves specifiers against the set of file paths present in the repo.
 
@@ -60,7 +67,7 @@ class ImportResolution:
     """
 
     def __init__(self, file_paths: set[str], index: SymbolIndex | None = None,
-                 ts_configs: TsConfigs | None = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:
         """*file_paths*: every file of the repo; *index*: the build's symbol index, handed to registered resolvers;
         *ts_configs*: the repo's tsconfig/jsconfig settings."""
         self._files = file_paths
@@ -70,15 +77,18 @@ class ImportResolution:
         # an absolute import looks itself up instead of scanning all files with
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
-        self._modules_by_suffix: dict[str, list[str]] = {}
-        self._packages_by_suffix: dict[str, list[str]] = {}
+        def table() -> Any:   # in the build's scratch store when it has one (G-43), else a plain dict
+            return store.dict(.1) if store is not None else {}
+
+        self._modules_by_suffix: dict[str, list[str]] = table()
+        self._packages_by_suffix: dict[str, list[str]] = table()
         # JVM: `com/acme/Owner` (and every shorter tail) -> source files.
-        self._jvm_by_suffix: dict[str, list[str]] = {}
+        self._jvm_by_suffix: dict[str, list[str]] = table()
         # JS workspace package name (its folder's name) -> package root folders.
         self._js_workspaces: dict[str, list[str]] = {}
         # Go: package folder -> its non-test files; folders holding a go.mod; and,
         # once learnt from the repo's own imports, each module root's import path.
-        self._go_packages: dict[str, list[str]] = {}
+        self._go_packages: dict[str, list[str]] = table()
         self._go_roots: list[str] = []
         self._go_modules: dict[str, str] = {}
         # True once the repo-wide vote was taken and handed in: later calls to learn_go_modules (a build step that
@@ -87,7 +97,7 @@ class ImportResolution:
         for path in file_paths:
             if path.endswith(".go"):
                 if not path.endswith("_test.go"):
-                    self._go_packages.setdefault(posixpath.dirname(path), []).append(path)
+                    _app(self._go_packages, posixpath.dirname(path), path)
                 continue
             if path == "go.mod" or path.endswith("/go.mod"):
                 self._go_roots.append(posixpath.dirname(path))
@@ -95,7 +105,7 @@ class ImportResolution:
             if path.endswith(_JVM_SOURCE_EXTENSIONS):
                 parts = path.rsplit(".", 1)[0].split("/")
                 for i in range(len(parts)):
-                    self._jvm_by_suffix.setdefault("/".join(parts[i:]), []).append(path)
+                    _app(self._jvm_by_suffix, "/".join(parts[i:]), path)
                 continue
             segments = path.split("/")
             for i in range(len(segments) - 2):
@@ -113,7 +123,7 @@ class ImportResolution:
                 continue
             parts = module.split("/") if module else []
             for i in range(1, len(parts)):
-                table.setdefault("/".join(parts[i:]), []).append(path)
+                _app(table, "/".join(parts[i:]), path)
 
     # -- python ---------------------------------------------------------
 

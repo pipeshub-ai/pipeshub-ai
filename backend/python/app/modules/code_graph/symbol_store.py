@@ -80,6 +80,29 @@ class ScratchStore:
     def set(self, share: float = 1.0) -> SpillSet:
         return SpillSet(self, int(self.cache_bytes * share))
 
+    def ordered(self, pairs) -> Iterator[str]:  # noqa: ANN001
+        """Record ids in the order of their sort keys (``(key, record_id)`` pairs, taken once), read back in pages."""
+        with self.lock:
+            name = self.table()
+            self.db.execute(f"DROP TABLE {name}")
+            self.db.execute(f"CREATE TABLE {name}(k TEXT, v TEXT)")
+            self.db.execute("BEGIN")
+            self.db.executemany(f"INSERT INTO {name} VALUES(?,?)", pairs)
+            self.db.execute("COMMIT")
+            self.db.execute(f"CREATE INDEX {name}_k ON {name}(k, v)")
+        last: tuple[str, str] | None = None
+        while True:
+            with self.lock:
+                rows = self.db.execute(
+                    f"SELECT k, v FROM {name} WHERE (k, v) > (?, ?) ORDER BY k, v LIMIT 5000", last or ("", "")
+                ).fetchall() if last else self.db.execute(
+                    f"SELECT k, v FROM {name} ORDER BY k, v LIMIT 5000").fetchall()
+            if not rows:
+                return
+            for _, v in rows:
+                yield v
+            last = rows[-1]
+
     def size_bytes(self) -> int:
         return os.path.getsize(self.path) if os.path.exists(self.path) else 0
 
@@ -122,6 +145,14 @@ def sweep_stale(directory: str) -> int:
     return removed
 
 
+def _enc(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    if isinstance(key, tuple):
+        return "\x00" + "\x1f".join(str(part) for part in key)
+    return "\x01" + repr(key)
+
+
 class SpillDict(MutableMapping):
     def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
         self._s = store
@@ -133,7 +164,7 @@ class SpillDict(MutableMapping):
         self.faults = 0
 
     # -- cache
-    def _remember(self, key: str, value: Any, size: int) -> None:
+    def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded
         old = self._cache.pop(key, None)
         if old:
             self._used -= old[1]
@@ -146,10 +177,11 @@ class SpillDict(MutableMapping):
     def _disk(self, key: str) -> Any:
         with self._s.lock:
             row = self._s.db.execute(f"SELECT v FROM {self._t} WHERE k=?", (key,)).fetchone()
-        return _MISSING if row is None else pickle.loads(row[0])  # noqa: S301 -- our own scratch file
+        return _MISSING if row is None else pickle.loads(row[0])[1]  # noqa: S301 -- our own scratch file
 
     # -- mapping
-    def __getitem__(self, key: str) -> Any:
+    def __getitem__(self, key: Any) -> Any:
+        key = _enc(key)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -161,15 +193,17 @@ class SpillDict(MutableMapping):
         self._remember(key, value, len(pickle.dumps(value, 5)))
         return value
 
-    def __setitem__(self, key: str, value: Any) -> None:
-        blob = pickle.dumps(value, 5)
+    def __setitem__(self, key: Any, value: Any) -> None:
+        original, key = key, _enc(key)
+        blob = pickle.dumps((original, value), 5)
         with self._s.lock:
             cur = self._s.db.execute(f"INSERT OR REPLACE INTO {self._t} VALUES(?,?)", (key, blob))
             del cur
         self._remember(key, value, len(blob))
         self._n = -1
 
-    def __delitem__(self, key: str) -> None:
+    def __delitem__(self, key: Any) -> None:
+        key = _enc(key)
         with self._s.lock:
             self._s.db.execute(f"DELETE FROM {self._t} WHERE k=?", (key,))
         old = self._cache.pop(key, None)
@@ -178,6 +212,7 @@ class SpillDict(MutableMapping):
         self._n = -1
 
     def __contains__(self, key: object) -> bool:
+        key = _enc(key)
         if key in self._cache:
             return True
         with self._s.lock:
@@ -189,7 +224,7 @@ class SpillDict(MutableMapping):
 
     def __iter__(self) -> Iterator[str]:
         with self._s.lock:
-            keys = [k for (k,) in self._s.db.execute(f"SELECT k FROM {self._t}")]
+            keys = [pickle.loads(v)[0] for (v,) in self._s.db.execute(f"SELECT v FROM {self._t}")]  # noqa: S301
         return iter(keys)
 
     def items(self) -> ItemsView:
@@ -237,6 +272,10 @@ class SpillSet(MutableSet):
 
     def add(self, key: str) -> None:
         self._d[key] = True
+
+    def update(self, keys) -> None:  # noqa: ANN001
+        for key in keys:
+            self.add(key)
 
     def difference_update(self, keys) -> None:  # noqa: ANN001
         for key in list(keys):

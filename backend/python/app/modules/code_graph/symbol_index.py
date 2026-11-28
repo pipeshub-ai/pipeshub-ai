@@ -162,6 +162,10 @@ class SymbolIndex:
                             ("type_table_by_record", .04), ("macro_table_by_record", .02), ("names_by_record", .05),
                             ("referenced_names_by_record", .05)):
             setattr(index, name, store.dict(share))
+        index.method_index = store.dict(.06)
+        index.explicit_impls = store.dict(.01)
+        index.declared_types = store.dict(.01)
+        index.defined_types = store.set(.04)
         index.callable_blocks = store.set(.06)
         index.type_blocks = store.set(.06)
         return index
@@ -230,14 +234,14 @@ class SymbolIndex:
             self.type_blocks.difference_update(self.declared_types.pop(path, ()))
         elif path not in self.defined_types:
             self.type_blocks.add(row.key)
-            self.declared_types.setdefault(path, []).append(row.key)
+            _append(self.declared_types, path, row.key)
 
 
 def _append(table: Any, key: str, item: str) -> None:
     if hasattr(table, "append"):
         table.append(key, item)
     else:
-        table[key].append(item)
+        table.setdefault(key, []).append(item)
 
 
 def _extend_set(table: Any, key: str, items: Iterable[str]) -> None:

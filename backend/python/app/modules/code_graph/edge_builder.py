@@ -257,12 +257,13 @@ class _RepoFiles:
     than read off every block.
     """
 
-    def __init__(self, graph_provider: IGraphDBProvider, org_id: str) -> None:
+    def __init__(self, graph_provider: IGraphDBProvider, org_id: str, store: Any = None) -> None:
         self._graph_provider = graph_provider
         self._org_id = org_id
-        self.paths: dict[str, str] = {}
-        self.referenced: dict[str, tuple[str, ...]] = {}
-        self._asked: set[str] = set()
+        # With a scratch store the per-file tables live in it (G-43); without one they are plain dicts.
+        self.paths: dict[str, str] = store.dict(.3) if store is not None else {}
+        self.referenced: dict[str, tuple[str, ...]] = store.dict(.3) if store is not None else {}
+        self._asked: set[str] = store.set(.1) if store is not None else set()
 
     async def load(self, record_ids: Iterable[str]) -> None:
         todo = sorted({r for r in record_ids if r and r not in self._asked})
@@ -279,7 +280,7 @@ class _RepoFiles:
 
 
 async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
-                           record_group_id: str) -> _RepoFiles:
+                           record_group_id: str, store: Any = None) -> _RepoFiles:
     """Every code file in the repo, including those with no blocks.
 
     Import resolution needs the empty ones: an empty `__init__.py` is what
@@ -293,7 +294,7 @@ async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
         return_fields=["_key"],
         raise_on_error=True,
     )
-    files = _RepoFiles(graph_provider, org_id)
+    files = _RepoFiles(graph_provider, org_id, store)
     await files.load(row.get("_key") for row in rows)
     return files
 
@@ -451,6 +452,9 @@ def _receiver_segments(expr: str) -> list[tuple[str, bool, str]] | None:
     return out
 
 
+_ABSENT = object()
+
+
 class _BindingMap(dict[str, Any]):
     """File -> what its imports bind. In an incremental build, notes the files it is
     asked about whose imports this build did not bind (``bound`` is None: all are),
@@ -461,19 +465,55 @@ class _BindingMap(dict[str, Any]):
         self.bound: set[str] | None = None
         self._misses = misses
         self._reader = reader
+        # Bindings of files this unit does not resolve, kept in the build's scratch store (G-43).
+        self.backing: Any = None
 
     def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401 -- a dict's own get
         if self.bound is not None and key not in self.bound:
             readers = self._misses.setdefault(key, set())
             if (reader := self._reader()) is not None:
                 readers.add(reader)
-        return super().get(key, default)
+        found = super().get(key, _ABSENT)
+        if found is _ABSENT and self.backing is not None:
+            found = self.backing.get(key, _ABSENT)
+        return default if found is _ABSENT else found
+
+
+class _BackedDict(dict[str, Any]):
+    """A plain per-file table that also answers from the scratch store (see ``_BindingMap.backing``)."""
+
+    backing: Any = None
+
+    def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
+        found = super().get(key, _ABSENT)
+        if found is _ABSENT and self.backing is not None:
+            found = self.backing.get(key, _ABSENT)
+        return default if found is _ABSENT else found
+
+
+class _UnionSet:
+    """Membership and iteration over two collections without copying them (the repo's files, repo-sized)."""
+
+    def __init__(self, *parts: Any) -> None:
+        self._parts = [p for p in parts if p is not None]
+
+    def __contains__(self, item: object) -> bool:
+        return any(item in p for p in self._parts)
+
+    def __iter__(self):  # noqa: ANN204
+        for n, part in enumerate(self._parts):
+            for item in part:
+                if not any(item in earlier for earlier in self._parts[:n]):
+                    yield item
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
 
 
 class _Builder:
     def __init__(self, index: SymbolIndex, org_id: str, record_group_id: str,
                  log: logging.Logger, repo_paths: set[str] | None = None,
-                 ts_configs: TsConfigs | None = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:
         self.index = index
         self.org_id = org_id
         self.record_group_id = record_group_id
@@ -504,10 +544,10 @@ class _Builder:
         self.external_refs_by_block: dict[str, set[str]] = {}
         # file -> local name -> every (block holding the import, its line) a binding was made at: one at module
         # level and others inside functions bind the name for different callers.
-        self.module_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
-        self.symbol_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
+        self.module_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = _BackedDict()
+        self.symbol_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = _BackedDict()
         # file -> the repo modules it imports with `from m import *` (only what m exports).
-        self.star_imports: dict[str, set[str]] = {}
+        self.star_imports: dict[str, set[str]] = _BackedDict()
         # Python: file -> local name -> (file, name) of a module-level value it imports
         # (`from django.apps import apps`), whose type that file's assignment gives.
         self.value_imports: dict[str, dict[str, tuple[str, str]]] = _BindingMap(self.bindings_missing, lambda: self.resolving)
@@ -518,8 +558,9 @@ class _Builder:
         self._py_classes: dict[str, list[str]] | None = None
         self._py_reach: dict[str, tuple[set[str], set[str]]] = {}
         self.re_exports: dict[str, set[str]] = {}
-        self.imports = ImportResolution(set(index.record_by_file) | (repo_paths or set()), index=index,
-                                        ts_configs=ts_configs)
+        self.imports = ImportResolution(_UnionSet(index.record_by_file, repo_paths) if store is not None
+                                        else set(index.record_by_file) | (repo_paths or set()), index=index,
+                                        ts_configs=ts_configs, store=store)
         self._interface_memo: dict[str, bool] = {}
         # Files whose type tables are in the index; None when all are (a full build).
         # An incremental build loads only the re-resolved files' tables, so the
@@ -535,10 +576,13 @@ class _Builder:
         self._scoped_macros: dict[str, dict[str, list[str]]] = {}
         # (record, name) -> blocks: the same-file and imported-module rungs look
         # up one file's definitions instead of filtering every same-named block.
-        self._by_record_name: dict[tuple[str, str], list[str]] = {}
+        self._by_record_name: dict[tuple[str, str], list[str]] = store.dict(.1) if store is not None else {}
         for block_id, row in index.rows.items():
             if row.name:
-                self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
+                if store is not None:
+                    self._by_record_name.append((row.record_id, row.name), block_id)
+                else:
+                    self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
         """Incremental: only ``reresolve``'s imports are bound and ``types_loaded``'s

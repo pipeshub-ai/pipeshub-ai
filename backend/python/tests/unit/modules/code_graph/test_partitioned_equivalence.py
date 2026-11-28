@@ -49,3 +49,14 @@ async def test_a_per_unit_go_vote_writes_a_wrong_edge(monkeypatch) -> None:
     from .partition_worlds import prepass_problems
     monkeypatch.setattr(ImportResolution, "pin_go_modules", lambda self, modules: None)
     assert [p for seed in range(7700, 7704) for p in await prepass_problems("govote", seed, 1, 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sizes", [(1, 1), (3, 2)], ids=lambda s: f"B{s[0]}K{s[1]}")
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+async def test_the_spilled_prepass_build_writes_the_same_edges(family: str, seed: int, sizes: tuple, tmp_path) -> None:
+    """Every repo-sized table in the scratch store behind a 2 KB cache: still the whole build's edges."""
+    from .partition_worlds import prepass_problems
+    problems = await prepass_problems(family, seed, *sizes, spill_dir=str(tmp_path))
+    assert not problems, "\n".join(problems)

@@ -343,22 +343,31 @@ async def one(family: str, seed: int, ks: list[int], *, stale: bool = False, con
 
 
 
-async def prepass_build(graph: FakeGraphProvider, batch: int, part: int) -> dict[tuple, tuple]:
-    """The product's partitioned build (pre-pass + partitions), final graph state."""
+async def prepass_build(graph: FakeGraphProvider, batch: int, part: int, spill_dir: str | None = None,
+                        cache_bytes: int = 2_000) -> dict[tuple, tuple]:
+    """The product's partitioned build (pre-pass + partitions), final graph state; spilled when ``spill_dir`` is given."""
     from app.modules.code_graph.partitioned_build import build_partitioned_edges
-    await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
-                                  batch_files=batch, partition_files=part)
+    from app.modules.code_graph.symbol_store import ScratchStore
+    store = ScratchStore(spill_dir, cache_bytes) if spill_dir else None
+    try:
+        await build_partitioned_edges(
+            graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+            batch_files=batch, partition_files=part, scratch=store,
+            scratch_factory=(lambda: ScratchStore(spill_dir, cache_bytes)) if spill_dir else None)
+    finally:
+        if store:
+            store.close()
     return {k: v for k, v in edge_rows(graph).items()}
 
 
-async def prepass_problems(family: str, seed: int, batch: int, part: int) -> list[str]:
+async def prepass_problems(family: str, seed: int, batch: int, part: int, spill_dir: str | None = None) -> list[str]:
     files = GENERATORS[family](random.Random(seed))
     whole_graph = FakeGraphProvider()
     await project(whole_graph, files)
     want = await whole_build(whole_graph)
     graph = FakeGraphProvider()
     await project(graph, files)
-    got = await prepass_build(graph, batch, part)
+    got = await prepass_build(graph, batch, part, spill_dir)
     missing, extra = set(want) - set(got), set(got) - set(want)
     meta = {k for k in set(want) & set(got) if want[k] != got[k]}
     if not (missing or extra or meta):
