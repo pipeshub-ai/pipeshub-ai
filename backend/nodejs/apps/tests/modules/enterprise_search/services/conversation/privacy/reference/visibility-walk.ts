@@ -2504,6 +2504,7 @@ export interface WidenResult {
   ok: boolean;
   code?: 'SHARE_NOT_WIDENABLE' | 'SHARE_NOT_ALLOWED_AGENT' | 'SHARE_NOT_ALLOWED_SIGN_IN';
   limitedTo?: string[];
+  serviceWork?: string[];
   on?: Array<{ row: string; ver: string }>;
   /** Of the people a share names, those who cannot open what the answer used. */
   cannotOpen?: string[];
@@ -2731,22 +2732,32 @@ async function inChatOK(
 
   const all = [...behind.values()];
   const agentsOf = (label: AnswerProvenance | undefined): Plain[] => listed(label, 'agents').filter(isPlain);
-  const signIns = (label: AnswerProvenance | undefined): boolean =>
-    listed(label, 'saVrids').every((v) => typeof v === 'string' && v.startsWith('shared-sign-in:'));
-  if (all.some((v) => agentsOf(v.label).some((a) => a.kind !== 'config') || !signIns(v.label))) return AGENT_CONTENT;
+  const isSignIn = (v: unknown): boolean => typeof v === 'string' && v.startsWith('shared-sign-in:');
+  // A service agent's own entry: what its account read (`saVrids`) and did stays with the people who can use it. What an
+  // identity read that no service entry of the same label names, or a kind no build writes, is never shared.
+  const unplaced = (label: AnswerProvenance | undefined): boolean =>
+    !listed(label, 'saVrids').every(isSignIn) && !agentsOf(label).some((a) => a.kind === 'service');
+  if (all.some((v) => agentsOf(v.label).some((a) => a.kind !== 'config' && a.kind !== 'service') || unplaced(v.label)))
+    return AGENT_CONTENT;
   const asked = new Set(keys);
   const staysWith = new Set<string>();
+  const serviceWork = new Set<string>();
   for (const { row, label } of all) {
     for (const agent of agentsOf(label)) {
       asked.add(String(agent.key));
-      if (agent.skill === true) staysWith.add(String(agent.key));
+      if (agent.kind === 'service') {
+        serviceWork.add(String(agent.key));
+        staysWith.add(String(agent.key));
+      } else if (agent.skill === true) staysWith.add(String(agent.key));
     }
     const responder = idOf(row.respondingAgentKey);
     if (responder !== undefined) asked.add(responder);
   }
-  const records = await Promise.all([...asked].map(async (key) => deps.isServiceAgent(judge.reader, key).catch(() => undefined)));
-  if (records.some((r) => r === true)) return AGENT_CONTENT;
-  if (all.some((v) => listed(v.label, 'saVrids').length > 0)) return SIGN_IN_CONTENT;
+  const askedKeys = [...asked];
+  const records = await Promise.all(askedKeys.map(async (key) => deps.isServiceAgent(judge.reader, key).catch(() => undefined)));
+  // A service agent whose work no label says is its (from before labels) is never shared.
+  if (askedKeys.some((key, i) => records[i] === true && !serviceWork.has(key))) return AGENT_CONTENT;
+  if (all.some((v) => listed(v.label, 'saVrids').some(isSignIn))) return SIGN_IN_CONTENT;
   if (!sound || records.some((r) => r === undefined)) return NOT_WIDENABLE;
   if (keys.some((key) => !judge.mayUse(key))) return NOT_WIDENABLE;
 
@@ -2843,8 +2854,9 @@ async function inChatOK(
     for (const key of [...agentsOf(v.label).map((a) => String(a.key)), idOf(v.row.respondingAgentKey), idOf(chatAgent)])
       if (key !== undefined) quiet.add(key);
   }
+  const known = new Set(askedKeys.filter((_, i) => records[i] === false));
   for (const key of quiet) {
-    const service = asked.has(key) ? false : await deps.isServiceAgent(judge.reader, key).catch(() => undefined);
+    const service = known.has(key) ? false : await deps.isServiceAgent(judge.reader, key).catch(() => undefined);
     if (service === true) refusal = AGENT_CONTENT;
     else if (service !== false) refusal = refusal ?? NOT_WIDENABLE;
     else if ((await deps.hasClosedSkill(judge.reader, key).catch(() => undefined)) !== false) staysWith.add(key);
@@ -2865,6 +2877,7 @@ async function inChatOK(
   return {
     ok: true,
     ...(staysWith.size > 0 && { limitedTo: [...staysWith].sort() }),
+    ...(serviceWork.size > 0 && { serviceWork: [...serviceWork].sort() }),
     ...(needs.size > 0 && { on: [...needs.keys()].sort().map((key) => needs.get(key) as Counted) }),
   };
 }

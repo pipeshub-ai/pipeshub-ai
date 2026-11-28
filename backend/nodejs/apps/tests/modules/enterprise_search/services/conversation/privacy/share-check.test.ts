@@ -49,7 +49,8 @@ import {
 /**
  * What an asker may share (`widenOK`): everything the answer used, at every depth, opened by their own access now. An
  * agent stops no share while its record says it is none of a service account and the sharer can use it; what only a
- * share gave them is named (`on`), and so are the agents the share must stay with (`limitedTo`).
+ * share gave them is named (`on`), and so are the agents the share must stay with (`limitedTo`): one whose skill text a
+ * run was given, and a service agent whose own account a labelled run read or acted on (`serviceWork`).
  */
 
 const NOT_WIDENABLE = { ok: false, code: 'SHARE_NOT_WIDENABLE' }
@@ -110,18 +111,42 @@ describe('the share check', () => {
       expect(await widen(world([a]), a)).to.deep.equal(NOT_WIDENABLE)
     })
 
-    it("a service agent's mark, or a search as a service identity, is never shared, at any depth, below shares and copies too", async () => {
-      const directs: Array<Record<string, unknown[]>> = [{ agents: [X({ kind: 'service' })] }, { saVrids: ['vr-1'] }, { agents: [X({ kind: 'service' })], saVrids: ['shared-sign-in:srv'] }]
-      for (const direct of directs) {
-        const used = answer('X says.', DANA, { direct })
+    it("a service agent's own work stays with the people who can use it, at any depth, below shares and copies too; an identity's search no service entry names, or a shared sign-in, never goes", async () => {
+      const service = { ok: true, limitedTo: ['X'], serviceWork: ['X'] }
+      const cases: Array<[Record<string, unknown[]>, Record<string, unknown>]> = [
+        [{ agents: [X({ kind: 'service' })] }, service],
+        [{ agents: [X({ kind: 'service' })], saVrids: ['vr-1'] }, service],
+        [{ saVrids: ['vr-1'] }, NOT_AGENT],
+        [{ agents: [X({ kind: 'service' })], saVrids: ['vr-1', 'shared-sign-in:srv'] }, NOT_SIGN_IN],
+      ]
+      for (const [direct, expected] of cases) {
+        const used = answer('X says.', DANA, { direct: { ...direct } })
         const shown = share(answer('Built.', DANA, { parents: [given(used)] }))
         const built = answer('Built again.', DANA, { parents: [given(shown)] })
-        const inThread = { ...answer('Privately.', DANA, { direct }), sessionId: THREAD }
+        const inThread = { ...answer('Privately.', DANA, { direct: { ...direct } }), sessionId: THREAD }
         const copy = copyOf(inThread)
         const onCopy = answer('On the copy.', DANA, { parents: [given(copy)] })
         const w = world([used, shown, built, inThread, copy, onCopy], { agents: { X: [DANA] } })
-        for (const row of [used, shown, built, onCopy]) expect(await widen(w, row), String(row.content)).to.deep.equal(NOT_AGENT)
+        for (const row of [used, shown, built, onCopy]) {
+          // What the share check answers, less the earlier shares it names (`on`).
+          const got = Object.fromEntries(Object.entries(await widen(w, row)).filter(([key]) => key !== 'on'))
+          expect(got, `${JSON.stringify(direct)}: ${String(row.content)}`).to.deep.equal(expected)
+        }
       }
+    })
+
+    it("a service agent's own work is shared by its asker only while they can use it, and the record saying it is one now changes nothing", async () => {
+      const a = answer('X says.', DANA, { direct: { agents: [X({ kind: 'service' })], saVrids: ['vr-1'] } })
+      expect(await widen(world([a], { agents: { X: [DANA] }, service: { X: true } }), a)).to.deep.equal({ ok: true, limitedTo: ['X'], serviceWork: ['X'] })
+      expect(await widen(world([a], { agents: { X: [DANA] } }), a)).to.deep.equal({ ok: true, limitedTo: ['X'], serviceWork: ['X'] })
+      expect(await widen(world([a], { agents: { X: [] }, service: { X: true } }), a)).to.deep.equal(NOT_WIDENABLE)
+      expect(await widen(world([a], { agents: { X: [DANA] }, service: { X: 'unknown' } }), a)).to.deep.equal(NOT_WIDENABLE)
+      // In its own thread too, where the thread's agent is the service agent itself.
+      const inThread = { ...answer('X says, in its thread.', DANA, { direct: { agents: [X({ kind: 'service' })], saVrids: ['vr-1'] } }), sessionId: AGENT_THREAD }
+      expect(await widen(world([inThread], { agents: { X: [DANA] }, service: { X: true } }), inThread, agentThread)).to.deep.equal({ ok: true, limitedTo: ['X'], serviceWork: ['X'] })
+      // An answer of its thread that no label says is its work, as before labels: never.
+      const plain = answer('Plain.', DANA, { sessionId: AGENT_THREAD })
+      expect(await widen(world([plain], { agents: { X: [DANA] }, service: { X: true } }), plain, agentThread)).to.deep.equal(NOT_AGENT)
     })
 
     it("the agent that answered is asked by its record even where the label names none, on the answer and on every earlier one", async () => {
@@ -291,12 +316,16 @@ describe('the share check', () => {
       expect(await widen(w, onPlain, { ...room, agentKey: '' })).to.deep.equal({ ok: true, on: [refOf(plain)] })
     })
 
-    it('a service agent\'s, and a sign-in an administrator shares, are still never shared, and nobody asks about skills', async () => {
+    it('a service agent\'s work no label says is its, and a sign-in an administrator shares, are still never shared, and nobody asks about skills', async () => {
       const { rows, own, further } = older()
       const w = world(rows, { agents, service: { X: true } })
       for (const row of [own, further]) expect(await widen(w, row), String(row.content)).to.deep.equal(NOT_AGENT)
+      // Its own work, under its service entry, stays with its users: its skills change nothing of that.
+      const work = answer('X said.', CAROL, { direct: { agents: [X({ kind: 'service' })] }, tagset: 1 })
+      const onWork = world([work], { agents })
+      expect(await widen(onWork, work)).to.deep.equal({ ok: true, limitedTo: ['X'], serviceWork: ['X'] })
+      expect(onWork.skillsAsked).to.deep.equal([])
       const refusals: Array<[Record<string, unknown[]>, typeof NOT_AGENT]> = [
-        [{ agents: [X({ kind: 'service' })] }, NOT_AGENT],
         [{ agents: [X()], saVrids: ['vr-1'] }, NOT_AGENT],
         [{ agents: [X()], saVrids: ['shared-sign-in:srv'] }, NOT_SIGN_IN],
       ]
@@ -460,12 +489,12 @@ describe('the share check', () => {
       expect(await widen(w, inThread, privateThread)).to.deep.equal(NOT_SIGN_IN)
     })
 
-    it('beside anything searched as a service identity, or a service agent anywhere, it is an agent\'s', async () => {
+    it('beside a search no service entry names, or a service agent\'s work no label says is its, it is an agent\'s; beside a service agent\'s own work, still a sign-in\'s', async () => {
       const mixed = answer('Mixed.', DANA, { direct: { saVrids: ['shared-sign-in:srv', 'vr-1'] } })
       expect(await widen(world([mixed]), mixed)).to.deep.equal(NOT_AGENT)
       const svc = answer('X says.', DANA, { direct: { agents: [X({ kind: 'service' })] } })
       const both = answer('Both.', DANA, { direct: { saVrids: ['shared-sign-in:srv'] }, parents: [given(svc)] })
-      expect(await widen(world([svc, both], { agents: { X: [DANA] } }), both)).to.deep.equal(NOT_AGENT)
+      expect(await widen(world([svc, both], { agents: { X: [DANA] } }), both)).to.deep.equal(NOT_SIGN_IN)
       const now = answer('Now a service agent.', DANA, { direct: { agents: [X()], saVrids: ['shared-sign-in:srv'] } })
       expect(await widen(world([now], { agents: { X: [DANA] }, service: { X: true } }), now)).to.deep.equal(NOT_AGENT)
       expect(await widen(world([now], { agents: { X: [DANA] } }), now)).to.deep.equal(NOT_SIGN_IN)
@@ -570,17 +599,17 @@ describe('the share check', () => {
   describe('a file its run read', () => {
     const file = (runId?: string): Record<string, unknown> => ({ id: '', ver: '', mode: 'full', artifactId: 'art-1', ...(runId !== undefined && { runId }) })
 
-    it('refuses the share, and says so as an agent\'s when a service agent wrote it', async () => {
+    it('refuses the share as any file does, whoever wrote it', async () => {
       const wrote = answer('Wrote it.', DANA, { runId: 'run-w', direct: { agents: [X({ kind: 'service' })] } })
       const plain = answer('Wrote it.', DANA, { runId: 'run-p' })
       const read = answer('Read it.', DANA, { parents: [file('run-w')] })
       const readPlain = answer('Read it.', DANA, { parents: [file('run-p')] })
       const w = world([wrote, plain, read, readPlain], { agents: { X: [DANA] } })
-      expect(await widen(w, read)).to.deep.equal(NOT_AGENT)
+      expect(await widen(w, read)).to.deep.equal(NOT_WIDENABLE)
       expect(await widen(w, readPlain)).to.deep.equal(NOT_WIDENABLE)
     })
 
-    it('below a share still says whose work it is: a service agent\'s refuses, a skill\'s keeps to its agent, one nobody is found to have written refuses', async () => {
+    it('below a share still says whose work it is: a service agent\'s and a skill\'s keep to their agent, one nobody is found to have written refuses', async () => {
       const behind = (writer: Row | undefined, run: string): { w: World; last: Row } => {
         const read = answer('Read it.', CAROL, { parents: [file(run)] })
         const shown = share(answer('Shown.', CAROL, { parents: [given(read)] }))
@@ -589,7 +618,8 @@ describe('the share check', () => {
       }
       const by = (agents: unknown[]): Row => answer('Wrote it.', CAROL, { runId: 'run-w', direct: { agents } })
       const service = behind(by([X({ kind: 'service' })]), 'run-w')
-      expect(await widen(service.w, service.last)).to.deep.equal(NOT_AGENT)
+      expect(await widen(service.w, service.last)).to.deep.include({ ok: true, limitedTo: ['X'] })
+      expect((await widen(service.w, service.last)).serviceWork).to.deep.equal(['X'])
       const skill = behind(by([X({ skill: true })]), 'run-w')
       expect(await widen(skill.w, skill.last)).to.deep.include({ ok: true, limitedTo: ['X'] })
       const nobody = behind(undefined, 'run-gone')

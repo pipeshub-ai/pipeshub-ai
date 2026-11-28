@@ -1926,12 +1926,21 @@ describe('the reader check: who may see an answer', () => {
       expect(await widenOK(bobs, String(bobs.labelVer), 'outside', { deps: w.deps })).to.include({ ok: false, code: 'SHARE_NOT_WIDENABLE' })
     })
 
-    it("a service agent's answer, or one built on it, is never shared", async () => {
-      const sa = answer('From the agent.', {}, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: ['v1'] } })
-      const t1 = answer('Building on it.', {}, { parents: [{ id: sa._id, ver: sa.labelVer, mode: 'text' }] })
-      const w = world([sa, t1])
-      expect(await widenOK(sa, String(sa.labelVer), 'everyone', { deps: w.deps })).to.include({ code: 'SHARE_NOT_ALLOWED_AGENT' })
-      expect(await widenOK(t1, String(t1.labelVer), 'everyone', { deps: w.deps })).to.include({ code: 'SHARE_NOT_ALLOWED_AGENT' })
+    it("a service agent's answer, or one built on it, is shared only with the people who can use the agent, and by its users alone", async () => {
+      const sa = answer('From the agent.', {}, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: ['v1'] }, tagset: 2 })
+      const t1 = answer('Building on it.', {}, { parents: [{ id: sa._id, ver: sa.labelVer, mode: 'text' }], tagset: 2 })
+      const w = world([sa, t1], { agents: { svc: [DANA] }, service: ['svc'] })
+      const limited = { ok: true, limitedTo: ['svc'], serviceWork: ['svc'] }
+      expect(await widenOK(sa, String(sa.labelVer), 'everyone', { deps: w.deps })).to.deep.equal(limited)
+      expect(await widenOK(t1, String(t1.labelVer), 'everyone', { deps: w.deps })).to.deep.equal(limited)
+      // One who can't use the agent can't share it.
+      const cannot = world([sa, t1], { service: ['svc'] })
+      expect(await widenOK(sa, String(sa.labelVer), 'everyone', { deps: cannot.deps })).to.include({ code: 'SHARE_NOT_WIDENABLE' })
+      // A label of an older build, which said nothing of skills, by an agent that is a service agent now: never.
+      const older = answer('From the agent, long ago.', {}, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: ['v1'] } })
+      const w1 = world([older], { agents: { svc: [DANA] }, service: ['svc'] })
+      expect(await widenOK(older, String(older.labelVer), 'everyone', { deps: w1.deps })).to.include({ code: 'SHARE_NOT_ALLOWED_AGENT' })
+      // Its work no label says is its, as before labels: never.
       const guest = answer('A guest agent answered.', { respondingAgentKey: 'svc' }, {})
       const w2 = world([guest], { service: ['svc'] })
       expect(await widenOK(guest, String(guest.labelVer), 'everyone', { deps: w2.deps })).to.include({ code: 'SHARE_NOT_ALLOWED_AGENT' })

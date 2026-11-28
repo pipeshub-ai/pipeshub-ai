@@ -4344,6 +4344,8 @@ export interface WidenResult {
     | 'SHARE_NOT_ALLOWED_SIGN_IN';
   /** Agents the share must stay with (`AnswerConsent.agents`); absent for none. */
   limitedTo?: string[];
+  /** Of `limitedTo`, the service agents whose own account the work behind it read or acted on; absent for none. */
+  serviceWork?: string[];
   /** The earlier shares it would count on (`AnswerConsent.on`); absent for none. */
   on?: Array<{ row: string; ver: string }>;
   /** Of the people a share names, those who cannot open what the answer used. */
@@ -4361,10 +4363,11 @@ export interface WidenResult {
  * with everyone, since people added later are not named in it. `on` names the shares it counts on. An agent stops no
  * share in the chat while its own record says it is no service account and the asker can use it; text it gave them of a
  * skill they can't open keeps the share with people who can use it (`limitedTo`). A label too old to say whether it
- * gave any is taken to say so while the agent has such a skill now, or that can't be read. What a service agent
- * produced, or a sign-in an administrator shares, is never shared. Outside the chat (a file grant) no share of any kind
- * counts, and an agent's work goes only to people who can use the agent, or from its owner to anyone when its run was
- * given no text of a skill they can't open (`walkOutside`). A person's message an answer replied to carries no label:
+ * gave any is taken to say so while the agent has such a skill now, or that can't be read. What a service agent's own
+ * account read or did, as its label's `service` entry says, keeps the share with the people who can use that agent
+ * too; its work no label says is its (from before labels), and a sign-in an administrator shares, is never shared.
+ * Outside the chat (a file grant) no share of any kind counts, and an agent's work goes only to people who can use the
+ * agent, or from its owner to anyone when its run was given no text of a skill they can't open (`walkOutside`). A person's message an answer replied to carries no label:
  * in the chat, a question or a note of the room the share reaches (`roomSharedIn`) that every reader of it reads
  * (`readByTheRoom`) asks nothing more, and is no earlier share counted on; any other (one taken out, a thread's, one
  * that answers a card), or one outside it, stops the share.
@@ -4842,10 +4845,11 @@ type Opened = ReadonlyMap<string, VersionRef> | undefined;
 
 /**
  * The walk for a share in the chat: every version behind `start` is read first, below shares too, for what is never
- * shared whoever can open it (a service agent's work, a shared sign-in's, a label that can't be relied on) and for the
- * agents the share must stay with; then whether the sharer passes each version by their own access, or by a share in
- * `here` that already reaches everyone of `audience` (`reachesIn`). A question or a note given as text that every reader
- * of `room` reads passes as it is.
+ * shared whoever can open it (a service agent's work no label says is its, a shared sign-in's, a label that can't be
+ * relied on) and for the agents the share must stay with (one whose skill text the run was given, and a service agent
+ * whose own account a labelled run read or acted on); then whether the sharer passes each version by their own access,
+ * or by a share in `here` that already reaches everyone of `audience` (`reachesIn`). A question or a note given as text
+ * that every reader of `room` reads passes as it is.
  */
 async function walkInChat(
   judge: Judge,
@@ -4864,32 +4868,54 @@ async function walkInChat(
   const behind = versionsBehind(judge, start, ver);
   const agents = new Set<string>(agentKeys);
   const staysWith = new Set<string>();
+  /** Service agents a label behind it names as such: what their own account read or did stays with their users. */
+  const serviceWork = new Set<string>();
   let signIn = false;
   for (const { row, label } of behind.versions.values()) {
     const direct: Plain = isPlain(label?.direct) ? label.direct : {};
+    const named = listOf<unknown>(direct.agents);
     const searchedAs = listOf<unknown>(direct.saVrids);
-    if (searchedAs.length > 0) {
-      if (!searchedAs.every(isSharedSignIn)) return AGENT_CONTENT;
-      signIn = true;
-    }
-    for (const agent of listOf<unknown>(direct.agents)) {
+    if (searchedAs.some(isSharedSignIn)) signIn = true;
+    // What an identity read that no service entry of the same label names can't be placed with anyone's users.
+    if (
+      !searchedAs.every(isSharedSignIn) &&
+      !named.some((agent) => isPlain(agent) && agent.kind === 'service')
+    )
+      return AGENT_CONTENT;
+    for (const agent of named) {
       const key = isPlain(agent) ? idOf(agent.key) : undefined;
-      if (!isPlain(agent) || key === undefined || agent.kind !== 'config')
+      if (
+        !isPlain(agent) ||
+        key === undefined ||
+        (agent.kind !== 'config' && agent.kind !== 'service')
+      )
         return AGENT_CONTENT;
       agents.add(key);
-      if (agent.skill === true) staysWith.add(key);
+      if (agent.kind === 'service') {
+        serviceWork.add(key);
+        staysWith.add(key);
+      } else if (agent.skill === true) staysWith.add(key);
     }
     const responder = idOf(row.respondingAgentKey);
     if (responder !== undefined) agents.add(responder);
   }
+  const keys = [...agents];
   const service = await Promise.all(
-    [...agents].map((key) =>
+    keys.map((key) =>
       deps.isServiceAgent(judge.reader, key).catch(() => undefined),
     ),
   );
-  if (service.includes(true)) return AGENT_CONTENT;
+  // A service agent whose work behind it no label says is its, as before labels, is never shared.
+  if (keys.some((key, i) => service[i] === true && !serviceWork.has(key)))
+    return AGENT_CONTENT;
   if (signIn) return SIGN_IN_CONTENT;
-  if (!behind.whole || service.some((answer) => answer !== false))
+  if (
+    !behind.whole ||
+    keys.some(
+      (key, i) =>
+        service[i] !== false && !(service[i] === true && serviceWork.has(key)),
+    )
+  )
     return NOT_WIDENABLE;
   // The agent of the chat or thread: the sharer must still be able to use it, whatever this label names.
   if (agentKeys.some((key) => !judge.mayUse(key))) return NOT_WIDENABLE;
@@ -4966,18 +4992,20 @@ async function walkInChat(
     const earlier = judge.rows.get(ref.id);
     if (earlier) stay(earlier, ref.ver);
   }
+  // A version too old to say what its run was given, by a service agent, is refused there.
   const refused = await stayForUnsaid(
     judge,
     deps,
     behind,
     session,
-    agents,
+    new Set(keys.filter((_, i) => service[i] === false)),
     staysWith,
   );
   if (refused) return refused;
   return {
     ok: true,
     ...(staysWith.size > 0 && { limitedTo: [...staysWith].sort() }),
+    ...(serviceWork.size > 0 && { serviceWork: [...serviceWork].sort() }),
     ...(needs.size > 0 && {
       on: [...needs.keys()].sort().map((key) => {
         const ref = needs.get(key) as VersionRef;
