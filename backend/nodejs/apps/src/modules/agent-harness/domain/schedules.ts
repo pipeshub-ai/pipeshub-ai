@@ -934,6 +934,16 @@ export interface RunTrigger {
   firingId: string;
   slotKey: string;
   maxCostUsd?: number;
+  /** The schedule's name when it fired: the title of the conversation its run opens, and its schedule header. */
+  scheduleName?: string;
+}
+
+/** The schedule a scheduled run's new conversation records as `metadata.origin` (ADR-SCH-02 D3), as a classic one. */
+export interface ScheduleSessionOrigin {
+  kind: 'schedule';
+  scheduleId: string;
+  firingId: string;
+  scheduleName: string;
 }
 
 /** A schedule whose deletion leaves a tombstone: one an approved harness call made (ADR-SCH-01 D3). */

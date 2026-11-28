@@ -970,6 +970,7 @@ export class ScheduleFirer {
         scheduleId: schedule.id,
         firingId: firing.id,
         slotKey: firing.slotKey,
+        scheduleName: schedule.name,
         ...(schedule.maxCostUsd !== undefined
           ? { maxCostUsd: schedule.maxCostUsd }
           : {}),

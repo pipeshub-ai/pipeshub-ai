@@ -8,6 +8,7 @@ import {
   RepositoryClassicConversations,
 } from '../../../src/modules/agent-harness/adapters/classic-schedule-conversations';
 import { ASK_EXPIRED } from '../../../src/modules/agent-harness/application/classic-schedule-runner';
+import { durableSessionOrigin, durableSessionTitle } from '../../../src/modules/agent-harness/domain/admission';
 
 const ORG = 'org-1';
 const ALICE = 'alice';
@@ -71,5 +72,23 @@ describe('the classic schedule conversations', () => {
     expect(await chats.ownedBy(ORG, ALICE, 'agent')).to.deep.equal({ agentKey: 'helper' });
     expect(await chats.ownedBy(ORG, ALICE, 'assistant')).to.deep.equal({ agentKey: null });
     for (const id of ['bobs', 'deleted', 'elsewhere', 'missing']) expect(await chats.ownedBy(ORG, ALICE, id), id).to.equal(null);
+  });
+});
+
+describe('ADR-SCH-02 D3 on the harness: a scheduled run\'s new conversation is the schedule\'s', () => {
+  const input = { query: 'Tell me a joke', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'agent' } } as never;
+  const trigger = { scheduleId: 'sch-1', firingId: 'fir-1', slotKey: 'c:1', scheduleName: 'Morning joke' };
+  it('is titled with the schedule and records it as its origin; a person\'s chat with its ask and no origin', () => {
+    expect(durableSessionTitle({ input, trigger })).to.equal('Morning joke');
+    expect(durableSessionOrigin({ trigger })).to.deep.equal({
+      kind: 'schedule', scheduleId: 'sch-1', firingId: 'fir-1', scheduleName: 'Morning joke',
+    });
+    expect(durableSessionTitle({ input })).to.equal('Tell me a joke');
+    expect(durableSessionOrigin({})).to.equal(undefined);
+    // A trigger from before names were carried: titled with its ask, still the schedule's.
+    const unnamed: { scheduleId: string; firingId: string; slotKey: string; scheduleName?: string } = { ...trigger };
+    delete unnamed.scheduleName;
+    expect(durableSessionTitle({ input, trigger: unnamed })).to.equal('Tell me a joke');
+    expect(durableSessionOrigin({ trigger: unnamed })).to.include({ scheduleId: 'sch-1', scheduleName: '' });
   });
 });
