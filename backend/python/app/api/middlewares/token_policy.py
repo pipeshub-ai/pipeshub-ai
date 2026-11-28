@@ -24,6 +24,11 @@ class AuthTokenType(str, Enum):
 
 ScopeLike = TokenScopes | str
 
+# The client id prefix of an org's service-token OAuth client, on which a service account's own tokens are minted:
+# Node's SERVICE_TOKEN_APP_CLIENT_ID_PREFIX (src/modules/oauth_provider/constants/constants.ts); a test reads that file
+# so the two cannot drift.
+SERVICE_TOKEN_APP_CLIENT_ID_PREFIX: Final[str] = "svc-system:"
+
 ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
     {
         TokenScopes.CONNECTOR_SIGNED_URL.value,  # indexing -> connectors record stream

@@ -3,8 +3,9 @@ identified person asking (``app.edition.AGENTS_RUN_AS_THE_CALLER``).
 
 A person is a user with an org who signed in, or who uses their own personal access token or an OAuth app's
 authorization-code token (it acts for the user who granted it). A service token, an application's client-credentials
-token (it acts as an identity its app names, marked by ``actsAsServiceAccount``) and a service account are not; neither
-is a principal with no user or no org. With the switch off nothing here refuses.
+token (it acts as an identity its app names, marked by ``actsAsServiceAccount``), a service account and a service
+account's own OAuth token (``svc-system:`` client, no ``act``) are not; neither is a principal with no user or no org.
+With the switch off nothing here refuses.
 """
 
 from __future__ import annotations
@@ -14,7 +15,10 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException, Request
 
 from app.api.middlewares.auth import SERVICE_IDENTITY_CLAIM
-from app.api.middlewares.token_policy import is_service_token
+from app.api.middlewares.token_policy import (
+    SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
+    is_service_token,
+)
 from app.core.org_context import org_of
 
 if TYPE_CHECKING:
@@ -34,6 +38,16 @@ NOT_A_PERSON_DETAIL = (
 PERSON_VIAS = frozenset({"session", "pat", "oauth_app", "trigger"})
 
 
+def service_accounts_own_token(principal: Mapping[str, Any]) -> bool:
+    """A service account's own OAuth token: minted on the org's service-token client with no ``act`` claim, so no
+    person delegated it. A token delegated on that client names its person in ``act`` and is theirs (Node's
+    ``serviceAccountsOwnToken`` in agent-harness/transport/request-identity.ts)."""
+    client = principal.get("oauthClientId") or principal.get("client_id")
+    act = principal.get("act")
+    delegated = isinstance(act, dict) and act.get("sub") is not None      # as Node reads it: ``act?.sub``
+    return isinstance(client, str) and client.startswith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX) and not delegated
+
+
 def acts_as_a_person(user: Mapping[str, Any] | None) -> bool:
     principal = user or {}
     return bool(
@@ -44,6 +58,7 @@ def acts_as_a_person(user: Mapping[str, Any] | None) -> bool:
         and not is_service_token(principal)
         and SERVICE_IDENTITY_CLAIM not in principal
         and not principal.get("isServiceAccount")
+        and not service_accounts_own_token(principal)
     )
 
 

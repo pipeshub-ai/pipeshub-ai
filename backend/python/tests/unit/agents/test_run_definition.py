@@ -369,11 +369,15 @@ class TestRunDefinitionRoute:
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         enrich, actions, mcp = _defining()
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
-             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}) as user_doc, \
              enrich, actions, mcp:
             # where agents run as the caller the run reads the caller's user document, and still needs no share
             response = await get_agent_run_definition(_request(), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
+        if agents_run_as_the_caller():
+            user_doc.assert_awaited_once()
+        else:
+            user_doc.assert_not_awaited()      # the agent runs as its service account, on no user document of the caller
 
     @pytest.mark.asyncio
     async def test_a_store_failure_is_an_error_not_a_denial(self) -> None:
