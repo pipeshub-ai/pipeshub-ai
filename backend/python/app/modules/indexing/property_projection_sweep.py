@@ -45,8 +45,8 @@ from uuid import uuid4
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import current_org_id, for_org, spawn_detached, system
 from app.events.processor import convert_record_dict_to_record
-from app.modules.indexing.connector_sweep import bound_org_apps
 from app.models.record_metadata import RecordMetadata
+from app.modules.indexing.connector_sweep import bound_org_apps
 from app.modules.record_metadata.projection import (
     CURRENT,
     NOT_PROVIDED,
