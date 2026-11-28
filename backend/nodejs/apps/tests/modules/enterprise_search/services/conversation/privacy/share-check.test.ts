@@ -543,7 +543,8 @@ describe('the share check', () => {
       expect(await widen(w, third)).to.deep.equal(NOT_WIDENABLE)
     })
 
-    it('never a share with people, one of another chat, one that can\'t be read whole, or two that name each other', async () => {
+    // A share with people stands only for a share with those of them (share-audience.test.ts).
+    it('for everyone here, never a share with people, one of another chat, one that can\'t be read whole, or two that name each other', async () => {
       const withBob = share(answer('R2 says.', DANA, { direct: { records: [R2] } }), { scope: 'people' })
       withBob.consentTo = [{ userId: BOB, memberSince: 'direct:2026-10-01T10:00:00.000Z' }]
       const elsewhere = share(answer('R2 says.', DANA, { sessionId: FORK, direct: { records: [R2] } }))

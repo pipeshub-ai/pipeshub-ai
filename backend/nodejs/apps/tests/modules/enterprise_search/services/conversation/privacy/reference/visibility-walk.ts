@@ -2560,8 +2560,9 @@ export async function widenOK(
   });
   await judge.prepare([row]);
   const start = judge.rows.get(idOf(row._id) ?? '') ?? row;
+  const whom: InChatAudience = typeof audience === 'object' && 'userIds' in audience ? { userIds: audience.userIds } : 'everyone';
   const result = inChat
-    ? await inChatOK(judge, deps, start, ver, here, room, keys, opts.session)
+    ? await inChatOK(judge, deps, start, ver, here, room, keys, opts.session, whom)
     : await outsideOK(judge, deps, start, ver, keys, to);
   if (!result.ok || typeof audience !== 'object' || !('userIds' in audience)) return result;
   const cannot: string[] = [];
@@ -2673,6 +2674,18 @@ async function outsideOK(
   return { ok: true };
 }
 
+/** Whom a share in the chat would reach: every member now and later, or the people of it named. */
+type InChatAudience = 'everyone' | { userIds: readonly string[] };
+
+/** Whether nobody of `whom` is among `ids` (whom a share was stopped for); for everyone, nobody at all. */
+const noneStopped = (ids: unknown, whom: InChatAudience): boolean => {
+  const stopped = ids ?? [];
+  if (!Array.isArray(stopped)) return false;
+  const out = (stopped as unknown[]).map(idOf);
+  if (out.some((id) => id === undefined)) return false;
+  return whom === 'everyone' ? out.length === 0 : whom.userIds.every((id) => !out.includes(id));
+};
+
 async function inChatOK(
   judge: Judge,
   deps: VisibilityDeps,
@@ -2682,6 +2695,7 @@ async function inChatOK(
   room: string | undefined,
   keys: readonly string[],
   session: ReaderSession | undefined,
+  whom: InChatAudience,
 ): Promise<WidenResult> {
   // Every version behind it, below shares too, and through a copy the answer it was made from.
   const behind = new Map<string, { row: ReaderRow; ver: string; own: boolean; label?: AnswerProvenance }>();
@@ -2736,7 +2750,21 @@ async function inChatOK(
   if (!sound || records.some((r) => r === undefined)) return NOT_WIDENABLE;
   if (keys.some((key) => !judge.mayUse(key))) return NOT_WIDENABLE;
 
-  // Shared with everyone here, the shares it counts on with it; a copy by being in the chat, or the one that stands for it.
+  // Whether a share reaches everyone of `whom`: with everyone, all but whom it was stopped for; with people, each of them
+  // by their membership now, at the version shared (never everyone: people added later are not named).
+  const takesIn = (at: ReaderRow, ver: string): boolean => {
+    const consent = consentAt(at, ver);
+    if (!consent) return false;
+    const scope = consent.scope ?? 'everyone';
+    if (scope === 'everyone') return noneStopped((consent as Plain).except, whom);
+    if (scope !== 'people' || whom === 'everyone' || !session || ver !== versionOf(at)) return false;
+    const to = Array.isArray(at.consentTo) ? (at.consentTo as unknown[]) : [];
+    return whom.userIds.every((userId) =>
+      to.some((e) => isPlain(e) && idOf(e.userId) === userId && sameMembership(e.memberSince, memberSinceOf(session, userId))),
+    );
+  };
+  // Reaching everyone the share would, the shares it counts on with it; a copy by being in the chat, or the one that
+  // stands for it, stopped for none of them.
   const decided = new Map<string, boolean>();
   const sharedHere = (id: string, ver: string, thread?: string): boolean => {
     const key = `${id}@${ver} ${thread ?? ''}`;
@@ -2748,7 +2776,9 @@ async function inChatOK(
     const inThread = thread !== undefined && idOf(at?.sessionId) === thread;
     if (!at || !(inThread || here.has(idOf(at.sessionId)))) return false;
     const on = copy ? copyCountsOn(copy) : asksOf(consentAt(at, ver))?.on;
-    const open = copy ? judge.copyShows(copy) : (consentAt(at, ver)?.scope ?? 'everyone') === 'everyone' && judge.covered(at, ver, thread);
+    const open = copy
+      ? judge.copyShows(copy) && noneStopped(isPlain(copy.sharedFrom) ? copy.sharedFrom.notTo : undefined, whom)
+      : judge.covered(at, ver, thread) && takesIn(at, ver);
     const next = copy ? madeInThread(copy) : thread;
     const shared = open && on !== undefined && on.every((ref) => sharedHere(ref.row, ref.ver, next));
     decided.set(key, shared);

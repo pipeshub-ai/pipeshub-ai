@@ -4354,17 +4354,20 @@ export interface WidenResult {
  * Whether the asker of `row` may widen `ver` of it to `audience`, sharing it in `session`: the chat it is read in, or for
  * a thread's row the thread's read session (its room's people, its own id, its room's id). Every row in what it built
  * on must have a label this build can rely on, and the asker must be able to open everything every one of them used by
- * their own access; an answer an earlier row shared only with them never counts. A share inside the chat may build on
- * an earlier answer shared with everyone in this same chat (a thread's: in the thread, or in its room): `on` names
- * those it needs. An agent stops no share in the chat while its own record says it is no service account and the asker
- * can use it; text it gave them of a skill they can't open keeps the share with people who can use it (`limitedTo`). A
- * label too old to say whether it gave any is taken to say so while the agent has such a skill now, or that can't be read.
- * What a service agent produced, or a sign-in an administrator shares, is never shared. Outside the chat (a file grant)
- * no share of any kind counts, and an agent's work goes only to people who can use the agent, or from its owner to
- * anyone when its run was given no text of a skill they can't open (`walkOutside`). A person's message an answer
- * replied to carries no label: in the chat, a question or a note of the room the share reaches (`roomSharedIn`) that
- * every reader of it reads (`readByTheRoom`) asks nothing more, and is no earlier share counted on; any other (one taken
- * out, a thread's, one that answers a card), or one outside it, stops the share.
+ * their own access, or count on someone's share of it. A share inside the chat may count on an earlier share in this
+ * same chat (a thread's: in the thread, or in its room) that already reaches everyone this one would (`reachesIn`):
+ * shared with everyone there, every member now and later but whom it was stopped for; shared with people, each of them
+ * by their membership now; a copy, everyone there but whom it was stopped for. A share with people never stands for one
+ * with everyone, since people added later are not named in it. `on` names the shares it counts on. An agent stops no
+ * share in the chat while its own record says it is no service account and the asker can use it; text it gave them of a
+ * skill they can't open keeps the share with people who can use it (`limitedTo`). A label too old to say whether it
+ * gave any is taken to say so while the agent has such a skill now, or that can't be read. What a service agent
+ * produced, or a sign-in an administrator shares, is never shared. Outside the chat (a file grant) no share of any kind
+ * counts, and an agent's work goes only to people who can use the agent, or from its owner to anyone when its run was
+ * given no text of a skill they can't open (`walkOutside`). A person's message an answer replied to carries no label:
+ * in the chat, a question or a note of the room the share reaches (`roomSharedIn`) that every reader of it reads
+ * (`readByTheRoom`) asks nothing more, and is no earlier share counted on; any other (one taken out, a thread's, one
+ * that answers a card), or one outside it, stops the share.
  */
 export async function widenOK(
   row: ReaderRow,
@@ -4449,6 +4452,7 @@ export async function widenOK(
             room,
             agentKeys,
             session,
+            chatAudienceOf(audience),
           );
   }
   if (decided?.ok === false) return decided;
@@ -4492,19 +4496,26 @@ const STOPPED_UNCHECKED: WidenReason = {
 const CANNOT_OPEN: WidenReason = { ok: false, code: 'SHARE_NOT_WIDENABLE' };
 
 /**
- * Why `widenOK` refused a share in its chat as not widenable, told to its asker alone: the first version behind the
- * answer, nearest first, that the asker can't pass. One shared with them by someone else (SHARE_BUILT_ON_SHARED, `by`
- * its asker, whose name they see on it), an answer with no label or one this build can't read (SHARE_UNLABELLED), one
- * whose label was not completed (SHARE_NOT_CHECKED), or something they can't open or use now (SHARE_NOT_WIDENABLE). The
- * answer itself stopped before its label came is SHARE_STOPPED_UNCHECKED, not one made before the checks. A question or
- * a note behind it is none of these: one every reader of the room reads stops no share, and any other (one taken out, a
- * thread's, one that answers a card) has no reason of its own to tell. It is asked only after the refusal and never
- * makes a share: what it can't tell is SHARE_NOT_CHECKED.
+ * Why `widenOK` refused a share in its chat with `audience` (everyone, by default) as not widenable, told to its asker
+ * alone: the first version behind the answer, nearest first, that the asker can't pass. One they read only through
+ * someone else's share (shared with them in place, or a copy someone else put in the chat) that doesn't reach everyone
+ * this share would (SHARE_BUILT_ON_SHARED, `by` its asker, whose name they see on it), an answer with no label or one
+ * this build can't read (SHARE_UNLABELLED), one whose label was not completed (SHARE_NOT_CHECKED), or something they
+ * can't open or use now (SHARE_NOT_WIDENABLE). What is behind an earlier share that does reach them is the sharer's only
+ * through it, so it is never the reason for what they can open, only for a label not to be relied on, which refuses at
+ * any depth. The answer itself stopped before its label came is SHARE_STOPPED_UNCHECKED, not one made before the
+ * checks. A question or a note behind it is none of these: one every reader of the room reads stops no share, and any
+ * other (one taken out, a thread's, one that answers a card) has no reason of its own to tell. It is asked only after
+ * the refusal and never makes a share: what it can't tell is SHARE_NOT_CHECKED.
  */
 export async function whyNotWidenable(
   row: ReaderRow,
   ver: string,
-  opts: { session?: ReaderSession; deps?: Partial<VisibilityDeps> } = {},
+  opts: {
+    session?: ReaderSession;
+    deps?: Partial<VisibilityDeps>;
+    audience?: WidenAudience;
+  } = {},
 ): Promise<WidenReason> {
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
   const { session } = opts;
@@ -4537,20 +4548,31 @@ export async function whyNotWidenable(
     return NOT_CHECKED;
   }
   const start = judge.rows.get(idOf(row._id) ?? '') ?? row;
+  const reaches = reachesIn(
+    judge,
+    chatsSharedIn(start, session) ?? new Set<string>(),
+    chatAudienceOf(opts.audience ?? 'everyone'),
+    session,
+  );
+  const theirs = passedBySharer(judge, start, ver, reaches);
   let first = true;
-  for (const { row: behind, ver: at, own } of versionsBehind(
+  for (const { row: behind, ver: at, own, via } of versionsBehind(
     judge,
     start,
     ver,
   ).versions.values()) {
+    const mine = theirs.has(closureKey(idOf(behind._id) ?? '', at));
     const outcome = judge.directOf(behind, at, own);
     const { state } = versionAt(behind, at, own);
+    // Read only through someone else's share: shared with them where it is, or a copy whose thread they don't read.
     const sharedWithThem =
       !first &&
-      consentAt(behind, at)?.scope === 'people' &&
-      consentCovers(behind, at, reader);
+      (via !== undefined
+        ? !judge.readsOriginalOf(via)
+        : consentAt(behind, at) !== undefined &&
+          consentCovers(behind, at, reader));
     first = false;
-    if (outcome !== 'pass' && sharedWithThem) {
+    if (mine && outcome !== 'pass' && sharedWithThem) {
       const by = idOf(behind.requestedBy);
       return {
         ok: false,
@@ -4568,11 +4590,52 @@ export async function whyNotWidenable(
       state === 'unknown_version'
     )
       return UNLABELLED;
-    if (state !== 'ok' || outcome === 'unchecked') return NOT_CHECKED;
-    if (outcome !== 'pass') return CANNOT_OPEN;
+    if (state !== 'ok' || (mine && outcome === 'unchecked')) return NOT_CHECKED;
+    if (mine && outcome !== 'pass') return CANNOT_OPEN;
   }
   if (agentKeys.some((key) => !judge.mayUse(key))) return CANNOT_OPEN;
   return NOT_CHECKED;
+}
+
+/**
+ * The versions behind `ver` of `start`, itself first, that its sharer must pass by their own access: those reached from
+ * it through no earlier share or copy that `reaches` everyone the share would. One that does stands for everything
+ * behind it, as the walk counts on it there (`walkInChat`).
+ */
+function passedBySharer(
+  judge: Judge,
+  start: ReaderRow,
+  ver: string,
+  reaches: (row: ReaderRow, at: string) => boolean,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  const todo: Array<{ row: ReaderRow; ver: string; own: boolean }> = [
+    { row: start, ver, own: ver === versionOf(start) },
+  ];
+  for (let next = todo.shift(); next !== undefined; next = todo.shift()) {
+    const { row, ver: at, own } = next;
+    const key = closureKey(idOf(row._id) ?? '', at);
+    if (out.has(key)) continue;
+    out.add(key);
+    for (const parent of listOf<LabelParent>(
+      versionAt(row, at, own).label?.parents,
+    )) {
+      if (!isPlain(parent) || typeof parent.id !== 'string') continue;
+      const p = judge.rows.get(parent.id);
+      if (parent.id !== '' && p !== undefined && reaches(p, parent.ver))
+        continue;
+      const refs =
+        parent.id === ''
+          ? judge.wroteFilesOf(writingRunOf(parent) ?? '')
+          : [isCopy(p) ? originalOf(p) : parent];
+      for (const ref of refs) {
+        const behind = ref && judge.rows.get(ref.id);
+        if (behind && !isCopy(behind) && typeof ref.ver === 'string')
+          todo.push({ row: behind, ver: ref.ver, own: false });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -4770,6 +4833,8 @@ interface BehindVersion {
   own: boolean;
   /** Its label; undefined for one from before labels, which only a share in the chat can stand in for. */
   label?: AnswerProvenance;
+  /** The copy it was first reached through, for the answer a copy was made from. */
+  via?: ReaderRow;
 }
 
 /** What the sharer needs to pass a version: nothing more, or the earlier shares it counts on. */
@@ -4778,8 +4843,9 @@ type Opened = ReadonlyMap<string, VersionRef> | undefined;
 /**
  * The walk for a share in the chat: every version behind `start` is read first, below shares too, for what is never
  * shared whoever can open it (a service agent's work, a shared sign-in's, a label that can't be relied on) and for the
- * agents the share must stay with; then whether the sharer passes each version by their own access, or by a share with
- * everyone in `here`. A question or a note given as text that every reader of `room` reads passes as it is.
+ * agents the share must stay with; then whether the sharer passes each version by their own access, or by a share in
+ * `here` that already reaches everyone of `audience` (`reachesIn`). A question or a note given as text that every reader
+ * of `room` reads passes as it is.
  */
 async function walkInChat(
   judge: Judge,
@@ -4792,6 +4858,8 @@ async function walkInChat(
   /** The agents of the row and of the chat it is read in. */
   agentKeys: readonly string[],
   session: ReaderSession | undefined,
+  /** Whom the share would reach in the chat. */
+  audience: ChatAudience,
 ): Promise<WidenResult> {
   const behind = versionsBehind(judge, start, ver);
   const agents = new Set<string>(agentKeys);
@@ -4826,35 +4894,7 @@ async function walkInChat(
   // The agent of the chat or thread: the sharer must still be able to use it, whatever this label names.
   if (agentKeys.some((key) => !judge.mayUse(key))) return NOT_WIDENABLE;
 
-  const counted = new Map<string, boolean>();
-  /**
-   * Whether a version is shared with everyone here, whole: the shares it counts on are too. A copy in the chat shares
-   * its text with everyone in it, as the copy that took its place does for one taken out; what it counts on may be
-   * shared in the agent `thread` whose answer it shows.
-   */
-  const sharedHere = (row: ReaderRow, at: string, thread?: string): boolean => {
-    const key = `${idOf(row._id) ?? ''}@${at}|${thread ?? ''}`;
-    const known = counted.get(key);
-    if (known !== undefined) return known;
-    counted.set(key, false);
-    const standing = isCopy(row) ? judge.standingCopy(row) : row;
-    const where = idOf(standing?.sessionId) ?? '';
-    const below = isCopy(standing) ? threadOfCopy(standing) : thread;
-    const shared =
-      standing !== undefined &&
-      (here.has(where) || where === thread) &&
-      (isCopy(standing)
-        ? judge.copyShows(standing)
-        : sharedWithEveryone(standing, at) &&
-          judge.covered(standing, at, thread)) &&
-      (countsOn(standing, at)?.every((ref) => {
-        const earlier = judge.rows.get(ref.id);
-        return earlier !== undefined && sharedHere(earlier, ref.ver, below);
-      }) ??
-        false);
-    counted.set(key, shared);
-    return shared;
-  };
+  const reaches = reachesIn(judge, here, audience, session);
   /** The agents a share counted on stays with, and those of the shares it counts on in turn. */
   const stay = (row: ReaderRow, at: string, seen = new Set<string>()): void => {
     const key = `${idOf(row._id) ?? ''}@${at}`;
@@ -4914,7 +4954,7 @@ async function walkInChat(
         for (const [k, ref] of deeper) needs.set(k, ref);
         continue;
       }
-      if (!sharedHere(p, parent.ver)) return undefined;
+      if (!reaches(p, parent.ver)) return undefined;
       const ref = { id: parent.id, ver: isCopy(p) ? '' : parent.ver };
       needs.set(closureKey(ref.id, ref.ver), ref);
     }
@@ -4947,15 +4987,110 @@ async function walkInChat(
   };
 }
 
-/** Whether `ver` of a row carries a share with everyone in its chat. */
-const sharedWithEveryone = (row: ReaderRow, ver: string): boolean => {
+/** Whom a share in the chat would reach: every member now and later, or the people of it named. */
+type ChatAudience = 'everyone' | { userIds: readonly string[] };
+
+/** The audience a share in the chat is checked for (`walkInChat`): its people when it names them, else everyone. */
+const chatAudienceOf = (audience: WidenAudience): ChatAudience =>
+  typeof audience === 'object' && 'userIds' in audience
+    ? { userIds: audience.userIds }
+    : 'everyone';
+
+/**
+ * Whether a share stopped for `stopped` (whom, one by one; undefined when that can't be read) leaves nobody of `audience`
+ * out: for everyone in the chat, it was stopped for nobody.
+ */
+const takesIn = (
+  stopped: readonly string[] | undefined,
+  audience: ChatAudience,
+): boolean =>
+  stopped !== undefined &&
+  (audience === 'everyone'
+    ? stopped.length === 0
+    : audience.userIds.every((id) => !stopped.includes(id)));
+
+/**
+ * Whether the share of `ver` of `row` reaches everyone `audience` names: shared with everyone in its chat, all but whom
+ * it was stopped for; shared with people, at the version shared, each of them by the membership they hold in `session`
+ * now. A share with people reaches nobody added later, so never everyone in the chat.
+ */
+const consentTakesIn = (
+  row: ReaderRow,
+  ver: string,
+  audience: ChatAudience,
+  session: ReaderSession | undefined,
+): boolean => {
   const consent = consentAt(row, ver);
-  return (
-    consent !== undefined &&
-    (consent.scope ?? 'everyone') === 'everyone' &&
-    stoppedFor(consent.except)?.length === 0
+  if (!consent) return false;
+  const scope = consent.scope ?? 'everyone';
+  if (scope === 'everyone')
+    return takesIn(stoppedFor(consent.except), audience);
+  if (
+    scope !== 'people' ||
+    audience === 'everyone' ||
+    session === undefined ||
+    ver !== versionOf(row)
+  )
+    return false;
+  const to = listOf<unknown>(row.consentTo);
+  return audience.userIds.every((userId) =>
+    to.some(
+      (entry) =>
+        isPlain(entry) &&
+        idOf(entry.userId) === userId &&
+        sameMembership(entry.memberSince, memberSinceOf(session, userId)),
+    ),
   );
 };
+
+/**
+ * Whether an earlier share, or a copy, that a share in the chat would count on already reaches everyone that share would
+ * (`audience`), whole: it is in `here` (a copy's shares may be in the agent `thread` whose answer it shows), it covers
+ * the sharer, it takes in everyone of `audience` (`consentTakesIn`; a copy, everyone in its chat but whom it was stopped
+ * for, as the copy that took its place does for one taken out), and so does each share it counts on. Asked of each
+ * share the walk meets, never of what it gathered: the sharer's own access is tried first wherever it opens a version,
+ * whoever the share is for.
+ */
+function reachesIn(
+  judge: Judge,
+  here: ReadonlySet<string>,
+  audience: ChatAudience,
+  session: ReaderSession | undefined,
+): (row: ReaderRow, at: string, thread?: string) => boolean {
+  const counted = new Map<string, boolean>();
+  const reaches = (row: ReaderRow, at: string, thread?: string): boolean => {
+    const key = `${idOf(row._id) ?? ''}@${at}|${thread ?? ''}`;
+    const known = counted.get(key);
+    if (known !== undefined) return known;
+    counted.set(key, false);
+    const standing = isCopy(row) ? judge.standingCopy(row) : row;
+    const where = idOf(standing?.sessionId) ?? '';
+    const below = isCopy(standing) ? threadOfCopy(standing) : thread;
+    const reached =
+      standing !== undefined &&
+      (here.has(where) || where === thread) &&
+      (isCopy(standing)
+        ? judge.copyShows(standing) &&
+          takesIn(
+            stoppedFor(
+              isPlain(standing.sharedFrom)
+                ? standing.sharedFrom.notTo
+                : undefined,
+            ),
+            audience,
+          )
+        : judge.covered(standing, at, thread) &&
+          consentTakesIn(standing, at, audience, session)) &&
+      (countsOn(standing, at)?.every((ref) => {
+        const earlier = judge.rows.get(ref.id);
+        return earlier !== undefined && reaches(earlier, ref.ver, below);
+      }) ??
+        false);
+    counted.set(key, reached);
+    return reached;
+  };
+  return reaches;
+}
 
 /** The earlier shares that the share of `ver` of a row, or a copy, counts on; undefined when they can't be read. */
 const countsOn = (
@@ -5049,17 +5184,26 @@ function versionsBehind(
 ): { versions: ReadonlyMap<string, BehindVersion>; whole: boolean } {
   const versions = new Map<string, BehindVersion>();
   let whole = true;
-  const todo: Array<{ row: ReaderRow; ver: string; own: boolean }> = [
-    { row: start, ver, own: ver === versionOf(start) },
-  ];
+  const todo: Array<{
+    row: ReaderRow;
+    ver: string;
+    own: boolean;
+    via?: ReaderRow;
+  }> = [{ row: start, ver, own: ver === versionOf(start) }];
   for (let next = todo.shift(); next !== undefined; next = todo.shift()) {
-    const { row, ver: at, own } = next;
+    const { row, ver: at, own, via } = next;
     const key = closureKey(idOf(row._id) ?? '', at);
     if (versions.has(key)) continue;
     const { label, state } = versionAt(row, at, own);
-    versions.set(key, { row, ver: at, own, ...(label && { label }) });
+    versions.set(key, {
+      row,
+      ver: at,
+      own,
+      ...(label && { label }),
+      ...(via && { via }),
+    });
     if (state !== 'ok' && state !== 'legacy') whole = false;
-    const named: VersionRef[] = [];
+    const named: Array<VersionRef & { via?: ReaderRow }> = [];
     for (const parent of listOf<LabelParent>(label?.parents)) {
       if (!isPlain(parent) || typeof parent.id !== 'string') {
         whole = false;
@@ -5075,14 +5219,20 @@ function versionsBehind(
           : [isCopy(p) ? originalOf(p) : parent];
       if (refs.length === 0) whole = false;
       for (const ref of refs) {
-        if (ref && typeof ref.ver === 'string') named.push(ref);
+        if (ref && typeof ref.ver === 'string')
+          named.push(isCopy(p) ? { ...ref, via: p } : ref);
         else whole = false;
       }
     }
     for (const ref of named) {
       const behind = judge.rows.get(ref.id);
       if (behind && !isCopy(behind))
-        todo.push({ row: behind, ver: ref.ver, own: false });
+        todo.push({
+          row: behind,
+          ver: ref.ver,
+          own: false,
+          ...(ref.via && { via: ref.via }),
+        });
       else whole = false;
     }
   }
