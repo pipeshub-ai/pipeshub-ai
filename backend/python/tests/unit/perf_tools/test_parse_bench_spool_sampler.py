@@ -120,6 +120,21 @@ def test_matrix_fit_gives_b_per_replicate_and_lists_refusals(tmp_path: Path) -> 
     b = out["fits"]["pdf/copies=1"]["b_anon_peak"]
     assert (b["median"], b["min"], b["max"]) == (pytest.approx(5.0), pytest.approx(4.0), pytest.approx(6.0))
     assert out["refused"]["xlsx"][0]["outcome"] == "killed"
+    assert out["fits"]["pdf/copies=1"]["anon_source"] == ["cg_anon"]
+
+
+def test_matrix_fit_says_when_a_run_was_measured_outside_a_scope(tmp_path: Path) -> None:
+    """Outside a scope only the in-process sampler's figure exists, and it under-reads: the fit names its source."""
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    for size in (1.0, 30.0):
+        result = _result("txt", size, 300 + 16 * size, 300)
+        for part in ("peak_mib", "over_idle_mib"):
+            result["memory"][part] = {"pss_anon": result["memory"][part]["cg_anon"]}
+        (tmp_path / f"txt-{int(size)}M-c1-r0.json").write_text(json.dumps(result))
+    assert spool_matrix.fit(tmp_path)["fits"]["txt/copies=1"]["anon_source"] == ["pss_anon"]
 
 
 def test_matrix_fit_ignores_memory_pressure_cells(tmp_path: Path) -> None:

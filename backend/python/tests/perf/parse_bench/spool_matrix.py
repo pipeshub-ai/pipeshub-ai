@@ -82,7 +82,10 @@ def run_one(args: argparse.Namespace, rep: int, out_dir: Path, python: str) -> d
             with contextlib.suppress(OSError):
                 events = (scope / "memory.events").read_text()
             if time.monotonic() - started > args.timeout:
-                proc.kill()  # the systemd-run process is the scope's own, started here by PID
+                # The whole scope, by the unit name made above: parse-pool workers and Docling children are in it too.
+                subprocess.run(["systemctl", "--user", "kill", "--signal=KILL", f"{unit}.scope"], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                proc.kill()
                 status = proc.wait()
                 events += "\nTIMEOUT"
     note: dict[str, Any] = {"stem": stem, "exit": status, "wall_s": round(time.monotonic() - started, 1),
@@ -104,17 +107,22 @@ def run_one(args: argparse.Namespace, rep: int, out_dir: Path, python: str) -> d
     return note
 
 
-def anon_peak_mib(result: dict[str, Any]) -> float | None:
+def anon_source(result: dict[str, Any]) -> str | None:
+    """Which anon figure a run has: the scope's (``cg_anon``) or, outside a scope, the in-process sampler's (``pss_anon``),
+    which under-reads while a long C call holds the GIL."""
     peaks = (result.get("memory") or {}).get("peak_mib") or {}
-    for key in ANON_KEYS:
-        if key in peaks:
-            return float(peaks[key])
-    return None
+    return next((key for key in ANON_KEYS if key in peaks), None)
+
+
+def anon_peak_mib(result: dict[str, Any]) -> float | None:
+    key = anon_source(result)
+    return None if key is None else float(result["memory"]["peak_mib"][key])
 
 
 def fit(directory: Path) -> dict[str, Any]:
     """Per type and copy count: b (MiB of anon per MiB of file) per replicate, with median and range."""
     cells: dict[tuple[str, int], dict[int, list[tuple[float, float, float]]]] = {}
+    sources: dict[tuple[str, int], set[str]] = {}
     refused: dict[str, list[dict[str, Any]]] = {}
     for path in sorted(directory.glob("*.json")):
         try:
@@ -139,6 +147,7 @@ def fit(directory: Path) -> dict[str, Any]:
             continue
         cells.setdefault((data["type"], int(data.get("copies") or 1)), {}).setdefault(rep, []).append(
             (size_mib, peak, over_anon))
+        sources.setdefault((data["type"], int(data.get("copies") or 1)), set()).add(anon_source(data) or "")
     out: dict[str, Any] = {"unit": "MiB anon per MiB of file", "fits": {}, "refused": refused}
     for (kind, copies), by_rep in sorted(cells.items()):
         bs, bs_over, per_size = [], [], {}
@@ -153,6 +162,8 @@ def fit(directory: Path) -> dict[str, Any]:
             for x, y, z in pts:
                 per_size.setdefault(round(x, 1), []).append((y, z))
         out["fits"][f"{kind}/copies={copies}"] = {
+            # "pss_anon" in here means some runs were outside a scope: that slope under-reads; gate on "cg_anon" only.
+            "anon_source": sorted(sources[(kind, copies)]),
             "b_anon_peak": spool_sampler.median_range(bs),
             "b_anon_over_idle": spool_sampler.median_range(bs_over),
             "sizes_mib": sorted(per_size),
