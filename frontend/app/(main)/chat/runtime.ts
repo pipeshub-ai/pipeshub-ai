@@ -716,6 +716,9 @@ export function loadHistoricalMessages(
   // The row the last card answer continues (`null`: it found none), until the reply it produced lands. A card the
   // resumed run asks belongs there: the last row may be another person's turn that came in between.
   let resumedRowId: string | null | undefined;
+  // The row a question card's answer carried on when the card is on none of this reader's rows (in a shared chat, one
+  // they may not see), until the run it resumed lands: nothing of that card is here to answer again.
+  let carriedOnUnseenCard: string | null = null;
   const closedCardRowIds = new Set<string>();
   let pendingTurnCustom: RowCustom | null = null;
   let toolCard: AskCardRef | null = null;
@@ -842,11 +845,6 @@ export function loadHistoricalMessages(
       resumedRowId = undefined;
       toolPayload = null;
       pendingTurnCustom = null;
-      if (isFailedCardResumeError(messages, i)) {
-        // That answer produced no reply to merge; a later one comes after its own answer row.
-        mergeNextBotIntoId = null;
-        continue;
-      }
       // A saved failure names an error answer's code or a run ending's: either is worded here, with its next step.
       const code = typeof msg.errorCode === 'string' && msg.errorCode ? msg.errorCode : null;
       const answerWords = answerErrorText(code);
@@ -857,36 +855,46 @@ export function loadHistoricalMessages(
       });
       const streamError: ChatStreamErrorInfo | null =
         code === null ? null : { code, source: answerWords !== null ? 'answer' : 'run' };
+      const failedCustom = {
+        citationMaps: buildCitationMapsFromApi([]),
+        // A hidden answer shows the server's notice, not a failure card: someone else's failed run looks like any
+        // other hidden answer.
+        ...(msg.answerHidden
+          ? { answerHidden: msg.answerHidden }
+          : {
+              failed: true,
+              // Shown as an error, not as an answer: the saved code when the row has one, a failed answer otherwise.
+              streamError: streamError ?? { code: ANSWER_FAILED },
+            }),
+        // A failed durable run keeps the messages the user sent while it ran.
+        ...(msg.parts?.length ? { persistedParts: msg.parts } : {}),
+        ...(msg.runId ? { durableRunId: msg.runId } : {}),
+        ...(msg.copied ? { copied: true } : {}),
+        ...unavailableToolsCustom(msg),
+        ...history.rowCustom(msg, options),
+        ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
+      };
+      const failedText = failureWords ?? (msg.content || 'An error occurred. Please try again.');
+      if (isFailedCardResumeError(messages, i)) {
+        // That answer produced no reply to merge; a later one comes after its own answer row. To a reader the card is
+        // on none of the rows of, nothing of it is kept to answer again: the failure is what its turn came to.
+        const onto = carriedOnUnseenCard === null ? undefined : result.find((m) => m.role === 'assistant' && m.id === carriedOnUnseenCard);
+        mergeNextBotIntoId = null;
+        carriedOnUnseenCard = null;
+        if (onto) {
+          const { answerHidden: _hidden, status: _status, ...kept } = (onto.metadata?.custom ?? {}) as Record<string, unknown>;
+          Object.assign(onto, {
+            content: [{ type: 'text' as const, text: failedText }],
+            metadata: { ...onto.metadata, custom: { ...kept, ...failedCustom } },
+          });
+        }
+        continue;
+      }
       result.push({
         id: msg._id,
         role: 'assistant' as const,
-        content: [
-          {
-            type: 'text' as const,
-            text: failureWords ?? (msg.content || 'An error occurred. Please try again.'),
-          },
-        ],
-        metadata: {
-          custom: {
-            citationMaps: buildCitationMapsFromApi([]),
-            // A hidden answer shows the server's notice, not a failure card: someone else's failed run looks like any
-            // other hidden answer.
-            ...(msg.answerHidden
-              ? { answerHidden: msg.answerHidden }
-              : {
-                  failed: true,
-                  // Shown as an error, not as an answer: the saved code when the row has one, a failed answer otherwise.
-                  streamError: streamError ?? { code: ANSWER_FAILED },
-                }),
-            // A failed durable run keeps the messages the user sent while it ran.
-            ...(msg.parts?.length ? { persistedParts: msg.parts } : {}),
-            ...(msg.runId ? { durableRunId: msg.runId } : {}),
-            ...(msg.copied ? { copied: true } : {}),
-            ...unavailableToolsCustom(msg),
-            ...history.rowCustom(msg, options),
-            ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
-          },
-        },
+        content: [{ type: 'text' as const, text: failedText }],
+        metadata: { custom: failedCustom },
       });
       continue;
     }
@@ -900,6 +908,7 @@ export function loadHistoricalMessages(
 
     if (msg.messageType === 'bot_response') {
       resumedRowId = undefined;
+      carriedOnUnseenCard = null;
       const cardFromToolRow = toolPayload !== null;
       const capturedPayload =
         toolPayload ?? askPayloadFromParts(msg.parts) ?? askPayloadFromToolCall(msg);
@@ -1083,11 +1092,13 @@ export function loadHistoricalMessages(
         .find((m) => m.role === 'assistant' && history.approvalCarriesOn(msg, (m.metadata?.custom ?? {}) as RowCustom));
       mergeNextBotIntoId = typeof row?.id === 'string' ? row.id : null;
       resumedRowId = mergeNextBotIntoId;
+      carriedOnUnseenCard = null;
       toolPayload = null;
       continue;
     }
 
     if (isAskUserQuestionResumeQuery(msg.content)) {
+      carriedOnUnseenCard = null;
       const last = findQuestionAssistantRow(
         result,
         lastUnansweredAssistantId,
@@ -1168,12 +1179,22 @@ export function loadHistoricalMessages(
           if (payload) lastUnansweredPayload = payload;
           lastUnansweredAnswers = answers;
         }
+      } else {
+        // A card on none of this reader's rows (in a shared chat, one they may not see): its answer carries on the reply
+        // that stopped on it, as an approval's answer does, so the run's next reply joins that turn.
+        const row = [...result]
+          .reverse()
+          .find((m) => m.role === 'assistant' && history.approvalCarriesOn(msg, (m.metadata?.custom ?? {}) as RowCustom));
+        carriedOnUnseenCard = typeof row?.id === 'string' ? row.id : null;
+        mergeNextBotIntoId = carriedOnUnseenCard !== null && nextResumeFollowUpIsBot(messages, i) ? carriedOnUnseenCard : null;
+        resumedRowId = mergeNextBotIntoId;
       }
       toolPayload = null;
       continue;
     }
 
     mergeNextBotIntoId = null;
+    carriedOnUnseenCard = null;
     toolPayload = null;
     resumedRowId = undefined;
     // Typed while a card was open, the message answered it (the server treats it so): the card closes.

@@ -143,10 +143,11 @@ export interface RowVerdict {
    * last two still pass the per-record view.
    */
   basis?: 'label' | 'asker' | 'before_labels';
-  /** A question that answers a card, read by anyone but its author: the question shows, the card's words in it do not. */
+  /**
+   * A question that answers a card, read by anyone but its author: the question shows, in the form its author's words
+   * have, and the card's words in it do not (`withheldCardAnswer`).
+   */
   cardWithheld?: true;
-  /** With `cardWithheld`: the reader may see the card, which then reads as answered, with none of the picks. */
-  cardShown?: true;
 }
 
 /**
@@ -677,14 +678,14 @@ export const answersACard = (row: {
 export const CARD_ANSWER_WITHHELD = 'Answered a question from the assistant.';
 
 /**
- * The same, to a reader who may see the card: still in the form the app answers a question card with, so the card reads
- * as answered, with no line that says what was picked.
+ * The same, in the form the app answers a question card with: the app joins it to its question's turn, as it does for
+ * its author, and a card the reader may see reads as answered, with no line that says what was picked.
  */
 export const CARD_PICKS_WITHHELD = `User selections:\n${CARD_ANSWER_WITHHELD}`;
 
 /**
- * And of an approval card's answer, to a reader who may see the card: still in the form the app answers an approval card
- * with, so what the answer carried on joins the card's row, with no word of the decision.
+ * And of an approval card's answer: still in the form the app answers an approval card with, so what the answer carried
+ * on joins the card's row, with no word of the decision.
  */
 export const APPROVAL_DECISION_WITHHELD = `Tool approval:\n${CARD_ANSWER_WITHHELD}`;
 
@@ -708,16 +709,18 @@ const isApprovalAnswer = (row: ReaderRow): boolean =>
   APPROVAL_TEXT.test(row.content);
 
 /**
- * What a reader other than its author gets of an answer to a card. An approval's answer always keeps the form the app
- * joins to the card's row, with no word of the decision: to a reader who may not see the card that row is hidden, so
- * the room reads as it did before the answer.
+ * What a reader other than its author gets of an answer to a card: the form its author's words have, with nothing they
+ * said in it. So the app joins it where it joins its author's: an approval's answer to the card's row, and a question
+ * card's to the turn of the question the card was asked in. That holds whether or not the reader may see the card: to
+ * one who may not, the card's row is hidden, and the turn reads as one question. Any other words bound to a card are a
+ * turn of their own for their author too, and read as one.
  */
-const withheldCardAnswer = <T extends object>(row: T, cardShown = false): T => {
+const withheldCardAnswer = <T extends object>(row: T): T => {
   const r = row as Plain;
   const text = typeof r.content === 'string' ? r.content : '';
   const content = APPROVAL_TEXT.test(text)
     ? APPROVAL_DECISION_WITHHELD
-    : cardShown && SELECTIONS_TEXT.test(text)
+    : SELECTIONS_TEXT.test(text)
       ? CARD_PICKS_WITHHELD
       : CARD_ANSWER_WITHHELD;
   const view: Plain = { ...r, content };
@@ -4127,8 +4130,7 @@ async function judgeRows(
     )
       return;
     if (rowAuthorOf(row, rowsOwnerId) === reader.userId) return;
-    // An approval's answer holds no word of its card, only the decision, which nobody else is given: its form does not
-    // depend on whether the reader may see the card (`withheldCardAnswer`).
+    // An approval's answer holds no word of its card, only the decision, which nobody else is given: it follows no card.
     if (approval) {
       out.set(id, {
         verdict: 'visible',
@@ -4147,7 +4149,6 @@ async function judgeRows(
     out.set(id, {
       verdict: 'visible',
       cardWithheld: true,
-      ...(shown?.verdict === 'visible' && { cardShown: true }),
       validUntil: shown?.validUntil ?? forever,
     });
   });
@@ -5720,10 +5721,7 @@ export async function readerView<M extends object>(
     }
     const shown = shownView(viewed[i] ?? m, row);
     return verdict.cardWithheld === true
-      ? withheldCardAnswer(
-          { ...shown, content: row.content },
-          verdict.cardShown === true,
-        )
+      ? withheldCardAnswer({ ...shown, content: row.content })
       : shown;
   });
   return { rows: out, verdicts };

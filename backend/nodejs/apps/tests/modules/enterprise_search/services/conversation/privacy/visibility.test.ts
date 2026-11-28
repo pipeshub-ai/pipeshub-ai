@@ -1594,7 +1594,8 @@ describe('the reader check: who may see an answer', () => {
     const CARD_TEXT = 'Which figure from the board deck should lead: CANARY-R-4.2M or 3.9M?'
     const SELECTIONS = `User selections:\n1. "${CARD_TEXT}" → CANARY-R-4.2M`
     const WITHHELD_TEXT = 'Answered a question from the assistant.'
-    // To who may see the card: still a card's answer, so the card reads as answered, with nothing of what was picked.
+    // To anyone but its author: still a card's answer, so it joins her question's turn, and the card (to who may see it)
+    // reads as answered, with nothing of what was picked.
     const PICKS_WITHHELD = `User selections:\n${WITHHELD_TEXT}`
     // An approval card's answer, to anyone but its author: it still opens as one, with no word of the decision.
     const APPROVAL_WITHHELD = `Tool approval:\n${WITHHELD_TEXT}`
@@ -1624,11 +1625,12 @@ describe('the reader check: who may see an answer', () => {
       (await readerView(reader(who), session, rows, { deps: w.deps, member: true, perRecordView })).rows as Row[]
     const byId = (rows: Row[], id: unknown) => rows.find((r) => String(r._id) === String(id)) as Row
 
-    it("Bob, who can't read the card, gets only that Dana answered it; Carol, who can, gets it answered with none of her picks; Dana gets it whole", async () => {
+    it("Bob, who can't read the card, and Carol, who can, get only that Dana answered it, in the form that joins her question's turn; Dana gets it whole", async () => {
       const t = cardTurn()
       const w = world(t.rows)
       const bob = await view(BOB, t.rows, w)
-      expect(byId(bob, t.reply._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(bob, t.reply._id).content).to.equal(PICKS_WITHHELD)
+      expect(byId(bob, t.card._id)).to.include({ messageType: 'tool_call' }).and.to.have.property('answerHidden')
       expect(JSON.stringify(bob)).to.not.include('CANARY-R')
       const carol = await view(CAROL, t.rows, w)
       expect(byId(carol, t.reply._id).content).to.equal(PICKS_WITHHELD)
@@ -1744,14 +1746,14 @@ describe('the reader check: who may see an answer', () => {
       const bob = await verdictsFor(BOB, page, w)
       expect(bob.get(String(earlier._id))?.verdict).to.equal('visible')
       expect(bob.get(String(t.card._id))?.verdict).to.equal('hidden')
-      expect(byId(await view(BOB, page, w), t.reply._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(BOB, page, w), t.reply._id).content).to.equal(PICKS_WITHHELD)
       expect((await verdictsFor(CAROL, page, w)).get(String(t.card._id))?.verdict).to.equal('visible')
     })
 
     it('an answer to a card read without its card (a feed page of one row) is judged by that card, read from the store', async () => {
       const t = cardTurn()
       const w = world(t.rows)
-      expect(byId(await view(BOB, [t.reply], w), t.reply._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(BOB, [t.reply], w), t.reply._id).content).to.equal(PICKS_WITHHELD)
       expect(byId(await view(CAROL, [t.reply], w), t.reply._id).content).to.equal(PICKS_WITHHELD)
     })
 
@@ -1759,7 +1761,7 @@ describe('the reader check: who may see an answer', () => {
       const t = cardTurn()
       const w = world([t.asked, t.card, t.reply])
       expect((await verdictsFor(CAROL, [t.asked, t.card, t.reply], w)).get(String(t.card._id))?.verdict).to.equal('hidden')
-      expect(byId(await view(CAROL, [t.asked, t.card, t.reply], w), t.reply._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(CAROL, [t.asked, t.card, t.reply], w), t.reply._id).content).to.equal(PICKS_WITHHELD)
       expect(byId(await view(DANA, [t.asked, t.card, t.reply], w), t.reply._id).content).to.equal(SELECTIONS)
     })
 
@@ -1769,9 +1771,9 @@ describe('the reader check: who may see an answer', () => {
       delete legacy.answersCard
       const rows = [t.asked, t.card, t.waiting, legacy]
       const w = world(rows)
-      expect(byId(await view(BOB, rows, w), legacy._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(BOB, rows, w), legacy._id).content).to.equal(PICKS_WITHHELD)
       expect(byId(await view(CAROL, rows, w), legacy._id).content).to.equal(PICKS_WITHHELD)
-      expect(byId(await view(CAROL, [legacy], w), legacy._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(CAROL, [legacy], w), legacy._id).content).to.equal(PICKS_WITHHELD)
       expect(byId(await view(DANA, [legacy], w), legacy._id).content).to.equal(SELECTIONS)
     })
 
@@ -1782,7 +1784,20 @@ describe('the reader check: who may see an answer', () => {
       const bob = await verdictsFor(BOB, t.rows, w)
       expect(bob.get(String(t.waiting._id))?.verdict).to.equal('consented')
       expect(bob.get(String(t.card._id))?.verdict).to.equal('hidden')
-      expect(byId(await view(BOB, t.rows, w), t.reply._id).content).to.equal(WITHHELD_TEXT)
+      expect(byId(await view(BOB, t.rows, w), t.reply._id).content).to.equal(PICKS_WITHHELD)
+    })
+
+    it('words of its author bound to the card in another form read as the line alone, a turn of their own as for her', async () => {
+      const t = cardTurn()
+      const typed: Row = { ...t.reply, content: 'CANARY-R-4.2M, I think.' }
+      const rows = [t.asked, t.card, t.waiting, typed, t.resumed]
+      const w = world(rows)
+      for (const who of [BOB, CAROL]) {
+        const got = byId(await view(who, rows, w), typed._id)
+        expect(got.content, who).to.equal(WITHHELD_TEXT)
+        expect(JSON.stringify(got), who).to.not.include('CANARY-R')
+      }
+      expect(byId(await view(DANA, rows, w), typed._id).content).to.equal('CANARY-R-4.2M, I think.')
     })
   })
 

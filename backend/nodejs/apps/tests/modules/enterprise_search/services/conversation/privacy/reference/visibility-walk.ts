@@ -468,10 +468,29 @@ const answersACard = (row: ReaderRow): boolean =>
       // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
       /^[\s\x1c-\x1f\x85]*(?:User selections|Tool approval):/u.test(row.content)));
 
-/** What a reader who may not see a card gets of a question that answers it: that it was answered, never with what. */
+/** What anyone but its author gets of a question that answers a card: that it was answered, never with what. */
 export const CARD_ANSWER_WITHHELD = 'Answered a question from the assistant.';
 
+/**
+ * What a reader gets of it: the same, in the form its author's words have, so the app joins it where it joins theirs (an
+ * approval's answer to the card's row, a question card's to its question's turn), whether or not the reader may see the
+ * card.
+ */
 const withheldCardAnswer = <T extends object>(row: T): T => {
+  const r = row as Plain;
+  // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
+  const opening = typeof r.content === 'string' ? r.content.replace(/^[\s\x1c-\x1f\x85]+/u, '') : '';
+  const content = opening.startsWith('Tool approval:')
+    ? `Tool approval:\n${CARD_ANSWER_WITHHELD}`
+    : opening.startsWith('User selections:')
+      ? `User selections:\n${CARD_ANSWER_WITHHELD}`
+      : CARD_ANSWER_WITHHELD;
+  const view: Plain = { ...r, content };
+  return view as T;
+};
+
+/** What another person's model gets of it: only that it was answered. */
+const cardAnswerForModel = <T extends object>(row: T): T => {
   const view: Plain = { ...(row as Plain), content: CARD_ANSWER_WITHHELD };
   return view as T;
 };
@@ -3048,7 +3067,8 @@ export async function readerView<M extends object>(
     }
     if (verdict.verdict === 'consented') return consentedView(row) as M;
     const shown = shownView(viewed[i] ?? m, row);
-    return verdict.cardWithheld === true ? withheldCardAnswer(shown) : shown;
+    // Judged by its stored words: a view before this one may have emptied the row passed.
+    return verdict.cardWithheld === true ? withheldCardAnswer({ ...shown, content: row.content }) : shown;
   });
   return { rows: out, verdicts };
 }
@@ -3385,7 +3405,7 @@ export async function includableRows<R extends object>(
     const type = row.messageType;
     if (type === 'user_query' || type === 'note') {
       // Someone else's answer to a card reaches no model but its author's, a row read with no id included.
-      if (verdict?.cardWithheld === true || (!own && answersACard(row))) return sealed(withheldCardAnswer(m));
+      if (verdict?.cardWithheld === true || (!own && answersACard(row))) return sealed(cardAnswerForModel(m));
       return sealed(own ? m : withoutQuote(m));
     }
     if (type === 'system' || type === 'feedback') return m;
