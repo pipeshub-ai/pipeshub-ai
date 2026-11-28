@@ -2001,7 +2001,7 @@ components:
                 description: Why the engine cannot be used now; absent when it can
                 required: [code]
                 properties:
-                  code: { type: string, description: "A catalogue code without its prefix, e.g. OFFERING_NOT_PERMITTED, ENGINE_UNAVAILABLE, ENGINE_SANDBOX_MISSING (the sandbox broker reports no engine sandbox on this deployment), ENGINE_RUNS_OFF (no live worker runs coding engines: HARNESS_ENGINE_RUNS is off), ENGINE_ISOLATION_UNAVAILABLE (no gVisor runtime on this server), ROUTE_NOT_CONFIGURED, or ENGINE_GROUP_REQUIRED (the org lets only some groups use this engine and the caller is in none of them, G-41)" }
+                  code: { type: string, description: "A catalogue code without its prefix, e.g. OFFERING_NOT_PERMITTED, ENGINE_UNAVAILABLE, ENGINE_SANDBOX_MISSING (the sandbox broker reports no engine sandbox on this deployment), ENGINE_RUNS_OFF (no live worker runs coding engines: HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started), ENGINE_ISOLATION_UNAVAILABLE (no gVisor runtime on this server), ROUTE_NOT_CONFIGURED, or ENGINE_GROUP_REQUIRED (the org lets only some groups use this engine and the caller is in none of them, G-41)" }
                   reasonCode: { type: string, description: "A finer machine reason under the code, when there is one: engine_profile_untrusted under ENGINE_UNAVAILABLE when the engine's image is there but its profile is signed by no key this deployment trusts (ADR-SEC-01 D7)" }
         orgDefault: { type: string, nullable: true, description: "The org's default engine; null: none" }
         withoutGvisor: { type: boolean, description: "True while this install runs coding engines without gVisor through the dev/test override (PIPESHUB_ENGINES_WITHOUT_GVISOR); absent on a production install" }
@@ -88960,7 +88960,7 @@ paths:
         '400': { description: "`AGENT_HARNESS_ENGINE_PROFILE_WIDENING`: the org does not allow this engine; or the caller is not an org admin, or the body does not validate" }
         '401': { description: Not authenticated }
         '403': { description: "A vendor rule refuses the engine for the org's models (for example `AGENT_HARNESS_OFFERING_NOT_PERMITTED`), or the token lacks config:write" }
-        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
+        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
         '503': { description: 'Coding engines are not configured here, or a setting cannot be read' }
   /control-plane/internal/capabilities/sync:
     post:
@@ -89475,7 +89475,7 @@ paths:
         '400': { description: "`AGENT_HARNESS_ENGINE_PROFILE_WIDENING`: the org does not allow this engine (or the body does not validate)" }
         '401': { description: Not authenticated }
         '403': { description: "A vendor rule refuses the engine for the org's models (for example `AGENT_HARNESS_OFFERING_NOT_PERMITTED`), the token lacks user:write, or a connected app made the request (`AGENT_HARNESS_MODEL_ACCOUNT_FORBIDDEN`)" }
-        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
+        '409': { description: "`AGENT_HARNESS_ENGINE_UNAVAILABLE`: the engine is not installed on this deployment, or its profile is not signed for it (`reasonCode` `engine_profile_untrusted`); `AGENT_HARNESS_ENGINE_SANDBOX_MISSING`: the sandbox broker reports no engine sandbox on this deployment; `AGENT_HARNESS_ENGINE_RUNS_OFF`: no live worker runs coding engines (HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started); `AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE`: this server lacks the gVisor sandbox runtime coding engines need" }
         '503': { description: 'Coding engines are not configured here, or a setting cannot be read' }
   /agent-harness/memories:
     get:
