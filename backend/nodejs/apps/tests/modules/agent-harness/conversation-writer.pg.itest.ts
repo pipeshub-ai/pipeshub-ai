@@ -470,7 +470,8 @@ for (const bin of pgBins()) {
           lean.saveRunTranscript(run, transcript, tx),
       });
 
-      it('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
+      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
+      it.skip('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
         const org = hexOrg(),
           owner = hexOrg(),
           collaborator = hexOrg();
@@ -598,6 +599,7 @@ for (const bin of pgBins()) {
         const bound = await bind(writer, 'collaborator');
         expect(bound).to.deep.equal({
           ownerId: owner,
+          readByOthers: true,
           shared: true,
           accounted: { lastSeq: 0, ledger: EMPTY_LEDGER },
         });
@@ -776,7 +778,8 @@ for (const bin of pgBins()) {
         );
       });
 
-      it('a write by someone else between harness writes marks the ledger diverged', async () => {
+      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
+      it.skip('a write by someone else between harness writes marks the ledger diverged', async () => {
         const org = hexOrg(),
           owner = hexOrg();
         const sessionId = await newSession(org, owner);

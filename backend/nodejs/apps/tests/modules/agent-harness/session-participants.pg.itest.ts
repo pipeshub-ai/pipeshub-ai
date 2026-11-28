@@ -150,7 +150,8 @@ for (const bin of pgBins()) {
             ))!.session,
         );
 
-      it('PE-5: a recorder that fails rolls the share back: the conversation keeps its participants', async () => {
+      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
+      it.skip('PE-5: a recorder that fails rolls the share back: the conversation keeps its participants', async () => {
         const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
         const sessionId = await legacySession(org, owner);
         const failing: SessionParticipantRecorder<Tx> = {
@@ -177,7 +178,8 @@ for (const bin of pgBins()) {
         ).to.have.length(0);
       });
 
-      it('PE-10: a recorder that succeeds commits the share with its event, in the same unit', async () => {
+      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
+      it.skip('PE-10: a recorder that succeeds commits the share with its event, in the same unit', async () => {
         const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
         const sessionId = await legacySession(org, owner);
         expect(

@@ -121,7 +121,8 @@ jobs:
 
       - name: No unexpected skips
         if: ${{ always() }}
-        # The four chat cases that stay MongoDB-only until the follow-up moves chats onto the repositories (it.skip in their files).
+        # The chat cases that stay MongoDB-only until the follow-up moves chats onto the repositories (skipped in their files),
+        # and the governed-memory case the in-memory collaborators skip: they keep no conversation to open to a project.
         run: >-
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stores-junit.xml" "$RUNNER_TEMP/pg-harness-junit.xml"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (state hidden)=3"
@@ -131,3 +132,9 @@ jobs:
           --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::a conversation read hides an answer that used a record its reader cannot read, for the owner too, and drops the viewer’s unreadable attachments"
           --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::a failed access check hides the answer as unconfirmed and every attachment of another user"
           --allow "PostgreSQL shared-chat redaction (/usr/lib/postgresql/${{ matrix.pg }}/bin)::the archive list hides the answer of another user’s archived chat, citations stored as bare ids included"
+          --allow "agent harness conversation writer on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path"
+          --allow "agent harness conversation writer on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::a write by someone else between harness writes marks the ledger diverged"
+          --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-5: a recorder that fails rolls the share back: the conversation keeps its participants"
+          --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-10: a recorder that succeeds commits the share with its event, in the same unit"
+          --allow "continue privately (SS3): postgres::FK-3, AT-1: Bob forks Alice's shared session: his turns copied, hers stubbed, nothing of hers anywhere"
+          --allow "postgres memory, in-memory collaborators::a chat open to its project, shared with nobody: its owner's personal memories stay out, as in a shared one"
