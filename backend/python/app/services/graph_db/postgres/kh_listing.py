@@ -167,17 +167,22 @@ def _node_type(coll: str, doc: dict) -> str:
     return "folder" if doc.get("mimeType") in FOLDER_MIME_TYPES or str(doc.get("recordType") or "").upper() == "FOLDER" else "record"
 
 
-async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[int] | None = None) -> dict[str, Any] | None:
+async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[int] | None = None, *, app_id: str) -> dict[str, Any] | None:
     """What the viewer's grants open of a connector kg serves, per class: met with no grant of the row's own (``plain``), met with the row's own grant (``own``), and the classes kg cannot vouch
     for (``unvouched``). ``held``: every grant of every gated connector. None when the connector has too many classes to evaluate. With ``only``, just those of the connector's classes
     are decided (``known``; one that is not the connector's opens nothing, as when every class is read): a row of any other class is the access check's (``_kh_class_split``), a
-    statement handed the sets reads only rows of known classes, and :func:`cover_children` decides more of them."""
+    statement handed the sets reads only rows of known classes, and :func:`cover_children` decides more of them. None too when this process distrusts ``app_id`` or a connector whose
+    grants ``held`` holds once the classes are read (``net.distrust``): the access check then decides every row."""
     got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, CLASS_MAX + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
     if got["n"] > CLASS_MAX:
         return None
     found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
     verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk)
-    return {"app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
+    # after the last await: a connector distrusted while the classes were read decides nothing by class, the page's own nor one whose grants the verdicts used
+    # shortcut: a distrust after this returns still leaves the sets to the statements this page runs with them; re-check before each one if a page must stop mid-read
+    if net.DISTRUSTED and any((org, a) in net.DISTRUSTED for a in (app_id, *(held.access.get("gated_app_ids") or ()))):
+        return None
+    return {"app_id": app_id, "app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
             "known": None if only is None else set(only), "held": held}
 
 
@@ -188,7 +193,7 @@ async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[i
     new = None if len(kids) > CLASS_COVER else sorted({k["class_id"] for k in kids if k["class_id"] is not None} - sets["known"])
     if new == []:
         return sets
-    got = await class_sets(tx, org, sets["app_sk"], sets["held"], new)
+    got = await class_sets(tx, org, sets["app_sk"], sets["held"], new, app_id=sets["app_id"])
     if got is None:
         return None
     for k in ("plain", "own", "unvouched"):
@@ -216,7 +221,7 @@ async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool)
         if len(hidden) > HIDDEN_MAX:
             raise KnowledgeHubListingTooLarge
     served = kg_read.enabled() and await kg_read.serves(tx, org, app_id)      # PG_KG_READ=0, or a connector this process distrusts (as ``read.decide``): every row is the live check's
-    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held) if served and by_class else None)
+    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held, app_id=app_id) if served and by_class else None)
 
 
 def origin_of(app_doc: dict) -> str:
