@@ -38,8 +38,10 @@ So memory depended on one model decision, made mid-turn, under wording that argu
      to the model as known. After the call, a fact that is an exact repeat is dropped: equal once case, spacing,
      quotes and sentence punctuation are set aside, never the symbols of a name, so `C++`, `C#` and `Node.js`, or
      `Java` and `JavaScript`, stay different facts. A reworded repeat is left to the model and to the review.
-   - **Corrections.** Each recalled user memory is shown with its id; a fact that corrects one names it as
-     `replaces`, kept only when it is a user-scope memory the run was given, so Node retires the old one.
+   - **Corrections.** Each user-scope memory the run was given, and each this turn proposed, is shown with its id; a
+     fact that corrects one names it as `replaces`, kept only for those ids. Node then treats the two as it treats a
+     `remember` correction (`MemoryService.replaced`): a memory the run was given is superseded (kept for audit, no
+     longer recalled), and a pending proposal of this turn is withdrawn, the new fact stored with no `replaces`.
    - **No secrets.** A fact the secret redactor would change is dropped, never kept masked. The prompt also rules
      out credentials and sensitive personal details unless the person asks.
    - **Bounded.** One call on the run's own transport (charged to the run's ledger, as its turns are), a small
