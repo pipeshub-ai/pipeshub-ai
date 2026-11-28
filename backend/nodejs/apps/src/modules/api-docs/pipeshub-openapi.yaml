@@ -273,12 +273,12 @@ tags:
     description: Code repositories indexed into a navigable code graph, and each one's graph status
   - name: Local Repositories
     description: |
-      Push a repository from a developer's machine (`pipeshub index`) so its code is indexed into the code
+      Push a repository from a developer's machine so its code is indexed into the code
       graph. The caller sends a manifest (path and sha256 of each file), uploads only the files the server
       lacks, then commits to start indexing. The repository is identified by a key the client chooses; the
       organization and user come from the token, and the repository is visible only to the user who pushed it.
       Files are UTF-8 text; binaries, files over the size limit and the server's default ignore list
-      (`node_modules/`, `dist/`, lockfiles, images, archives) are rejected per file. The limits are returned
+      (`node_modules/`, lockfiles, minified files, images, archives) are rejected per file. The limits are returned
       when the repository is registered.
   - name: Semantic Search
     description: Enterprise semantic search across all indexed knowledge with relevance scoring

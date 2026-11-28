@@ -52,7 +52,7 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
     The path rules, except that a name or folder that only *looks* generated (``gen/``, ``generated/``, ``*_pb2.py``) is decided by what the file
     says: a generator's header or a minified body excludes it, hand-written source is kept."""
     name = rel.rsplit("/", 1)[-1]
-    ok, role = should_index_code_file(rel, name)
+    ok, role = should_index_code_file(rel, name, tracked=True)  # a pushed repository is what git lists
     if ok:
         # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
         if _generated(head, header_only=True):
@@ -60,7 +60,7 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
         return True, role, None
     if is_sensitive_path(rel):
         return False, role, "sensitive"
-    if is_ignored_path(rel) or role is not FileRole.GENERATED:
+    if is_ignored_path(rel, tracked=True) or role is not FileRole.GENERATED:
         return False, role, "ignored_path"
     if _generated(head, header_only=False):
         return False, role, "generated"

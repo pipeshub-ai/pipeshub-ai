@@ -428,7 +428,7 @@ export const AgentMcpScopes = [
   'connector:write',
   'connector:sync',
   'code:read',
-  // Lets the CLI push a local repository to be indexed (pipeshub index).
+  // Lets the CLI push a local repository to be indexed (the Local Repository API).
   'code:write',
 ] as const;
 

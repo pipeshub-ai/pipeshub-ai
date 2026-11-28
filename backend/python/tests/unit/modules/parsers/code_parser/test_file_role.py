@@ -9,6 +9,7 @@ import pytest
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
     classify_file_role,
+    has_generator_header,
     is_generated_content,
     is_generated_file_name,
     is_ignored_path,
@@ -190,3 +191,68 @@ def test_generated_content(content: bytes) -> None:
 )
 def test_content_that_is_not_generated(content: bytes) -> None:
     assert is_generated_content(content) is False
+
+
+# A file version control lists is source the repository chose to keep, whatever its folder is called.
+@pytest.mark.parametrize("path", ["build/config/BUILD.gn", "build/util/x.py", "out/tools/run.py", "dist/main.py", "target/Main.java", "tests/data/build/x.py"])
+def test_tracked_files_in_folders_named_like_build_output_are_indexed(path):
+    ok, _ = should_index_code_file(path, tracked=True)
+    assert ok and not is_ignored_path(path, tracked=True)
+
+
+@pytest.mark.parametrize("path", ["node_modules/a/x.js", "web/node_modules/a/x.js", "venv/lib/x.py", "third_party/lib.py", "vendor/m/x.go", "app.min.js", "yarn.lock", "x.map"])
+def test_tracked_files_still_leave_out_dependencies_caches_and_minified_files(path):
+    assert is_ignored_path(path, tracked=True)
+
+
+def test_untracked_behaviour_is_unchanged_for_other_connectors():
+    assert is_ignored_path("build/x.py") and is_ignored_path("out/x.py") and is_ignored_path("packages/web/dist/app.js")
+    assert not should_index_code_file("build/x.py")[0]
+
+
+_BUNDLES = {
+    "webpack5": b"/******/ (() => { // webpackBootstrap\n/******/ \tvar __webpack_modules__ = ({\n",
+    "ncc": b"module.exports =\n/******/ (() => { // webpackBootstrap\n/******/ \t\"use strict\";\n",
+    "webpack4": b"(function(modules) { // webpackBootstrap\n \tvar installedModules = {};\n function __webpack_require__(id) {}\n",
+    "tsc": b'"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.run = void 0;\n',
+    "tsc-several-exports": b'"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.b = exports.a = void 0;\n',
+    "tsc-helpers": b'"use strict";\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n',
+    "babel": b'"use strict";\n\nObject.defineProperty(exports, "__esModule", {\n  value: true\n});\nexports.default = void 0;\n',
+    "esbuild-cjs": b'"use strict";\nvar __defProp = Object.defineProperty;\nvar __getOwnPropDesc = Object.getOwnPropertyDescriptor;\nvar __export = (target, all) => {\n',
+    "esbuild-esm": b"var __defProp = Object.defineProperty;\nvar __export = (target, all) => {\n  for (var name in all)\n",
+    "parcel": b"var $parcel$global = globalThis;\nfunction $parcel$export(e, n, v, s) {\n",
+}
+_HANDWRITTEN = {
+    "node-gyp-build loader idiom": b"var fs = require('fs')\n// Workaround to fix webpack's build warnings\nvar runtimeRequire = typeof __webpack_require__ === 'function' ? __non_webpack_require__ : require\n",
+    "webpack loader source": b"/** @type {import('webpack').LoaderDefinition} */\nmodule.exports = function (source) {\n  return `__webpack_require__(${JSON.stringify(source)})`;\n};\n",
+    "webpack's own source": b"'use strict';\nexports.require = \"__webpack_require__\";\nexports.moduleCache = '__webpack_module_cache__';\n",
+    "c comment box": b"/******/\n/* hand-written */\nint main(void) { return 0; }\n",
+    "c banner": b"/*******/\nint x;\n",
+    "es module shim by hand": b"'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\n// hand-written shim\nmodule.exports.x = 1;\n",
+    "es module shim assigning a value": b"'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\nexports.x = 1;\n",
+    "plain node": b"const express = require('express');\nconst app = express();\n",
+    "es module": b"export function a() { return 1; }\n",
+    "defineProperty helper by hand": b"var __defProp = Object.defineProperty;\nconst a = 1;\n",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_BUNDLES))
+def test_a_committed_bundle_or_compiler_output_is_generated_by_its_content(kind):
+    assert is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
+    assert has_generator_header(_BUNDLES[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(_HANDWRITTEN))
+def test_hand_written_source_is_not_taken_for_a_bundle(kind):
+    assert not has_generator_header(_HANDWRITTEN[kind])
+    assert not is_generated_content(_HANDWRITTEN[kind] + b"x = 1\n" * 10)
+
+
+@pytest.mark.parametrize("path", ["obj/Debug/x.py", "env/lib/loader.py", "env/bin/activate_this.py"])
+def test_tracked_obj_and_env_folders_stay_out_and_bin_is_kept(path):
+    assert is_ignored_path(path, tracked=True)
+
+
+def test_a_tracked_bin_folder_holds_source():
+    assert not is_ignored_path("bin/run.py", tracked=True)
+    assert is_ignored_path("bin/run.py")  # not tracked: unchanged

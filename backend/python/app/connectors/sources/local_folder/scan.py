@@ -41,12 +41,13 @@ DEFAULT_IGNORES = [
 
 
 # For a pushed repository. The client sends what git lists (its .gitignore already applied), so only what git would not know is left out:
-# tool caches, dependency folders, compiled and binary files, and artifact folders at the top of the repository. A source folder that merely
-# shares a build-output name (`internal/build`, `cmd/out`, `lib/env`, `pkg/dist`) is code.
+# tool caches, dependency folders (`node_modules/`, a top-level `vendor/`), and compiled, minified and binary files. A folder named like build
+# output (`build/`, `out/`, `dist/`, `target/`) is not left out by its name: if git lists it, the repository keeps source there (Chromium's
+# `build/`), and if git does not, the client never sends it.
 PUSHED_REPO_IGNORES = [
     ".git/", ".hg/", ".svn/", "node_modules/", "__pycache__/", ".venv/", ".tox/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".idea/",
     ".vscode/", ".next/", ".nuxt/", ".gradle/", ".terraform/", "*.egg-info/", ".DS_Store",
-    "/dist/", "/build/", "/target/", "/out/", "/coverage/", "/vendor/",
+    "/coverage/", "/vendor/",
     *[p for p in DEFAULT_IGNORES if p.startswith("*.") or p in ("package-lock.json",)],
 ]
 
