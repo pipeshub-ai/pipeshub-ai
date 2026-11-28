@@ -131,10 +131,6 @@ def _handback_limit() -> int:
 #: writes the record. The record lease stays held and renewed meanwhile; past it the lease is released, so a stuck cleanup cannot
 #: hold the record for ever.
 _UNWIND_WAIT_S = 300.0
-#: Seconds a delivery that ended early waits before it asks whether its own handler is stuck in a synchronous call in its body (its
-#: task is the one the worker loop is running, and the cancel has not reached it): no cleanup can start before that call returns, so
-#: the record lease is not held for it. Another handler's synchronous call stalls the shared loop too, but does not release this one.
-_WORKER_ANSWER_WAIT_S = 5.0
 
 
 class _LeaseState:
@@ -1007,8 +1003,6 @@ class PgMessagingConsumer(IMessagingConsumer):
             if interrupted:
                 raise asyncio.CancelledError
 
-        drain_task: list[asyncio.Task] = []
-
         try:
             record_slot = await self._take_record_lease(parsed, fallback_key)
             slot = await self._take_slot(parsed)
@@ -1018,7 +1012,6 @@ class PgMessagingConsumer(IMessagingConsumer):
             async def drain() -> bool:
                 progress = new_progress()
                 progress_cell.append(progress)
-                drain_task.append(asyncio.current_task())  # type: ignore[arg-type]
                 if armed_budget:
                     progress.attach(armed_budget[0])  # moves the deadline only through the owner loop's method
                 begin_progress(progress)
@@ -1041,40 +1034,24 @@ class PgMessagingConsumer(IMessagingConsumer):
                                 claim_loop.call_soon_threadsafe(drained.set)
                 return complete
 
-            # The deadlines of the one wait on the unwind (the worker's answer, then its cleanup), however many cancels interrupt it.
-            unwind_until: list[float] = []
+            unwind_until: list[float] = []  # the one deadline for every wait on the unwind, however many cancels interrupt it
 
             async def wait_drained(when: float) -> bool:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(drained.wait(), max(0.0, when - claim_loop.time()))
                 return drained.is_set()
 
-            def stuck_in_its_body() -> bool:
-                """This delivery's own task is the one inside the worker loop's current step, and it has not taken the cancel. The loop
-                is shared: a silent loop alone says nothing of this delivery, whose cleanup may already be running beside another's
-                synchronous call. Its own task in a step before the cancel reached it is still in the handler's body."""
-                worker_loop = self._worker.loop if self._worker is not None else None
-                task = drain_task[0] if drain_task else None
-                return (
-                    worker_loop is not None and task is not None
-                    and asyncio.current_task(worker_loop) is task and task.cancelling() == 0
-                )
-
             async def wait_unwound() -> bool:
                 """True once the handler's cleanup (``aclose``), which may still write the record after the attempt ended early, has
                 finished. The record lease stays held and renewed until then; the slot, a capacity permit and not the write lock, is
-                released at once."""
+                released at once. A handler stuck in a synchronous call keeps the record too: once the call returns, the rest of its body
+                and its cleanup still write the record."""
                 if drained.is_set() or not progress_cell:  # never started: nothing can write
                     return True
                 await release(slot)
                 if not unwind_until:
-                    now = claim_loop.time()
-                    unwind_until.extend((now + _WORKER_ANSWER_WAIT_S, now + _UNWIND_WAIT_S))
-                if not await wait_drained(min(unwind_until)) and stuck_in_its_body():
-                    # Its own synchronous call: its cleanup cannot start before the call returns, so the record is not held for it.
-                    timing.note(worker_blocked_s=_WORKER_ANSWER_WAIT_S)
-                    return False
-                if not await wait_drained(unwind_until[1]):
+                    unwind_until.append(claim_loop.time() + _UNWIND_WAIT_S)
+                if not await wait_drained(unwind_until[0]):
                     # Said once, on the record's index.end line, which also writes the outcome it re-raises.
                     timing.note(unwind_timeout_s=_UNWIND_WAIT_S)
                     return False

@@ -308,39 +308,31 @@ async def test_a_lease_lost_while_waiting_for_the_unwind_is_handed_back_as_held(
     assert order.index("unwound") < order.index("release record")   # even then the cleanup is waited for before the lease goes
 
 
-async def test_a_handler_blocked_in_a_synchronous_call_does_not_hold_the_record(worker, monkeypatch) -> None:
-    """The worker loop cannot take the cancel, so no cleanup can start: both leases go once it has not answered in time."""
-    from app.services.messaging.postgres import consumer as mod
-
-    monkeypatch.setattr(mod, "_WORKER_ANSWER_WAIT_S", 0.3)
-    noted: list[dict] = []
-    monkeypatch.setattr(mod.timing, "note", lambda **f: noted.append(f) or True)
+async def test_a_handler_blocked_in_a_synchronous_call_keeps_the_record_until_its_cleanup_has_written(worker) -> None:
+    """Once the call returns, the rest of its body and its cleanup still write the record: the slot is freed at the budget, the record
+    lease only after that cleanup."""
+    order: list = []
     unblock = threading.Event()
-    commits: list = []
-
-    async def commit(seconds: float, uncounted: int) -> bool:
-        commits.append(uncounted)
-        return True
 
     async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
-        p = current_progress()
-        assert p is not None
-        p.bind(record_id="rec", delivery_id="d1", prior_seconds=0.0, prior_uncounted=0, commit=commit)
-        p.plan(10, 0)
-        p.beat(5)  # progress, but not read while the handler may still change it: the cut stays counted
-        unblock.wait(10)
+        try:
+            unblock.wait(10)  # its own synchronous call holds the worker loop past the budget
+        finally:
+            order.append("cleanup write")
         yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
 
-    c = _consumer(worker, handler)
+    c = _consumer(worker, handler, order)
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
     try:
-        with pytest.raises(TimeoutError):
-            await c._drive_indexing(_parsed(), "message:1")
-        assert not unblock.is_set()
-        leases = c.concurrency_manager
-        assert sorted(leases.released) == sorted(leases.acquired) and not c._leases  # type: ignore[attr-defined]
-        assert {"worker_blocked_s": 0.3} in noted and commits == []
+        assert await until(lambda: "release slot" in order, timeout=5.0)   # the capacity permit goes at the budget
+        done, _ = await asyncio.wait({run}, timeout=0.5)
+        assert not done and "release record" not in order, order
     finally:
         unblock.set()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(run, 5)
+    assert order.index("cleanup write") < order.index("release record"), order
+    assert not c._leases
 
 
 async def test_a_cancel_past_the_unwind_bound_says_so(worker, monkeypatch) -> None:
@@ -421,12 +413,9 @@ async def test_without_a_worker_loop_the_leases_are_released_when_the_handler_en
     assert not c._leases
 
 
-async def test_another_handlers_synchronous_call_does_not_release_this_record(worker, monkeypatch) -> None:
+async def test_another_handlers_synchronous_call_does_not_release_this_record(worker) -> None:
     """The worker loop is shared: one handler stuck in a synchronous call stalls every other. A delivery cut meanwhile keeps its
     record lease until its own cleanup, which runs once the loop turns again, has finished."""
-    from app.services.messaging.postgres import consumer as mod
-
-    monkeypatch.setattr(mod, "_WORKER_ANSWER_WAIT_S", 0.3)
     order: list = []
     gated = _GatedCleanup(worker, order)
     c = _consumer(worker, gated.handler, order)
@@ -439,8 +428,8 @@ async def test_another_handlers_synchronous_call_does_not_release_this_record(wo
 
     blocked = asyncio.run_coroutine_threadsafe(other_handler(), worker.loop)  # type: ignore[arg-type]
     try:
-        # past the budget (0.4 s) and the answer wait (0.3 s), with margin: the record must still be held
-        done, _ = await asyncio.wait({run}, timeout=BUDGET_S + 0.3 + 0.8)
+        # well past the budget (0.4 s): the record must still be held
+        done, _ = await asyncio.wait({run}, timeout=BUDGET_S + 1.0)
         assert not done and "release record" not in order, order
     finally:
         unblock.set()
