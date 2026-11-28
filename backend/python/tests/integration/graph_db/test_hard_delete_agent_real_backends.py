@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -322,5 +323,40 @@ async def test_a_tool_another_kind_of_holder_links_stays(store: IGraphDBProvider
         link = ((server, C.AGENT_MCP_SERVERS.value, C.MCP_SERVER_HAS_TOOL.value) if deleted_holder == "toolset"
                 else (toolset, C.AGENT_TOOLSETS.value, C.TOOLSET_HAS_TOOL.value))
         assert await store.get_edge(link[0], link[1], tool, C.AGENT_TOOLS.value, link[2]) is not None
+    finally:
+        await seeded.remove()
+
+
+@pytest.mark.parametrize("missing", ["toolset_tool", "server_tool", "toolset", "server"])
+async def test_a_link_to_a_missing_node_does_not_block_the_delete(store: IGraphDBProvider, missing: str) -> None:
+    """ArangoDB keeps an edge whose node is gone (Neo4j cannot). The delete removes the dangling link and still deletes the
+    agent, instead of failing on the missing node and rolling back the link it would need to retry."""
+    if isinstance(store, Neo4jProvider):
+        pytest.skip("a Neo4j relationship cannot outlive its node")
+    seeded = Seeded(store)
+    run = uuid.uuid4().hex[:10]
+    agent_key = seeded.key(f"agent-gone-{run}", C.AGENT_INSTANCES.value)
+    toolset, server = f"ts-gone-{run}", f"s-gone-{run}"
+    gone = f"gone-{run}"
+    try:
+        await seeded.agents(agent_key)
+        if missing == "toolset":
+            links = [(C.AGENT_INSTANCES.value, agent_key, C.AGENT_TOOLSETS.value, gone, C.AGENT_HAS_TOOLSET.value)]
+        elif missing == "server":
+            links = [(C.AGENT_INSTANCES.value, agent_key, C.AGENT_MCP_SERVERS.value, gone, C.AGENT_HAS_MCP_SERVER.value)]
+        elif missing == "toolset_tool":
+            await seeded.toolsets(seeded.key(toolset, C.AGENT_TOOLSETS.value))
+            links = [(C.AGENT_INSTANCES.value, agent_key, C.AGENT_TOOLSETS.value, toolset, C.AGENT_HAS_TOOLSET.value),
+                     (C.AGENT_TOOLSETS.value, toolset, C.AGENT_TOOLS.value, gone, C.TOOLSET_HAS_TOOL.value)]
+        else:
+            await seeded.servers(seeded.key(server, C.AGENT_MCP_SERVERS.value))
+            links = [(C.AGENT_INSTANCES.value, agent_key, C.AGENT_MCP_SERVERS.value, server, C.AGENT_HAS_MCP_SERVER.value),
+                     (C.AGENT_MCP_SERVERS.value, server, C.AGENT_TOOLS.value, gone, C.MCP_SERVER_HAS_TOOL.value)]
+        for fc, fi, tc, ti, coll in links:
+            assert await store.batch_create_edges([_edge(fc, fi, tc, ti)], coll)
+        result = await store.hard_delete_agent(agent_key)
+        assert result["agents_deleted"] == 1
+        assert await seeded.present() == []
+        assert [link for link in links if await store.get_edge(link[1], link[0], link[3], link[2], link[4]) is not None] == []
     finally:
         await seeded.remove()

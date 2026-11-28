@@ -29392,7 +29392,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def _delete_agent_toolsets(self, agent_doc_id: str, transaction: str) -> tuple[int, int, int]:
         """The agent's toolset links, then each of those toolsets no agent links any more: its tool links, the tools nothing
-        else holds (no other toolset and no MCP server), and itself. Returns (links removed, tools removed, toolsets removed)."""
+        else holds (no other toolset and no MCP server), and itself. Returns (links removed, tools removed, toolsets removed).
+        A link whose node is already gone is removed and the missing node skipped, so it cannot fail the delete for good."""
         edges = tools = 0
         linked_toolset_ids = await self.execute_query(
             f"""
@@ -29438,6 +29439,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             (FOR e IN {CollectionNames.MCP_SERVER_HAS_TOOL.value} FILTER e._to == tid LIMIT 1 RETURN 1)
                         ) RETURN edge
                     ) == 0
+                    FILTER DOCUMENT(tid) != null
                     REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
                     RETURN OLD
                 """,
@@ -29446,6 +29448,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         deleted_toolsets = await self.execute_query(
             f"""
             FOR tsid IN @toolset_ids
+                FILTER DOCUMENT(tsid) != null
                 REMOVE PARSE_IDENTIFIER(tsid).key IN {CollectionNames.AGENT_TOOLSETS.value}
                 RETURN OLD
             """,
@@ -29499,6 +29502,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         (FOR edge IN {CollectionNames.TOOLSET_HAS_TOOL.value} FILTER edge._to == tid LIMIT 1 RETURN 1)
                     ))
                     FILTER remaining == null
+                    FILTER DOCUMENT(tid) != null
                     REMOVE PARSE_IDENTIFIER(tid).key IN {CollectionNames.AGENT_TOOLS.value}
                     RETURN OLD
                 """,
@@ -29507,6 +29511,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         deleted_mcp_servers = await self.execute_query(
             f"""
             FOR msid IN @mcp_server_ids
+                FILTER DOCUMENT(msid) != null
                 REMOVE PARSE_IDENTIFIER(msid).key IN {CollectionNames.AGENT_MCP_SERVERS.value}
                 RETURN OLD
             """,
