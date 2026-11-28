@@ -315,6 +315,13 @@ class TestRunDefinitionRoute:
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
              patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock) as user_doc, \
              enrich, actions, mcp:
+            if agents_run_as_the_caller():
+                # a build that runs every agent as the identified person asking: no service identity starts a run
+                with pytest.raises(HTTPException) as refused:
+                    await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
+                assert refused.value.status_code == 404
+                user_doc.assert_not_awaited()
+                return
             response = await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
         # The synthetic Slack identity has no user document and no share, as in legacy.
@@ -352,7 +359,9 @@ class TestRunDefinitionRoute:
         services = _services(None, _service_account_agent())
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         enrich, actions, mcp = _defining()
+        # where every agent runs as the person asking, it runs on their user document
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
              enrich, actions, mcp:
             response = await get_agent_run_definition(_request(), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
@@ -473,8 +482,9 @@ _LIVE_DIGEST = "sha256:" + "d" * 64
 
 
 def _listed_as(*, service_account: bool) -> dict[str, bool]:
-    """The listing's credential kwarg: none where every agent lists with the caller's own credentials."""
-    return {} if agents_run_as_the_caller() else {"is_service_account": service_account}
+    """The listing's credential kwarg: a service-account agent lists with its own credentials only where it runs as
+    itself; where every agent runs as the caller the route says so (``False``)."""
+    return {"is_service_account": service_account and not agents_run_as_the_caller()}
 
 
 class TestHubOffSavedAgentPins:
