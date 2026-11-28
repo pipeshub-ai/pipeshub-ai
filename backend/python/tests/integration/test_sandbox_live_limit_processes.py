@@ -294,10 +294,10 @@ def test_sidecar_workers_read_the_proxy_once_per_step(tmp_path: Path) -> None:
     steps = sorted((e for e in events if e[0] == "step"), key=lambda e: e[2])
     gaps = [b[2] - a[2] for a, b in zip(steps, steps[1:])]
     assert gaps and min(gaps) >= 0.85 * INTERVAL_S - 0.05
-    # Only the worker that steps reads the proxy (two workers can rarely both
-    # pass the unlocked look and read before one takes the step).
+    # Only the worker that steps reads the proxy, however many passed the
+    # unlocked look: the read lock lets one read, and the others see its step.
     # The first workers may have stepped before the last one had resolved.
-    assert state["hits"] - resolve_hits <= len(steps) + 2
+    assert state["hits"] - resolve_hits <= len(steps)
     limits = [e[3] for e in steps]
     assert limits[0] == 24 and limits[-1] < 24
     assert 12 in limits
