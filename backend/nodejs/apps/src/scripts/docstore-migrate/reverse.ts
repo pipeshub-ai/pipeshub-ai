@@ -451,7 +451,9 @@ const named = (xs: Array<{ name: string; why: string }>): string =>
 /**
  * After a hand-over: the carriers let go of what only the move held. Which ones are to let go is written in the job before any of them
  * runs; the list then shrinks to the ones that did not, and a job this rollback ends is ended only after that write (a rollback run
- * again finishes either). `open`: the job stays open for the release (the caller must not end it); the sentence says what is left.
+ * again finishes either). When that first write fails the carriers still run (each may run twice): MongoDB is the store now, so a
+ * rollback run again would find nothing to resume. `open`: the job stays open for the release (the caller must not end it); the
+ * sentence says what is left.
  */
 export async function releaseAfterHandOver(
   rt: MigrationRuntime,
@@ -463,6 +465,7 @@ export async function releaseAfterHandOver(
   // the online rollback ends its own job (and writes its phase with the record); the offline one ends a job only if it started it here
   let js = o.js;
   let end = Boolean(o.js);
+  let unrecorded: string | undefined;
   const beforeSave = (): void => {
     if (hookOn(o.failAt, 'release-record'))
       throw new Error('injected: the release could not be recorded');
@@ -500,17 +503,19 @@ export async function releaseAfterHandOver(
       }
     }
   } catch (e) {
-    // no carrier runs without the record: one that failed would have nothing to retry it
-    return {
-      note: ` The carriers' release did not start: it could not be recorded (${errText(e)}), so no carrier let go of what the move held in PostgreSQL (${names.join(', ')}): remove what they hold by hand before a move again.`,
-      open: false,
-    };
+    unrecorded = errText(e);
   }
   const failed = await releaseCarried(
     carryPg(rt),
     carriers,
     hookOn(o.failAt, 'released'),
   );
+  if (!js)
+    // no job holds a list to retry from: say what is left
+    return {
+      note: ` The carriers' release could not be recorded (${unrecorded ?? ''})${failed.length ? `, and some did not let go of what the move held in PostgreSQL (${named(failed)}): remove what they hold by hand before a move again` : `, but every carrier let go (${names.join(', ')})`}.`,
+      open: false,
+    };
   js.progress.release = { pending: failed.map((f) => f.name), end };
   try {
     await js.checkpoint();
