@@ -45,9 +45,10 @@ three on. The full list, and how the app reports the first one missing, is in th
 [Turning the harness on](admin-guide.md#turning-the-harness-on). Coding engines also need
 `HARNESS_ENGINE_RUNS=true`, the sandbox broker, their images and, in production, gVisor:
 `./install.sh --enable-engines` sets all four up on Compose, at install or later, and restarts only the broker, its
-proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). On a curl install it downloads the
-engine build files of the release it runs (one GitHub tarball) into `.engines-src/`; building needs `python3` and
-access to github.com, pypi.org and registry.npmjs.org. `./install.sh --disable-engines` turns them off.
+proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). On a curl install it copies the
+engine build files out of the app image it runs (images from this release on carry them, capability
+`engine-build-files`) into `.engines-src/`, so nothing unverified is downloaded; building needs `python3` and access
+to github.com (the pinned engine releases), pypi.org and registry.npmjs.org. `./install.sh --disable-engines` turns them off.
 
 Size the host with [sizing.md](sizing.md); for an install with no internet, follow
 [air-gapped-install.md](air-gapped-install.md).

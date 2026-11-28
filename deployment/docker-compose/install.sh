@@ -249,8 +249,6 @@ Environment overrides (bypass prompts in CI):
                          PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
                          .env by --enable-engines / --disable-engines)
-  PIPESHUB_INSTALL_REF   the git ref whose engine build files a standalone install downloads (the curl
-                         installer sets it; default: the app image's commit, else v<IMAGE_TAG>)
 EOF
 }
 
@@ -454,7 +452,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -1113,7 +1111,6 @@ prepare_sandbox_plane() {
 # backend/python/harness_engines/allowlist.json pins. These steps touch only what engines need, so an install that
 # does not use them runs as before, and none of them recreates a data store.
 ENGINE_KINDS=(opencode codex)
-ENGINES_REPO="pipeshub-ai/pipeshub-ai"
 ENGINES_SRC_DIR="${SCRIPT_DIR}/.engines-src"
 ENGINES_PLANE_SERVICES=(docker-socket-proxy egress-proxy sandbox-broker)
 STATEFUL_SERVICES=(mongodb redis postgres qdrant neo4j arango etcd)
@@ -1272,26 +1269,6 @@ engines_repo_root() {
   fi
 }
 
-# The git ref this install's release comes from: the curl wrapper's, else the app image's commit, else v<IMAGE_TAG>.
-engines_install_ref() {
-  local rev tag="${IMAGE_TAG:-}"
-  if [[ -n "${PIPESHUB_INSTALL_REF:-}" ]]; then printf '%s' "$PIPESHUB_INSTALL_REF"; return; fi
-  rev="$(docker image inspect "$(engines_app_image)" \
-    --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' 2>/dev/null || true)"
-  if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "$rev"; return; fi
-  tag="${tag%-slim}"
-  if [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf 'v%s' "${tag#v}"; fi
-}
-
-engines_resolve_sha() { # args: ref -> its commit SHA
-  local sha
-  if [[ "$1" =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "$1"; return 0; fi
-  sha="$(curl -fsSL -m 30 -H 'Accept: application/vnd.github.sha' \
-    "https://api.github.com/repos/${ENGINES_REPO}/commits/$1" 2>/dev/null | head -c 64 || true)"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s' "$sha"
-}
-
 # Prints the one thing missing to build the engine images here, or nothing.
 engines_build_host_gap() {
   local host code
@@ -1303,28 +1280,30 @@ engines_build_host_gap() {
   done
 }
 
-# A curl install has only docker-compose.yml and this script: fetch the engine build files of one commit into
-# ENGINES_SRC_DIR in the repository's layout, which engine-build.sh reads from its own ../.. (its allowlist and the
-# pipeshub/ package). The tarball, not single files, so codex/tools stays the symlink to opencode/tools it is.
-engines_fetch_source() { # args: sha
-  local sha="$1" tmp top="pipeshub-ai-$1"
-  if [[ "$(cat "${ENGINES_SRC_DIR}/SOURCE_SHA" 2>/dev/null || true)" == "$sha" \
+# A curl install has only docker-compose.yml and this script: copy the engine build files out of the pinned app image
+# (which carries them from engine-build-files on) into ENGINES_SRC_DIR, in the repository's layout engine-build.sh reads
+# from its own ../.. (the allowlist and the pipeshub/ package). Nothing is downloaded, so the files are the release's
+# own, verified with the image; docker cp keeps codex/tools the symlink to opencode/tools it is.
+engines_copy_source() { # args: app image
+  local image="$1" id cid tmp ok=true
+  id="$(docker image inspect "$image" --format '{{.Id}}' 2>/dev/null || true)"
+  [[ -n "$id" ]] || return 1
+  if [[ "$(cat "${ENGINES_SRC_DIR}/SOURCE_IMAGE" 2>/dev/null || true)" == "$id" \
         && -f "${ENGINES_SRC_DIR}/deployment/sandbox-images/engine-build.sh" ]]; then
     return 0
   fi
   tmp="$(mktemp -d "${SCRIPT_DIR}/.engines-src.XXXXXX")" || return 1
-  info "Downloading the engine build files of ${sha:0:12} from GitHub..."
-  if ! curl -fsSL -m 600 -o "${tmp}/src.tar.gz" "https://codeload.github.com/${ENGINES_REPO}/tar.gz/${sha}"; then
+  cid="$(docker create --network none "$image" 2>/dev/null || true)"
+  [[ -n "$cid" ]] || { rm -rf "$tmp"; return 1; }
+  mkdir -p "${tmp}/src/deployment" "${tmp}/src/backend/python/harness_engines"
+  docker cp "${cid}:/app/engine-src/deployment/sandbox-images" "${tmp}/src/deployment/" >/dev/null 2>&1 || ok=false
+  docker cp "${cid}:/app/python/harness_engines/allowlist.json" "${tmp}/src/backend/python/harness_engines/" >/dev/null 2>&1 || ok=false
+  docker cp "${cid}:/app/python/harness_engines/pipeshub" "${tmp}/src/backend/python/harness_engines/" >/dev/null 2>&1 || ok=false
+  docker rm -f "$cid" >/dev/null 2>&1 || true
+  if ! $ok || [[ ! -f "${tmp}/src/deployment/sandbox-images/engine-build.sh" ]]; then
     rm -rf "$tmp"; return 1
   fi
-  mkdir "${tmp}/src"
-  if ! tar -xzf "${tmp}/src.tar.gz" -C "${tmp}/src" --strip-components=1 \
-        "${top}/deployment/sandbox-images" "${top}/backend/python/harness_engines/allowlist.json" \
-        "${top}/backend/python/harness_engines/pipeshub" \
-      || [[ ! -f "${tmp}/src/deployment/sandbox-images/engine-build.sh" ]]; then
-    rm -rf "$tmp"; return 1
-  fi
-  printf '%s\n' "$sha" >"${tmp}/src/SOURCE_SHA"
+  printf '%s\n' "$id" >"${tmp}/src/SOURCE_IMAGE"
   rm -rf "$ENGINES_SRC_DIR"
   mv "${tmp}/src" "$ENGINES_SRC_DIR" || { rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
@@ -1333,7 +1312,7 @@ engines_fetch_source() { # args: sha
 # Every engine's run image on this Docker host: present ones are kept (an air-gapped host loads them first), the
 # missing ones built with engine-build.sh. 0, or 1 with the reason in ENGINES_FAIL. Sets ENGINE_IMAGES.
 engines_ensure_images() {
-  local root wanted="" from_image="" listed src ref sha gap kind img tmp i=0
+  local root wanted="" from_image="" listed src gap kind img tmp i=0
   ENGINES_FAIL=""
   ENGINE_IMAGES=""
   ENGINES_BUILT=""
@@ -1364,17 +1343,14 @@ engines_ensure_images() {
   if [[ -n "$root" ]]; then
     src="$root"
   else
-    ref="$(engines_install_ref)"
-    [[ -n "$ref" ]] || { ENGINES_FAIL="cannot tell which release this install runs; set PIPESHUB_INSTALL_REF to its tag (e.g. v1.4.0) and re-run"; return 1; }
-    sha="$(engines_resolve_sha "$ref")" || { ENGINES_FAIL="could not resolve ${ref} to a commit of github.com/${ENGINES_REPO}"; return 1; }
-    engines_fetch_source "$sha" || { ENGINES_FAIL="could not download the engine build files of ${ref} (${sha})"; return 1; }
-    src="$ENGINES_SRC_DIR"
-    listed="$(engines_allowlist_images "${src}/backend/python/harness_engines/allowlist.json" "${ENGINE_KINDS[@]}")" \
-      || { ENGINES_FAIL="could not read the allowlist of ${ref}"; return 1; }
-    if [[ -n "$from_image" && "$from_image" != "$listed" ]]; then
-      ENGINES_FAIL="the engine build files of ${ref} pin other engine images than this app image asks for; set PIPESHUB_INSTALL_REF to the app's release tag and re-run"
+    if ! image_can engine-build-files "$(app_image_capabilities)"; then
+      ENGINES_FAIL="$(engines_app_image) does not carry the engine build files; upgrade PipesHub, run --enable-engines from a clone of the repository, or build the images elsewhere and docker load them (air-gapped-install.md)"
       return 1
     fi
+    engines_copy_source "$(engines_app_image)" || { ENGINES_FAIL="could not copy the engine build files out of $(engines_app_image)"; return 1; }
+    src="$ENGINES_SRC_DIR"
+    listed="$(engines_allowlist_images "${src}/backend/python/harness_engines/allowlist.json" "${ENGINE_KINDS[@]}")" \
+      || { ENGINES_FAIL="could not read the allowlist copied out of $(engines_app_image)"; return 1; }
     wanted="$listed"
   fi
   while IFS= read -r img; do

@@ -12,8 +12,9 @@
 #   EN-4  harness off (.env or PIPESHUB_AGENT_HARNESS=off): refused, nothing changed
 #   EN-5  an image without the sandbox broker (v1.3.0 and older): refused
 #   EN-6  --upgrade without the flag writes no engine key
-#   EN-7  the engine build files are fetched (tarball of one SHA) only when the
-#         installer has no checkout beside it; air-gapped, loaded images need none
+#   EN-7  a curl install copies the engine build files out of the pinned app image
+#         (no download); an image without them is refused; air-gapped, loaded
+#         images need none
 #   EN-8  a data store whose image would change stops the run before any `up`
 #   EN-9  COMPOSE_FILE in .env is honoured with the overrides
 #   EN-10 an install on SANDBOX_MODE=docker moves to the broker first
@@ -53,7 +54,6 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 
 OPENCODE_IMAGE="pxh-opencode-tools:1.0.0-ph1"
 CODEX_IMAGE="pxh-codex-tools:2.0.0-ph1"
-FAKE_SHA="0123456789abcdef0123456789abcdef01234567"
 
 allowlist_json() {
   printf '{"engines": [{"kind": "opencode", "version": "1.0.0", "image": "%s"}, {"kind": "codex", "version": "2.0.0", "image": "%s"}, {"kind": "claude_code", "version": "3", "image": "pxh-claude-code-tools:3"}]}\n' \
@@ -140,8 +140,15 @@ case "$1" in
     exit 0 ;;
   image)
     img="${*: -1}"
-    [[ "$*" == *--format* ]] && { img="$3"; [[ "$*" == *revision* ]] && { printf '%s' "${IMAGE_REVISION:-}"; exit 0; }; }
+    [[ "$*" == *--format* ]] && { img="$3"; [[ "$*" == *'{{.Id}}'* ]] && { printf '%s' "${APP_IMAGE_ID:-sha256:app}"; exit 0; }; }
     grep -qxF "$img" "$STATE/images" ;;
+  create) echo "ctr-app" ;;
+  cp)
+    # docker cp CONTAINER:PATH DEST, out of the fake app image's filesystem.
+    [[ -n "${APP_IMAGE_FS:-}" ]] || exit 1
+    src="${2#*:}"
+    [[ -e "${APP_IMAGE_FS}${src}" ]] || exit 1
+    cp -a "${APP_IMAGE_FS}${src}" "$3" ;;
   run)
     [[ -n "${APP_ALLOWLIST:-}" ]] || exit 1
     cat "$APP_ALLOWLIST" ;;
@@ -167,11 +174,7 @@ if $code; then
   [[ ",${UNREACHABLE:-}," == *",$host,"* ]] && { printf '000'; exit 7; }
   printf '200'; exit 0
 fi
-case "$url" in
-  https://api.github.com/*/commits/*) printf '%s' "$FAKE_SHA" ;;
-  https://codeload.github.com/*) cp "$FAKE_TARBALL" "$out" ;;
-  *) exit 22 ;;
-esac
+exit 22
 EOF
   # Nothing in these tests may need root: a sudo that is called fails loudly.
   printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\nexit 1\n' >"$bin/sudo"
@@ -240,8 +243,8 @@ EOF
 run_install() { # args: installer args... ; extra environment in RUN_ENV (array). Sets OUT and RC.
   RC=0
   OUT="$(cd "$WORK" && env PATH="$BIN:$PATH" HOME="$TMP_ROOT" STATE="$STATE" DOCKER_LOG="$DOCKER_LOG" \
-    CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" FAKE_SHA="$FAKE_SHA" FAKE_TARBALL="${FAKE_TARBALL:-}" \
-    PIPESHUB_IMAGE_CAPABILITIES="${CAPS-sandbox-broker,secret-key-file,agent-harness}" \
+    CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" APP_IMAGE_FS="${APP_IMAGE_FS:-}" \
+    PIPESHUB_IMAGE_CAPABILITIES="${CAPS-sandbox-broker,secret-key-file,agent-harness,engine-build-files}" \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
     PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 \
     ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" </dev/null 2>&1)" || RC=$?
@@ -343,47 +346,51 @@ lacks "--enable-engines with --print-env-only is refused" "$RC" "0"
 eq "and writes nothing" "$(grep -E '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env" | tr '\n' ' ')" "PIPESHUB_ENGINES=off HARNESS_ENGINE_RUNS=false "
 eq "the upgrade path does not touch the host (no sudo, no build)" "$(grep -c '^sudo ' "$DOCKER_LOG")$(wc -l <"$BUILD_LOG" | tr -d ' ')" "00"
 
-echo "== EN-7 a curl install fetches the engine build files of one SHA =="
-src="$TMP_ROOT/tarball-src/pipeshub-ai-$FAKE_SHA"
-write_engine_build "$src/deployment/sandbox-images/engine-build.sh"
-mkdir -p "$src/deployment/sandbox-images/opencode/tools" "$src/deployment/sandbox-images/codex" \
-  "$src/backend/python/harness_engines/pipeshub" "$src/backend/python/app"
-echo tool >"$src/deployment/sandbox-images/opencode/tools/requirements.lock"
-ln -s ../opencode/tools "$src/deployment/sandbox-images/codex/tools"
-allowlist_json >"$src/backend/python/harness_engines/allowlist.json"
-echo ph >"$src/backend/python/harness_engines/pipeshub/ph.py"
-echo nope >"$src/backend/python/app/not_needed.py"
-echo nope >"$src/README.md"
-FAKE_TARBALL="$TMP_ROOT/src.tar.gz"
-tar -czf "$FAKE_TARBALL" -C "$TMP_ROOT/tarball-src" "pipeshub-ai-$FAKE_SHA"
+echo "== EN-7 a curl install copies the engine build files out of the app image =="
+APP_IMAGE_FS="$TMP_ROOT/app-image-fs"
+src="$APP_IMAGE_FS/app/engine-src/deployment/sandbox-images"
+write_engine_build "$src/engine-build.sh"
+mkdir -p "$src/opencode/tools" "$src/codex" "$APP_IMAGE_FS/app/python/harness_engines/pipeshub"
+echo tool >"$src/opencode/tools/requirements.lock"
+ln -s ../opencode/tools "$src/codex/tools"
+allowlist_json >"$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
+echo ph >"$APP_IMAGE_FS/app/python/harness_engines/pipeshub/ph.py"
+echo nope >"$APP_IMAGE_FS/app/python/harness_engines/release.py"
 new_install curl-install curl
-RUN_ENV=(PIPESHUB_INSTALL_REF=v1.4.0)
 run_install --enable-engines
-RUN_ENV=()
 eq "a curl install enables engines" "$RC" "0"
-contains "the ref is resolved to its SHA through the GitHub API" "$(cat "$CURL_LOG")" "https://api.github.com/repos/pipeshub-ai/pipeshub-ai/commits/v1.4.0"
-contains "the tarball of that SHA is downloaded" "$(cat "$CURL_LOG")" "https://codeload.github.com/pipeshub-ai/pipeshub-ai/tar.gz/$FAKE_SHA"
+eq "and downloads nothing from GitHub" "$(grep -cE 'codeload|api.github.com' "$CURL_LOG")" "0"
+contains "the files come out of a container of the app image" "$(cat "$DOCKER_LOG")" "docker create --network none"
 eng="$WORK/.engines-src"
 eq "the build files keep the repository layout" "$( [[ -f "$eng/deployment/sandbox-images/engine-build.sh" && -f "$eng/backend/python/harness_engines/allowlist.json" && -f "$eng/backend/python/harness_engines/pipeshub/ph.py" ]] && echo yes)" "yes"
 eq "codex/tools stays a symlink to opencode/tools" "$(readlink "$eng/deployment/sandbox-images/codex/tools")" "../opencode/tools"
-eq "nothing else of the repository is extracted" "$( [[ ! -e "$eng/backend/python/app" && ! -e "$eng/README.md" ]] && echo yes)" "yes"
-eq "the SHA is recorded" "$(cat "$eng/SOURCE_SHA")" "$FAKE_SHA"
+eq "nothing else of the image is copied" "$( [[ ! -e "$eng/backend/python/harness_engines/release.py" ]] && echo yes)" "yes"
+eq "the image is recorded" "$(cat "$eng/SOURCE_IMAGE")" "sha256:app"
+contains "the container is removed" "$(cat "$DOCKER_LOG")" "docker rm -f ctr-app"
 contains "engine-build.sh runs from there" "$(cat "$BUILD_LOG")" "$eng/deployment/sandbox-images"
 contains ".env has HARNESS_ENGINE_RUNS=true" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
-# The same SHA again, after the images were removed: the files on disk are reused.
-: >"$CURL_LOG"; : >"$BUILD_LOG"; : >"$STATE/images"
-RUN_ENV=(PIPESHUB_INSTALL_REF=v1.4.0)
+# The same image again, after the images were removed: the files on disk are reused.
+: >"$DOCKER_LOG"; : >"$BUILD_LOG"; : >"$STATE/images"
 run_install --enable-engines
-RUN_ENV=()
-eq "a second build of the same SHA downloads no tarball" "$(grep -c codeload "$CURL_LOG")" "0"
+eq "a second build from the same image copies nothing" "$(grep -c 'docker cp' "$DOCKER_LOG")" "0"
 eq "and builds both images again" "$(grep -c engine-build "$BUILD_LOG")" "2"
-# Without the wrapper's ref, the app image's commit is used.
-rm -rf "$eng"; : >"$CURL_LOG"; : >"$STATE/images"
-RUN_ENV=(IMAGE_REVISION="$FAKE_SHA")
+# A newer app image: its own files replace the old copy.
+: >"$DOCKER_LOG"; : >"$STATE/images"
+RUN_ENV=(APP_IMAGE_ID=sha256:newer)
 run_install --enable-engines
 RUN_ENV=()
-eq "the app image's commit needs no API call" "$(grep -c api.github.com "$CURL_LOG")" "0"
-contains "and fetches that commit's tarball" "$(cat "$CURL_LOG")" "tar.gz/$FAKE_SHA"
+eq "a new app image is copied again" "$(cat "$eng/SOURCE_IMAGE")" "sha256:newer"
+# An app image from before engine-build-files: refused, nothing downloaded or built.
+new_install old-image curl
+CAPS="sandbox-broker,secret-key-file,agent-harness"
+run_install --enable-engines
+unset CAPS
+lacks "an image without the build files is refused" "$RC" "0"
+contains "and says how to get them" "$OUT" "does not carry the engine build files"
+eq "with nothing downloaded" "$(grep -cE 'codeload|api.github.com' "$CURL_LOG")" "0"
+eq "nothing built" "$(wc -l <"$BUILD_LOG" | tr -d ' ')" "0"
+lacks "and engines left off" "$(cat "$WORK/.env")" "HARNESS_ENGINE_RUNS=true"
+APP_IMAGE_FS=""
 # Air-gapped: the images are loaded and the app image lists them; nothing is fetched, nothing needs a network.
 new_install airgap curl
 allowlist_json >"$TMP_ROOT/app-allowlist.json"
@@ -396,17 +403,6 @@ eq "and makes no network call" "$(wc -l <"$CURL_LOG" | tr -d ' ')" "0"
 eq "and builds nothing" "$(cat "$BUILD_LOG")" ""
 eq "and fetches no build files" "$( [[ ! -e "$WORK/.engines-src" ]] && echo none)" "none"
 contains "and turns engines on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
-# The fetched files pin other images than the app runs: stop, nothing changed.
-new_install mismatch curl
-printf '{"engines": [{"kind": "opencode", "image": "pxh-opencode-tools:0.9"}, {"kind": "codex", "image": "pxh-codex-tools:0.9"}]}\n' >"$TMP_ROOT/old-allowlist.json"
-cp "$WORK/.env" "$TMP_ROOT/env.before"
-RUN_ENV=(APP_ALLOWLIST="$TMP_ROOT/old-allowlist.json" PIPESHUB_INSTALL_REF=v1.4.0)
-run_install --enable-engines
-RUN_ENV=()
-lacks "build files that pin other images than the app's are refused" "$RC" "0"
-contains "with a line that says so" "$OUT" "pin other engine images than this app image asks for"
-eq "and change nothing" "$(cmp -s "$WORK/.env" "$TMP_ROOT/env.before" && echo same)" "same"
-eq "and build nothing" "$(cat "$BUILD_LOG")" ""
 
 echo "== EN-8 a data store whose image would change stops the run =="
 new_install stateful repo
