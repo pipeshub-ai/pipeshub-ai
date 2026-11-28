@@ -1,6 +1,6 @@
 """The graph migration chain is one line with no missing parent (static: no database needed).
 
-``graph_0026`` (the record-group count) sits on ``graph_0025`` (the owed-enrichment indexes, merged first). A parent that is missing is reported with its name, so a
+``graph_0028`` (the record-group count) sits on ``graph_0027`` (the owed-enrichment indexes, merged first). A parent that is missing is reported with its name, so a
 chain broken by a merge shows up here and not in the middle of a migration run.
 """
 
@@ -28,8 +28,8 @@ def _chain() -> dict[str, str]:
 def test_every_graph_revision_has_its_parent_and_there_is_one_head() -> None:
     chain = _chain()
     missing = {parent for parent in chain.values() if parent not in chain and parent != "None"}
-    if missing == {"graph_0025"}:
-        pytest.skip("graph_0026 sits on graph_0025 (the owed-enrichment indexes): that change merges first, S8a after it")
+    if missing == {"graph_0027"}:
+        pytest.skip("graph_0028 sits on graph_0027 (the owed-enrichment indexes): that change merges first, S8a after it")
     assert not missing, f"revisions without a parent file: {sorted(missing)}"
     heads = [revision for revision in chain if revision not in chain.values()]
     assert len(heads) == 1, heads
