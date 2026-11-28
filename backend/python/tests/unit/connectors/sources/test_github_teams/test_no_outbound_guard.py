@@ -3,6 +3,7 @@ and from a git child, by address and by name; loopback is let through; a swallow
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import subprocess
 
@@ -22,10 +23,8 @@ def test_a_public_address_is_refused_recorded_and_loopback_is_not(monkeypatch: p
         socket.socket().connect(("140.82.112.3", 443))
     with pytest.raises(OutboundConnection):
         socket.socket().connect_ex(("8.8.8.8", 53))
-    try:
+    with contextlib.suppress(Exception):  # the shape of product code that swallows what it is given
         socket.socket().connect(("8.8.4.4", 53))
-    except Exception:
-        pass
     assert len(violations.all()) == 3, "an exception caught by the code under test must not hide the violation"
     server = socket.socket()
     server.bind(("127.0.0.1", 0))

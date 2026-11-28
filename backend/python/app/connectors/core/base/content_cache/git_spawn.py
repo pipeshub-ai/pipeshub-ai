@@ -309,9 +309,8 @@ async def run_git(
                 stopped = True
             else:
                 moment = time.monotonic()
-                if progress_of is not None and not first:
-                    if await asyncio.to_thread(progress_of) != last_data:
-                        first.append(moment - started)
+                if progress_of is not None and not first and await asyncio.to_thread(progress_of) != last_data:
+                    first.append(moment - started)
                 if first_byte_s is not None and not first and moment - started > first_byte_s:
                     stalled, stall = True, "first_byte"
                 elif deadline_s is not None and moment - started > deadline_s:
@@ -338,10 +337,12 @@ async def run_git(
         task.cancel()
     if stopped or stalled:
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
-    if not first and progress_of is not None and not stopped and not stalled and process.returncode == 0:
-        # it ended between two looks, having received bytes: its end is the first byte's upper bound
-        if await asyncio.to_thread(progress_of) != last_data:
-            first.append(time.monotonic() - started)
+    # it ended between two looks, having received bytes: its end is the first byte's upper bound
+    if (
+        not first and progress_of is not None and not stopped and not stalled and process.returncode == 0
+        and await asyncio.to_thread(progress_of) != last_data
+    ):
+        first.append(time.monotonic() - started)
     return RunResult(
         process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid, stall,
         elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, peak_anon_bytes=peak,

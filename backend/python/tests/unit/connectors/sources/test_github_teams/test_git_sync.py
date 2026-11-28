@@ -329,7 +329,7 @@ async def test_trees_api_mode_keeps_doubtful_paths_and_never_creates_lossy_ones(
 async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
     repos, _ = rig.repos()
     task = asyncio.ensure_future(repos._full_sync(rig.repo(), rig.head()))
-    while not rig.host.paths:
+    while not rig.host.paths:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
         await asyncio.sleep(0.01)
     repos.git.registry.request_stop("org1", "conn1")
     assert await task is False

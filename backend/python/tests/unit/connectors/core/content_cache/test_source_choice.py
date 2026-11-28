@@ -12,8 +12,13 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from app.connectors.core.base.content_cache import learned
+from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel
 from app.connectors.core.base.content_cache.source_choice import (
+    BOOTSTRAP_GIT,
     AccountWindow,
+    AmortisedOutstanding,
     DeltaRates,
     GitRates,
     LedgerUnavailable,
@@ -25,7 +30,13 @@ from app.connectors.core.base.content_cache.source_choice import (
     choose_delta,
     choose_source,
     chunk_capacity,
+    chunk_expected_bytes,
+    data_deadline_s,
+    fetch_limits,
+    first_byte_limit_s,
+    git_rates,
     ledger_key,
+    observe_fetch,
     use_size_walk,
     wait_or_defer,
 )
@@ -487,21 +498,6 @@ def test_a_malformed_ledger_value_counts_as_a_full_window() -> None:
 
 
 # ---- round 2: D2 learns from real fetches (QA-S8a-7), derived liveness, the owed reader ----------------------------------
-
-from app.connectors.core.base.content_cache import learned
-from app.connectors.core.base.content_cache.git_spawn import FetchObservation
-from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel
-from app.connectors.core.base.content_cache.source_choice import (
-    BOOTSTRAP_GIT,
-    AmortisedOutstanding,
-    chunk_expected_bytes,
-    data_deadline_s,
-    fetch_limits,
-    first_byte_limit_s,
-    git_rates,
-    observe_fetch,
-)
-
 
 def chunk_fetch(**kw) -> FetchObservation:
     base = {"kind": "chunk", "bytes_received": 9_700_000, "blob_bytes": 36_400_000, "elapsed_s": 2.7, "first_progress_s": 0.7}

@@ -152,7 +152,7 @@ class _Named:
         self._repo = repo
         self.full_name = full_name
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         return getattr(self._repo, name)
 
 
