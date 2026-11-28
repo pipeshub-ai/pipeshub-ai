@@ -233,7 +233,8 @@ export function createMessageAdmin(
   return createMessageAdminByParts(brokerType, kafka, redis, logger);
 }
 
-const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
+/** The notification consumer's group on every broker; the consumer opens a message sent as text under it too. */
+export const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
 const NOTIFICATION_CLIENT_ID = 'notification-consumer';
 // Above the longest one message can take: the consumer retries a failed
 // delivery for about 30 s, then tries once more and re-queues it.

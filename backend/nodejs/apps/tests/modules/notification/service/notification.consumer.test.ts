@@ -712,7 +712,10 @@ describe('notification/service/notification.consumer', () => {
       const [row] = outboxCreate.firstCall.args[0];
       expect(row).to.include({ topic: 'notification', key: 'k1' });
       expect(row.orderingKey).to.match(/^redeliver:[0-9a-f-]{36}$/);
-      expect(JSON.parse(row.value)).to.deep.equal({ ...event(), redelivery: 1 });
+      // with signing off, sent as a producer sends it: the event, plus an event id of its own
+      const { eventId, ...resent } = JSON.parse(row.value);
+      expect(resent).to.deep.equal({ ...event(), redelivery: 1 });
+      expect(eventId).to.match(/^[0-9a-f-]{36}$/);
       expect(row.nextAttemptAt.getTime()).to.equal(Date.now() + 2_000);
       expect(handler.calledOnce).to.be.true;
       expect(mockLogger.warn.calledWith('Notification re-queued after a transient failure')).to.be.true;

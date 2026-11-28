@@ -83,7 +83,7 @@ export function currentEnvelopeOrg(): string | null {
   return ctx?.source === 'envelope' && ctx.orgId ? ctx.orgId : null;
 }
 
-/** The outbox republishes `JSON.stringify(event)`, so Kafka and Redis consumers receive a string. */
+/** The outbox re-sends a notification as JSON text, so Kafka and Redis consumers receive a string. */
 function parseJsonObject(raw: string): unknown {
   try {
     return JSON.parse(raw);
@@ -92,14 +92,28 @@ function parseJsonObject(raw: string): unknown {
   }
 }
 
+/**
+ * The object a message sent as JSON text holds, else undefined. The broker's envelope check opens only an object, so
+ * the consumer opens this one through that check before anything reads it: text is never read as a notification by
+ * itself (`toBrokerMessage` refuses it).
+ */
+export function objectInText(
+  raw: unknown,
+): Record<string, unknown> | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = parseJsonObject(raw);
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 export function toBrokerMessage(
   raw: unknown,
 ): NotificationBrokerMessage | null {
-  const value = typeof raw === 'string' ? parseJsonObject(raw) : raw;
-  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }
-  const msg = value as Record<string, unknown>;
+  const msg = raw as Record<string, unknown>;
   const orgId = msg.orgId != null ? String(msg.orgId) : '';
   const type = typeof msg.type === 'string' ? msg.type : '';
   if (!isValidId(orgId) || !type) {

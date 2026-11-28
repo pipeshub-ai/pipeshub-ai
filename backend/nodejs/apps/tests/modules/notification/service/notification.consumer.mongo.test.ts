@@ -161,7 +161,10 @@ const uri = process.env.PCC_MONGO_URI;
       expect(others).to.have.length(0);
       expect(row).to.include({ topic: 'notification', status: 'pending', attempts: 0 });
       expect(row!.nextAttemptAt.getTime()).to.equal(Date.now() + 2_000);
-      expect(JSON.parse(row!.value)).to.deep.equal({ ...JSON.parse(shareEvent('s10')), redelivery: 1 });
+      // with signing off, sent as a producer sends it: the event, plus an event id of its own
+      const { eventId, ...resent } = JSON.parse(row!.value);
+      expect(resent).to.deep.equal({ ...JSON.parse(shareEvent('s10')), redelivery: 1 });
+      expect(eventId).to.be.a('string');
       expect(await Notifications.countDocuments({ orgId })).to.equal(0);
 
       insert.restore();

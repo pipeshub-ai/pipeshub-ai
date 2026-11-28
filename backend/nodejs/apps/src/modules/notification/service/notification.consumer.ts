@@ -12,8 +12,11 @@ import { enforcing, forOrg } from '../../../libs/context/orgContext';
 import { isRetryableStoreError } from '../../../libs/repositories/errors';
 import {
   DuplicateEnvelope,
+  runWithEnvelope,
+  signMessage,
   withDeliveryRecorded,
 } from '../../../libs/context/envelope';
+import { NOTIFICATION_CONSUMER_GROUP } from '../../../libs/services/message-broker.factory';
 import {
   getNotificationRepository,
   type NewNotification,
@@ -23,6 +26,7 @@ import { getOutboxRepository } from '../../../libs/repositories/outbox';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import { ValidationError } from '../../../libs/errors/validation.error';
 import { NotificationService } from './notification.service';
+import { notificationMessage } from './notification.producer';
 import {
   INotificationEmailDispatcher,
   NOTIFICATION_EMAIL_DISPATCHER,
@@ -50,6 +54,7 @@ import {
   NotificationBrokerMessage,
   brokerMessageLogMeta,
   notificationOf,
+  objectInText,
   toBrokerMessage,
 } from '../utils/notification-payload.resolver';
 import { alertFieldsInPayload } from '../utils/sandbox-capacity-alert';
@@ -110,6 +115,44 @@ const parsedValue = (value: unknown): unknown => {
 const noEmail: INotificationEmailDispatcher = {
   dispatch: () => Promise.resolve(),
 };
+
+/**
+ * `read` for each message, where a message sent as JSON text (the outbox re-sends one as text) is first opened the way
+ * the broker opens an object. The broker's envelope check lets text through unopened, so without this an unsigned
+ * message sent as text would be read even with signing enforced. Opened here, it is verified, counted and refused, its
+ * org is bound and its event id is held to the inbox, exactly as for the same message sent as an object.
+ */
+function openingText<T>(
+  read: (message: StreamMessage<T>) => Promise<void>,
+): (message: StreamMessage<T>) => Promise<void> {
+  return async (message) => {
+    const text = objectInText(message.value);
+    if (text === undefined) return read(message);
+    await runWithEnvelope(
+      BrokerTopic.NOTIFICATION,
+      text,
+      (value) => read({ ...message, value: value as T }),
+      NOTIFICATION_CONSUMER_GROUP,
+    );
+  };
+}
+
+/**
+ * What the outbox sends again for *event*: a new message with an event id of its own (so the inbox does not take it for
+ * the delivery that failed), shaped and signed as a producer sends a notification (`notificationMessage`, signed in the
+ * org bound around the call), so a consumer that enforces the envelope reads it as any signed notification.
+ */
+function resent(
+  event: NotificationBrokerMessage,
+  redelivery: number,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...event, redelivery };
+  const { eventId: _failed, ...notification } = next;
+  return signMessage(
+    BrokerTopic.NOTIFICATION,
+    notificationMessage(notification),
+  );
+}
 
 /** Tries at taking back rows whose recipient lost access since the plan, before giving up on it. */
 const TAKE_BACK_TRIES = 3;
@@ -182,7 +225,7 @@ export class NotificationConsumer {
   ): Promise<void> {
     if (this.consumer.isConnected()) {
       await this.consumer.consume(
-        async (message: StreamMessage<INotification>) => {
+        openingText(async (message: StreamMessage<INotification>) => {
           let redeliver = false;
           try {
             const { value, signedLegacy, signedBody } = notificationOf(
@@ -228,7 +271,7 @@ export class NotificationConsumer {
           } finally {
             if (!redeliver) await handler(message);
           }
-        },
+        }),
       );
     } else {
       this.logger.error(
@@ -278,7 +321,7 @@ export class NotificationConsumer {
 
   /**
    * Writes the event back to the outbox under a key of its own, so it holds
-   * up nothing else.
+   * up nothing else, signed in its org (`resent`).
    */
   private async requeue(
     event: NotificationBrokerMessage,
@@ -298,7 +341,7 @@ export class NotificationConsumer {
         topic: BrokerTopic.NOTIFICATION,
         key: key !== undefined && key !== '' ? key : event.type,
         orderingKey: `redeliver:${randomUUID()}`,
-        value: JSON.stringify({ ...event, redelivery }),
+        value: JSON.stringify(resent(event, redelivery)),
         status: 'pending',
         attempts: 0,
         nextAttemptAt: new Date(Date.now() + 1000 * 2 ** redelivery),
