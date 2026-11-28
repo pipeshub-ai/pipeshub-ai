@@ -361,20 +361,21 @@ export interface OnlineRollbackReport {
 /**
  * An online rollback that handed the store back but could not finish its job. `saved`: its checkpoint landed, so a release list it
  * carried is in the job row. `unsaved` (from `releaseAfterHandOver`): the list was only in memory; when the checkpoint did not land
- * either, nothing holds it for a rollback run again, so the rollback is not done and the job, still running, must be ended.
+ * either, nothing holds it for a rollback run again: the job, still running, must be ended, and the rollback is not done while a
+ * carrier still holds (`left`, the sentence names `reset --yes`); when every carrier let go only the job record is unfinished.
  */
 export function unfinishedJob(o: {
   why: string;
   open: boolean;
-  unsaved?: string;
+  unsaved?: { note: string; left?: true };
   saved: boolean;
   after: string;
   released: string;
 }): { ok: boolean; message: string } {
   const lost = o.unsaved !== undefined && !o.saved;
   return {
-    ok: !lost,
-    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved ?? '') : o.released}`,
+    ok: !(lost && o.unsaved?.left === true),
+    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}`,
   };
 }
 

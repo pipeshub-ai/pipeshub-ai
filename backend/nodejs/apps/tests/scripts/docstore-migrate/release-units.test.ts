@@ -79,10 +79,11 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
     expect(r.open, r.note).to.equal(true);
     expect(r.left).to.equal(undefined);
     // only the caller's save can write the list; if it fails, this is what is left
-    expect(r.unsaved)
+    expect(r.unsaved?.left).to.equal(true);
+    expect(r.unsaved?.note)
       .to.contain('qa-b: not this time')
       .and.contain('reset --yes');
-    expect(r.unsaved).to.not.contain('run `rollback` again');
+    expect(r.unsaved?.note).to.not.contain('run `rollback` again');
     expect(r.note).to.contain('stays open for qa-a, qa-b');
     expect(js.progress.release).to.deep.equal({
       pending: ['qa-a', 'qa-b'],
@@ -90,6 +91,23 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
     });
     expect(saved, 'nothing saved yet').to.deep.equal([]);
     expect(ended, 'the job is not ended').to.deep.equal([]);
+    // the online rollback's own checkpoint (finalize-checkpoint) throws too: a carrier still holds and nothing retries it
+    const unfinished = unfinishedJob({
+      why: 'injected: the save failed',
+      open: r.open,
+      saved: false,
+      after: '',
+      released: r.note,
+      ...(r.unsaved ? { unsaved: r.unsaved } : {}),
+    });
+    expect(unfinished.ok).to.equal(false);
+    expect(unfinished.message)
+      .to.contain('end the job and')
+      .and.contain('qa-b: not this time')
+      .and.contain('reset --yes');
+    expect(unfinished.message)
+      .to.not.contain('run `rollback` again')
+      .and.not.contain('stays open for');
     await js.checkpoint(); // the online rollback's own save after the release
     expect(saved.map((p) => p.release)).to.deep.equal([
       { pending: ['qa-a', 'qa-b'], end: true },
@@ -174,8 +192,10 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
         ...base,
         open: true,
         saved: false,
-        unsaved:
-          ' … (qa-b: still holding): … run `reset --yes` before a move again.',
+        unsaved: {
+          note: ' … (qa-b: still holding): … run `reset --yes` before a move again.',
+          left: true,
+        },
       });
       expect(r.ok).to.equal(false);
       expect(r.message)
@@ -184,14 +204,14 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
       expect(r.message).to.not.contain('run `rollback` again');
     });
 
-    it('a list only in memory, every carrier let go: not done, and the running job is to be ended', () => {
+    it('a list only in memory, every carrier let go: done, but the running job is to be ended', () => {
       const r = unfinishedJob({
         ...base,
         open: true,
         saved: false,
-        unsaved: ' … but every carrier let go (qa-a).',
+        unsaved: { note: ' … but every carrier let go (qa-a).' },
       });
-      expect(r.ok).to.equal(false);
+      expect(r.ok).to.equal(true);
       expect(r.message)
         .to.contain('end the job and')
         .and.contain('every carrier let go');
@@ -202,7 +222,7 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
         ...base,
         open: true,
         saved: true,
-        unsaved: ' … reset --yes …',
+        unsaved: { note: ' … reset --yes …', left: true },
       });
       expect(r.ok).to.equal(true);
       expect(r.message)
