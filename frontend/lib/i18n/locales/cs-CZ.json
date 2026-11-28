@@ -184,6 +184,7 @@
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Obraťte se na správce.",
       "engineProfileUntrusted": "Programovací engine tohoto agenta není pro toto nasazení podepsán, takže zde nemůže běžet. Obraťte se na správce.",
       "engineSandboxMissing": "Programovací enginy potřebují doplněk sandboxu, který v tomto nasazení není nainstalovaný. Obraťte se na správce.",
+      "engineRunsOff": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "configUnavailable": "Nastavení vaší organizace se teď nepodařilo načíst, proto se nic nespustilo. Za chvíli zprávu odešlete znovu.",
       "placement": "Tento agent zde pro vaši organizaci nemůže běžet. Obraťte se na správce.",
       "accountMissing": "Účet modelu tohoto agenta tu není nastaven. Požádejte svého správce, ať v Modelech AI nastaví model pro tento engine, a odešlete znovu.",
@@ -7985,6 +7986,7 @@
       "engine_unavailable": "Tento programovací engine není na tomto nasazení nainstalován.",
       "engine_profile_untrusted": "Profil tohoto enginu není pro toto nasazení podepsán.",
       "engine_sandbox_missing": "Programovací enginy potřebují doplněk sandboxu, který v tomto nasazení není nainstalovaný.",
+      "engine_runs_off": "Programovací enginy jsou na tomto serveru vypnuté.",
       "engine_profile_widening": "Vaše organizace to nepovoluje."
     },
     "agent": {
@@ -8023,12 +8025,16 @@
         "engine_unavailable": "V tomto nasazení není nainstalován",
         "engine_profile_untrusted": "Profil není pro toto nasazení podepsán",
         "engine_sandbox_missing": "Programovací enginy potřebují doplněk sandboxu, v tomto nasazení není nainstalovaný",
+        "engine_runs_off": "Programovací enginy jsou na tomto serveru vypnuté",
         "offering_not_permitted": "Není k dispozici v tomto druhu instalace s modely vaší organizace",
         "engine_profile_widening": "Vaše organizace už ho nepovoluje",
         "engine_isolation_unavailable": "Vyžaduje na tomto serveru běhové prostředí sandboxu gVisor",
         "engine_group_required": "Mohou ho používat jen některé skupiny ve vaší organizaci"
       },
       "notInstalledHow": "{{engine}} není na tomto serveru nainstalován, takže ho zatím nelze vybrat. Nejde o nastavení: kdo spravuje váš server PipesHub, ho nainstaluje příkazem {{command}} a pak ho tu půjde vybrat.",
+      "notInstalledClaudeCode": "{{engine}} není na tomto serveru nainstalovaný, takže ho zatím nelze vybrat. Vyžaduje Claude Code {{version}} sestavený z vaší vlastní binárky claude – viz {{command}}.",
+      "runsOffAdmin": "Programovací enginy jsou na tomto serveru vypnuté. Nastavte HARNESS_ENGINE_RUNS=true (Docker Compose: ./install.sh --enable-engines) a restartujte.",
+      "runsOffMember": "Programovací enginy na tomto serveru zatím nejsou nastavené. Obraťte se na správce.",
       "isolation": {
         "required": "Kódovací enginy vyžadují na tomto serveru běhové prostředí sandboxu gVisor —",
         "guide": "návod k instalaci",

@@ -75,6 +75,7 @@
       "engineUnavailable": "Die Programmier-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "engineProfileUntrusted": "Die Programmier-Engine dieses Agenten ist für diese Bereitstellung nicht signiert und kann hier nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "engineSandboxMissing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist. Wende dich an deinen Admin.",
+      "engineRunsOff": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wende dich an deinen Admin.",
       "configUnavailable": "Die Einstellungen Ihrer Organisation konnten gerade nicht geladen werden, daher wurde nichts gestartet. Senden Sie Ihre Nachricht gleich noch einmal.",
       "placement": "Dieser Agent kann auf diesem Server für Ihre Organisation nicht laufen. Wenden Sie sich an Ihren Administrator.",
       "accountMissing": "Das Modellkonto dieses Agenten ist hier nicht eingerichtet. Bitten Sie Ihren Admin, unter KI-Modelle ein Modell für diese Engine einzurichten, und senden Sie dann erneut.",
@@ -7789,6 +7790,7 @@
       "engine_unavailable": "Diese Coding-Engine ist in dieser Bereitstellung nicht installiert.",
       "engine_profile_untrusted": "Das Profil dieser Engine ist für diese Bereitstellung nicht signiert.",
       "engine_sandbox_missing": "Coding-Engines brauchen das Sandbox-Add-on, das in dieser Installation nicht installiert ist.",
+      "engine_runs_off": "Coding-Engines sind auf diesem Server ausgeschaltet.",
       "engine_profile_widening": "Ihre Organisation erlaubt das nicht."
     },
     "agent": {
@@ -7827,12 +7829,16 @@
         "engine_unavailable": "In dieser Bereitstellung nicht installiert",
         "engine_profile_untrusted": "Profil für diese Bereitstellung nicht signiert",
         "engine_sandbox_missing": "Coding-Engines brauchen das Sandbox-Add-on, in dieser Installation nicht installiert",
+        "engine_runs_off": "Coding-Engines sind auf diesem Server ausgeschaltet",
         "offering_not_permitted": "In dieser Installationsart mit den Modellen Ihrer Organisation nicht verfügbar",
         "engine_profile_widening": "Von Ihrer Organisation nicht mehr erlaubt",
         "engine_isolation_unavailable": "Benötigt die gVisor-Sandbox-Laufzeit auf diesem Server",
         "engine_group_required": "Nur einige Gruppen Ihrer Organisation können sie nutzen"
       },
       "notInstalledHow": "{{engine}} ist auf diesem Server nicht installiert und kann daher noch nicht gewählt werden. Das ist keine Einstellung: Wer Ihren PipesHub-Server betreibt, installiert es mit {{command}}; danach kann es hier gewählt werden.",
+      "notInstalledClaudeCode": "{{engine}} ist auf diesem Server nicht installiert und kann deshalb noch nicht gewählt werden. Benötigt wird Claude Code {{version}}, gebaut aus deinem eigenen claude-Binary – siehe {{command}}.",
+      "runsOffAdmin": "Coding-Engines sind auf diesem Server ausgeschaltet. Setze HARNESS_ENGINE_RUNS=true (Docker Compose: ./install.sh --enable-engines) und starte neu.",
+      "runsOffMember": "Coding-Engines sind auf diesem Server noch nicht eingerichtet. Wende dich an deinen Admin.",
       "isolation": {
         "required": "Coding-Engines benötigen die gVisor-Sandbox-Laufzeit auf diesem Server —",
         "guide": "Installationsanleitung",

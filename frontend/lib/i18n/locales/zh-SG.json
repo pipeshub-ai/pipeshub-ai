@@ -160,6 +160,7 @@
       "engineUnavailable": "此代理的编程引擎目前无法在此部署上运行。请联系你的管理员。",
       "engineProfileUntrusted": "此代理的编程引擎未针对此部署签名，因此无法在此运行。请联系你的管理员。",
       "engineSandboxMissing": "编程引擎需要沙盒插件，此部署未安装。请联系你的管理员。",
+      "engineRunsOff": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "configUnavailable": "暂时无法加载你所在组织的设置，因此没有启动任何操作。请稍后重新发送消息。",
       "placement": "此智能体无法为你的组织在此服务器上运行。请联系管理员。",
       "accountMissing": "此代理的模型账户在这里尚未设置。请让你的管理员在 AI 模型中为此引擎设置一个模型，然后再发送。",
@@ -7738,6 +7739,7 @@
       "engine_unavailable": "此部署中未安装该编程引擎。",
       "engine_profile_untrusted": "该引擎的配置文件未针对此部署签名。",
       "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装。",
+      "engine_runs_off": "此服务器上的编程引擎已关闭。",
       "engine_profile_widening": "你的组织不允许这样做。"
     },
     "agent": {
@@ -7776,12 +7778,16 @@
         "engine_unavailable": "此部署中未安装",
         "engine_profile_untrusted": "配置文件未针对此部署签名",
         "engine_sandbox_missing": "编程引擎需要沙盒插件，此部署未安装",
+        "engine_runs_off": "此服务器上的编程引擎已关闭",
         "offering_not_permitted": "此安装类型下，使用你组织的模型时不可用",
         "engine_profile_widening": "你的组织已不再允许",
         "engine_isolation_unavailable": "此服务器需要 gVisor 沙箱运行时",
         "engine_group_required": "您的组织中只有部分群组可以使用"
       },
       "notInstalledHow": "此服务器未安装 {{engine}}，因此暂时无法选择。这不是一项设置：运行您的 PipesHub 服务器的人员使用 {{command}} 安装后，即可在此处选择。",
+      "notInstalledClaudeCode": "{{engine}} 未安装在此服务器上，因此暂时无法选择。需要 Claude Code {{version}}，用你自己的 claude 可执行文件构建——参见 {{command}}。",
+      "runsOffAdmin": "此服务器上的编程引擎已关闭。设置 HARNESS_ENGINE_RUNS=true（Docker Compose：./install.sh --enable-engines）并重启。",
+      "runsOffMember": "此服务器尚未设置编程引擎。请联系你的管理员。",
       "isolation": {
         "required": "编码引擎需要此服务器上的 gVisor 沙箱运行时 —",
         "guide": "安装指南",

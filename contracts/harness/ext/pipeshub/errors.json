@@ -535,10 +535,21 @@
       "status": 409,
       "retryable": false,
       "group": "conflict",
-      "meaning": "Coding engines need the engine sandbox add-on (the egress proxy their gateways are reached through; agent-sandbox on Kubernetes, P5.3), which this deployment does not have: Helm today (recs2).",
+      "meaning": "Coding engines need the engine sandbox add-on (the egress proxy their gateways are reached through; agent-sandbox on Kubernetes, P5.3), which this deployment does not have: Helm today (recs2). Reported by the sandbox broker's health (engineSandbox: missing); workers that run no engines are ENGINE_RUNS_OFF.",
       "nextAction": {
         "kind": "ask_admin",
         "text": "Coding engines need the sandbox add-on, which is not installed here. Ask your admin."
+      }
+    },
+    {
+      "code": "ENGINE_RUNS_OFF",
+      "status": 409,
+      "retryable": false,
+      "group": "conflict",
+      "meaning": "Live workers prove none of them runs coding engines (none advertises executor_engine): HARNESS_ENGINE_RUNS is off, or the sandbox broker could not be reached when the worker started. The sandbox add-on may well be installed (that is ENGINE_SANDBOX_MISSING); an admin sets HARNESS_ENGINE_RUNS=true (Docker Compose: ./install.sh --enable-engines) and restarts.",
+      "nextAction": {
+        "kind": "ask_admin",
+        "text": "Coding engines aren't set up on this server yet. Ask your admin."
       }
     },
     {
