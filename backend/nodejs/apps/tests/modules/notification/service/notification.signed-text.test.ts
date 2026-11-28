@@ -18,6 +18,8 @@ import {
   signMessage,
 } from '../../../../src/libs/context/envelope';
 import { MemInbox } from '../../../helpers/memory-inbox';
+import { runPartition } from '../../../helpers/kafka-partition';
+import { createNotificationMessageConsumer } from '../../../../src/libs/services/message-broker.factory';
 import * as RecipientResolver from '../../../../src/modules/notification/utils/notification-recipient.resolver';
 
 // A notification can reach the consumer as JSON text: the outbox re-sends one that way, and any writer to the broker
@@ -31,7 +33,7 @@ describe('notification/service/notification.signed-text', () => {
   const userA = id();
   const userB = id();
   const GROUP = 'notification-consumer-group';
-  let savedEnv: { sign: string | undefined; mode: string | undefined };
+  let savedEnv: { sign: string | undefined; mode: string | undefined; broker: string | undefined };
   let broker: any;
   let logger: any;
   let stored: Array<{ org: string | undefined; doc: Record<string, unknown> }>;
@@ -70,7 +72,11 @@ describe('notification/service/notification.signed-text', () => {
   };
 
   beforeEach(async () => {
-    savedEnv = { sign: process.env.ENVELOPE_SIGN, mode: process.env.ORG_CONTEXT_MODE };
+    savedEnv = {
+      sign: process.env.ENVELOPE_SIGN,
+      mode: process.env.ORG_CONTEXT_MODE,
+      broker: process.env.MESSAGE_BROKER,
+    };
     process.env.ENVELOPE_SIGN = 'true';
     process.env.ORG_CONTEXT_MODE = 'enforce';
     const key = deriveKey('notification-signed-text-test');
@@ -109,6 +115,7 @@ describe('notification/service/notification.signed-text', () => {
     for (const [name, value] of [
       ['ENVELOPE_SIGN', savedEnv.sign],
       ['ORG_CONTEXT_MODE', savedEnv.mode],
+      ['MESSAGE_BROKER', savedEnv.broker],
     ] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -275,6 +282,42 @@ describe('notification/service/notification.signed-text', () => {
       await deliver(row.value);
 
       expect(stored).to.have.length(1);
+    });
+  });
+
+  describe('over Kafka, where the notification consumer commits each offset once its message is handled', () => {
+    it('a notification refused as text is counted, logged and committed past: the next one on its partition is stored', async () => {
+      process.env.MESSAGE_BROKER = 'kafka';
+      const appConfig = { kafka: { brokers: ['localhost:9092'] }, redis: { host: 'localhost', port: 6379 } } as never;
+      const connection = createNotificationMessageConsumer(appConfig, logger);
+      const committed: string[] = [];
+      const kafkajs = {
+        connect: sinon.stub().resolves(),
+        run: sinon.stub().resolves(),
+        commitOffsets: sinon.stub().callsFake(async ([c]: Array<{ offset: string }>) => {
+          committed.push(c!.offset);
+        }),
+      };
+      (connection as unknown as { consumer: typeof kafkajs }).consumer = kafkajs;
+      await connection.connect();
+      const service = { sendToUser: sinon.stub() } as unknown as NotificationService;
+      await new NotificationConsumer(connection, logger, service).consume(sinon.stub().resolves());
+      const eachMessage = kafkajs.run.firstCall.args[0].eachMessage;
+      await publish(orgA, notification(orgA, userA));
+      const before = stripped();
+
+      const delivered = await runPartition(eachMessage, [
+        JSON.stringify(JSON.stringify(notification(orgA, userB, 'Unsigned'))),
+        JSON.stringify(wire[0]),
+      ]);
+
+      expect(delivered, 'the refused one is delivered once').to.deep.equal(['41', '42']);
+      expect(committed).to.deep.equal(['42', '43']);
+      expect(stripped()).to.equal(before + 1);
+      expect(logger.error.calledWith('Error processing message', sinon.match({ error: 'ctx_stripped' }))).to.equal(true);
+      expect(stored).to.have.length(1);
+      expect(stored[0]!.org).to.equal(orgA);
+      expect(stored[0]!.doc).to.include({ orgId: orgA, title: 'Sync failed', assignedTo: userA });
     });
   });
 });

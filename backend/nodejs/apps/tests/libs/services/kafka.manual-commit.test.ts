@@ -4,9 +4,12 @@ import sinon from 'sinon';
 import { Kafka } from 'kafkajs';
 import { createMockLogger, MockLogger } from '../../helpers/mock-logger';
 import { stubGetRedisProvider, createFakeRedisProvider } from '../../helpers/fake-redis-provider';
+import { runPartition } from '../../helpers/kafka-partition';
 import { KafkaConfig } from '../../../src/libs/types/kafka.types';
 import { MessageBrokerType } from '../../../src/libs/types/messaging.types';
 import { BaseKafkaConsumerConnection } from '../../../src/libs/services/kafka.service';
+import { EnvelopeRejected, configureEnvelope, deriveKey, sign } from '../../../src/libs/context/envelope';
+import { makeOrgContext } from '../../../src/libs/context/orgContext';
 import {
   createMailMessageConsumer,
   createNotificationMessageConsumer,
@@ -52,6 +55,7 @@ describe('Kafka consumer: opt-in manual commit', () => {
 
   afterEach(() => {
     sinon.restore();
+    configureEnvelope(null);
     delete process.env.MESSAGE_BROKER;
   });
 
@@ -93,6 +97,61 @@ describe('Kafka consumer: opt-in manual commit', () => {
         [[{ topic: 'notification', partition: 2, offset: '42' }]],
         [[{ topic: 'notification', partition: 2, offset: '43' }]],
       ]);
+    });
+
+    describe('a refused message', () => {
+      const committedPast = [
+        [[{ topic: 'notification', partition: 2, offset: '42' }]],
+        [[{ topic: 'notification', partition: 2, offset: '43' }]],
+      ];
+
+      it('is logged and committed past, so the next message on its partition is delivered', async () => {
+        const key = deriveKey('kafka-manual-commit-test');
+        configureEnvelope(async () => [key]);
+        const ctx = makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' });
+        const signed = sign(key, 'notification', { orgId: 'org_a', n: 1 }, ctx);
+        const forged = { ...signed, payload: JSON.stringify({ orgId: 'org_a', n: 666 }) };
+        const next = sign(key, 'notification', { orgId: 'org_a', n: 2 }, ctx);
+        const handler = sinon.stub().resolves();
+        const eachMessage = await consumeWith(handler, true);
+
+        const delivered = await runPartition(eachMessage, [JSON.stringify(forged), JSON.stringify(next)]);
+
+        expect(delivered, 'the refused message is delivered once').to.deep.equal(['41', '42']);
+        expect(kafkaConsumer.commitOffsets.args).to.deep.equal(committedPast);
+        expect(handler.calledOnce).to.be.true;
+        expect(handler.firstCall.args[0].value.payload).to.deep.equal({ orgId: 'org_a', n: 2 });
+        expect(logger.error.calledOnceWith('Error processing message', sinon.match({ error: 'bad_signature' }))).to.be
+          .true;
+      });
+
+      it('is committed past when its handler refuses it (the notification consumer opens a message sent as text)', async () => {
+        const handler = sinon.stub().resolves();
+        handler.onFirstCall().rejects(new EnvelopeRejected('ctx_stripped'));
+        const eachMessage = await consumeWith(handler, true);
+
+        const delivered = await runPartition(eachMessage, [
+          JSON.stringify(JSON.stringify({ n: 1 })),
+          JSON.stringify({ n: 2 }),
+        ]);
+
+        expect(delivered).to.deep.equal(['41', '42']);
+        expect(kafkaConsumer.commitOffsets.args).to.deep.equal(committedPast);
+        expect(handler.secondCall.args[0].value).to.deep.equal({ n: 2 });
+      });
+    });
+
+    it('delivers a message whose handler failed again and again, uncommitted, while the next one waits', async () => {
+      const handler = sinon.stub().rejects(new Error('outbox down'));
+      const eachMessage = await consumeWith(handler, true);
+
+      const delivered = await runPartition(eachMessage, [JSON.stringify({ n: 1 }), JSON.stringify({ n: 2 })], {
+        rounds: 3,
+      });
+
+      expect(delivered).to.deep.equal(['41', '41', '41']);
+      expect(kafkaConsumer.commitOffsets.called).to.be.false;
+      expect(handler.args.map(([m]) => m.value)).to.deep.equal([{ n: 1 }, { n: 1 }, { n: 1 }]);
     });
   });
 

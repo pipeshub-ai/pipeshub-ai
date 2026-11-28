@@ -21,7 +21,11 @@ import {
   contextFromEnvelope,
   newSystemRoot,
 } from '../context/request-context';
-import { runWithEnvelope, signMessage } from '../context/envelope';
+import {
+  EnvelopeRejected,
+  runWithEnvelope,
+  signMessage,
+} from '../context/envelope';
 import {
   DocStoreReadOnlyError,
   isRetryableStoreError,
@@ -332,8 +336,14 @@ export abstract class BaseKafkaConsumerConnection
               });
               // A store that is frozen or away is not a bad message: let KafkaJS see the failure so the offset is not committed.
               if (isRetryableStoreError(error)) throw error;
-              // Uncommitted, so it comes back; an unreadable message is skipped.
-              if (manualCommit && handling) {
+              // A handler that failed leaves the offset uncommitted, so the message comes back. An unreadable message is
+              // skipped, and so is a refused one (as with auto-commit, and on the other brokers): it would be refused
+              // every time it came back, and nothing behind it on its partition would be delivered.
+              if (
+                manualCommit &&
+                handling &&
+                !(error instanceof EnvelopeRejected)
+              ) {
                 throw error;
               }
             }
