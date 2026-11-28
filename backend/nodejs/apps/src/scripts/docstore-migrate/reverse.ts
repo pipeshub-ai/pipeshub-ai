@@ -451,18 +451,28 @@ const named = (xs: Array<{ name: string; why: string }>): string =>
 /**
  * After a hand-over: the carriers let go of what only the move held. Which ones are to let go is written in the job before any of them
  * runs; the list then shrinks to the ones that did not, and a job this rollback ends is ended only after that write (a rollback run
- * again finishes either). `open`: the job stays open for the release (the caller must not end it); the sentence says what is left.
+ * again finishes either). When that first write fails the carriers still run (each may run twice): MongoDB is the store now, so a
+ * rollback run again would find nothing to resume. `open`: the job stays open for the release (the caller must not end it); `left`:
+ * a carrier did not let go and no job holds it for a retry (the rollback is not done); `unsaved`: the list is in the caller's job in
+ * memory only, so the caller's own save must write it: if that save fails, this is what is left (its `note` instead of `note`, which
+ * promises a retry; `left` when a carrier still holds); the sentence says what is left.
  */
 export async function releaseAfterHandOver(
   rt: MigrationRuntime,
   o: { js?: JobState; failAt?: string; phase?: string } = {},
-): Promise<{ note: string; open: boolean }> {
+): Promise<{
+  note: string;
+  open: boolean;
+  left?: true;
+  unsaved?: { note: string; left?: true };
+}> {
   const carriers = carriersFor().filter((c) => c.released !== undefined);
   if (carriers.length === 0) return { note: '', open: false };
   const names = carriers.map((c) => c.name);
   // the online rollback ends its own job (and writes its phase with the record); the offline one ends a job only if it started it here
   let js = o.js;
   let end = Boolean(o.js);
+  let unrecorded: string | undefined;
   const beforeSave = (): void => {
     if (hookOn(o.failAt, 'release-record'))
       throw new Error('injected: the release could not be recorded');
@@ -500,26 +510,41 @@ export async function releaseAfterHandOver(
       }
     }
   } catch (e) {
-    // no carrier runs without the record: one that failed would have nothing to retry it
-    return {
-      note: ` The carriers' release did not start: it could not be recorded (${errText(e)}), so no carrier let go of what the move held in PostgreSQL (${names.join(', ')}): remove what they hold by hand before a move again.`,
-      open: false,
-    };
+    unrecorded = errText(e);
   }
   const failed = await releaseCarried(
     carryPg(rt),
     carriers,
     hookOn(o.failAt, 'released'),
   );
+  // no job holds a list to retry from: say what is left, and `left` makes the rollback report it as not done
+  const unheld = (): { note: string; open: false; left?: true } =>
+    failed.length
+      ? {
+          note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), and some did not let go of what the move held in PostgreSQL (${named(failed)}): nothing is left to retry them, so run \`reset --yes\` before a move again (it clears what every carrier holds).`,
+          open: false,
+          left: true,
+        }
+      : {
+          note: ` The carriers' release could not be recorded (${unrecorded ?? ''}), but every carrier let go (${names.join(', ')}).`,
+          open: false,
+        };
+  if (!js) return unheld();
   js.progress.release = { pending: failed.map((f) => f.name), end };
   try {
     await js.checkpoint();
   } catch (e) {
+    // the list was never written and no caller saves this job again (the offline rollback, attached to the move's job)
+    if (unrecorded !== undefined && !o.js) {
+      js.progress.release = undefined;
+      return unheld();
+    }
     // the job still names every carrier (each release may run twice): in memory too, so that no later save writes a list nobody named
     js.progress.release = { pending: names, end };
     return {
       note: ` The carriers' release could not be saved (${errText(e)})${failed.length ? `, and some did not let go (${named(failed)})` : ''}: job ${String(js.id)} stays open for ${names.join(', ')}: ${RETRY_RELEASE}.`,
       open: true,
+      ...(unrecorded !== undefined ? { unsaved: unheld() } : {}),
     };
   }
   if (failed.length > 0)
@@ -657,11 +682,11 @@ async function rollbackLocked(
         throw new Error(`${h.why}.${note}`);
       }
       const cur = await JobState.latest(rt);
-      const { note: released } = await releaseAfterHandOver(rt, {
+      const { note: released, left } = await releaseAfterHandOver(rt, {
         failAt: o.failAt,
       });
       return {
-        ok: true,
+        ok: !left,
         mode: 'no_pg_writes',
         verify: v,
         message: `PostgreSQL equals MongoDB (job ${String(cur?.id ?? '-')}): nothing was written there. MongoDB is the live store again: set DOC_STORE=mongo and start the application.${h.note}${released}`,
@@ -701,11 +726,11 @@ async function rollbackLocked(
       const note = await release();
       throw new Error(`${h.why}.${note}`);
     }
-    const { note: released } = await releaseAfterHandOver(rt, {
+    const { note: released, left } = await releaseAfterHandOver(rt, {
       failAt: o.failAt,
     });
     return {
-      ok: true,
+      ok: !left,
       mode: 'reverse',
       verify: after,
       ...r,
