@@ -58,6 +58,7 @@ FSCK_TOLERATED: Final = (
 FSCK_FATAL: Final = frozenset({"hasDotgit", "hasDotdot", "hasDot", "fullPathname", "duplicateEntries", "treeNotSorted"})
 
 _SHA: Final = re.compile(r"[0-9a-f]{40}")
+_MEANINGFUL_IO: Final = 1 << 20  # bytes of group I/O that count as the work moving (git reads and writes in blocks far larger)
 _PERCENT: Final = re.compile(r"([A-Za-z][A-Za-z ]+?):\s+(\d{1,3})%")
 
 
@@ -314,6 +315,7 @@ async def run_git(
     stopped = stalled = False
     last_data: object = progress_of() if progress_of else 0
     last_io = 0
+    io_mark = 0
     data_at = started  # when the received data (a growing file) last moved
     # Lines on stderr and I/O of the group are weak signs of life (a host can send them for ever without sending the
     # pack): they extend the stall limit only while the data moves, or for ``weak_life_s`` since it last did.
@@ -335,6 +337,10 @@ async def run_git(
                         alive()
                     elif io_now != last_io:
                         alive()
+                    # Group I/O is progress of the work (a connectivity check reads the whole received pack, silently) only
+                    # when it is a real volume: a host's trickle of a few bytes a second is not.
+                    if io_now - io_mark >= _MEANINGFUL_IO:
+                        io_mark, data_at = io_now, time.monotonic()
                     last_io = io_now
                 moment = time.monotonic()
                 if silence_s is not None and moment - seen["at"] > silence_s:

@@ -238,3 +238,22 @@ async def test_a_build_whose_percentage_moves_is_alive_and_one_that_repeats_itse
     assert alive.returncode == 0 and not alive.stalled, "a build whose percentage moved was killed"
     dead = await run_git(["x"], git_bin=stuck, **kw)
     assert dead.stalled, "a line repeating one percentage kept the fetch alive"
+
+
+@needs_setpriv
+async def test_a_silent_phase_that_reads_megabytes_is_progress_but_a_byte_trickle_is_not(tmp_path) -> None:
+    """The connectivity check of a received pack prints nothing, changes no file and takes as long as the pack is big (under
+    a memory limit, minutes): its I/O volume is the progress. A few bytes a second is a sign of life, not progress."""
+    from harness_core.repos.git_cli import git_env
+
+    data = tmp_path / "data"
+    data.write_bytes(bytes(32 * 1024 * 1024))
+    reader = tmp_path / "reader-git"
+    reader.write_text(f"#!/usr/bin/env python3\nimport time\nend = time.monotonic() + 4\nwhile time.monotonic() < end:\n    open({str(data)!r}, 'rb').read(4 * 1024 * 1024)\n    time.sleep(0.1)\n")
+    reader.chmod(0o755)
+    trickle = tmp_path / "trickle-git"
+    trickle.write_text(f"#!/usr/bin/env python3\nimport time\nend = time.monotonic() + 30\nwhile time.monotonic() < end:\n    open({str(data)!r}, 'rb').read(16)\n    time.sleep(0.1)\n")
+    trickle.chmod(0o755)
+    kw = {"env": git_env(tmp_path), "tick_s": 0.05, "silence_s": 5.0, "progress_of": lambda: 0, "weak_life_s": 1.0}
+    assert not (await run_git(["x"], git_bin=str(reader), **kw)).stalled
+    assert (await run_git(["x"], git_bin=str(trickle), **kw)).stalled

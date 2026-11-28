@@ -72,6 +72,20 @@ async def main(url: str, ca: str, cache: str, shas_file: str, result_file: str) 
 
     # the product's own stall rule from its priors (nothing learned yet), not a fixed number
     observed: list[dict[str, float | None]] = []
+    runs: list[dict[str, object]] = []
+    from app.connectors.core.base.content_cache import content_fetch
+
+    real_run_git = content_fetch.run_git
+
+    async def traced(*args: object, **kw: object) -> object:
+        result = await real_run_git(*args, **kw)  # type: ignore[arg-type]
+        runs.append({
+            "elapsed_s": result.elapsed_s, "first_progress_s": result.first_progress_s, "gap_p99_s": result.gap_p99_s,
+            "stalled": result.stalled, "returncode": result.returncode, "silence_s": kw.get("silence_s"),
+        })
+        return result
+
+    content_fetch.run_git = traced  # type: ignore[assignment]
     content = ContentCache(
         Path(cache), remote, ca_file=ca, tick_s=0.2,
         observer=lambda o: observed.append({"first_progress_s": o.first_progress_s, "gap_p99_s": o.gap_p99_s, "elapsed_s": o.elapsed_s}),
@@ -88,7 +102,7 @@ async def main(url: str, ca: str, cache: str, shas_file: str, result_file: str) 
     events = dict(row.split() for row in (cgroup / "memory.events").read_text().splitlines())
     Path(result_file).write_text(json.dumps({
         "fetched": result.fetched, "missing": len(result.missing), "failure": None if result.failure is None else result.failure.kind,
-        "received": result.bytes_received, "observed": observed, "git_anon_peak_bytes": sampler.peak_kib * 1024,
+        "received": result.bytes_received, "observed": observed, "runs": runs, "git_anon_peak_bytes": sampler.peak_kib * 1024,
         "events": {k: int(v) for k, v in events.items()}, "memory_max": (cgroup / "memory.max").read_text().strip(),
         "memory_peak": int((cgroup / "memory.peak").read_text()) if (cgroup / "memory.peak").exists() else None,
     }))

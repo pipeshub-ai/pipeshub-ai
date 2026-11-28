@@ -102,7 +102,7 @@ async def test_a_pack_larger_than_memory_max_is_fetched_without_an_oom_kill(tmp_
         await host.stop()
     got = json.loads(result_file.read_text())
     limit = MEMORY_MAX_MB * 1024 * 1024
-    assert got["failure"] is None and got["fetched"] == count and got["missing"] == 0, got
+    assert got["failure"] is None and got["fetched"] == count and got["missing"] == 0, json.dumps(got)
     assert got["received"] > 2 * limit, f"the control: the pack ({got['received']} bytes) must exceed memory.max ({limit}) to prove reclaim"
     assert got["events"].get("oom_kill", 0) == 0 and got["events"].get("oom", 0) == 0, got["events"]
     assert got["events"].get("max", 0) > 0, "the limit was never reached: the test did not exercise reclaim"
