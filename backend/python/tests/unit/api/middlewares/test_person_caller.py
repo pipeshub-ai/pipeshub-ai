@@ -17,6 +17,7 @@ NOT_A_PERSON: dict[str, dict[str, Any] | None] = {
     "service token": {**PERSON, "token_type": AuthTokenType.SCOPED.value},
     "client credentials": {**PERSON, "isOAuth": True, SERVICE_IDENTITY_CLAIM: False},
     "client credentials for a service account": {**PERSON, "isOAuth": True, SERVICE_IDENTITY_CLAIM: True},
+    "client credentials naming no identity": {**PERSON, "isOAuth": True, "client_id": PERSON["userId"]},
     "service account": {**PERSON, "isServiceAccount": True},
     "no org": {"userId": "u-1"},
     "no user": {"orgId": "org-1"},
@@ -27,6 +28,7 @@ NOT_A_PERSON: dict[str, dict[str, Any] | None] = {
 def test_a_person_and_their_own_tokens_act_as_a_person() -> None:
     assert acts_as_a_person(PERSON)
     assert acts_as_a_person({**PERSON, "isOAuth": True, "oauthScopes": ["agent:execute"]})
+    assert acts_as_a_person({**PERSON, "isOAuth": True, "client_id": "client-app-1"})
 
 
 @pytest.mark.parametrize("who", list(NOT_A_PERSON))
