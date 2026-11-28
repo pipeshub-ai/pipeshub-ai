@@ -22,6 +22,7 @@ from app.services.messaging.config import (
 from app.services.messaging.consumer_concurrency import ProgressRequeue, StageAdmission
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.worker_loop import WorkerLoop
+from tests.support.eventually import until
 
 LOG = getLogger("pg-consumer-cut")
 CFG = RedisStreamsConfig(topics=["t"], group_id="g")
@@ -40,6 +41,7 @@ class _Leases:
         self.released: list[tuple[str, str]] = []
         self.order = order
         self.lost_pools: set[str] = set()   # pools whose lease the manager reports as no longer ours
+        self.renewals = 0
 
     async def try_acquire(self, pool: str, holder: str, *_a: object) -> bool:
         self.acquired.append((pool, holder))
@@ -48,9 +50,10 @@ class _Leases:
     async def release(self, pool: str, holder: str) -> None:
         self.released.append((pool, holder))
         if self.order is not None:
-            self.order.append("release")
+            self.order.append("release record" if pool.startswith("record:") else "release slot")
 
     async def renew_many(self, leases: list, _ttl: float) -> dict:
+        self.renewals += 1
         return {lease: lease[0] not in self.lost_pools for lease in leases}
 
 
@@ -228,18 +231,19 @@ async def test_record_budget_reschedule_from_another_thread_is_posted_to_its_loo
         assert armed.expired() is False
 
 
-async def test_the_leases_are_released_only_after_the_handler_has_unwound(worker) -> None:
-    """A counted timeout (no progress) and a cut (progress): the handler's cleanup writes the record, so the record lease outlives it."""
+async def test_the_record_lease_is_released_only_after_the_handler_has_unwound(worker) -> None:
+    """A counted timeout (no progress) and a cut (progress): the handler's cleanup writes the record, so the record lease outlives it.
+    The slot is a capacity permit, not the write lock: it is not held for the cleanup."""
     for beats, expected in ((0, TimeoutError), (3, ProgressRequeue)):
         order: list = []
         c = _consumer(worker, _embedding_handler(beats=beats, commits=[], order=order, unwind_s=0.6), order)
         with pytest.raises(expected):
             await c._drive_indexing(_parsed(), "message:1")
-        assert order.index("unwound") < order.index("release"), (beats, order)
-        assert order.count("release") == 2 and not c._leases
+        assert [o for o in order if o != "commit"] == ["release slot", "unwound", "release record"], (beats, order)
+        assert not c._leases
 
 
-async def test_a_handler_that_outlasts_the_unwind_bound_keeps_its_leases_and_says_so(worker, monkeypatch, caplog) -> None:
+async def test_a_handler_that_outlasts_the_unwind_bound_has_its_leases_released_and_says_so(worker, monkeypatch, caplog) -> None:
     from app.services.messaging.postgres import consumer as mod
     from app.utils import indexing_timing as timing
 
@@ -253,10 +257,35 @@ async def test_a_handler_that_outlasts_the_unwind_bound_keeps_its_leases_and_say
         await c._drive_indexing(parsed, "message:1")
     assert commits == []   # not read while the handler may still change it: counted
     assert {"unwind_timeout_s": 0.2} in noted   # on the record's index.end line
-    assert c.concurrency_manager.released == []   # type: ignore[attr-defined]  # not released while it may write: they expire
-    assert not c._leases                          # and are no longer renewed
+    leases = c.concurrency_manager
+    assert sorted(leases.released) == sorted(leases.acquired)   # type: ignore[attr-defined]  # released at the bound, not dropped
+    assert not c._leases                                          # and no longer renewed
     # The timeout is re-raised and index.end writes it: a second WARNING here would log one failure twice.
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "rec-9" in r.getMessage()]
+
+
+class _GatedCleanup:
+    """A handler whose cleanup says when it starts and then waits, on the worker loop, until the test lets it finish."""
+
+    def __init__(self, worker: WorkerLoop, order: list) -> None:
+        self.claim_loop = asyncio.get_running_loop()
+        self.worker = worker
+        self.order = order
+        self.started = asyncio.Event()       # on the claim loop
+        self._gate: list[asyncio.Event] = []  # made on the worker loop, where the cleanup waits on it
+
+    async def handler(self, _msg: object) -> AsyncIterator[SimpleNamespace]:
+        self._gate.append(asyncio.Event())
+        try:
+            await asyncio.sleep(30)
+        finally:
+            self.claim_loop.call_soon_threadsafe(self.started.set)
+            await self._gate[0].wait()
+            self.order.append("unwound")
+        yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
+
+    def finish(self) -> None:
+        self.worker.loop.call_soon_threadsafe(self._gate[0].set)  # type: ignore[union-attr]
 
 
 async def test_a_lease_lost_while_waiting_for_the_unwind_is_handed_back_as_held(worker) -> None:
@@ -264,15 +293,108 @@ async def test_a_lease_lost_while_waiting_for_the_unwind_is_handed_back_as_held(
     from app.services.messaging.postgres.consumer import RecordHeld
 
     order: list = []
-    c = _consumer(worker, _embedding_handler(beats=3, commits=[], order=order, unwind_s=1.0), order)
+    gated = _GatedCleanup(worker, order)
+    c = _consumer(worker, gated.handler, order)
     run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
-    await asyncio.sleep(BUDGET_S + 0.3)       # the budget has ended; the handler is still cleaning up
-    assert not run.done() and "unwound" not in order
+    await asyncio.wait_for(gated.started.wait(), 5)   # the budget has ended and the handler is cleaning up
+    assert not run.done()
     c.concurrency_manager.lost_pools.add(next(p for p, _h in c.concurrency_manager.acquired if p.startswith("record:")))  # type: ignore[attr-defined]
     await c._renew_leases()                   # what the claim heartbeat does: cancels the task that holds the lease
+    await asyncio.sleep(0)                    # the cancel reaches the wait for the cleanup
+    assert not run.done() and "release record" not in order
+    gated.finish()
     with pytest.raises(RecordHeld):
         await asyncio.wait_for(run, 5)
-    assert order.index("unwound") < order.index("release")   # even then the cleanup is waited for before the leases go
+    assert order.index("unwound") < order.index("release record")   # even then the cleanup is waited for before the lease goes
+
+
+async def test_a_handler_blocked_in_a_synchronous_call_does_not_hold_the_record(worker, monkeypatch) -> None:
+    """The worker loop cannot take the cancel, so no cleanup can start: both leases go once it has not answered in time."""
+    from app.services.messaging.postgres import consumer as mod
+
+    monkeypatch.setattr(mod, "_WORKER_ANSWER_WAIT_S", 0.3)
+    noted: list[dict] = []
+    monkeypatch.setattr(mod.timing, "note", lambda **f: noted.append(f) or True)
+    unblock = threading.Event()
+    commits: list = []
+
+    async def commit(seconds: float, uncounted: int) -> bool:
+        commits.append(uncounted)
+        return True
+
+    async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
+        p = current_progress()
+        assert p is not None
+        p.bind(record_id="rec", delivery_id="d1", prior_seconds=0.0, prior_uncounted=0, commit=commit)
+        p.plan(10, 0)
+        p.beat(5)  # progress, but not read while the handler may still change it: the cut stays counted
+        unblock.wait(10)
+        yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
+
+    c = _consumer(worker, handler)
+    try:
+        with pytest.raises(TimeoutError):
+            await c._drive_indexing(_parsed(), "message:1")
+        assert not unblock.is_set()
+        leases = c.concurrency_manager
+        assert sorted(leases.released) == sorted(leases.acquired) and not c._leases  # type: ignore[attr-defined]
+        assert {"worker_blocked_s": 0.3} in noted and commits == []
+    finally:
+        unblock.set()
+
+
+async def test_a_cancel_past_the_unwind_bound_says_so(worker, monkeypatch) -> None:
+    """The cancel path notes the bound on index.end, as the timeout path does, and keeps its outcome."""
+    from app.services.messaging.postgres import consumer as mod
+
+    monkeypatch.setattr(mod, "_UNWIND_WAIT_S", 0.2)
+    monkeypatch.setattr(messaging_env.__class__, "record_processing_timeout_for", lambda *_a, **_k: 30.0, raising=False)
+    noted: list[dict] = []
+    monkeypatch.setattr(mod.timing, "note", lambda **f: noted.append(f) or True)
+    gated = _GatedCleanup(worker, [])
+    c = _consumer(worker, gated.handler)
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+    await until(lambda: bool(gated._gate))   # the handler is running
+    run.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run, 5)
+    finally:
+        gated.finish()
+    assert {"unwind_timeout_s": 0.2} in noted
+    leases = c.concurrency_manager
+    assert sorted(leases.released) == sorted(leases.acquired)  # type: ignore[attr-defined]
+
+
+async def test_stopping_keeps_the_leases_renewed_while_a_cancelled_handler_cleans_up(worker, monkeypatch) -> None:
+    """stop() cancels the deliveries first and the heartbeat last, so a cleanup that still writes the record keeps its lease."""
+    monkeypatch.setattr(PgMessagingConsumer, "_visibility_s", property(lambda _s: 0.15))
+    monkeypatch.setattr(messaging_env.__class__, "record_processing_timeout_for", lambda *_a, **_k: 30.0, raising=False)
+    gated = _GatedCleanup(worker, [])
+    c = _consumer(worker, gated.handler)
+
+    class Queue:
+        async def extend(self, *_a: object) -> None:
+            return None
+
+        async def sweep(self) -> None:
+            return None
+
+    c.queue = Queue()  # type: ignore[assignment]
+    c._held[("t", 1)] = SimpleNamespace()  # type: ignore[assignment]  # a claim is being worked on: the heartbeat is busy
+    c._beat_task = asyncio.create_task(c._heartbeat_loop())
+    run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+    c._tasks.add(run)
+    await until(lambda: bool(gated._gate))
+    stopping = asyncio.create_task(c.stop())
+    await asyncio.wait_for(gated.started.wait(), 5)   # cancelled; its cleanup is running
+    leases = c.concurrency_manager
+    seen = leases.renewals  # type: ignore[attr-defined]
+    renewed = await until(lambda: leases.renewals >= seen + 2, timeout=3.0)  # type: ignore[attr-defined]
+    gated.finish()
+    await asyncio.wait_for(stopping, 5)
+    assert renewed, "the record lease was not renewed while the cancelled handler cleaned up"
+    assert sorted(leases.released) == sorted(leases.acquired)  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("ends", ["hand_back", "error", "complete"])

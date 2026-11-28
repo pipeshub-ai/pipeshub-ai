@@ -174,6 +174,7 @@ async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
     not hold the record's lease or slot past its budget."""
     monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", "0.1")
     unblock = threading.Event()
+    block_ended = threading.Event()
     released: list[str] = []
 
     class Manager:
@@ -184,10 +185,12 @@ async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
             return dict.fromkeys(leases, True)
 
         async def release(self, pool: str, owner: str) -> None:
-            released.append(pool)
+            if not block_ended.is_set():
+                released.append(pool)
 
     async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
         unblock.wait(10)  # blocks the worker loop itself, as a synchronous parse would
+        block_ended.set()
         yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
 
     consumer = PgMessagingConsumer(LOG, PG_CFG, indexing=True, worker=worker, concurrency_manager=Manager())  # type: ignore[arg-type]
@@ -196,7 +199,6 @@ async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
     try:
         with pytest.raises(TimeoutError):
             await consumer._drive_indexing(SimpleNamespace(payload={"recordId": "r1"}, org_ctx=None, requestId="r"), "m:1")
-        assert sorted(released) == sorted(["record:r1", _INDEX_POOL]), released
-        assert not unblock.is_set(), "cut while the worker was still blocked"
+        assert sorted(released) == sorted(["record:r1", _INDEX_POOL]), released  # each released while the worker was still blocked
     finally:
         unblock.set()
