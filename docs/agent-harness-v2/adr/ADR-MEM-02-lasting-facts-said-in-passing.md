@@ -62,3 +62,13 @@ So memory depended on one model decision, made mid-turn, under wording that argu
 
 - Engine runs have no post-run steps (the engine kernel runs none). An engine run is a child of the turn that
   routed to it, and that parent has the pass, so no turn is left without it.
+
+## Owner amendments
+
+- 2026-11-28: both layers, wording and an after-turn pass, chosen over either alone; the pass is one small call per
+  turn after the answer.
+
+## Status
+
+**Accepted** (2026-11-28), owner direction: "it was in the context of the query and not directly mentioned but it
+should have worked".

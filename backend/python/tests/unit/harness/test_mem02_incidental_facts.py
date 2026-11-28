@@ -15,8 +15,9 @@ from typing import Any, override
 import pytest
 
 from app.harness.assembly.memory_extraction import (
-    MAX_MEMORIES,
+    FACTS_PER_TURN,
     MEMORY_EXTRACTION_STEP,
+    Fact,
     MemoryExtractionStep,
     memory_extraction_steps,
     parse_memories,
@@ -25,6 +26,7 @@ from app.harness.assembly.memory_extraction import (
 from harness_core.budget.memory import InMemoryBudgetLedger
 from harness_core.budget.metered import MeteredTransport
 from harness_core.budget.types import Cap, RunAccountRef
+from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable.ports import RunEnding
 from harness_core.logs import HarnessLog
@@ -49,16 +51,33 @@ CTO = "The user is the CTO and co-founder of PipesHub."
 class _Source:
     """The run's memory route as Node answers it: what was proposed, and a refusal once its cap is reached."""
 
-    def __init__(self, recalled: list[RecalledMemory] | None = None, *, cap: int = 10, down: bool = False) -> None:
+    def __init__(
+        self,
+        recalled: list[RecalledMemory] | None = None,
+        *,
+        cap: int = 10,
+        down: bool = False,
+        turn: list[RecalledMemory] | None = None,
+        stall: bool = False,
+    ) -> None:
         self.recalled = recalled or []
+        self.turn = turn or []
         self.proposals: list[MemoryProposal] = []
         self.cap = cap
         self.down = down
+        self.stall = stall
 
     async def recall(self) -> list[RecalledMemory]:
+        if self.stall:
+            _ = await asyncio.Event().wait()
         if self.down:
             raise MemoryUnavailable("Node unreachable")
         return self.recalled
+
+    async def turn_proposals(self) -> list[RecalledMemory]:
+        if self.down:
+            raise MemoryUnavailable("Node unreachable")
+        return self.turn
 
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
         if len(self.proposals) >= self.cap:
@@ -142,18 +161,18 @@ def test_mem02_a_fact_carrying_a_secret_too_long_or_malformed_is_never_kept() ->
     key = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0" * 3
     reply = _reply(
         (f"The user's OpenAI key is {key}", "fact"),
-        ("x" * 400, "fact"),
+        ("x" * (RELEASE_DEFAULTS.memory.max_chars + 1), "fact"),
         ("The user leads the platform team.", "opinion"),
         ("The user leads the platform team.", "fact"),
     )
-    assert parse_memories(reply, []) == [("The user leads the platform team.", "fact")]
+    assert parse_memories(reply, []) == [Fact("The user leads the platform team.", "fact")]
     assert parse_memories("I cannot help with that.", []) == []
     assert parse_memories('{"memories": "none"}', []) == []
 
 
 def test_mem02_at_most_three_facts_a_turn() -> None:
     reply = _reply(*((f"The user works with tool number {i}.", "fact") for i in range(6)))
-    assert len(parse_memories(reply, [])) == MAX_MEMORIES
+    assert len(parse_memories(reply, [])) == FACTS_PER_TURN
 
 
 def test_mem02_the_turns_own_remember_calls_are_read_as_proposed() -> None:
@@ -162,6 +181,9 @@ def test_mem02_the_turns_own_remember_calls_are_read_as_proposed() -> None:
         ToolCall(id="b", name="search", arguments={"memories": [{"content": "Not a memory."}]}),
     )
     assert proposed_in_turn(_ending(tool_calls=calls)) == ["One.", "Two."]
+    # A hand-off's own remember list is the turn's too (DEEPROUTE2).
+    handoff = ToolCall(id="c", name="code_task", arguments={"goal": "g", "remember": [{"content": "Three."}, "Four."]})
+    assert proposed_in_turn(_ending(tool_calls=(handoff,))) == ["Three."]
 
 
 class _Silent(RecordedTransport):
@@ -260,3 +282,65 @@ async def test_mem02_an_assembled_chat_run_that_may_write_user_memories_extracts
 
 async def test_mem02_other_tests_run_without_the_pass() -> None:
     assert MEMORY_EXTRACTION_STEP not in await _post_run(("session", "user"))
+
+
+# --- review round on #6776 ---------------------------------------------------------------------------------------------
+
+
+async def test_mem02_a_fact_the_turn_already_proposed_anywhere_is_not_proposed_again() -> None:
+    """Cursor, blocking: the engine child of a hand-off proposed the fact first; Node lists the turn's proposals."""
+    by_engine = RecalledMemory("mem-c1", "user", "fact", CTO)
+    w = await _World(_reply((CTO, "fact"), ("The user prefers tables.", "preference"))).open()
+    source = _Source(turn=[by_engine])
+    assert await w.step(source).run(_ending()) == {"proposed": 1}
+    assert [p.content for p in source.proposals] == ["The user prefers tables."]
+    [call] = w.inner.calls
+    assert CTO in json.dumps([m.model_dump(mode="json") for m in call.messages])
+
+
+def test_mem02_a_malformed_kind_skips_only_that_item() -> None:
+    reply = json.dumps({"memories": [
+        {"content": "Bad kind list.", "kind": []}, {"content": "Bad kind map.", "kind": {}}, {"content": "Kept.", "kind": "fact"},
+    ]})
+    assert parse_memories(reply, []) == [Fact("Kept.", "fact")]
+
+
+def test_mem02_two_different_facts_are_never_taken_for_one() -> None:
+    reply = _reply(("The user uses JavaScript.", "fact"), ("the user uses java", "fact"))
+    assert parse_memories(reply, ["The user uses Java."]) == [Fact("The user uses JavaScript.", "fact")]
+
+
+async def test_mem02_a_correction_names_the_memory_it_replaces_and_only_one_the_run_was_given() -> None:
+    old = RecalledMemory("mem-acme", "user", "fact", "The user works at Acme.")
+    other = RecalledMemory("mem-agent", "agent", "fact", "The agent answers in English.")
+    reply = json.dumps({"memories": [
+        {"content": "The user works at Beta.", "kind": "fact", "replaces": "mem-acme"},
+        {"content": "The user lives in Lisbon.", "kind": "fact", "replaces": "mem-agent"},
+        {"content": "The user uses Rust.", "kind": "fact", "replaces": "mem-unknown"},
+    ]})
+    w = await _World(reply).open()
+    source = _Source([old, other])
+    await w.step(source, message="I moved to Beta last week, can you update my intro?").run(_ending())
+    assert [(p.content, p.replaces) for p in source.proposals] == [
+        ("The user works at Beta.", "mem-acme"),
+        ("The user lives in Lisbon.", None),
+        ("The user uses Rust.", None),
+    ]
+    [call] = w.inner.calls
+    assert "[mem-acme] The user works at Acme." in json.dumps([m.model_dump(mode="json") for m in call.messages])
+
+
+async def test_mem02_one_deadline_bounds_the_whole_pass_a_stalled_node_included() -> None:
+    w = await _World(_reply((CTO, "fact"))).open()
+    source = _Source(stall=True)
+    assert await w.step(source, deadline_s=0.05).run(_ending()) == {"proposed": 0, "skipped": "deadline"}
+    assert w.inner.calls == [] and source.proposals == []
+
+
+def test_mem02_code_task_asks_for_facts_said_in_passing_as_remember_does() -> None:
+    from app.harness.assembly.code_task import REMEMBER_FIELD_HELP
+    from app.harness.assembly.handoff_instructions import REMEMBER_IN_HANDOFF
+
+    for text in (REMEMBER_FIELD_HELP, REMEMBER_IN_HANDOFF):
+        assert "lasting fact" in text and "role" in text
+    assert "Only when the person asked you to remember" not in REMEMBER_FIELD_HELP

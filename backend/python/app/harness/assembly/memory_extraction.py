@@ -3,13 +3,14 @@
 ``remember`` keeps what the model decides to keep while it works; in a busy turn, and on a turn the coding engine
 answers, a fact said in passing ("I am the CTO of PipesHub, what should I work on next?") was lost. This post-run
 step reads the person's own message of the turn once the run has answered and proposes the lasting facts about them
-it states, through the same memory route as ``remember``: Node caps the run's proposals, and its settlement keeps or
+it states, through the same memory route as ``remember``: Node caps the turn's proposals, and its settlement keeps or
 holds each by the org's review policy and the turn's integrity (ADR-MEM-01), exactly as for the tool.
 
-It runs before the run's terminal commit, because settlement happens there; the person already has the answer. The
-call is on the run's own transport (charged to the run's ledger), bounded by a short deadline and output limit: a call
-that fails, times out or answers nonsense proposes nothing and never changes how the run ends. Only the person's own
-words are read, never a document or a tool's result, so content an outsider wrote cannot plant a memory.
+It runs before the run's terminal commit, because settlement happens there; the person already has the answer. One
+deadline bounds the whole pass (the memory reads, the call, the proposals), and the call is on the run's own
+transport (charged to the run's ledger): a pass that fails, times out or answers nonsense proposes nothing and never
+changes how the run ends. Only the person's own words are read, never a document or a tool's result, so content an
+outsider wrote cannot plant a memory.
 """
 
 from __future__ import annotations
@@ -20,29 +21,31 @@ import json
 import re
 from typing import TYPE_CHECKING, Final, cast
 
+from app.harness.assembly.code_task import CODE_TASK, REMEMBER_FIELD
 from harness_core.activity import shared_redactor
+from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
 from harness_core.kernel.core.messages import UserMessage
 from harness_core.memories.tool import REMEMBER_TOOL
 from harness_core.memories.types import MemoryProposal, MemoryRefused, MemoryUnavailable
 from harness_core.models.transport_model import TransportModel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from pydantic import JsonValue
 
     from harness_core.kernel.durable.ports import PostRunStep, RunEnding
     from harness_core.logs import HarnessLog
     from harness_core.memories.ports import MemorySource
-    from harness_core.memories.types import MemoryKind, MemoryScope
+    from harness_core.memories.types import MemoryKind, MemoryScope, RecalledMemory
     from harness_core.models.transports.base import LLMTransport
 
 MEMORY_EXTRACTION_STEP: Final = "memory_extraction"
 # A few facts in one sentence each; a reasoning model's brief thought fits beside them.
 OUTPUT_TOKENS: Final = 320
+# The whole pass: the memory reads, the call and the proposals all fit in it, so a slow Node delays nothing longer.
 DEADLINE_S: Final = 8.0
-MAX_MEMORIES: Final = 3
-MAX_CHARS: Final = 240
+FACTS_PER_TURN: Final = 3
 SHOWN_CHARS: Final = 4000
 
 SYSTEM: Final = (
@@ -51,14 +54,22 @@ SYSTEM: Final = (
     "role or title, company, team, what they are responsible for or working on over time, where they are or their "
     "time zone, languages, the tools they use, and how they like answers (format, length, tone). Keep such a fact "
     "even when the user mentions it in passing while asking for something else. Do not keep details of the task "
-    "itself, one-off requests, questions, facts about other people, anything already in the known list, secrets or "
+    "itself, one-off requests, questions, facts about other people, anything the known list already says, secrets or "
     "credentials, or health, religion, politics, sexuality or other sensitive personal details unless the user asks "
-    "you to keep them. Write each fact as one short sentence in the third person about the user, in the user's "
-    'language. Reply with only JSON: {"memories": [{"content": "...", "kind": "fact"|"preference"}]}, at most '
-    f"{MAX_MEMORIES} items, and an empty list when there is nothing lasting."
+    "you to keep them. When the message corrects a known fact that has an id, give that id as `replaces`. Write each "
+    "fact as one short sentence in the third person about the user, in the user's language. Reply with only JSON: "
+    '{"memories": [{"content": "...", "kind": "fact"|"preference", "replaces": "<id or omit>"}]}, at most '
+    f"{FACTS_PER_TURN} items, and an empty list when there is nothing lasting."
 )
 
 _KINDS: Final = frozenset({"fact", "preference"})
+
+
+@dataclasses.dataclass(frozen=True)
+class Fact:
+    content: str
+    kind: MemoryKind
+    replaces: str | None = None
 
 
 def _bounded(text: str) -> str:
@@ -66,25 +77,33 @@ def _bounded(text: str) -> str:
 
 
 def _key(text: str) -> str:
+    """Case, punctuation and spacing aside: two wordings of one sentence, never two different facts."""
     return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
 
 
-def proposed_in_turn(ending: RunEnding) -> list[str]:
-    """What the run's own ``remember`` calls proposed: the pass never proposes one of them again."""
+def _contents(items: object) -> list[str]:
     found: list[str] = []
-    for call in ending.tool_calls:
-        if call.name != REMEMBER_TOOL:
-            continue
-        items = call.arguments.get("memories")
-        for item in items if isinstance(items, list) else []:
-            content = item.get("content") if isinstance(item, dict) else None
-            if isinstance(content, str):
-                found.append(content)
+    for item in items if isinstance(items, list) else []:
+        content = item.get("content") if isinstance(item, dict) else None
+        if isinstance(content, str):
+            found.append(content)
     return found
 
 
-def parse_memories(text: str, known: Sequence[str]) -> list[tuple[str, MemoryKind]]:
-    """The model's facts, each one sentence within the limit, none known already and none carrying a secret."""
+def proposed_in_turn(ending: RunEnding) -> list[str]:
+    """What the run's own calls proposed: ``remember``'s items and a hand-off's ``code_task`` ``remember`` list."""
+    found: list[str] = []
+    for call in ending.tool_calls:
+        if call.name == REMEMBER_TOOL:
+            found += _contents(call.arguments.get("memories"))
+        elif call.name == CODE_TASK:
+            found += _contents(call.arguments.get(REMEMBER_FIELD))
+    return found
+
+
+def parse_memories(text: str, known: Sequence[str], replaceable: Mapping[str, str] | None = None) -> list[Fact]:
+    """The model's facts, each one sentence within the memory limit, none known already and none carrying a secret;
+    ``replaces`` kept only when it names a memory the run was given in the user's scope (``replaceable``)."""
     found = re.search(r"\{[\s\S]*\}", text)
     raw: object = None
     if found is not None:
@@ -97,24 +116,23 @@ def parse_memories(text: str, known: Sequence[str]) -> list[tuple[str, MemoryKin
         return []
     redact = shared_redactor()
     seen = {_key(k) for k in known}
-    kept: list[tuple[str, MemoryKind]] = []
+    kept: list[Fact] = []
     for item in cast("list[object]", items):
         if not isinstance(item, dict):
             continue
-        content = cast("dict[str, object]", item).get("content")
-        kind = cast("dict[str, object]", item).get("kind", "fact")
-        if not isinstance(content, str) or kind not in _KINDS:
+        fields = cast("dict[str, object]", item)
+        content, kind, replaces = fields.get("content"), fields.get("kind", "fact"), fields.get("replaces")
+        if not isinstance(content, str) or not isinstance(kind, str) or kind not in _KINDS:
             continue
         shown = " ".join(content.split()).strip(" \"'")
         key = _key(shown)
         # A fact the redactor changes held a secret: it is dropped, never kept with the secret masked.
-        if not shown or len(shown) > MAX_CHARS or redact(shown) != shown or not key:
-            continue
-        if any(key == s or key in s or s in key for s in seen):
+        if not key or len(shown) > RELEASE_DEFAULTS.memory.max_chars or redact(shown) != shown or key in seen:
             continue
         seen.add(key)
-        kept.append((shown, cast("MemoryKind", kind)))
-        if len(kept) == MAX_MEMORIES:
+        named = replaces if isinstance(replaces, str) and replaceable and replaces in replaceable else None
+        kept.append(Fact(shown, cast("MemoryKind", kind), named))
+        if len(kept) == FACTS_PER_TURN:
             break
     return kept
 
@@ -146,34 +164,47 @@ class MemoryExtractionStep:
     async def run(self, ending: RunEnding) -> JsonValue:
         if ending.outcome != "answered" or not self._message.strip():
             return {"proposed": 0, "skipped": "not_answered"}
-        try:
-            recalled = [m.content for m in await self._source.recall() if m.scope == "user"]
-        except MemoryUnavailable:
-            recalled = []
-        known = [*recalled, *proposed_in_turn(ending)]
-        prompt = (
-            "Known about the user already:\n"
-            + ("\n".join(f"- {k}" for k in known) if known else "(nothing yet)")
-            + f"\n\nThe user's message:\n{_bounded(self._message)}"
-        )
+        proposed: list[int] = [0]
         try:
             async with asyncio.timeout(self._deadline_s):
-                response = await self._model.complete([UserMessage(content=prompt)], system=SYSTEM)
+                return await self._extract(ending, proposed)
         except TimeoutError:
-            self._log.info("memory.extraction_skipped", reason="deadline")
-            return {"proposed": 0, "skipped": "deadline"}
-        facts = parse_memories(response.message.text or "", known)
-        proposed = 0
-        for content, kind in facts:
+            self._log.info("memory.extraction_skipped", reason="deadline", proposed=proposed[0])
+            return {"proposed": proposed[0], "skipped": "deadline"}
+
+    async def _extract(self, ending: RunEnding, proposed: list[int]) -> JsonValue:
+        recalled = await self._read(self._source.recall)
+        turn = await self._read(self._source.turn_proposals)
+        given = {m.memory_id: m.content for m in recalled if m.scope == "user"}
+        known = [*given.values(), *(m.content for m in turn), *proposed_in_turn(ending)]
+        listed = [f"- [{mid}] {content}" for mid, content in given.items()]
+        listed += [f"- {c}" for c in known[len(given) :]]
+        prompt = (
+            "Known about the user already:\n"
+            + ("\n".join(listed) if listed else "(nothing yet)")
+            + f"\n\nThe user's message:\n{_bounded(self._message)}"
+        )
+        response = await self._model.complete([UserMessage(content=prompt)], system=SYSTEM)
+        facts = parse_memories(response.message.text or "", known, given)
+        for fact in facts:
             try:
-                await self._source.propose(MemoryProposal(content=content, kind=kind, scope="user"))
+                await self._source.propose(
+                    MemoryProposal(content=fact.content, kind=fact.kind, scope="user", replaces=fact.replaces)
+                )
             except (MemoryRefused, MemoryUnavailable) as exc:
-                # The run's cap reached, or Node unreachable: what was proposed stays, the rest is not tried.
+                # The turn's cap reached, or Node unreachable: what was proposed stays, the rest is not tried.
                 self._log.info("memory.extraction_stopped", reason=type(exc).__name__)
                 break
-            proposed += 1
-        self._log.info("memory.extracted", found=len(facts), proposed=proposed)
-        return {"proposed": proposed}
+            proposed[0] += 1
+        self._log.info("memory.extracted", found=len(facts), proposed=proposed[0])
+        return {"proposed": proposed[0]}
+
+    async def _read(self, read: object) -> Sequence[RecalledMemory]:
+        """A memory read the pass can do without: what Node cannot answer is taken as nothing known."""
+        try:
+            return await cast("Callable[[], Awaitable[Sequence[RecalledMemory]]]", read)()
+        except MemoryUnavailable:
+            return []
 
 
 def memory_extraction_steps(
@@ -194,7 +225,9 @@ def memory_extraction_steps(
 
 
 __all__ = [
+    "FACTS_PER_TURN",
     "MEMORY_EXTRACTION_STEP",
+    "Fact",
     "MemoryExtractionStep",
     "memory_extraction_steps",
     "parse_memories",

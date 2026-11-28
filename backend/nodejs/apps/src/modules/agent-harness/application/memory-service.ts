@@ -505,6 +505,31 @@ export class MemoryService {
    * proposal instead: it never became a memory, so there is nothing to keep.
    */
   /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
+  /**
+   * What the run's turn has proposed so far, from any of its runs (a hand-off's engine child included, which
+   * proposes as its turn): a later pass in the turn does not propose the same fact again in other words (ADR-MEM-02).
+   */
+  async proposedInTurn(
+    orgId: string,
+    runId: string,
+  ): Promise<
+    Array<Pick<MemoryEntry, 'memoryId' | 'scope' | 'kind' | 'content'>>
+  > {
+    const subject = await this.runs.readClaimSubject(orgId, runId);
+    if (subject === null) throw new HarnessNotFoundError();
+    const turnRunId = await this.turnRunId(subject.run);
+    const made = await this.store.list(orgId, {
+      runId: turnRunId,
+      limit: MAX_PROPOSALS_PER_RUN,
+    });
+    return made.map((entry) => ({
+      memoryId: entry.memoryId,
+      scope: entry.scope,
+      kind: entry.kind,
+      content: entry.content,
+    }));
+  }
+
   private async turnRunId(run: HarnessRun): Promise<string> {
     let current = run;
     for (let depth = 0; depth < CHILD_MAX_DEPTH; depth += 1) {

@@ -423,6 +423,18 @@ describe('P7.3 memory service (SV)', () => {
       await turns.propose(ORG, ROOT.runId, { content: 'Office: Lisbon.', kind: 'fact', scope: 'user', replaces: own.memoryId });
       expect(await store.get(ORG, own.memoryId)).to.equal(null);
     });
+
+    it('ADR-MEM-02: the turn\'s proposals, its engine child\'s included, are listed to any run of the turn', async () => {
+      expect(await turns.proposedInTurn(ORG, ROOT.runId)).to.deep.equal([]);
+      const fromEngine = await turns.propose(ORG, CHILD.runId, { content: 'Is the CTO of PipesHub.', kind: 'fact', scope: 'user' });
+      const fromLoop = await turns.propose(ORG, ROOT.runId, { content: 'Prefers tables.', kind: 'preference', scope: 'user' });
+      for (const asked of [ROOT.runId, CHILD.runId, GRAND.runId]) {
+        const listed = (await turns.proposedInTurn(ORG, asked)).map((m) => [m.memoryId, m.content]).sort();
+        expect(listed, asked).to.deep.equal(
+          [[fromEngine.memoryId, 'Is the CTO of PipesHub.'], [fromLoop.memoryId, 'Prefers tables.']].sort(),
+        );
+      }
+    });
   });
 
   it('SV-L: governance and recall log lines carry ids and counts, never content', async () => {
