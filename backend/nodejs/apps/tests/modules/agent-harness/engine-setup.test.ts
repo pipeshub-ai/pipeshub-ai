@@ -649,6 +649,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(sandboxModeGap('e2b')).to.equal('no_sandbox_broker');
       expect(sandboxModeGap('Broker '), 'case and spaces').to.equal(null);
       expect(sandboxModeGap('LOCAL')).to.equal('no_sandbox_broker');
+      expect(sandboxModeGap('boxd')).to.equal('no_sandbox_broker');
       expect(
         sandboxModeGap('docekr'),
         'a value no service knows: code execution refuses to start',
