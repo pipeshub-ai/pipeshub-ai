@@ -33,6 +33,7 @@ from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.postgres.consumer import _INDEX_POOL, PgMessagingConsumer
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.eventually import until
 from tests.unit.config.file_types import gen_pinned_decisions as gen
 from tests.unit.services.messaging.test_indexing_end import _Tracker
 from tests.unit.services.messaging.test_indexing_message_binding import (
@@ -170,11 +171,13 @@ async def test_a_cut_reports_the_grown_budget(broker: str, caplog: pytest.LogCap
 async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
     worker: WorkerLoop, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cut, the lease renewal and the release stay on the claim loop: a worker blocked by a synchronous call does
-    not hold the record's lease or slot past its budget."""
+    """The cut, the lease renewal and the release stay on the claim loop: a worker blocked by a synchronous call does not hold the
+    cluster slot past its budget. The record lease stays held, and renewed, until the handler has returned and cleaned up: the rest
+    of its body still writes the record."""
     monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", "0.1")
     unblock = threading.Event()
-    released: list[str] = []
+    block_ended = threading.Event()
+    released: list[tuple[str, bool]] = []   # (pool, whether the handler's synchronous call had returned)
 
     class Manager:
         async def try_acquire(self, pool: str, owner: str, limit: int, seconds: float) -> bool:
@@ -184,19 +187,25 @@ async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
             return dict.fromkeys(leases, True)
 
         async def release(self, pool: str, owner: str) -> None:
-            released.append(pool)
+            released.append((pool, block_ended.is_set()))
 
     async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
         unblock.wait(10)  # blocks the worker loop itself, as a synchronous parse would
+        block_ended.set()
         yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
 
     consumer = PgMessagingConsumer(LOG, PG_CFG, indexing=True, worker=worker, concurrency_manager=Manager())  # type: ignore[arg-type]
     consumer.message_handler = handler
     consumer.running = True  # the cluster slot is taken only while the consumer runs
+    run = asyncio.create_task(
+        consumer._drive_indexing(SimpleNamespace(payload={"recordId": "r1"}, org_ctx=None, requestId="r"), "m:1")
+    )
     try:
-        with pytest.raises(TimeoutError):
-            await consumer._drive_indexing(SimpleNamespace(payload={"recordId": "r1"}, org_ctx=None, requestId="r"), "m:1")
-        assert sorted(released) == sorted(["record:r1", _INDEX_POOL]), released
-        assert not unblock.is_set(), "cut while the worker was still blocked"
+        assert await until(lambda: (_INDEX_POOL, False) in released, timeout=5.0)   # the slot, while the worker is still blocked
+        done, _ = await asyncio.wait({run}, timeout=6.0)   # past any short grace a blocked worker might once have been given
+        assert not done and [p for p, _ in released] == [_INDEX_POOL], released   # the record is still held
     finally:
         unblock.set()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(run, 5)
+    assert released == [(_INDEX_POOL, False), ("record:r1", True)], released
