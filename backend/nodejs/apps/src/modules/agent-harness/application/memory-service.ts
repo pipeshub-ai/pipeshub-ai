@@ -499,13 +499,6 @@ export class MemoryService {
   }
 
   /**
-   * What a correction replaces (FIX-R2 C2): a memory the run was given (its
-   * pin names it, and it is still the actor's or the agent's), in the same
-   * scope. A run correcting its own proposal, not yet settled, withdraws that
-   * proposal instead: it never became a memory, so there is nothing to keep.
-   */
-  /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
-  /**
    * What the run's turn has proposed so far, from any of its runs (a hand-off's engine child included, which
    * proposes as its turn): a later pass in the turn is shown them as known and drops an exact repeat (ADR-MEM-02).
    */
@@ -530,6 +523,7 @@ export class MemoryService {
     }));
   }
 
+  /** The root run of `run`'s turn: itself, or the run its chain of parents starts from. */
   private async turnRunId(run: HarnessRun): Promise<string> {
     let current = run;
     for (let depth = 0; depth < CHILD_MAX_DEPTH; depth += 1) {
@@ -545,6 +539,12 @@ export class MemoryService {
     return current.runId;
   }
 
+  /**
+   * What a correction replaces (FIX-R2 C2): a memory the run was given (its
+   * pin names it, and it is still the actor's or the agent's), in the same
+   * scope. A run correcting its own proposal, not yet settled, withdraws that
+   * proposal instead: it never became a memory, so there is nothing to keep.
+   */
   private async replaced(
     run: HarnessRun,
     turnRunId: string,
