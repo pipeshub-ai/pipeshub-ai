@@ -39,7 +39,8 @@ Coding engines need one more operator switch, `HARNESS_ENGINE_RUNS=true`, which 
 Docker Engine, moves code execution to the sandbox broker (`SANDBOX_MODE=broker`, the shipped default,
 `backend/python/app/utils/env_flags.py`), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
 `PIPESHUB_ENGINES=on` to `.env`, and restarts the broker and its proxies, then the app. It refuses an app image
-without the sandbox broker and an install with the harness off, and a second run changes nothing.
+without the sandbox broker, an install whose app would restart with the harness off and an unhealthy broker, and a
+second run changes nothing.
 `./install.sh --disable-engines` turns them off again and keeps gVisor and the images. The Helm chart does not set
 `HARNESS_ENGINE_RUNS`.
 

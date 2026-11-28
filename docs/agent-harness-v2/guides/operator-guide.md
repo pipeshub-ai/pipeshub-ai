@@ -45,10 +45,18 @@ three on. The full list, and how the app reports the first one missing, is in th
 [Turning the harness on](admin-guide.md#turning-the-harness-on). Coding engines also need
 `HARNESS_ENGINE_RUNS=true`, the sandbox broker, their images and, in production, gVisor:
 `./install.sh --enable-engines` sets all four up on Compose, at install or later, and restarts only the broker, its
-proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). On a curl install it copies the
-engine build files out of the app image it runs (images from this release on carry them, capability
-`engine-build-files`) into `.engines-src/`, so nothing unverified is downloaded; building needs `python3` and access
-to github.com (the pinned engine releases), pypi.org and registry.npmjs.org. `./install.sh --disable-engines` turns them off.
+proxies and the app ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)). The engine images are the ones the
+app image's own allowlist names, the file its worker reads, read with the image's own Python (never pulled, no
+network), under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from it
+when missing). It builds the missing ones from a clone of the repository whose allowlist pins exactly those images,
+or else from the build files the app image carries (images from this release on, capability `engine-build-files`),
+copied into `.engines-src/`, so nothing unverified is downloaded; anything else is refused before a setting changes.
+Building needs `python3`, `sha256sum`, `tar` and access to github.com (the pinned engine releases), pypi.org and
+registry.npmjs.org; with the images loaded it needs none of them. It refuses while the app it would restart has the
+harness off (`AGENT_HARNESS_WORKER_ENABLED`, in `.env` or exported; `PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade
+--enable-engines` turns both on) or the sandbox broker is unhealthy. When a new install or an upgrade cannot get the
+images, the stack starts with engines off in `.env` and the summary says so. `./install.sh --disable-engines` turns
+them off.
 
 Size the host with [sizing.md](sizing.md); for an install with no internet, follow
 [air-gapped-install.md](air-gapped-install.md).
