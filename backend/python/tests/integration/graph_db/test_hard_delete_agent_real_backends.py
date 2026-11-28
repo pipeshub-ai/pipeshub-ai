@@ -116,6 +116,32 @@ async def test_two_agents_sharing_a_server_deleted_at_once_take_it(world: tuple[
     assert await _present(graph, ids) == {"loose_mcp", "kept_tool"}
 
 
+async def test_two_agents_sharing_a_toolset_deleted_at_once_take_it(store: IGraphDBProvider) -> None:
+    """The last two agents of a toolset deleted at once: whichever removes the last link takes the toolset, its tools and the
+    links between them. Neither delete may fail, and nothing may stay."""
+    seeded = Seeded(store)
+    failures, left = [], []
+    try:
+        for round_ in range(ROUNDS):
+            run = uuid.uuid4().hex[:10]
+            a, b = seeded.key(f"a-tc-{run}", C.AGENT_INSTANCES.value), seeded.key(f"b-tc-{run}", C.AGENT_INSTANCES.value)
+            toolset = seeded.key(f"ts-tc-{run}", C.AGENT_TOOLSETS.value)
+            tools = [seeded.key(f"t{i}-tc-{run}", C.AGENT_TOOLS.value) for i in range(3)]
+            await seeded.agents(a, b)
+            await seeded.toolsets(toolset)
+            await seeded.tools(*tools)
+            await seeded.link_toolsets([(a, toolset), (b, toolset)], [(toolset, t) for t in tools])
+            results = await asyncio.gather(store.hard_delete_agent(a), store.hard_delete_agent(b))
+            failures += [round_ for r in results if r["agents_deleted"] != 1]
+            left += await seeded.present()
+            left += [f"{toolset}->{t}" for t in tools
+                     if await store.get_edge(toolset, C.AGENT_TOOLSETS.value, t, C.AGENT_TOOLS.value, C.TOOLSET_HAS_TOOL.value) is not None]
+        assert failures == [], f"a delete failed in rounds {failures}"
+        assert left == [], f"left behind: {left}"
+    finally:
+        await seeded.remove()
+
+
 async def test_deleting_every_agent_leaves_no_agent_subgraph(world: tuple[IGraphDBProvider, dict[str, str]]) -> None:
     """``hard_delete_all_agents`` (migrations, cleanup) takes every agent's knowledge, toolsets, MCP servers and the tools only they hold.
     It deletes every agent of the store, so it runs only when this run is the store's sole user (no pytest-xdist workers)."""
@@ -180,6 +206,17 @@ class Seeded:
         if server_tools:
             assert await self.graph.batch_create_edges([_edge(C.AGENT_MCP_SERVERS.value, s, C.AGENT_TOOLS.value, t) for s, t in server_tools],
                                                        C.MCP_SERVER_HAS_TOOL.value)
+
+    async def toolsets(self, *keys: str) -> None:
+        now = get_epoch_timestamp_in_ms()
+        assert await self.graph.batch_upsert_nodes([{"_key": k, "name": k, "displayName": k, "type": "app", "userId": "u", "createdBy": "u",
+                                                     "createdAtTimestamp": now} for k in keys], C.AGENT_TOOLSETS.value)
+
+    async def link_toolsets(self, agent_toolsets: list[tuple[str, str]], toolset_tools: list[tuple[str, str]]) -> None:
+        assert await self.graph.batch_create_edges([_edge(C.AGENT_INSTANCES.value, a, C.AGENT_TOOLSETS.value, t) for a, t in agent_toolsets],
+                                                   C.AGENT_HAS_TOOLSET.value)
+        assert await self.graph.batch_create_edges([_edge(C.AGENT_TOOLSETS.value, t, C.AGENT_TOOLS.value, tool) for t, tool in toolset_tools],
+                                                   C.TOOLSET_HAS_TOOL.value)
 
     async def present(self) -> list[str]:
         return [name for name, coll in self.keys if await self.graph.get_document(name, coll) is not None]
@@ -248,14 +285,9 @@ async def test_a_toolset_another_agent_links_keeps_its_tools(store: IGraphDBProv
     shared_tool, own_tool = (seeded.key(f"{k}-tool-ts-{run}", C.AGENT_TOOLS.value) for k in ("shared", "own"))
     try:
         await seeded.agents(agent_key, other_key)
-        now = get_epoch_timestamp_in_ms()
-        assert await store.batch_upsert_nodes([{"_key": k, "name": k, "displayName": k, "type": "app", "userId": "u", "createdBy": "u",
-                                                "createdAtTimestamp": now} for k in (shared, own)], C.AGENT_TOOLSETS.value)
+        await seeded.toolsets(shared, own)
         await seeded.tools(shared_tool, own_tool)
-        assert await store.batch_create_edges([_edge(C.AGENT_INSTANCES.value, a, C.AGENT_TOOLSETS.value, t) for a, t in
-                                               ((agent_key, shared), (other_key, shared), (agent_key, own))], C.AGENT_HAS_TOOLSET.value)
-        assert await store.batch_create_edges([_edge(C.AGENT_TOOLSETS.value, t, C.AGENT_TOOLS.value, tool) for t, tool in
-                                               ((shared, shared_tool), (own, own_tool))], C.TOOLSET_HAS_TOOL.value)
+        await seeded.link_toolsets([(agent_key, shared), (other_key, shared), (agent_key, own)], [(shared, shared_tool), (own, own_tool)])
         result = await store.hard_delete_agent(agent_key)
         assert (result["agents_deleted"], result["toolsets_deleted"], result["tools_deleted"]) == (1, 1, 1)
         assert set(await seeded.present()) == {other_key, shared, shared_tool}
