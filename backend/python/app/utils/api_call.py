@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import json
+import os
+import tempfile
 
 import aiohttp  # type: ignore
 from tenacity import (  # type: ignore
@@ -49,6 +51,62 @@ async def read_limited(response: aiohttp.ClientResponse, max_bytes: int) -> byte
         if len(body) > max_bytes:
             raise ResponseTooLargeError(max_bytes)
     return bytes(body)
+
+
+SPOOL_MEMORY_BYTES = 8 * 1024 * 1024  # a verified download stays in memory up to this, and goes to a file past it
+
+
+def _spool_dir() -> str | None:
+    """Where a download that outgrows memory is spooled: ``PIPESHUB_DOWNLOAD_TMPDIR``, else the service's data folder when it exists, else the system's."""
+    chosen = os.environ.get("PIPESHUB_DOWNLOAD_TMPDIR")
+    if chosen:
+        return chosen
+    data = os.path.join(os.environ.get("PIPESHUB_DATA_DIR", "/data/pipeshub"), "tmp")
+    try:
+        os.makedirs(data, exist_ok=True)
+        return data
+    except OSError:
+        return None
+
+
+async def read_verified_to_file(response: aiohttp.ClientResponse, digest: str, max_bytes: int | None = None, spool_bytes: int = SPOOL_MEMORY_BYTES) -> tempfile.SpooledTemporaryFile:
+    """The body of *response* in a spooled file (memory up to *spool_bytes*, a file past it), hashed as it arrives off the event loop, and handed back only when
+    its length is the declared one and its sha-256 is *digest*; anything else raises ``ContentMismatchError`` (or ``ResponseTooLargeError`` past *max_bytes*) and
+    the file is gone. Memory stays flat whatever the size."""
+    declared = response.headers.get("Content-Length")
+    if max_bytes is not None and declared is not None and declared.isdigit() and int(declared) > max_bytes:
+        raise ResponseTooLargeError(max_bytes)
+    spool = tempfile.SpooledTemporaryFile(max_size=spool_bytes, dir=_spool_dir())  # noqa: SIM115 - returned to the caller, who closes it
+    h, total = hashlib.sha256(), 0
+    try:
+        async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ResponseTooLargeError(max_bytes)
+            await asyncio.to_thread(lambda c=chunk: (h.update(c), spool.write(c)))
+        if declared is not None and declared.isdigit() and int(declared) != total:
+            raise ContentMismatchError(f"the body is {total} bytes, not the {declared} its sender declared")
+        if h.hexdigest() != digest:
+            raise ContentMismatchError(f"the body is not what its sender said (sha-256 {h.hexdigest()[:12]}, expected {digest[:12]})")
+        spool.seek(0)
+        return spool
+    except BaseException:
+        spool.close()
+        raise
+
+
+async def download_verified(route: str, token: str, *, max_bytes: int | None = None) -> tempfile.SpooledTemporaryFile:
+    """Download *route* into a spooled file that is handed back only once the sender's sha-256 and length have been verified: a caller that can read from a
+    file (anything but a parser that needs bytes) never holds the body in memory. The sender must say the digest (``X-Content-SHA256``)."""
+    async with aiohttp.ClientSession() as session:
+        headers = inject_request_headers({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        async with session.get(route, headers=headers) as response:
+            if response.status != HttpStatusCode.SUCCESS.value:
+                raise ApiCallError(f"API call to {route} failed with status {response.status}", status_code=response.status)
+            digest = (response.headers.get("X-Content-SHA256") or "").strip().lower()
+            if not digest:
+                raise ContentMismatchError(f"{route} sent no digest to check the body against")
+            return await read_verified_to_file(response, digest, max_bytes)
 
 
 class ApiCallError(Exception):
@@ -162,10 +220,11 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
                 if digest:
                     # The sender said what the body must hash to: it is read whole, checked, and only then handed on or parsed, so a body that was cut
                     # short, or is not the stored bytes, never reaches a parser whatever a proxy or a middleware did to the stream.
-                    body = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
-                    actual = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
-                    if actual != digest:
-                        raise ContentMismatchError(f"the body of {url} is not what its sender said ({len(body)} bytes, sha-256 {actual[:12]}, expected {digest[:12]})")
+                    spool = await read_verified_to_file(response, digest, max_bytes)  # streamed and hashed: memory stays flat while it arrives
+                    try:
+                        body = await asyncio.to_thread(spool.read)  # the callers of this function want bytes (a parser's buffer); ``download_verified`` does not
+                    finally:
+                        spool.close()
                     if "application/json" in content_type:
                         try:
                             return {"is_json": True, "data": json.loads(body)}
