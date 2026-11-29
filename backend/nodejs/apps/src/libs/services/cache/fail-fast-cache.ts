@@ -54,6 +54,20 @@ export class FailFastCache implements ICacheService {
     );
   }
 
+  /** One step, like `increment`: a failure is the caller's to handle, never read as absent. */
+  take<T>(key: string, options?: CacheOptions): Promise<T | null> {
+    return this.run(() => this.inner.take<T>(key, options));
+  }
+
+  /** One step, like `increment`: a failure is the caller's to handle, never read as saved or as taken. */
+  setIfAbsent(
+    key: string,
+    value: unknown,
+    options?: CacheOptions,
+  ): Promise<boolean> {
+    return this.run(() => this.inner.setIfAbsent(key, value, options));
+  }
+
   increment(key: string, options?: CacheOptions): Promise<number> {
     return this.run(() => this.inner.increment(key, options));
   }

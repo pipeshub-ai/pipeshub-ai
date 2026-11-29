@@ -17,6 +17,8 @@ function innerCache(): StubbedCache {
     get: sinon.stub().resolves('v'),
     set: sinon.stub().resolves(),
     delete: sinon.stub().resolves(),
+    take: sinon.stub().resolves('t'),
+    setIfAbsent: sinon.stub().resolves(true),
     increment: sinon.stub().resolves(3),
     disconnect: sinon.stub().resolves(),
     isConnected: sinon.stub().returns(true),
@@ -124,6 +126,22 @@ describe('FailFastCache', () => {
     let error: unknown;
     await cache.increment('c').catch((e: unknown) => (error = e));
     expect((error as Error).message).to.equal('incr failed');
+  });
+
+  it('take and setIfAbsent pass through, and a failure rejects with the cause (never read as absent or saved)', async () => {
+    expect(await cache.take('k')).to.equal('t');
+    expect(await cache.setIfAbsent('k', 1, { ttl: 5 })).to.equal(true);
+    expect(inner.take.calledOnceWith('k')).to.equal(true);
+    expect(inner.setIfAbsent.calledOnceWith('k', 1, { ttl: 5 })).to.equal(true);
+    inner.take.rejects(new Error('take failed'));
+    let error: unknown;
+    await cache.take('k').catch((e: unknown) => (error = e));
+    expect((error as Error).message).to.equal('take failed');
+    await clock.tickAsync(FAIL_FAST_CACHE_RETRY_MS);
+    inner.setIfAbsent.rejects(new Error('setnx failed'));
+    error = undefined;
+    await cache.setIfAbsent('k', 1).catch((e: unknown) => (error = e));
+    expect((error as Error).message).to.equal('setnx failed');
   });
 
   it('a hung increment rejects at the timeout', async () => {
