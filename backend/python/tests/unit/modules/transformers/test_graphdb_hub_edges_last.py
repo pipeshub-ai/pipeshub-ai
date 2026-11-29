@@ -9,21 +9,27 @@ transaction, not time: after the first hub edge, only hub edges are written, in 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
-from app.modules.entity_resolution.models import CATEGORY, LANGUAGE, EntityResolution, ResolutionMode, ResolvedEntity
+from app.modules.entity_resolution.models import (
+    CATEGORY,
+    LANGUAGE,
+    EntityResolution,
+    ResolutionMode,
+    ResolvedEntity,
+)
 
 from .test_graphdb_entity_resolution import _metadata, _transformer, _tx_store
 
 HUBS = [C.BELONGS_TO_DEPARTMENT.value, C.BELONGS_TO_CATEGORY.value, C.BELONGS_TO_LANGUAGE.value, C.BELONGS_TO_TOPIC.value]
 
 
-async def _run(write_status: bool):
+async def _run(write_status: bool) -> list:
     store = _tx_store()
     order: list[tuple[str, str]] = []
 
-    def trace(name, arg_index=1):
+    def trace(name, arg_index=1) -> None:
         original = getattr(store, name)
 
-        async def traced(*args, **kwargs):
+        async def traced(*args, **kwargs) -> object:
             order.append((name, args[arg_index] if len(args) > arg_index else ""))
             return await original(*args, **kwargs)
         setattr(store, name, traced)

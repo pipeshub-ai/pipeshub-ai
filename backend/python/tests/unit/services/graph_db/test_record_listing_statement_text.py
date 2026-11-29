@@ -14,7 +14,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 def _provider() -> tuple[Neo4jProvider, list[tuple[str, dict]]]:
     sent: list[tuple[str, dict]] = []
 
-    async def execute(query, parameters=None, **_kw):
+    async def execute(query, parameters=None, **_kw) -> list:
         sent.append((query, dict(parameters or {})))
         return []
     provider = Neo4jProvider(logger=logging.getLogger("t"), config_service=MagicMock())

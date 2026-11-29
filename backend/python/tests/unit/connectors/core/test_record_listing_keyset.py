@@ -26,7 +26,7 @@ class _Store:
     def __init__(self, records: list[SimpleNamespace], *, ignore_cursor: bool = False) -> None:
         self.records, self.ignore_cursor, self.calls = records, ignore_cursor, []
 
-    async def get_records_by_status(self, connector_id, statuses, limit=None, after_key=None, **kw):
+    async def get_records_by_status(self, connector_id, statuses, limit=None, after_key=None, **kw) -> list:
         self.calls.append((connector_id, statuses, limit, after_key, kw))
         rows = [r for r in self.records if self.ignore_cursor or after_key is None or r.id > after_key]
         return rows[:limit]
@@ -50,7 +50,7 @@ async def test_the_filters_reach_the_listing_and_the_cursor_advances() -> None:
 
 
 async def test_a_failed_listing_raises_and_does_not_end_the_walk_as_if_the_records_ran_out() -> None:
-    async def failing(*_a, **_k):
+    async def failing(*_a, **_k) -> None:
         raise RuntimeError("graph unavailable")
     with pytest.raises(RuntimeError):
         [p async for p in iter_record_pages(failing, "c1", None, page_size=5)]
@@ -83,7 +83,7 @@ async def test_a_cursor_that_is_ignored_ends_the_walk_by_assertion_not_by_timeou
     calls = 0
     inner = store.get_records_by_status
 
-    async def counted(*args, **kwargs):
+    async def counted(*args, **kwargs) -> list:
         nonlocal calls
         calls += 1
         assert calls <= 5, "the walk keeps asking after a page it has already seen"

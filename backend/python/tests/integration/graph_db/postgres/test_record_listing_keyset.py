@@ -31,7 +31,7 @@ async def _seed(p: OrgBound, connector: str, n: int, *, prefix: str, status_of=l
 
 
 @pytest.fixture
-async def world(pg_db):
+async def world(pg_db) -> object:
     p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
     mine = await _seed(p, "c1", MINE, prefix="m")
     await _seed(p, "c2", OTHER, prefix="o")
@@ -85,7 +85,7 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkey
     inner = p._p
     original = inner._lrows
 
-    async def spy(sql, *args, **kw):
+    async def spy(sql, *args, **kw) -> object:
         if "graph.get_records_by_status" in sql:
             sent.append((sql, args))
         return await original(sql, *args, **kw)

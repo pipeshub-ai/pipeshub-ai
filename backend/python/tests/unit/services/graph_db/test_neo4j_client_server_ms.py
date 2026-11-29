@@ -10,10 +10,10 @@ class _Result:
     def __init__(self, summary) -> None:
         self._summary = summary
 
-    async def data(self):
+    async def data(self) -> list:
         return [{"n": 1}]
 
-    async def consume(self):
+    async def consume(self) -> object:
         if isinstance(self._summary, Exception):
             raise self._summary
         return self._summary
