@@ -37,6 +37,15 @@ describe('InProcessCacheService', () => {
     expect(await c.setIfAbsent('n', 3, { ttl: 5 })).to.equal(true)
   })
 
+  it('saves once even when serializing the value saves the same key', async () => {
+    const c = new InProcessCacheService()
+    const inner: Promise<boolean>[] = []
+    const value = { toJSON: () => { inner.push(c.setIfAbsent('r', 'inner', { ttl: 5 })); return 'outer' } }
+    const outer = await c.setIfAbsent('r', value, { ttl: 5 })
+    const results = [outer, ...(await Promise.all(inner))]
+    expect(results.filter(Boolean)).to.have.length(1)
+  })
+
   it('deletes, and counts with the expiry fixed when the counter is created', async () => {
     const c = new InProcessCacheService()
     await c.set('d', 1)
