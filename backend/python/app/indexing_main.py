@@ -5,7 +5,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
@@ -49,6 +49,7 @@ from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
 from app.edition_services import configure_app, indexing_fairness
 from app.events.dedup import will_promote_queued_copies
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
 from app.modules.indexing import keep_old_copy, refresh_intent
@@ -149,6 +150,7 @@ from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
 from app.services.resource_governor.yield_signal import YieldSignal
+from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
@@ -773,10 +775,18 @@ async def recover_in_progress_records(
         # The counterpart for *live* connectors: a row whose event was lost or
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
+        unowned_connectors: list[str] = []
+        if org_ids and messaging_env.stranded_record_republish_after_seconds > 0:
+            try:
+                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size)
+            except Exception as exc:
+                # Said, not silent: the records of those connectors wait for the next pass, which asks again.
+                logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stranded_republish"):
                     total_records += await _republish_stranded_records(
+                        unowned_connectors=unowned_connectors,
                         graph_provider=graph_provider,
                         logger=logger,
                         producer=retry_producer,
@@ -1006,9 +1016,17 @@ async def _upkeep_lanes(
 # because orphans are rare and every page costs a graph read; the cursor below
 # carries the position forward so successive ticks cover the rest.
 ORPHAN_SCAN_MAX_PAGES_PER_TICK = 4
+# Waiting records whose orgId is not that of their connector's owner, seen by the stranded sweep and left alone.
+FOREIGN_ORG_WAITING_RECORDS = METRICS_BACKEND.counter(
+    "pipeshub_stranded_foreign_org_records_total",
+    "Waiting records found on a connector owned by another organisation and left unswept by the stranded-record sweep. Neo4j counts the rows its read sees; ArangoDB and PostgreSQL never read another organisation's rows, so they report 0",
+    [],
+)
 # Between pages, while the indexing loop is busy (see LoopShare).
 ORPHAN_SCAN_MAX_PAUSE_SECONDS = 5.0
-_orphan_sweep_cursor: dict[str, int] = {}
+# The key the walk of an org's mappings stopped after ("" = from the top): a keyset, so a page costs a page however many mappings there are
+# and a mapping cleaned up behind the cursor shifts nothing.
+_orphan_sweep_cursor: dict[str, str] = {}
 # A VRID whose mapping was kept because another org still holds points on it is
 # rechecked after this long, not every tick: until that org lets go, each pass
 # would repeat the same no-op delete. Keyed by (org, VRID): on PostgreSQL each org
@@ -1062,13 +1080,16 @@ async def _sweep_pipeline_stages(
         is_job_active = job_lease_held
 
     # The sweep reads every org's stale states; each state's follow-up binds its own org.
-    with system("stage_sweep"):
-        report = await runtime.coordinator.sweep(
-            queued_older_than_ms=_STAGE_QUEUED_SWEEP_MS,
-            limit=_STAGE_SWEEP_LIMIT,
-            in_progress_older_than_ms=_STAGE_IN_PROGRESS_SWEEP_MS,
-            is_job_active=is_job_active,
-        )
+    try:
+        with system("stage_sweep"):
+            report = await runtime.coordinator.sweep(
+                queued_older_than_ms=_STAGE_QUEUED_SWEEP_MS,
+                limit=_STAGE_SWEEP_LIMIT,
+                in_progress_older_than_ms=_STAGE_IN_PROGRESS_SWEEP_MS,
+                is_job_active=is_job_active,
+            )
+    except GraphIndexNotReady:
+        return 0          # the stage states' index is missing or populating: the sweep waits for the next pass (the provider said so, once)
     if report.republished or report.reclaimed:
         logger.info(
             "Pipeline stage sweep: %d re-published, %d reclaimed of %d scanned",
@@ -1260,7 +1281,7 @@ async def _sweep_orphaned_virtual_record_mappings(
     acceptable, since nothing here is required to be timely.
     """
     swept = 0
-    offset = _orphan_sweep_cursor.get(org_id, 0)
+    after_key = _orphan_sweep_cursor.get(org_id, "")
     pages_scanned = 0
     now = time.monotonic()
     for key in [k for k, until in _orphan_kept_until.items() if until <= now]:
@@ -1268,19 +1289,18 @@ async def _sweep_orphaned_virtual_record_mappings(
     pacer = LoopShare(max_pause_seconds=ORPHAN_SCAN_MAX_PAUSE_SECONDS)
     while pages_scanned < ORPHAN_SCAN_MAX_PAGES_PER_TICK:
         pages_scanned += 1
-        page = await graph_provider.get_documents_paginated(
-            CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
-            skip=offset,
-            limit=page_size,
-            filters={"orgId": org_id},
-            sort_field="_key",
-            raise_on_error=False,
-        )
+        try:
+            page = await graph_provider.get_virtual_record_mappings_page(org_id, after_key, page_size)
+        except GraphIndexNotReady:
+            break           # skipped for this pass (the provider said so, once); the cursor stays
+        except Exception as exc:
+            # A page that could not be read is not the end of the collection: the cursor stays where it was, and the next tick reads it again.
+            logger.warning("Could not read a page of the virtual record mappings of the organisation: %s", type(exc).__name__)
+            break
         if not page:
-            offset = 0  # ran off the end; restart from the top next tick
+            after_key = ""  # ran off the end; restart from the top next tick
             break
 
-        swept_this_page = 0
         vrids = [
             vrid
             for mapping in page
@@ -1350,17 +1370,18 @@ async def _sweep_orphaned_virtual_record_mappings(
                 continue
             if outcome == "deleted":
                 swept += 1
-                swept_this_page += 1
             elif outcome == "kept":
                 _orphan_kept_until[(org_of[vrid], vrid)] = time.monotonic() + ORPHAN_KEPT_RECHECK_SECONDS
         await pacer.pause()
 
         if len(page) < page_size:
-            offset = 0
+            after_key = ""
             break
-        offset += len(page) - swept_this_page
+        after_key = str(page[-1].get("_key") or page[-1].get("id") or "")
+        if not after_key:
+            break
 
-    _orphan_sweep_cursor[org_id] = offset
+    _orphan_sweep_cursor[org_id] = after_key
 
     if swept:
         logger.info(
@@ -1372,7 +1393,7 @@ async def _sweep_orphaned_virtual_record_mappings(
 
 
 
-_unscoped_mapping_cursor = 0
+_unscoped_mapping_cursor = ""      # the key the unscoped walk stopped after ("" = from the top)
 
 
 async def _clean_mappings_without_org(
@@ -1387,14 +1408,13 @@ async def _clean_mappings_without_org(
     are that sweep's. Returns how many were cleaned up.
     """
     global _unscoped_mapping_cursor  # noqa: PLW0603 - per process, like the per-organisation cursors
-    mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
-    swept, offset = 0, _unscoped_mapping_cursor
+    swept, after_key = 0, _unscoped_mapping_cursor
     try:
         for _ in range(ORPHAN_SCAN_MAX_PAGES_PER_TICK):
             with system("orphan_mapping_unscoped"):
-                page = await graph_provider.get_documents_paginated(mapping, skip=offset, limit=page_size, sort_field="_key", raise_on_error=True)
+                page = await graph_provider.get_virtual_record_mappings_page(None, after_key, page_size)
                 if not page:
-                    offset = 0
+                    after_key = ""
                     break
                 bare = [
                     str(d.get("_key") or d.get("id")) for d in page
@@ -1404,7 +1424,6 @@ async def _clean_mappings_without_org(
                 unreferenced = [v for v in bare if v not in in_use]
                 # Content still held by a record in the trash is the purge's to remove.
                 trashed = await graph_provider.get_virtual_record_ids_in_use(unreferenced, visibility=RecordVisibility.DELETED) if unreferenced else set()
-            swept_this_page = 0
             for vrid in unreferenced:
                 if vrid in trashed:
                     continue
@@ -1413,7 +1432,6 @@ async def _clean_mappings_without_org(
                         owners = await pipeline.orgs_holding_points(vrid)
                         if not owners and await pipeline.release_orphan_mapping(vrid):
                             swept += 1
-                            swept_this_page += 1
                     outcome = None
                     for owner in sorted(owners):
                         with for_org(owner, job="orphan-sweep"):
@@ -1423,16 +1441,17 @@ async def _clean_mappings_without_org(
                     continue
                 if outcome == "deleted":
                     swept += 1
-                    swept_this_page += 1
             if len(page) < page_size:
-                offset = 0
+                after_key = ""
                 break
-            offset += len(page) - swept_this_page
+            after_key = str(page[-1].get("_key") or page[-1].get("id") or "")
+            if not after_key:
+                break
     except SystemContextNotAllowed:
         return swept      # the store keeps every row under an organisation: there is nothing without one
     except Exception as exc:
         logger.warning("Could not look for mappings without an organisation this pass: %s: %s", type(exc).__name__, exc)
-    _unscoped_mapping_cursor = offset
+    _unscoped_mapping_cursor = after_key
     return swept
 
 
@@ -1914,6 +1933,51 @@ def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
+async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int) -> list[str]:
+    """The ids of the connector instances that belong to no organisation: every app document, minus each org's own (``org_connector_ids``).
+
+    A legacy app has no org link and no ``orgId``, yet its records name their org and are swept today (the loop asks the app document, not the org). Skipping
+    them would leave those records waiting for ever, so each org's walk also visits these, reading only that org's own records of each. Where every app
+    is an org's (PostgreSQL), the answer is empty. A failed read raises: an incomplete list is not a shorter one."""
+    owned: set[str] = set()
+    for org_id in org_ids:
+        with for_org(org_id, job="stranded_republish"):
+            owned.update(await org_connector_ids(graph_provider, org_id, page_size))
+    every: set[str] = set()
+    after_key = ""
+    with system("recovery_apps"):
+        while True:
+            page = await graph_provider.get_documents_paginated(
+                CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
+            )
+            every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+            if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+                break
+    return sorted(every - owned)
+
+
+async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_size: int) -> list[str]:
+    """The ids of the org's connector instances, in id order: the apps it is linked to and the apps whose own document names it.
+
+    An app linked to the org is its own whatever its document says (one written before documents carried an ``orgId``), and an app whose document
+    names the org is its own whatever its links say; an app of neither kind is nobody's to sweep. A failed read raises: an incomplete list is not
+    a shorter one, and a sweep that took it for the whole would leave the missing connectors' records waiting for ever."""
+    ids: set[str] = set()
+    for app in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or []:
+        if key := app.get("_key") or app.get("id"):
+            ids.add(str(key))
+    after_key: str | None = None
+    while True:
+        page = await graph_provider.get_documents_paginated(
+            CollectionNames.APPS.value, limit=max(1, page_size), filters={"orgId": org_id}, sort_field="_key",
+            raise_on_error=True, after_key=after_key or "",
+        )
+        ids.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+        if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+            break
+    return sorted(ids)
+
+
 async def _republish_stranded_records(
     *,
     graph_provider: IGraphDBProvider,
@@ -1924,6 +1988,7 @@ async def _republish_stranded_records(
     page_size: int,
     org_id: str,
     read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
+    unowned_connectors: Sequence[str] = (),
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2171,25 +2236,50 @@ async def _republish_stranded_records(
                         release_exc,
                     )
 
+    connector_ids: list[str] | None = None
+    unowned_set = frozenset(unowned_connectors)
+    foreign_org_rows = 0          # waiting rows this pass read on the org's connectors that belong to another org (counted, never sent)
+
     async def _pages_in_status(status_value: str) -> AsyncGenerator[list[dict], None]:
-        offset = 0
-        while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.RECORDS.value,
-                skip=offset,
-                limit=page_size,
-                filters={"indexingStatus": status_value, "orgId": org_id},
-                sort_field="_key",
-                raise_on_error=False,
-            )
-            if not page:
-                return
-            yield page
-            if len(page) < page_size:
-                return
-            # Republished rows keep their status, so the filtered result does
-            # not shrink under the cursor — advance over the whole page.
-            offset += len(page)
+        """The org's records waiting in ``status_value``, connector by connector, each connector's in key order after the last key read.
+
+        A page is a seek of one index, so its cost is its own size however many records the store holds, and a record that leaves the
+        status while the walk runs shifts nothing (an offset paged walk skipped the next record for each one that left). Only the
+        connectors the loop below would look at are walked: it skips a record whose connector is not active, and a connector that is
+        not the org's has no records here. A page that cannot be read ends that connector's walk, said once: it is not an empty page,
+        and nothing is sent from a page that was not read. The org's connectors that cannot be listed raise: the pass of the org is
+        reported failed, not taken for "nothing waiting"."""
+        nonlocal connector_ids, foreign_org_rows
+        if connector_ids is None:
+            # The org's connectors, and the connectors that belong to no org at all (a legacy app with no org link and no orgId): their records name
+            # their org themselves, and the page read filters on it, so each org sees only its own.
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+        for connector_id in connector_ids:
+            if not await _is_active(connector_id):
+                continue
+            after_key: str | None = None
+            while True:
+                try:
+                    page = await graph_provider.get_waiting_record_page(
+                        org_id, connector_id, status_value, after_key, page_size, connector_id not in unowned_set,
+                    )
+                except GraphIndexNotReady:
+                    return          # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
+                except Exception as exc:
+                    logger.warning(
+                        "Could not read the %s records of connector %s; leaving them for the next pass: %s",
+                        status_value, connector_id, type(exc).__name__,
+                    )
+                    break
+                foreign_org_rows += getattr(page, "foreign_org_rows", 0)
+                read = getattr(page, "rows_read", len(page))
+                if page:
+                    yield page
+                if read < page_size:
+                    break
+                after_key = getattr(page, "last_key", None) or (page[-1].get("_key") or page[-1].get("id") if page else None)
+                if not after_key:
+                    break
 
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
@@ -2398,6 +2488,15 @@ async def _republish_stranded_records(
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
                     )
 
+    if foreign_org_rows:
+        # Not sent under either org: the connector's owner would send a record under an org it does not belong to, and the record's own org does not own
+        # the connector. Visible and fixable (the metric, one line per org and pass) instead of silently left, or silently sent.
+        FOREIGN_ORG_WAITING_RECORDS.inc(value=foreign_org_rows)
+        logger.warning(
+            "%d waiting record(s) of connectors of this organisation belong to another organisation and were not swept; "
+            "their orgId does not match their connector's owner (data inconsistency)",
+            foreign_org_rows,
+        )
     decided_without_the_queue = backlog_read and backlog is None
     logger.log(
         logging.INFO if considered else logging.DEBUG,

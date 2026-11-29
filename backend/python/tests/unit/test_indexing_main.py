@@ -2649,12 +2649,24 @@ def _sweep_graph(pages, active_ids):
         sort_field=None,
         transaction=None,
         raise_on_error=False,
+        after_key=None,
+        return_fields=None,
     ):
         if skip:
             return []
         return pages.get((filters or {}).get("indexingStatus"), [])
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+
+    # The stranded sweep's keyset read: the org's waiting records of one connector in key order after the cursor. The signature is spelled out so a
+    # caller that pages by offset, or without the connector, fails here.
+    async def _waiting(org_id, connector_id, status, after_key, limit, count_foreign=True):
+        rows = [r for r in pages.get(status, []) if r.get("connectorId") == connector_id and (not after_key or r["_key"] > after_key)]
+        return sorted(rows, key=lambda r: r["_key"])[:limit]
+
+    graph.get_waiting_record_page = AsyncMock(side_effect=_waiting)
+    connectors = sorted({r["connectorId"] for rows in pages.values() for r in rows if r.get("connectorId")} | set(active_ids))
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": c} for c in connectors])
     graph.get_document = AsyncMock(
         side_effect=lambda key, collection, **_kwargs: {"isActive": key in active_ids}
     )
@@ -2915,6 +2927,14 @@ def _orphan_graph(mappings, records_by_vrid, trashed_by_vrid=None):
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
+    # The keyset read of the mapping walks: rows after the cursor key, in the order given (the rows' own order stands for key order).
+    async def _mappings_page(org_id, after_key, limit):
+        keys = [row["_key"] for row in state["rows"]]
+        start = keys.index(after_key) + 1 if after_key in keys else 0
+        return state["rows"][start : start + limit]
+
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=_mappings_page)
+
     async def _in_use(vrids, *, visibility=RecordVisibility.LIVE, transaction=None):
         # As the providers answer: LIVE and DELETED are separate sets, and a
         # failure raises rather than answering empty.
@@ -3098,7 +3118,7 @@ class TestSweepOrphanedVirtualRecordMappings:
         scanned = m.ORPHAN_SCAN_MAX_PAGES_PER_TICK * 5
         assert _scanned_vrids(graph) == [f"vr{i}" for i in range(scanned)]
         assert graph.get_virtual_record_ids_in_use.await_count == m.ORPHAN_SCAN_MAX_PAGES_PER_TICK
-        assert m._orphan_sweep_cursor == {"org-1": scanned}
+        assert m._orphan_sweep_cursor == {"org-1": f"vr{scanned - 1}"}      # the key the walk stopped after, not a count
 
         graph.get_virtual_record_ids_in_use.reset_mock()
         await m._sweep_orphaned_virtual_record_mappings(
@@ -3169,7 +3189,7 @@ class TestSweepOrphanedVirtualRecordMappings:
             org_id="org-1",
         )
 
-        assert m._orphan_sweep_cursor == {"org-1": 0}
+        assert m._orphan_sweep_cursor == {"org-1": ""}
 
 
 class TestOrphanSweepWhileAnotherOrgHoldsTheVrid:
@@ -3209,12 +3229,11 @@ class TestOrphanSweepWhileAnotherOrgHoldsTheVrid:
         graph = _orphan_graph([], records_by_vrid={})
         rows = [{"_key": "vr-shared", "orgId": "o1"}]
 
-        async def _paged(collection, skip=0, limit=50, filters=None, sort_field=None, transaction=None,
-                         raise_on_error=False) -> list[dict]:
+        async def _page(org_id, after_key, limit) -> list[dict]:
             # Each org reads only its own mapping rows, as on PostgreSQL where every org has its own row.
-            return [r for r in rows if r["orgId"] == (filters or {}).get("orgId")][skip : skip + limit]
+            return [r for r in rows if r["orgId"] == org_id and r["_key"] > (after_key or "")][:limit]
 
-        graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=_page)
         graph.get_records_by_virtual_record_id = AsyncMock(return_value=[])
         released: list[str] = []
 
@@ -4567,7 +4586,7 @@ class TestRecoveryAsksTheRecordConsumerForItsBacklog:
         behind = TestRepublishStrandedRecords._old_record(queuedAtTimestamp=now - 3 * HOUR_MS)
 
         async def _paged(
-            collection, skip=0, limit=50, filters=None, sort_field=None, raise_on_error=False
+            collection, skip=0, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None
         ) -> list[dict]:
             if collection != CollectionNames.RECORDS.value or skip:
                 return []
@@ -4575,6 +4594,12 @@ class TestRecoveryAsksTheRecordConsumerForItsBacklog:
 
         graph = AsyncMock()
         graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": behind["connectorId"]}])
+        graph.get_waiting_record_page = AsyncMock(
+            side_effect=lambda org_id, connector_id, status, after_key, limit, count_foreign=True: (
+                [behind] if status == ProgressStatus.QUEUED.value and not after_key else []
+            )
+        )
         graph.get_document = AsyncMock(return_value={"isActive": True})
         graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
 
@@ -5010,15 +5035,15 @@ class TestSweepsRunUnderEachOrganisation:
 
         m._orphan_sweep_cursor = {}
         mapping = lambda o, i: {"_key": f"v{o}{i}", "orgId": o}  # noqa: E731
-        calls: list[tuple[str, int]] = []
+        calls: list[tuple[str, str | None]] = []
 
-        async def paged(collection, skip=0, limit=50, filters=None, **_: object) -> list[dict]:
+        async def paged(org_id, after_key, limit) -> list[dict]:
             from app.core.org_context import current_org_id
-            calls.append((current_org_id(), skip))
-            return [mapping(filters["orgId"], i) for i in range(limit)] if skip == 0 else []
+            calls.append((current_org_id(), after_key))
+            return [mapping(org_id, i) for i in range(limit)] if not after_key else []
 
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=paged)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=paged)
         graph.get_virtual_record_ids_in_use = AsyncMock(side_effect=lambda v, **k: set(v))
         for org in ("o1", "o2"):
             with for_org(org, job="test"):
@@ -5121,7 +5146,7 @@ class TestMappingsThatNameNoOrganisation:
     @staticmethod
     def _graph(pages: list[list[dict]], *, in_use: set[str] | None = None, trashed: set[str] | None = None) -> AsyncMock:
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=pages)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: pages.pop(0))
 
         async def used(vrids: list[str], *, visibility: object = None) -> set[str]:
             return (trashed or set()) & set(vrids) if visibility is not None else (in_use or set()) & set(vrids)
@@ -5149,7 +5174,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_each_owning_organisations_points_are_cleaned_for_that_virtual_record_only_and_the_row_goes_with_the_last(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         page = [{"_key": "bare"}, {"_key": "scoped", "orgId": "o1"}, {"_key": "marked", "orgNotResolved": True}, {"_key": "used"}, {"_key": "trash"}, {"_key": "empty"}]
         graph = self._graph([page], in_use={"used"}, trashed={"trash"})
         pipeline, cleaned = self._pipeline({"bare": {"o2", "o1"}, "used": {"o1"}, "trash": {"o1"}})
@@ -5162,7 +5187,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_a_row_another_organisation_still_holds_points_of_is_kept(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         pipeline, cleaned = self._pipeline({"bare": {"o1", "o2"}}, {"bare": "kept"})
         swept = await m._clean_mappings_without_org(graph_provider=self._graph([[{"_key": "bare"}]]), pipeline=pipeline, logger=MagicMock(), page_size=10)
         assert cleaned == [("bare", "o1"), ("bare", "o2")] and swept == 0
@@ -5171,7 +5196,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_a_mapping_that_cannot_be_cleaned_does_not_stop_the_others(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         pipeline, cleaned = self._pipeline({"good": {"o1"}})
         pipeline.orgs_holding_points = AsyncMock(side_effect=[RuntimeError("points unreadable"), {"o1"}])
         logger = MagicMock()
@@ -5184,18 +5209,17 @@ class TestMappingsThatNameNoOrganisation:
         import app.indexing_main as m
         from app.indexing_main import recover_in_progress_records
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         container = _make_container()
         pipeline, cleaned = self._pipeline({"bare": {"org-a"}})
         container.indexing_pipeline = MagicMock(return_value=pipeline)
         graph = _graph_with_orgs("org-a")
 
-        async def read(collection: str, *, filters: dict | None = None, **_: object) -> list[dict]:
-            if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value and not filters:
-                return [{"_key": "bare"}]
-            return []
+        async def mappings(org_id: str | None, after_key: str | None, limit: int) -> list[dict]:
+            return [{"_key": "bare"}] if org_id is None and not after_key else []
 
-        graph.get_documents_paginated = AsyncMock(side_effect=read)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=mappings)
+        graph.get_documents_paginated = AsyncMock(return_value=[])
         graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
         with _stranded_env():
             await recover_in_progress_records(container, graph)
@@ -5206,9 +5230,9 @@ class TestMappingsThatNameNoOrganisation:
         import app.indexing_main as m
         from app.core.org_context import SystemContextNotAllowed
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=SystemContextNotAllowed("x"))
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=SystemContextNotAllowed("x"))
         pipeline, cleaned = self._pipeline({})
         logger = MagicMock()
         assert await m._clean_mappings_without_org(graph_provider=graph, pipeline=pipeline, logger=logger, page_size=10) == 0

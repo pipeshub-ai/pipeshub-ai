@@ -291,6 +291,8 @@ class TestAbstractMethodInventory:
         "reset_indexing_status_for_connector",
         "compare_and_set_indexing_status",
         "list_unsupported_page",
+        "get_waiting_record_page",
+        "get_virtual_record_mappings_page",
         "transition_unsupported",
         "claim_push_record",
         "retag_push_record",

@@ -66,7 +66,7 @@ class FakeRecordGraph:
     ) -> list[dict]:
         if collection == CollectionNames.APPS.value:
             apps = [{"_key": c, "isActive": True} for c in sorted({r["connectorId"] for r in self.records.values()})]
-            return apps[skip:skip + limit]
+            return [a for a in apps if after_key is None or a["_key"] > after_key][skip:skip + limit]
         assert collection == CollectionNames.RECORDS.value
         matching = sorted(
             (
@@ -77,6 +77,15 @@ class FakeRecordGraph:
             key=lambda r: r["_key"],
         )
         return [dict(r) for r in matching[skip:skip + limit]]
+
+    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, count_foreign: bool = True) -> list[dict]:
+        """The keyset read of the stranded sweep: the connector's records in ``status`` after the cursor, in key order."""
+        matching = sorted(
+            (r for r in self.records.values()
+             if r["connectorId"] == connector_id and r["indexingStatus"] == status and (not after_key or r["_key"] > after_key)),
+            key=lambda r: r["_key"],
+        )
+        return [dict(r) for r in matching[:limit]]
 
     async def get_document(self, key: str, collection: str, **_kwargs: object) -> dict | None:
         if collection == CollectionNames.RECORDS.value:

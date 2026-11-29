@@ -60,6 +60,24 @@ UNSUPPORTED_PAGE_FIELDS = (
     "reason",
 )
 
+# The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
+WAITING_RECORD_STATUSES = ("QUEUED", "NOT_STARTED")
+
+
+class WaitingRecordPage(list):
+    """A page of ``get_waiting_record_page``: the org's records (a list of documents) and what the read saw besides them.
+
+    ``rows_read`` is how many rows of the connector the seek returned (the page is the last when it is below the limit), ``last_key`` the key of the last of
+    them (where the walk continues: a row of another org is read, counted, and not returned), and ``foreign_org_rows`` how many of the rows read belong to
+    another org than the connector's walk (a record whose ``orgId`` is not that of its connector's owner: a data inconsistency the sweep reports and does not
+    send). A store whose read cannot see another org's rows reports 0."""
+
+    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0) -> None:  # noqa: ANN401
+        super().__init__(rows)
+        self.rows_read = len(self) if rows_read is None else rows_read
+        self.last_key = last_key if last_key is not None else (self[-1].get("_key") if self else None)
+        self.foreign_org_rows = foreign_org_rows
+
 # Hierarchy hops the access check walks. Whatever lists what the check may admit
 # has to follow inheritance at least this far, or deeper records drop out unseen.
 ACCESS_WALK_MAX_DEPTH = 50
@@ -3007,6 +3025,44 @@ class IGraphDBProvider(ABC):
         Each row carries ``_key`` plus the fields in ``UNSUPPORTED_PAGE_FIELDS``. A page is a range read
         of an index on (connector, status, key); a page shorter than ``limit`` is the last. A failure
         raises: an empty page reads as "nothing left".
+        """
+        pass
+
+    @abstractmethod
+    async def get_waiting_record_page(
+        self,
+        org_id: str,
+        connector_id: str,
+        status: str,
+        after_key: str | None,
+        limit: int,
+        count_foreign: bool = True,
+    ) -> list[dict[str, Any]]:
+        """One page of a connector's records of ``org_id`` that wait for indexing (``status`` is QUEUED or NOT_STARTED, anything else
+        raises ``ValueError``), in key order after ``after_key``, at most ``limit``.
+
+        Each row is the whole record document, as ``get_documents_paginated`` returns it, with ``_key``. The cost of a page is the cost
+        of ``limit`` rows wherever the page is and however many other records the store holds: the read is a seek of an index on
+        (connector, status, key) and its order is the index's, so no store sorts the waiting set. A page shorter than ``limit`` is the
+        last. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
+        no org passes it, since every org's rows on such a connector are legitimately another org's. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
+        offset. A failure raises ``GraphQueryError`` (an empty page reads as "nothing left", and the sweeps act on that).
+        """
+        pass
+
+    @abstractmethod
+    async def get_virtual_record_mappings_page(
+        self,
+        org_id: str | None,
+        after_key: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page of ``virtualRecordToDocIdMapping`` documents in key order after ``after_key`` (``None`` or "" for the first), at most ``limit``:
+        those of ``org_id``, or, with ``org_id`` None, of every org and of none (the unscoped walk; a store that keeps every row under an org
+        refuses it with ``SystemContextNotAllowed``, as ``get_documents_paginated`` does).
+
+        Each row is the whole document with ``_key``. The read is a seek of an index on (org, key) (or the key's own), in its order, so a page costs
+        a page however many mappings there are; a page shorter than ``limit`` is the last. A failure raises ``GraphQueryError``.
         """
         pass
 

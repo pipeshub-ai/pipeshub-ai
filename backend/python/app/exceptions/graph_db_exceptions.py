@@ -14,6 +14,14 @@ class GraphQueryError(GraphDBError):
     """
 
 
+class GraphIndexNotReady(GraphQueryError):
+    """Raised by a background scan whose index is missing or still populating: the scan is skipped for this pass.
+
+    A hint the server cannot use is a notification, not an error, and the statement then runs on the planner's own plan, which on the scans that
+    name an index is a scan of the whole label. A background job gains nothing from that answer and costs the store a great deal, so it asks first
+    and skips (said once per index); a read that must answer keeps the unhinted twin (``_execute_hinted``)."""
+
+
 class GraphWriteError(GraphDBError):
     """A provider reported a write as failed (returned False) rather than raising.
 

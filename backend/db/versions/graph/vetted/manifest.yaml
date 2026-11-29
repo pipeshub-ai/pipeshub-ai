@@ -710,6 +710,28 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector: under row-level security the planner would sort the whole connector
 
+  # One page of a connector's records at QUEUED or NOT_STARTED after an id (byte order, as records_page_by_connector), for the recovery pass's stranded-record sweep
+  # (partial index nodes_record_waiting, which holds only the waiting records: its size follows the backlog, not the store).
+  - name: graph.records_waiting_page
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_status, type: text, length: [1, 20]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_status NOT IN ('QUEUED', 'NOT_STARTED') THEN RAISE EXCEPTION 'records_waiting_page: p_status must be QUEUED or NOT_STARTED' USING ERRCODE = '22023'; END IF;
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
+          AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+        ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
+
 # ---- the storage documents a knowledge-base push may inline (graph_0013) ------------------------------------------------------------------
 # Same reason as above. A storage document belongs to one org (the storage service reads it by org and id), so the links that matter for it are those of that org.
 
