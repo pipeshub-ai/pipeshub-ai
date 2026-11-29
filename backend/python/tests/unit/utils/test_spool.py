@@ -307,7 +307,7 @@ def test_a_spool_that_cannot_start_never_shows_exception_text_in_health(tmp_path
     def refuse(_root: str) -> None:
         raise PermissionError(13, "Permission denied", "/SENTINEL/secret/path")
 
-    monkeypatch.setattr(sp, "_try_create", refuse)
+    monkeypatch.setattr(sp, "_create_record_spool", refuse)
     sp.set_record_spool(None)
     sp.reset_counters()
     try:
