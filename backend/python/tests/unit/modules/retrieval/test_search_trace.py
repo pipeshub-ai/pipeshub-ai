@@ -410,12 +410,15 @@ def _later_in_block(fn: ast.AST, target: ast.AST) -> list[ast.AST]:
 
 def _noted_on_its_success_path(fn: ast.AST, call: ast.Call) -> bool:
     """A ``note_access_check`` statement runs after ``call`` whenever ``call`` returns: it is a plain statement among the
-    ones that follow it (a note under an ``if``, in a nested function or after a ``return`` does not count)."""
+    ones that follow it, and nothing before it can leave (a ``return``, ``raise``, ``break`` or ``continue``, even under an
+    ``if``) or makes another admission call (whose note it would be). A note under an ``if``, in a nested function or
+    after a way out does not count."""
     for stmt in _later_in_block(fn, call):
         if isinstance(stmt, ast.Expr) and _attr(stmt.value) == "note_access_check":
             return True
-        if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
-            return False
+        for node in [stmt, *_own(stmt)]:
+            if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)) or _attr(node) in _ADMISSION:
+                return False
     return False
 
 
@@ -444,6 +447,8 @@ def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
     ("    out = await check_access()\n    if False:\n        note_access_check([], [])\n    return out\n", False),
     ("    out = await check_access()\n    return out\n    note_access_check([], [])\n", False),
     ("    try:\n        out = await check_access()\n    except E:\n        note_access_check([], [])\n    return out\n", False),
+    ("    out = await check_access()\n    if skip:\n        return out\n    note_access_check([], [])\n", False),
+    ("    out = await check_access()\n    for x in y:\n        if x:\n            raise E\n    note_access_check([], [])\n", False),
     ("    out = await check_access()\n    note_access_check([], [])\n    return out\n", True),
     ("    try:\n        out = await check_access()\n    except E:\n        out = None\n    else:\n        note_access_check([], [])\n", True),
     ("    if x:\n        out = await check_access()\n        note_access_check([], [])\n", True),
@@ -453,6 +458,18 @@ def test_the_static_check_counts_only_a_note_on_the_success_path(body: str, note
     tree = ast.parse("async def f(self):\n" + body)
     ((_path, fn, call),) = list(_admission_sites(tree))
     assert _noted_on_its_success_path(fn, call) is noted
+
+
+def test_the_static_check_pairs_one_note_with_one_call() -> None:
+    tree = ast.parse(
+        "async def f(self):\n"
+        "    a = await self.graph_provider.check_access()\n"
+        "    b = await self.graph_provider.check_access()\n"
+        "    search_trace.note_access_check([], [])\n"
+    )
+    first, second = list(_admission_sites(tree))
+    assert not _noted_on_its_success_path(first[1], first[2]), "the second call's note does not cover the first"
+    assert _noted_on_its_success_path(second[1], second[2])
 
 
 # ---- the delegated caller and published hits are OSS-only paths (see test_search_trace_publications.py) -----------------
