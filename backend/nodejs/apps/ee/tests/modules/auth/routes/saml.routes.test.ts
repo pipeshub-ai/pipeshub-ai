@@ -13,10 +13,7 @@ import type { AddressInfo } from 'net';
 import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
 import { inflateRawSync } from 'zlib';
 import { Container } from 'inversify';
-import {
-  createSamlRouter,
-  responseInResponseTo,
-} from '../../../../../src/ee/modules/auth/routes/saml.routes';
+import { createSamlRouter } from '../../../../../src/ee/modules/auth/routes/saml.routes';
 import { SamlController } from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import { SamlDesktopHandoffService } from '../../../../../src/ee/modules/auth/services/samlDesktopHandoff.service';
 import { ConfigurationManagerServiceCommand } from '../../../../../src/libs/commands/configuration_manager/cm.service.command';
@@ -666,7 +663,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     });
   });
 
-  it('keeps the PKCE challenge when only the unsigned Response names the request and RelayState names no client', async () => {
+  it('treats a request named only on the unsigned Response as IdP-initiated: the code stays in this browser', async () => {
     const requestId = await startWebSignIn();
     const back = await post({
       SAMLResponse: samlResponse(privateKey, {
@@ -678,10 +675,48 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
+    // No signature confirms that request, so its PKCE challenge is not attached.
+    expect(issue.firstCall.args[1]).to.equal(undefined);
     expect(back.search).to.equal('');
-    expect(browserCookie).to.match(/^pipeshub_saml_handoff=[0-9a-f]{64};/);
-    expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
-    expect((await exchange({}, browserCookie)).status).to.equal(401);
+    expect(
+      (await exchange(Object.fromEntries(back.searchParams))).status,
+    ).to.equal(401);
+    expect((await exchange({}, browserCookie)).status).to.equal(200);
+  });
+
+  it("never attaches a poster's own pending request to another assertion", async () => {
+    // The poster starts a sign-in and keeps its verifier, then wraps someone's assertion in a Response naming it.
+    const requestId = await startWebSignIn();
+    const wrapped = await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+        inResponseTo: requestId,
+        onResponseOnly: true,
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+    expect(issue.firstCall.args[1]).to.equal(undefined);
+    expect(
+      (
+        await exchange({
+          ...Object.fromEntries(wrapped.searchParams),
+          codeVerifier: VERIFIER,
+        })
+      ).status,
+    ).to.equal(401);
+    // The poster's request is still pending, untouched: only a response that signs it can answer it.
+    await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+        inResponseTo: requestId,
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+    expect(issue.secondCall.args[1]).to.equal(CHALLENGE);
   });
 
   it('gives a second client holding only the success URL nothing to redeem', async () => {
@@ -812,29 +847,5 @@ describe('ee/auth/SamlDesktopHandoffService redeem', () => {
       (r) => r.status === 'rejected',
     ) as PromiseRejectedResult;
     expect(refused.reason).to.be.instanceOf(UnauthorizedError);
-  });
-});
-
-describe('ee/auth/saml.routes responseInResponseTo', () => {
-  const b64 = (xml: string) => Buffer.from(xml).toString('base64');
-
-  it('reads the request ID on the Response element, after any declaration or comment', () => {
-    expect(
-      responseInResponseTo(
-        b64(
-          '<?xml version="1.0"?><!-- x --><samlp:Response xmlns:samlp="p" InResponseTo="_r1"><a/></samlp:Response>',
-        ),
-      ),
-    ).to.equal('_r1');
-  });
-
-  it('never reads an ID node-saml did not check: one in a comment or on a nested element', () => {
-    expect(
-      responseInResponseTo(
-        b64(
-          '<!-- <samlp:Response InResponseTo="_c"> --><samlp:Response xmlns:samlp="p"><x:Response InResponseTo="_n"/></samlp:Response>',
-        ),
-      ),
-    ).to.equal(undefined);
   });
 });

@@ -202,29 +202,6 @@ const exchangeValidationSchema = z.object({
   headers: z.object({}),
 });
 
-/**
- * The `InResponseTo` on the SAML Response (the document element), read from the posted XML.
- * node-saml puts it on the profile only when a signature covers it; an IdP
- * that signs only the assertion and confirms no request there leaves it off.
- */
-export function responseInResponseTo(
-  samlResponse: unknown,
-): string | undefined {
-  if (typeof samlResponse !== 'string' || samlResponse === '') return undefined;
-  const xml = Buffer.from(samlResponse, 'base64')
-    .toString('utf8')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<\?[\s\S]*?\?>/g, '');
-  // Only the document element's attribute, the one node-saml checked; never a nested tag.
-  const root = /<(?![!?])[^>]*>/.exec(xml)?.[0] ?? '';
-  const match =
-    /^<(?:[A-Za-z_][\w.-]*:)?Response\b[^>]*?\sInResponseTo\s*=\s*("([^"]*)"|'([^']*)')/.exec(
-      root,
-    );
-  const value = match?.[2] ?? match?.[3];
-  return value ? value : undefined;
-}
-
 /** The one-time code of a browser sign-in: HttpOnly, sent back only to the exchange route, for as long as the code lasts. */
 export const SAML_HANDOFF_COOKIE = 'pipeshub_saml_handoff';
 export const SAML_HANDOFF_COOKIE_PATH = '/api/v1/saml/exchange';
@@ -394,12 +371,9 @@ export function createSamlRouter(container: Container) {
         // A response that answers a request sent from here (node-saml checked its
         // InResponseTo) is held to what was saved for that request: its session,
         // client and PKCE challenge. RelayState cannot take any of them away.
-        // The signed assertion's confirmation, else the request the unsigned Response
-        // names: node-saml checked that one is a request sent from here, so using it
-        // can only hold the response to its saved PKCE challenge, never drop it.
-        const requestId =
-          samlProfile.inResponseTo ??
-          responseInResponseTo(req.body?.SAMLResponse);
+        // Only a request a signature confirms (node-saml sets nothing else); an id on the
+        // unsigned Response could be any pending request, so such a response is IdP-initiated.
+        const requestId = samlProfile.inResponseTo;
         let started: SamlStartedRequest | null = null;
         if (typeof requestId === 'string' && requestId !== '') {
           started = await samlController().takeStartedRequest(requestId);
