@@ -1528,8 +1528,11 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
       *"service=qdrant"*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
       *"service=pipeshub-ai"*) [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
-      *" stop pipeshub-ai qdrant"*) [[ -z "${STOP_FAILS:-}" ]]; return ;;
-      *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited}" ;;
+      *" stop pipeshub-ai qdrant"*)
+        # CHANGE_ON_STOP: another install.sh run walks the volume while this one stops its stack and waits.
+        [[ -z "${CHANGE_ON_STOP:-}" ]] || echo "$CHANGE_ON_STOP" >"$RECORD"
+        [[ -z "${STOP_FAILS:-}" ]]; return ;;
+      *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited} ${CONTAINER_EXIT:-0} ${CONTAINER_RESTARTS:-0} ${CONTAINER_RESTARTING:-false}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
     esac
@@ -1633,6 +1636,26 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   done
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_CMD='["infinity"]'; run "" "")"
   check_exact "a container running something else does not name it" "$(head -1 "$OPENED")" "1.15.5"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_CMD='["./qdrant","--stacktrace"]'; run "" "")"
+  check_exact "nor one whose flag returns before storage opens (--stacktrace)" "$(head -1 "$OPENED")" "1.15.5"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=exited; CONTAINER_EXIT=143; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  check_exact "a Qdrant stopped cleanly by SIGTERM (143) names it" "$(cat "$RECORD")" "1.19.2"
+  # Started Qdrant without showing it served: a newer image that crashed on older storage looks like this.
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=1; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  check "a crashed newer Qdrant on an unmarked volume stops the install" "$out" "DIE No record of the Qdrant release that last opened qa_qdrant_storage, and this project's Qdrant container (1.20.2, exited 1) shows no run"
+  check_exact "before anything is written or opened" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true)" "none 0"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_RESTARTS=4; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  check "and so does one in a restart loop" "$out" "DIE No record of the Qdrant release"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=1; CONTAINER_CMD='["./qdrant"]'; OVERRIDE=1.17.1; run "" "")"
+  check_exact "unless PIPESHUB_QDRANT_STORAGE_VERSION names the release" "$(head -1 "$OPENED")" "1.17.1"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.15.5; CONTAINER_STATE=exited; CONTAINER_EXIT=137; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  check_exact "a crashed container of the shipped release is the shipped release" "$(head -1 "$OPENED")" "1.15.5"
+
+  out="$(CHANGE_ON_STOP=1.20.2; run "" "")"
+  check "a record another run wrote while this one waited stops it" "$out" "DIE qa_qdrant_storage's Qdrant record changed while this run waited (it now says 1.20.2"
+  check_exact "without writing its older release over it or opening the volume" "$(cat "$RECORD") $(grep -c '^open' "$ORDER" || true)" "1.20.2 0"
+  out="$(CHANGE_ON_STOP=1.17.1; run 1.17.1 "")"
+  check "an unchanged record lets the walk go on" "$out" "OK Qdrant storage opened by"
 
   out="$(PINNED=qdrant/qdrant:v1.17.1; run 1.16.3 "")"
   check_exact "a volume on 1.16 is walked to 1.17, so its move off RocksDB is waited for" "$(tr '\n' ' ' <"$OPENED")" "1.16.3 1.17.1 "
@@ -1682,6 +1705,48 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
 
   out="$(FAIL_REMOVE=1; run "" "")"
   check "a count record that cannot be cleared stops the install before PipesHub writes again" "$out" "DIE Could not clear the upgrade's count record"
+)
+
+echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is checked empty (stubbed Docker) =="
+(
+  eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_rocksdb_state "$INNER_INSTALLER")"
+  eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
+  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=15; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks-tree"
+  qdrant_volume_write() { echo "$(basename "$3") $4" >>"$WROTE"; }
+  stop_qdrant_probe() { :; }
+  qdrant_probe_get() { echo "HTTP/1.0 200 OK"; }
+  qdrant_probe_counts() { echo "docs 1"; }
+  # EXEC: fail (the exec itself fails, printing nothing), fail-once (then the real check), or real: the probe's
+  # script run with sh on $TREE in place of /qdrant/storage.
+  docker() {
+    case "$1" in
+      inspect) echo true ;;
+      exec)
+        if [[ "${EXEC:-real}" == fail ]] || { [[ "${EXEC:-real}" == fail-once ]] && [[ ! -e "$TMP_ROOT/rocks.failed" ]] && : >"$TMP_ROOT/rocks.failed"; }; then
+          return 1
+        fi
+        sh -ec "${5//\/qdrant\/storage/$TREE}" ;;
+    esac
+    return 0
+  }
+  # Under set -e, as install.sh runs: a status the step mishandles ends it early instead of passing unnoticed.
+  step() { : >"$WROTE"; rm -f "$TMP_ROOT/rocks.failed"; (set -e; run_qdrant_step vol "$1" img) >/dev/null 2>&1; echo "rc=$? $(tr '\n' ' ' <"$WROTE")"; }
+  segment() { mkdir -p "$TREE/collections/$1/0/segments/s1"; printf '%s' "${3-}" >"$TREE/collections/$1/0/segments/s1/$2"; }
+
+  rm -rf "$TREE"; mkdir -p "$TREE"
+  check_exact "a 1.16 step on storage with no collections finishes" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "an inspection that fails is not taken as drained" "$(EXEC=fail step 1.16.3)" "rc=1 .v 1.16.3 "
+  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "a step past 1.16 does not inspect at all" "$(EXEC=fail step 1.17.1)" "rc=0 .v 1.17.1 .o 1.17.1 "
+  segment "docs one" 000001.sst data
+  check_exact "an .sst file (in a collection whose name has a space) keeps 1.16 waiting" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
+  rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log entry
+  check_exact "so does a non-empty RocksDB log" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
+  rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log ""
+  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
