@@ -1490,7 +1490,7 @@ class TestRecordEditContext:
         _, refusal = await service._record_edit_context("user1", "rec1")
 
         assert (refusal or {}).get("code") == code
-        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id=None)
 
     @pytest.mark.asyncio
     async def test_a_record_outside_any_collection_is_not_found(self, service):

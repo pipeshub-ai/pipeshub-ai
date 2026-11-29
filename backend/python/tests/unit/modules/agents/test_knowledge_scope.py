@@ -168,7 +168,7 @@ def _graph(*, apps: dict, roles: dict, user_key: str | None = "caller-key") -> M
         return_value={"_key": user_key} if user_key else None
     )
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return roles.get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -188,7 +188,7 @@ class TestAdmitCallerProjectCollections:
     async def test_callers_hidden_project_collection_is_admitted(self) -> None:
         graph = _graph(apps={"proj-kb": HIDDEN}, roles={("proj-kb", "caller-key"): "READER"})
         assert await _admit(graph, ["proj-kb"]) == ["proj-kb"]
-        graph.get_user_by_user_id.assert_awaited_once_with("caller-user")
+        graph.get_user_by_user_id.assert_awaited_once_with("caller-user", org_id=ORG)
 
     async def test_visible_kb_is_not_admitted_even_with_access(self) -> None:
         graph = _graph(apps={"kb-v": {**HIDDEN, "isHidden": False}}, roles={("kb-v", "caller-key"): "OWNER"})
@@ -231,7 +231,7 @@ class TestAdmitCallerProjectCollections:
     async def test_permission_error_skips_only_that_collection(self, caplog) -> None:
         graph = _graph(apps={"a": HIDDEN, "b": HIDDEN}, roles={("b", "caller-key"): "READER"})
 
-        async def _role(kb_id: str, user: str) -> str | None:
+        async def _role(kb_id: str, user: str, **_: object) -> str | None:
             if kb_id == "a":
                 raise RuntimeError("boom")
             return "READER"

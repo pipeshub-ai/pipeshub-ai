@@ -495,6 +495,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        org_id: Optional[str] = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
         Resolve user + KB access in one place, minimising DB round-trips.
@@ -518,7 +519,7 @@ class KnowledgeBaseService:
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
         """
-        user = await get_caller_user(self.graph_provider, user_id)
+        user = await get_caller_user(self.graph_provider, user_id, org_id=org_id or _ambient_org())
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -540,7 +541,8 @@ class KnowledgeBaseService:
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
-        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+        # The request's org, else the org of the user node just resolved (a job binds none): never the org of a team or collection
+        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org() or user.get('orgId'))
 
         if not user_role:
             # No permission edge at all → 404 (do NOT reveal whether the KB exists;
@@ -1197,6 +1199,7 @@ class KnowledgeBaseService:
             user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
                 permission_denied_reason="Only KB owners can delete knowledge bases",
+                org_id=org_id,
             )
             if err:
                 # _resolve_user_and_kb_access already logged the denial at warning level;
@@ -1857,7 +1860,7 @@ class KnowledgeBaseService:
                 "code": 404,
                 "reason": "Knowledge base context not found for record",
             }
-        user = await get_caller_user(self.graph_provider, user_id)
+        user = await get_caller_user(self.graph_provider, user_id, org_id=_ambient_org())
         if not user:
             return None, {
                 "success": False,
@@ -1866,7 +1869,7 @@ class KnowledgeBaseService:
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(
-            kb_context.get("kb_id"), user_key
+            kb_context.get("kb_id"), user_key, org_id=_ambient_org() or user.get("orgId")
         )
         if not user_role:
             # No role on the KB → hide existence (404), consistent with the read path.
@@ -2186,7 +2189,7 @@ class KnowledgeBaseService:
                     ),
                 }
             kb_id = record.get("connectorId")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True)
+            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True, org_id=org_id)
             if err:
                 return err
             if is_live_record(record):
@@ -2589,6 +2592,7 @@ class KnowledgeBaseService:
             _user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=list(RESTORE_FILE_ROLES),
                 permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON,
+                org_id=org_id,
             )
             if err:
                 return err

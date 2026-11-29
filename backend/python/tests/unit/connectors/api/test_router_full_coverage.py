@@ -1112,7 +1112,7 @@ class TestReindexConnectorKbAuth:
         
         assert result["success"] is True
         assert kafka.publish_event.called
-        graph_provider.get_user_kb_permission.assert_called_once_with("kb1", "u2")
+        graph_provider.get_user_kb_permission.assert_called_once_with("kb1", "u2", org_id="o1")
 
     @pytest.mark.asyncio
     async def test_kb_reindex_reader_success(self):

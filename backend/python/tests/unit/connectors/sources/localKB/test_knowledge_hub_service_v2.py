@@ -1064,7 +1064,7 @@ async def test_collection_rows_carry_the_collection_role(service, provider) -> N
     ]
     provider.get_user_kb_permission.return_value = "WRITER"
     await service._stamp_collection_roles(rows, "uk1")
-    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1")
+    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1", org_id=None)
     assert [r.get("userRole") for r in rows] == ["WRITER", "WRITER", "READER", None]
 
 
@@ -1078,7 +1078,7 @@ async def test_collection_roles_are_looked_up_together(service, provider) -> Non
     ]
     running = most_at_once = 0
 
-    async def role(kb_id: str, user_key: str) -> str:
+    async def role(kb_id: str, user_key: str, **_: object) -> str:
         nonlocal running, most_at_once
         running += 1
         most_at_once = max(most_at_once, running)

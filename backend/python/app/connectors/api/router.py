@@ -3437,7 +3437,7 @@ async def reindex_connector(
                     )
                 user_key = user.get("_key")
                 
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key)
+                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
