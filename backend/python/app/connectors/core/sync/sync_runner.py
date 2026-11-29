@@ -134,6 +134,8 @@ def _record_failure_reason(
     connector: object,
     error: BaseException,
     stored_action_items: object = None,
+    *,
+    stored_action_items_ok: bool = True,
 ) -> None:
     """Record a safe error-class summary and action item when a run failed without its own summary."""
     cls = error_class.classify_error(error)
@@ -141,6 +143,9 @@ def _record_failure_reason(
     if getattr(connector, "last_sync_summary", None) is None:
         connector.last_sync_summary = {"errorClass": cls, "reason": reason}
     if getattr(connector, "last_action_items", None) is None:
+        if not stored_action_items_ok:
+            # Leave stored ACTION_ITEMS untouched when we could not read a reliable snapshot.
+            return
         connector.last_action_items = _items_without_sync_failure(
             _parse_stored_action_items(stored_action_items)
         )
@@ -155,6 +160,24 @@ def _record_failure_reason(
             params={"errorClass": cls},
         ),
     )
+
+
+async def _read_stored_action_items(
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    connector_id: str,
+) -> tuple[bool, object]:
+    """Read stored ACTION_ITEMS reliably, distinguishing a failed read from an empty/missing doc."""
+    try:
+        doc = await graph_provider.get_document(
+            document_key=connector_id,
+            collection=CollectionNames.APPS.value,
+            raise_on_error=True,
+        )
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="read_action_items")
+        return False, None
+    return True, doc.get(ConnectorStateKeys.ACTION_ITEMS) if isinstance(doc, dict) else None
 
 
 def _remaining_items_without_sync_failure(raw_items: object) -> list[ActionItem] | None:
@@ -926,6 +949,7 @@ async def run_sync_task(
     scope_generation: int | None = None
     start_failed = False
     stored_action_items: object = None
+    stored_action_items_ok = False
     # One id per run, stamped on every record-event this sync publishes so
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
@@ -982,8 +1006,11 @@ async def run_sync_task(
         # it (the re-issue merges pendingFullSync and runs full).
         try:
             doc = await graph_provider.get_document(
-                document_key=connector_id, collection=CollectionNames.APPS.value
+                document_key=connector_id,
+                collection=CollectionNames.APPS.value,
+                raise_on_error=True,
             )
+            stored_action_items_ok = True
             if isinstance(doc, dict):
                 stored_action_items = doc.get(ConnectorStateKeys.ACTION_ITEMS)
             full_owed = bool((doc or {}).get(ConnectorStateKeys.PENDING_FULL_SYNC))
@@ -1074,7 +1101,16 @@ async def run_sync_task(
         if error is not None:
             error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
             if not start_failed:
-                _record_failure_reason(connector, error, stored_action_items)
+                if getattr(connector, "last_action_items", None) is None and not stored_action_items_ok:
+                    stored_action_items_ok, stored_action_items = await _read_stored_action_items(
+                        graph_provider, logger, connector_id
+                    )
+                _record_failure_reason(
+                    connector,
+                    error,
+                    stored_action_items,
+                    stored_action_items_ok=stored_action_items_ok,
+                )
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,
@@ -1087,7 +1123,7 @@ async def run_sync_task(
                 logger, "sync_run.end", level=logging.WARNING if full_sync_cut_short else logging.INFO,
                 outcome="partial" if full_sync_cut_short else "success", **end_fields,
             )
-        if outcome is SyncRunOutcome.SUCCEEDED and getattr(connector, "last_action_items", None) is None:
+        if outcome is SyncRunOutcome.SUCCEEDED and stored_action_items_ok and getattr(connector, "last_action_items", None) is None:
             cleaned = _remaining_items_without_sync_failure(stored_action_items)
             if cleaned is not None:
                 connector.last_action_items = cleaned

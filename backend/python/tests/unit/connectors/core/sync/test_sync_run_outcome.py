@@ -272,6 +272,7 @@ async def test_a_failed_run_preserves_stored_action_items_when_connector_sets_no
                 "title": "Switch",
                 "message": "Upload a certificate",
                 "action": "authenticate",
+                "docsUrl": "https://docs.example.com/steps",
             },
             {
                 "code": "sync_failed",
@@ -287,6 +288,35 @@ async def test_a_failed_run_preserves_stored_action_items_when_connector_sets_no
 
     items = json.loads(_idle_write(gp)[Keys.ACTION_ITEMS])
     assert [item["code"] for item in items] == ["certificate_sign_in", "sync_failed"]
+    assert items[0]["docsUrl"] == "https://docs.example.com/steps"
+
+
+async def test_a_failed_run_leaves_stored_action_items_unchanged_when_reads_fail() -> None:
+    import json
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(side_effect=[RuntimeError("db down"), RuntimeError("db down"), {"id": "c1", "status": "SYNCING"}])
+
+    with pytest.raises(RuntimeError):
+        await run_sync_task(_connector(_boom), "c1", gp, _LOG)
+
+    idle = _idle_write(gp)
+    assert idle[Keys.LAST_SYNC_OUTCOME] == "failed"
+    assert json.loads(idle[Keys.LAST_SYNC_SUMMARY])["errorClass"] == "internal"
+    assert Keys.ACTION_ITEMS not in idle
+
+
+async def test_a_failed_run_adds_sync_failed_after_a_successful_empty_retry_read() -> None:
+    import json
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(side_effect=[RuntimeError("blip"), None, {"id": "c1", "status": "SYNCING"}])
+
+    with pytest.raises(RuntimeError):
+        await run_sync_task(_connector(_boom), "c1", gp, _LOG)
+
+    items = json.loads(_idle_write(gp)[Keys.ACTION_ITEMS])
+    assert [item["code"] for item in items] == ["sync_failed"]
 
 
 async def test_a_failed_run_preserves_connector_action_items_when_connector_sets_a_list() -> None:
@@ -334,3 +364,36 @@ async def test_a_subsequent_successful_run_clears_a_stored_sync_failed_action_it
 
     idle = _idle_write(gp)
     assert Keys.ACTION_ITEMS in idle and idle[Keys.ACTION_ITEMS] is None
+
+
+async def test_a_subsequent_successful_run_keeps_docs_url_when_clearing_sync_failed() -> None:
+    import json
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(return_value={
+        "id": "c1",
+        "status": "SYNCING",
+        Keys.ACTION_ITEMS: json.dumps([
+            {
+                "code": "certificate_sign_in",
+                "severity": "warning",
+                "title": "Switch",
+                "message": "Upload a certificate",
+                "action": "authenticate",
+                "docsUrl": "https://docs.example.com/steps",
+            },
+            {"code": "sync_failed", "severity": "error", "title": "Timed out", "message": "Retry"},
+        ]),
+    })
+
+    await run_sync_task(_connector(_ok), "c1", gp, _LOG)
+
+    items = json.loads(_idle_write(gp)[Keys.ACTION_ITEMS])
+    assert items == [{
+        "code": "certificate_sign_in",
+        "severity": "warning",
+        "title": "Switch",
+        "message": "Upload a certificate",
+        "action": "authenticate",
+        "docsUrl": "https://docs.example.com/steps",
+    }]

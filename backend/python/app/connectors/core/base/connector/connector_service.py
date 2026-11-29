@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Literal, Optional
 import weakref
 
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -86,7 +86,11 @@ class ActionItem(BaseModel):
     title: str
     message: str
     action: Literal["authenticate"] | None = None
-    docs_url: str | None = Field(default=None, serialization_alias="docsUrl")
+    docs_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("docs_url", "docsUrl"),
+        serialization_alias="docsUrl",
+    )
     # Values for the UI's own wording of a known item (``actionItems.known.<code>``).
     params: dict[str, str] | None = None
 
