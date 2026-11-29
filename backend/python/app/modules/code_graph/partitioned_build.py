@@ -179,7 +179,11 @@ async def build_partitioned_edges(
         if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
             with open("/proc/self/statm") as f:
                 rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
-            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB {name} {fields}", flush=True)
+            with open("/proc/self/status") as f:
+                status = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in f
+                          if line.startswith(("RssAnon", "RssFile"))}
+            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "
+                  f"{name} {fields}", flush=True)
         if os.environ.get("CODE_GRAPH_GC_COUNTS") and name in ("bindings batch", "partition"):
             import collections
             now = collections.Counter(type(o).__name__ for o in gc.get_objects())

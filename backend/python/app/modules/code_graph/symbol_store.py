@@ -67,6 +67,7 @@ class ScratchStore:
         self.lock = threading.RLock()
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
+        self.shares = 0.0
         self.closed = False
 
     def wrote(self, n: int = 1) -> None:
@@ -84,13 +85,22 @@ class ScratchStore:
             return name
 
     def dict(self, share: float = 1.0) -> SpillDict:
-        return SpillDict(self, int(self.cache_bytes * share))
+        return SpillDict(self, self._register(share))
 
     def multi(self, share: float = 1.0) -> SpillMulti:
-        return SpillMulti(self, int(self.cache_bytes * share))
+        return SpillMulti(self, self._register(share))
 
     def set(self, share: float = 1.0) -> SpillSet:
-        return SpillSet(self, int(self.cache_bytes * share))
+        return SpillSet(self, self._register(share))
+
+    def _register(self, share: float) -> float:
+        """Every table asks for a share of the cache budget; the shares are normalised, so the tables together never hold
+        more than ``cache_bytes`` (asking for 0.3 + 0.8 means 27% and 73%, not 110%)."""
+        self.shares += share
+        return share
+
+    def cap_of(self, share: float) -> int:
+        return int(self.cache_bytes * share / max(self.shares, share, 1e-9))
 
     def ordered(self, pairs) -> Iterator[str]:  # noqa: ANN001
         """Record ids in the order of their sort keys (``(key, record_id)`` pairs, taken once), read back in pages."""
@@ -203,10 +213,10 @@ def _enc(key: Any) -> str:
 
 
 class SpillDict(MutableMapping):
-    def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
+    def __init__(self, store: ScratchStore, share: float) -> None:
         self._s = store
         self._t = store.table()
-        self._cap = cache_bytes
+        self._share = share
         self._overhead = _Overhead()
         self._cache: OrderedDict[str, tuple[Any, int]] = OrderedDict()
         self._used = 0
@@ -217,6 +227,10 @@ class SpillDict(MutableMapping):
         self._dirty: dict[str, Any] = {}   # key -> original key; value is in the cache until flushed
         # After that, keys recently found absent (ladders probe the same missing names again and again).
         self._absent: OrderedDict[str, None] = OrderedDict()
+
+    @property
+    def _cap(self) -> int:
+        return self._s.cap_of(self._share)
 
     # -- cache
     def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded
@@ -376,8 +390,8 @@ class SpillMulti(SpillDict):
     place through ``[]`` (the copy is not written back): use ``append``.
     """
 
-    def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
-        super().__init__(store, cache_bytes)
+    def __init__(self, store: ScratchStore, share: float) -> None:
+        super().__init__(store, share)
         self._pending_rows: list[tuple[str, str]] = []
         with store.lock:
             store.db.execute(f"DROP TABLE {self._t}")
@@ -502,8 +516,8 @@ class _Items(ItemsView):
 
 
 class SpillSet(MutableSet):
-    def __init__(self, store: ScratchStore, cache_bytes: int) -> None:
-        self._d = SpillDict(store, cache_bytes)
+    def __init__(self, store: ScratchStore, share: float) -> None:
+        self._d = SpillDict(store, share)
 
     def __contains__(self, key: object) -> bool:
         return key in self._d
