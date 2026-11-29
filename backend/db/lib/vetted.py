@@ -21,6 +21,7 @@ A manifest is ``functions:`` and a list of entries::
       content_ok: true                 # may return a content column
       reads: [schema.table]            # tables it reads; each must be in the function's schema and opted into vetted_read
       writes: [schema.table]           # person, jobs and dedupe functions: tables it writes (own schema, opted into vetted_write)
+      extension_reads: [schema.table]  # jobs class: tables of another schema it reads, SELECT only; each is a row of kernel.vetted_extension_reads
       effect: read | self | admin | preorg   # person scope. read: pre-org, or with an org only the acting person's own email;
                                        #   self: write about the acting person; admin: one of the closed admin effects; preorg: no org yet
       person_arg: p_email              # person scope: the argument that names the person
@@ -160,6 +161,7 @@ class Fn:
     dedupe: str | None = None
     callers: tuple[str, ...] = ()
     pins: tuple[Pin, ...] = ()
+    extension_reads: tuple[str, ...] = ()
     test: dict = field(default_factory=dict, compare=False)
     source: str = field(default="", compare=False)
 
@@ -342,6 +344,13 @@ def _check_identity(fn: Fn, where: str) -> None:
             raise ManifestError(f"{where}: a sweep takes no arguments (it deletes by its own fixed expiry predicate)")
     elif fn.requires_job:
         raise ManifestError(f"{where}: requires_job belongs to a jobs function")
+    if fn.extension_reads and fn.cls != "jobs":
+        raise ManifestError(f"{where}: extension_reads belongs to a jobs function")
+    for t in fn.extension_reads:
+        if t.partition(".")[0] == fn.schema:
+            raise ManifestError(f"{where}: extension_reads {t} is in the function's own schema; list it in reads")
+        if re.search(rf"\b(?:into|update|delete from|truncate(?: table)?)\s+{re.escape(t)}\b", normalise(fn.body), re.I):
+            raise ManifestError(f"{where}: the body writes {t}, which extension_reads lists for SELECT only")
     if fn.dedupe:
         if fn.cls != "write" or fn.scope != "global" or fn.returns != "boolean" or not fn.callers or fn.dedupe.partition(".")[0] != fn.schema:
             raise ManifestError(f"{where}: a dedupe function is a global write returning boolean, on a table of its schema, with callers")
@@ -357,7 +366,7 @@ def _check_identity(fn: Fn, where: str) -> None:
         if t.partition(".")[0] != fn.schema:
             raise ManifestError(f"{where}: {t} is outside the function's schema (one vetted owner per schema)")
     if fn.scope == "person" or fn.cls == "jobs" or fn.dedupe:      # the tables a body names are the tables the manifest declares
-        listed = {*fn.reads, *fn.writes, *fn.fanout, *([fn.audit] if fn.audit else []), *([fn.dedupe] if fn.dedupe else [])}
+        listed = {*fn.reads, *fn.extension_reads, *fn.writes, *fn.fanout, *([fn.audit] if fn.audit else []), *([fn.dedupe] if fn.dedupe else [])}
         for text in (fn.body, fn.actor, fn.admin_check, fn.member):
             for t in _TABLE_REF.findall(normalise(text)):
                 if t.lower() not in listed and not (fn.requires_job and t.lower() == "platform.jobs"):
@@ -409,7 +418,7 @@ def parse(entry: dict, source: str = "") -> Fn:
     where = f"{source}: {entry.get('name', '?')}"
     unknown = set(entry) - {"name", "class", "scope", "writer", "grants", "args", "returns", "no_org", "org_arg", "ext", "custom_plan",
                             "content_ok", "extends", "reads", "body", "test", "writes", "effect", "person_arg", "actor", "admin_check", "member", "audit",
-                            "admin_effect", "fanout", "requires_job", "dedupe", "callers", "audit_in_body", "pins"}
+                            "admin_effect", "fanout", "requires_job", "dedupe", "callers", "audit_in_body", "pins", "extension_reads"}
     if unknown:
         raise ManifestError(f"{where}: unknown keys {sorted(unknown)}")
     schema, _, name = str(entry.get("name", "")).partition(".")
@@ -474,7 +483,8 @@ def parse(entry: dict, source: str = "") -> Fn:
             admin_effect=entry.get("admin_effect"), fanout=_tables(entry.get("fanout"), "fanout", where),
             requires_job=tuple(_ident(k, "a job kind", where) for k in entry.get("requires_job", ())),
             dedupe=_one_table(entry.get("dedupe"), "dedupe", where), callers=_callers(entry.get("callers"), where),
-            audit_in_body=_flag(entry, "audit_in_body", where), pins=_pins(entry.get("pins"), schema, cls, scope, where))
+            audit_in_body=_flag(entry, "audit_in_body", where), pins=_pins(entry.get("pins"), schema, cls, scope, where),
+            extension_reads=_tables(entry.get("extension_reads"), "extension_reads", where))
     if not fn.body.strip() or "$fn$" in fn.body:
         raise ManifestError(f"{where}: body is required and may not contain $fn$")
     if raised := bad_raises(fn.body):
@@ -703,6 +713,8 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND (vetted_read OR vetted_write))", (t,)).fetchone()[0]
             if not ok:
                 out.append(("71 function reads a table that did not opt into vetted_read", f"{canon} -> {t}"))
+        out += [("71 extension_reads names a table that is not in kernel.vetted_extension_reads", f"{canon} -> {t}") for t in f.extension_reads
+                if not conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.vetted_extension_reads WHERE rel = to_regclass(%s))", (t,)).fetchone()[0]]
         for t in (*f.writes, *f.fanout, *([f.audit] if f.audit else [])):
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND vetted_write)", (t,)).fetchone()[0]
             if not ok:

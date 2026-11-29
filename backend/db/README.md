@@ -329,7 +329,9 @@ orgs' org-scoped rows of the person (`fanout`, tables with `vetted_write`) becau
 owner of the global table it writes, and by behaviour). An import names `requires_job` kinds and refuses with `55000` unless
 `platform.jobs` holds a running job of one of them (its schema's vetted owner reads that table through `kernel.grant_job_gate(schema)`). A sweep
 takes no arguments and deletes by a fixed `now()` expiry predicate. Deletion is for sweeps alone: `kernel.allow_vetted_delete(rel)` opts one global
-table in; no read or write function deletes (88) and no other table grants DELETE to a vetted role (89).
+table in; no read or write function deletes (88) and no other table grants DELETE to a vetted role (89). A jobs function reads only its own schema's tables, except a
+table of another schema that its manifest lists in `extension_reads` (SELECT only: a body that writes it is refused) and that is a row of
+`kernel.vetted_extension_reads` (`db.lib.vetted.problems`).
 
 **Pinned writes.** A table that one service writes through vetted functions and nobody else (an access table, a change queue) needs DELETE and `ON CONFLICT`, which checks 57 and 88 refuse to every function; a vetted org-scoped `write` function may use them where it is pinned. A *pin* is a registry row `(function, table, op)` with `op` in `insert | upsert | update | delete`, made by `kernel.allow_vetted_write_op` (owner only; the generated function file calls it, from the manifest's `pins:` list). A function with a pin may touch only what it pins (105), and these shapes are all the catalog accepts (the body is read after `kernel.src_text`, so line breaks and comments do not matter; the spelling of the tokens is the one shown):
 

@@ -744,6 +744,34 @@ def test_manifest_entries_that_break_the_template_are_refused(kw, message):
         vetted.parse(entry(**kw))
 
 
+def test_a_jobs_function_reads_another_schemas_table_only_when_its_manifest_lists_that_read():
+    jobs = entry(**{"class": "jobs", "scope": "global", "args": [], "body": "RETURN QUERY SELECT u.id FROM ku.items u LIMIT 1;"})
+    with pytest.raises(vetted.ManifestError, match=re.escape("the body names ku.items")):
+        vetted.parse(jobs)                                                 # undeclared: refused as before
+    assert vetted.parse({**jobs, "extension_reads": ["ku.items"]}).extension_reads == ("ku.items",)
+    for kw, why in (({"extension_reads": ["ku.items"], "class": "read", "scope": "org"}, "extension_reads belongs to a jobs function"),
+                    ({"extension_reads": ["ku"]}, "extension_reads must be schema.table"),
+                    ({"extension_reads": "ku.items"}, "extension_reads must be a list"),
+                    ({"extension_reads": ["kt.notes"]}, "in the function's own schema; list it in reads"),
+                    ({"extension_reads": ["ku.items"], "body": "UPDATE ku.items SET label = 'x';\nRETURN;"}, "which extension_reads lists for SELECT only"),
+                    ({"extension_reads": ["ku.items"], "body": "INSERT INTO ku.items (org_id, id) SELECT 'a', 'b';\nRETURN;"}, "for SELECT only"),
+                    ({"extension_reads": ["ku.items"], "body": "RETURN QUERY SELECT u.id FROM ku.labels u LIMIT 1;"}, "the body names ku.labels")):
+        with pytest.raises(vetted.ManifestError, match=re.escape(why)):
+            vetted.parse({**jobs, **kw})
+
+
+def test_an_extension_read_must_be_a_vetted_extension_read_of_the_database(vdb):
+    fn = FNS["kt.notes_by_title(text, int)"]
+    fns = {**FNS, fn.signature: dataclasses.replace(fn, extension_reads=("ku.items",))}
+    with vdb.admin(autocommit=False) as c:
+        assert ("71 extension_reads names a table that is not in kernel.vetted_extension_reads", "kt.notes_by_title(text,integer) -> ku.items") in vetted.problems(c, fns)
+        try:
+            c.execute("INSERT INTO kernel.vetted_extension_reads VALUES ('ku.items')")
+            assert not [p for p in vetted.problems(c, fns) if "extension_reads" in p[0]]
+        finally:
+            c.rollback()
+
+
 def test_what_the_generator_emits_is_always_a_constant_exception():
     for fn in ALL:
         if fn.schema in ("kt", "ku", "kernel"):
