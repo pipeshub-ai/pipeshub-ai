@@ -16,6 +16,8 @@ import { reverseSpecial } from '../../../src/scripts/docstore-migrate/reverse-sp
 import { rollback } from '../../../src/scripts/docstore-migrate/reverse';
 import { rollbackOnline } from '../../../src/scripts/docstore-migrate/reverse-follow';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
+import { carriersFor } from '../../../src/scripts/docstore-migrate/carry/run';
+import { isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { haveMongod } from './mongo-harness';
 import { failSaveOnce } from './fail-save';
@@ -426,6 +428,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect((await run(['migrate', '--offline'])).code).to.equal(0);
       const col = w.mongo.client.db(DB).collection<any>('userCredentials');
       expect(await col.countDocuments({ userId: String(MEMBER_A), isDeleted: { $ne: true } }), 'the fixture has two for this account').to.be.greaterThan(1);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection writes it back through its own carrier: this step leaves it alone
+        expect(await reverseSpecial(w.rt, 'userCredentials')).to.deep.equal({ written: 0, removed: 0 });
+        return;
+      }
       await reverseSpecial(w.rt, 'userCredentials');
       const live = await col.find({ userId: String(MEMBER_A), isDeleted: { $ne: true } }).toArray();
       expect(live).to.have.length(1);
@@ -697,7 +704,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const r = await run(['rollback', '--online'], ONLINE).finally(undo);
         expect(r.code, JSON.stringify(r.out)).to.equal(0);
         const kept = (await JobState.current(w.rt))?.progress.release?.pending;
-        expect(kept).to.deep.equal(['qa-a', 'qa-b']);
+        // every carrier with a release step is kept, the build's own as well as the two here
+        expect(kept).to.deep.equal(carriersFor().filter((c) => c.released !== undefined).map((c) => c.name));
+        expect(kept).to.include.members(['qa-a', 'qa-b']);
         expect(r.out.message).to.contain(`stays open for ${kept!.join(', ')}`);
       });
     });
