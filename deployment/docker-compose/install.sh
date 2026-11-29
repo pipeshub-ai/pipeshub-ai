@@ -1139,6 +1139,10 @@ prepare_sandbox_plane() {
 ENGINE_KINDS=(opencode codex)
 ENGINES_SRC_DIR="${SCRIPT_DIR}/.engines-src"
 ENGINES_PLANE_SERVICES=(docker-socket-proxy egress-proxy sandbox-broker)
+# Set when engines_prepare_for_launch turns engines on for a launch whose broker no earlier step saw healthy: before
+# the launch the broker cannot be checked (it needs the stores the launch starts), so engines_check_broker_after_launch
+# checks it once the stack is up.
+ENGINES_CHECK_BROKER_AFTER_LAUNCH=false
 STATEFUL_SERVICES=(mongodb redis postgres qdrant neo4j arango etcd)
 
 # Why this install cannot run coding engines, or nothing when it can.
@@ -1601,6 +1605,8 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
     success "Engine images ready: $(printf '%s' "$ENGINE_IMAGES" | tr '\n' ' ')"
     engines_set_env HARNESS_ENGINE_RUNS true
     engines_set_env PIPESHUB_ENGINES on
+    # migrate_sandbox_to_broker switched to the broker only once it was healthy; any other launch has not looked.
+    [[ "${SANDBOX_PLAN:-}" == migrate ]] || ENGINES_CHECK_BROKER_AFTER_LAUNCH=true
     engines_warn_without_gvisor
   else
     warn "Coding engines: ${ENGINES_FAIL}."
@@ -1610,6 +1616,19 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
   fi
 }
 
+
+# After the launch: engines turned on before it stay on only once the broker reports healthy. Otherwise they go off
+# and only the app restarts, so it does not keep accepting engine runs the broker cannot start; the launch goes on.
+engines_check_broker_after_launch() {
+  $ENGINES_CHECK_BROKER_AFTER_LAUNCH || return 0
+  ENGINES_CHECK_BROKER_AFTER_LAUNCH=false
+  wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" && return 0
+  warn "Coding engines: the sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s, and engines run only in its sandboxes. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
+  warn "PipesHub runs with coding engines off; once the broker is healthy, ./install.sh --enable-engines turns them on."
+}
 
 # List working directories of RUNNING containers in a Compose project that were
 # launched from a directory other than this one. Compose stamps each container
@@ -4123,6 +4142,7 @@ else
     die "Fix the error above and re-run install.sh."
   fi
 fi
+engines_check_broker_after_launch
 
 if $FLAG_UPGRADE && ! $ENGINES_REQUESTED && ! $FLAG_DISABLE_ENGINES && [[ "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then
   info "Coding engines are on. When a release pins new engine versions, ./install.sh --enable-engines builds their images."

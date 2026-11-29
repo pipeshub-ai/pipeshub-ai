@@ -39,6 +39,7 @@
 #   EN-28 --upgrade --enable-engines reads the allowlist from the app image it launches, not the previous pin
 #   EN-29 a stopped data store is guarded too
 #   EN-30 engines on without gVisor say so
+#   EN-31 a launch turns engines on only once the broker reports healthy
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -1027,6 +1028,26 @@ run_install --enable-engines
 RUN_ENV=()
 eq "exits 0" "$RC" "0"
 contains "with a warning that engine runs are refused" "$OUT" "Coding engines are on, but gVisor is not installed"
+
+echo "== EN-31 a launch turns engines on only once the broker reports healthy =="
+new_install broker-launch repo
+upgrade_ready
+RUN_ENV=(BROKER_HEALTH=unhealthy)
+run_install --upgrade --enable-engines --no-pull
+RUN_ENV=()
+eq "the upgrade goes on" "$RC" "0"
+contains "naming the broker" "$OUT" "the sandbox broker did not become healthy within"
+contains "engines are off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
+contains "the app was restarted with them off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
+eq "by restarting the app alone, last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+contains "with the finish hint" "$OUT" "./install.sh --enable-engines turns them on"
+new_install broker-launch-ok repo
+upgrade_ready
+run_install --upgrade --enable-engines --no-pull
+eq "a healthy broker: exits 0" "$RC" "0"
+contains "engines stay on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
+lacks "and the app is not restarted again" "$(ups | tail -1)" "--no-deps pipeshub-ai"
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi
