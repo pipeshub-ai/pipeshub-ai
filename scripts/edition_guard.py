@@ -127,7 +127,7 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
     name, package = bound["name"], bound["package"]
     module = _literal_name(name)
     if module is None:
-        return _built_name_targets(name)
+        return [UNJUDGEABLE] if _constant_only(name) else _built_name_targets(name)
     if not module.startswith("."):
         return [_python_module_path(module)]
     dots = len(module) - len(module.lstrip("."))
@@ -179,10 +179,16 @@ def _spread_keywords(keywords: Sequence[ast.keyword]) -> list[tuple[str | None, 
 
 # Limit, on purpose: the guard reads names built from constants, and nothing else. In Python that is the class the
 # whitelist below admits: str, bytes, int, bool and None constants (ints up to _FOLD_LIMIT); + - * % // (not **);
-# unary operators; tuples, lists, sets and dicts; starred spreads; subscripts and slices; f-strings; and the pure
-# str/bytes methods in _PURE_METHODS. A name computed from run-time values (a variable, another call, a builtin)
-# cannot be read without running the code; review catches that, not this script.
+# unary operators; tuples, lists, sets and dicts; starred spreads; subscripts and slices; f-strings; ``chr``/``ord``
+# of a bounded int; and the pure str/bytes methods in _PURE_METHODS.
+# A name with no run-time part (no variable, no call but a method of a constant or ``chr``/``ord``, no attribute but
+# a method) that this whitelist cannot fold (outside it, refused for safety, or too large) fails as unjudgeable: such a
+# name must be a plain string literal. Only a name with a run-time part is left unread: the guard checks its constant
+# start, and review catches the rest.
+UNJUDGEABLE = "<an import name built only from constants>"
+UNJUDGEABLE_ERROR = "an import name built only from constants must be a plain string literal"
 _FOLD_LIMIT = 4096
+_PURE_BUILTINS = {"chr": chr, "ord": ord}
 _PURE_METHODS = frozenset({
     "format", "format_map", "join", "replace", "strip", "lstrip", "rstrip", "lower", "upper", "casefold", "title",
     "capitalize", "decode", "encode", "removeprefix", "removesuffix", "zfill", "center", "ljust", "rjust", "split",
@@ -247,7 +253,7 @@ def _precheck(node: ast.expr, values: dict[str, object]) -> None:
         for part in node.values:
             if isinstance(part, ast.FormattedValue) and part.format_spec is not None:
                 plain_format(part.format_spec.values[0].value)
-    elif isinstance(node, ast.Call):
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         owner, method = values[node.func.value.id], node.func.attr
         args: list[object] = []
         for arg in node.args:  # a starred argument spreads its folded sequence
@@ -290,6 +296,7 @@ def _fold(node: ast.expr) -> object:
         raise _Unfoldable
     if isinstance(node, ast.Call) and not (
         isinstance(node.func, ast.Attribute) and node.func.attr in _PURE_METHODS
+        or isinstance(node.func, ast.Name) and node.func.id in _PURE_BUILTINS and not node.keywords
     ):
         raise _Unfoldable
     values: dict[str, object] = {}
@@ -335,6 +342,10 @@ def _fold(node: ast.expr) -> object:
                 raise _Unfoldable
             parts.append(part)
         shallow = ast.JoinedStr(values=parts)
+    elif isinstance(node.func, ast.Name):  # chr or ord: bound by name, beside the folded argument
+        args = [hole(a) for a in node.args]
+        values[node.func.id] = _PURE_BUILTINS[node.func.id]
+        shallow = ast.Call(func=ast.Name(id=node.func.id, ctx=ast.Load()), args=args, keywords=[])
     else:
         func = ast.Attribute(value=hole(node.func.value), attr=node.func.attr, ctx=ast.Load())
         args = [hole(a) for a in node.args]
@@ -359,6 +370,32 @@ def _literal_name(node: ast.expr | None) -> str | None:
     except (_Unfoldable, RecursionError):
         return None
     return value if isinstance(value, str) else None
+
+
+_CONSTANT_PARTS = (
+    ast.Constant, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Tuple, ast.List, ast.Set, ast.Dict,
+    ast.Starred, ast.Subscript, ast.Slice, ast.JoinedStr, ast.FormattedValue, ast.keyword, ast.operator, ast.unaryop,
+    ast.boolop, ast.cmpop, ast.expr_context,
+)
+
+
+def _constant_only(node: ast.expr | None) -> bool:
+    """Whether ``node`` has no run-time part: no variable, no call but a method of a constant or ``chr``/``ord``, and
+    no attribute but a method. Such a name can be judged without running anything, so one the fold cannot read fails."""
+    if node is None:
+        return False
+    called: set[int] = set()
+    for part in ast.walk(node):  # breadth first: a call comes before its callee
+        if isinstance(part, ast.Call):
+            if not (isinstance(part.func, ast.Attribute) or isinstance(part.func, ast.Name) and part.func.id in _PURE_BUILTINS):
+                return False
+            called.add(id(part.func))
+        elif isinstance(part, (ast.Attribute, ast.Name)):
+            if id(part) not in called:
+                return False
+        elif not isinstance(part, _CONSTANT_PARTS):
+            return False
+    return True
 
 
 def _leading_text(node: ast.expr | None) -> str:
@@ -408,7 +445,7 @@ def _dunder_import_targets(path: str, node: ast.Call) -> list[str]:
     name, level, fromlist = bound(0, "name"), bound(4, "level"), bound(3, "fromlist")
     module = _literal_name(name)
     if module is None:
-        return _built_name_targets(name)
+        return [UNJUDGEABLE] if _constant_only(name) else _built_name_targets(name)
     elements = _spread_args(fromlist.elts) if isinstance(fromlist, (ast.List, ast.Tuple)) else []
     names = [n for e in elements if (n := _literal_name(e))]
     parts = [part for part in module.split(".") if part]
@@ -447,8 +484,9 @@ def _python_import_targets(path: str, node: ast.AST) -> list[str]:
     return []
 
 
-def _closed_python_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
-    """The line spans of the statements in ``source`` that import a closed ee package, or ``None`` when it cannot be
+def _closed_python_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:
+    """The line spans of the statements in ``source`` that import a closed ee package, each with whether it is one
+    whose name is built only from constants and cannot be read (unjudgeable), or ``None`` when ``source`` cannot be
     parsed. Parsed, so a second statement on a line, a continued line and a parenthesised list are all read."""
     if source is None:
         return None
@@ -456,12 +494,14 @@ def _closed_python_imports(path: str, source: str | None) -> list[tuple[int, int
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
-    return [
-        (node.lineno, node.end_lineno or node.lineno)
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call))
-        and any(_closed_ee_target(t) for t in _python_import_targets(path, node))
-    ]
+    spans = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call)):
+            targets = _python_import_targets(path, node)
+            closed = any(_closed_ee_target(t) for t in targets)
+            if closed or UNJUDGEABLE in targets:
+                spans.append((node.lineno, node.end_lineno or node.lineno, not closed))
+    return spans
 
 
 def _reader_from_diff(lines: Sequence["AddedLine"]) -> Callable[[str], str | None]:
@@ -505,7 +545,10 @@ def _open_script_import(path: str, text: str) -> bool:
 # inside an array or a call; an index of a constant array or string; and the methods ``concat``, ``join`` (also tagged
 # with a plain template), ``slice`` on arrays and strings, and ``repeat``, ``substring``, ``replace``/``replaceAll``
 # with string arguments, ``toLowerCase``, ``toUpperCase`` and ``trim`` on strings. Any layout, brackets, comments and
-# escapes. A specifier computed from run-time values (a variable, another API or builtin) is for review.
+# escapes. Numbers may be written in hex, octal, binary or with a zero fraction; only integral values are read.
+# A ``require(...)``/``import(...)`` argument with no run-time part (only literals, operators and method calls on them)
+# that this subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. Only a specifier
+# with a run-time part (a variable, another API or builtin) is left to review.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
 _SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
 
@@ -549,7 +592,9 @@ class _NotConstant(Exception):
 
 
 _SCRIPT_NAME = re.compile(r"[A-Za-z_$][\w$]*")
-_SCRIPT_INT = re.compile(r"-?\d+(?![\w.])")
+# A number literal: decimal (with a fraction or exponent), hex, octal or binary. Only an integral value is read.
+_SCRIPT_INT = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:0|[1-9]\d*)(?:\.\d*)?(?:[eE][+-]?\d+)?)(?![\w$])")
+_SCRIPT_NUMBER_TOKEN = re.compile(r"[\w.]*")
 _STRING_RAW = re.compile(r"String\s*\.\s*raw\s*`")
 _STRING_METHODS = frozenset({"concat", "repeat", "slice", "substring", "replace", "replaceAll", "toLowerCase",
                              "toUpperCase", "trim"})
@@ -646,7 +691,12 @@ def _script_primary(source: str, i: int) -> tuple[object, int]:
             raise _NotConstant
         return value, _gap(source, i + 1)
     if (number := _SCRIPT_INT.match(source, i)):
-        return _js_bounded(int(number.group())), _gap(source, number.end())
+        text = number.group()
+        digits = text.lstrip("-")
+        value = float(text) if digits[:2].lower() not in ("0x", "0o", "0b") else int(text, 0)
+        if value != int(value):
+            raise _NotConstant
+        return _js_bounded(int(value)), _gap(source, number.end())
     raise _NotConstant
 
 
@@ -667,7 +717,6 @@ def _js_replace(text: str, old: str, new: str, every: bool) -> str:
 def _script_method(value: object, name: str, args: list[object]) -> object:
     """One call of the subset's string and array methods on a constant, with constant arguments."""
     ints = all(isinstance(a, int) for a in args)
-    strings = all(isinstance(a, str) for a in args)
     if isinstance(value, list) and name in _ARRAY_METHODS:
         if name == "concat":
             return [*value, *(x for a in args for x in (a if isinstance(a, list) else [a]))]
@@ -685,10 +734,11 @@ def _script_method(value: object, name: str, args: list[object]) -> object:
             return value * args[0]
         if name == "slice" and ints and len(args) <= 2:
             return value[slice(*args)] if len(args) == 2 else value[args[0] if args else 0 :]
-        if name == "substring" and ints and 1 <= len(args) <= 2:
-            start, end = (min(max(a, 0), len(value)) for a in (*args, len(value))[:2])
+        if name == "substring" and ints and len(args) <= 2:
+            start = min(max(args[0], 0), len(value)) if args else 0
+            end = min(max(args[1], 0), len(value)) if len(args) > 1 else len(value)
             return value[min(start, end) : max(start, end)]
-        if name in ("replace", "replaceAll") and strings and len(args) == 2:
+        if name in ("replace", "replaceAll") and len(args) >= 2 and all(isinstance(a, str) for a in args[:2]):
             return _js_replace(value, args[0], args[1], every=name == "replaceAll")
         if name in ("toLowerCase", "toUpperCase", "trim") and not args:
             return {"toLowerCase": str.lower, "toUpperCase": str.upper, "trim": str.strip}[name](value)
@@ -754,15 +804,93 @@ def _script_constant(source: str, i: int) -> tuple[str, int] | None:
     return _js_string(value), i
 
 
-def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
-    """The (first, last) line of every script import in ``source`` that names a closed ee/ target: an ``@/ee/`` alias,
-    or a relative specifier that resolves under an ee/ directory no open root admits. None when there is no source."""
+_SCRIPT_LITERAL_WORDS = frozenset({"true", "false", "null", "undefined", "NaN", "Infinity"})
+_SCRIPT_CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+
+def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
+    """Whether the argument at ``source[i:]`` (just inside an import call's parenthesis, up to its first top-level
+    comma or the closing parenthesis) uses a run-time value: a name that is not a method or property after ``.``,
+    ``String.raw`` or a literal word, and where the argument ends. Anything it cannot read to the end, and an argument
+    with no literal in it (``require()``, ``import(...)`` in prose, a method named ``import()``), counts as run-time,
+    so it is never failed."""
+    closers: list[str] = []  # brackets and template substitutions still open; "`" resumes a template at its "}"
+    in_template = False
+    after_dot = False
+    literal = False  # a string, template, number or array: something constant to judge
+    while i < len(source):
+        char = source[i]
+        if in_template:
+            if char == "\\":
+                i += 2
+            elif char == "`":
+                in_template, i = False, i + 1
+            elif source.startswith("${", i):
+                closers.append("`")
+                in_template, i = False, i + 2
+            else:
+                i += 1
+            continue
+        if char.isspace() or source.startswith(("//", "/*"), i):
+            i = _gap(source, i) if _gap(source, i) > i else i + 1
+            continue
+        if char in "'\"":
+            i += 1
+            while i < len(source) and source[i] != char and source[i] != "\n":
+                i += 2 if source[i] == "\\" else 1
+            i, after_dot, literal = i + 1, False, True
+        elif char == "`":
+            in_template, i, after_dot, literal = True, i + 1, False, True
+        elif char in _SCRIPT_CLOSERS:
+            closers.append(_SCRIPT_CLOSERS[char])
+            i, after_dot, literal = i + 1, False, literal or char == "["
+        elif char in ")]}":
+            if not closers:  # the call's own parenthesis: the argument ended without a run-time part, if it had any
+                return not literal, i
+            if closers.pop() == "`":
+                in_template = True
+            i, after_dot = i + 1, False
+        elif char in ",;" and not closers:
+            return not literal, i
+        elif source.startswith("...", i):
+            i, after_dot = i + 3, False
+        elif char == ".":
+            i, after_dot = i + 1, True
+        elif (word := _SCRIPT_NAME.match(source, i)) is not None:
+            raw = word.group() == "String" and _STRING_RAW.match(source, i)
+            if not (after_dot or raw or word.group() in _SCRIPT_LITERAL_WORDS):
+                return True, i
+            plain = bool(raw) or not after_dot and word.group() in _SCRIPT_LITERAL_WORDS
+            i, after_dot, literal = (raw.end() - 1 if raw else word.end()), False, literal or plain
+        elif char.isdigit():
+            i, after_dot, literal = _SCRIPT_NUMBER_TOKEN.match(source, i).end(), False, True
+        elif char == "/" :
+            return True, i  # a regular expression or a division: not read here
+        else:
+            i, after_dot = i + 1, False
+    return True, i
+
+
+def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:
+    """The (first, last) line of every script import in ``source`` that names a closed ee/ target (an ``@/ee/`` alias,
+    or a relative specifier that resolves under an ee/ directory no open root admits), or whose specifier is built only
+    from constants and cannot be read (the third item, True). None when there is no source."""
     if source is None:
         return None
     spans = []
     for match in _SCRIPT_IMPORT_KEYWORD.finditer(source):
         found = _script_constant(source, match.end())
         if found is None:
+            call = _gap(source, match.end())
+            before = source[source.rfind("\n", 0, match.start()) + 1 : match.start()].rstrip()  # this line, before it
+            if (
+                match.group() in ("require", "import")
+                and source.startswith("(", call)
+                and not before.endswith(".")
+                and not (judged := _script_has_runtime_part(source, call + 1))[0]
+            ):
+                line = source.count("\n", 0, match.start()) + 1
+                spans.append((line, source.count("\n", 0, judged[1]) + 1, True))
             continue
         spec, stop = found
         if spec.startswith("@/"):
@@ -772,7 +900,7 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         else:
             closed = False
         if closed:
-            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, stop) + 1))
+            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, stop) + 1, False))
     return spans
 
 PYTHON_SOURCES = (".py", ".pyi")
@@ -886,19 +1014,17 @@ def check(
     added_at: dict[str, set[int]] = {}
     for line in lines:
         added_at.setdefault(line.path, set()).add(line.number)
-    # Per parsed Python file: the line each closed import statement this diff adds or changes is reported at (its
-    # first added line); None for a file that could not be parsed.
-    parsed: dict[str, set[int] | None] = {}
-    for path in (p for p in added_at if p.endswith(PYTHON_SOURCES)):
-        spans = _closed_python_imports(path, read(path))
+    # Per parsed Python file, and per script file read whole (so a specifier on the line after ``require(`` is still
+    # judged): the line each closed or unjudgeable import this diff adds or changes is reported at (its first added
+    # line), with whether it is unjudgeable; None for a file that could not be read.
+    parsed: dict[str, dict[int, bool] | None] = {}
+    for path in (p for p in added_at if p.endswith(PYTHON_SOURCES + SCRIPT_SOURCES)):
+        reader = _closed_python_imports if path.endswith(PYTHON_SOURCES) else _closed_script_imports
+        spans = reader(path, read(path))
         parsed[path] = None if spans is None else {
-            min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
-        }
-    # Script files read whole too, so a specifier on the line after ``require(`` is still judged.
-    for path in (p for p in added_at if p.endswith(SCRIPT_SOURCES)):
-        spans = _closed_script_imports(path, read(path))
-        parsed[path] = None if spans is None else {
-            min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
+            min(hit): unjudgeable
+            for start, end, unjudgeable in spans
+            if (hit := added_at[path] & set(range(start, end + 1)))
         }
     # Every file the diff changes, including one it only deletes lines from, read as it now stands.
     changed = set(added_at) | {m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", diff, re.M)}
@@ -939,9 +1065,11 @@ def check(
             script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
                 any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
             )
-        if line.path.endswith(PYTHON_SOURCES) and python_import:
+        if closed and closed.get(line.number):
+            report.errors.append(f"{where}: {UNJUDGEABLE_ERROR}")
+        elif line.path.endswith(PYTHON_SOURCES) and python_import:
             report.errors.append(f"{where}: imports an edition package; use an extension point instead")
-        if line.path.endswith(SCRIPT_SOURCES) and script_import:
+        elif line.path.endswith(SCRIPT_SOURCES) and script_import:
             report.errors.append(f"{where}: imports an edition directory; use an extension point instead")
         if LICENCE_MARKER in line.text:
             report.errors.append(
