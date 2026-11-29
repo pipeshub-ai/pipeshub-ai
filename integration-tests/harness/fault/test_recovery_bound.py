@@ -256,7 +256,10 @@ def test_ops1_1_crash_at_claim_commit_is_recovered_within_the_bound(
 
         # The claim is in Mongo and no Node said so: nobody holds the attempt.
         first = claims_of(claimed.run_id, claimed.session_id, base)
-        assert [c["data"]["fence"] for c in first] == [1], first
+        fences = [c["data"]["fence"] for c in first]
+        # The crashed claim is fence 1. A single Node restarting slower than the leases may already have swept and
+        # re-claimed it by this first read: later claims are then recoveries, in order, and the bound below holds them.
+        assert fences == list(range(1, len(fences) + 1)), first
         committed_at = _ts(first[0]) * 1000
         # A restart slower than the leases finds the attempt already swept: its lease cleared, the fence still 1.
         orphan = ready["run"] if ready["run"]["fence"] == 1 and ready["run"]["leaseExpiresAt"] is not None else None
