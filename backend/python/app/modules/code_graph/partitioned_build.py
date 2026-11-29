@@ -13,6 +13,7 @@ this module proves the resolution semantics (TC-3) and does not yet bound memory
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import time
@@ -107,6 +108,24 @@ def readers_of(bindings: MemoryBindingStore, index: SymbolIndex, skipped: set[st
     return out - skipped
 
 
+_last_release = [0.0]
+
+
+def _release_memory(min_interval_s: float = 5.0) -> None:
+    """Hand what a finished unit freed back to the OS: the allocator keeps freed arenas, and RSS would only ratchet up.
+    At most every few seconds, so small units do not pay a full collection each."""
+    now = time.monotonic()
+    if now - _last_release[0] < min_interval_s:
+        return
+    _last_release[0] = now
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):    # not glibc (macOS, musl): nothing to trim
+        pass
+
+
 def _forget_memos(index: SymbolIndex) -> None:
     """Per-unit memo tables the resolvers keep on the index (include scopes, namespaces, ...) depend on the facts loaded."""
     for key in [k for k in vars(index) if k.startswith("_")]:
@@ -149,7 +168,9 @@ async def build_partitioned_edges(
     def phase(name: str, **fields: object) -> None:
         log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
         if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
-            print(f"TRACE {time.monotonic() - started:7.1f}s {name} {fields}", flush=True)
+            with open("/proc/self/statm") as f:
+                rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
+            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB {name} {fields}", flush=True)
         if os.environ.get("CODE_GRAPH_TRACEMALLOC") and name in ("blocks indexed", "repo globals taken", "bindings batch", "partition"):
             import tracemalloc
             if tracemalloc.is_tracing():
@@ -288,6 +309,7 @@ async def build_partitioned_edges(
                 if path in own:
                     bindings.put(path, {name: value})
         restore(keep)
+        _release_memory()
         phase('bindings batch', done=min(start, len(order)))
         if unit:
             unit.close()
@@ -341,6 +363,7 @@ async def build_partitioned_edges(
             await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
+        _release_memory()
         phase('partition', done=min(start, len(order)), edges=result.edges_written)
         if unit:
             unit.close()
