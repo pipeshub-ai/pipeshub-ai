@@ -73,6 +73,8 @@ export interface UpgradeGraceNotice {
   endsAt: string;
   key: 'missing' | 'startsLater' | 'ended';
   keyDate: string | null;
+  /** Whether the key dated ahead turns permission sync on; false with no such key. Without it, its start lifts no limit. */
+  keyIncludesSync: boolean;
 }
 
 /** The upgrade grace while it runs with no key in force, and which key there is; else null. */
@@ -83,12 +85,22 @@ export function upgradeGraceNotice(
   const endsAt = upgradeGraceEndsAt(view, now);
   if (endsAt === null) return null;
   if (view.upcoming) {
-    return { endsAt, key: 'startsLater', keyDate: view.upcoming.startDate };
+    return {
+      endsAt,
+      key: 'startsLater',
+      keyDate: view.upcoming.startDate,
+      keyIncludesSync: view.upcoming.features.includes(PERMISSION_SYNC_FEATURE),
+    };
   }
   if (view.license) {
-    return { endsAt, key: 'ended', keyDate: view.license.endDate };
+    return {
+      endsAt,
+      key: 'ended',
+      keyDate: view.license.endDate,
+      keyIncludesSync: false,
+    };
   }
-  return { endsAt, key: 'missing', keyDate: null };
+  return { endsAt, key: 'missing', keyDate: null, keyIncludesSync: false };
 }
 
 export interface NoticeViewer {
