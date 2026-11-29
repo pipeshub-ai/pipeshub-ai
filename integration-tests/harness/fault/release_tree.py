@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -149,9 +150,20 @@ def release_python(tree: ReleaseTree) -> Path:
     return python
 
 
+def has_tree(ref: str) -> bool:
+    return subprocess.run(["git", "-C", str(stack.REPO), "cat-file", "-e", f"{ref}^{{tree}}"],
+                          check=False, capture_output=True).returncode == 0
+
+
 def extract(ref: str) -> ReleaseTree:
     root = cache_root() / ref
     tree = ReleaseTree(ref, root)
+    if not (root / ".complete").exists() and not has_tree(ref):
+        # The pinned trees predate the harness on main: it shipped squashed (#6259) after the last release (v1.3.0),
+        # so no public commit holds an earlier harness to roll back to. A checkout with the development history runs
+        # these; on main they wait for the first release that carries the harness (move `previous` to it then).
+        pytest.skip(f"release tree {ref[:12]} is not in this checkout: no public release before this build carries "
+                    f"the harness yet (release-trees.json, R-29)")
     if not (root / ".complete").exists():
         root.mkdir(parents=True, exist_ok=True)
         archive = subprocess.Popen(["git", "-C", str(stack.REPO), "archive", ref, *PATHS], stdout=subprocess.PIPE)
