@@ -46,16 +46,17 @@ from app.services.vector_db.models import CollectionConfig  # noqa: E402
 from app.services.vector_db.qdrant.config import QdrantConfig  # noqa: E402
 from app.services.vector_db.qdrant.qdrant import QdrantService  # noqa: E402
 from app.services.vector_db.strategies.single import SingleCollectionStrategy  # noqa: E402
+from app.core import org_context  # noqa: E402
 from app.utils import indexing_timing  # noqa: E402
 
 try:
-    from app.modules.indexing.embed_resume import mark_fresh_vrid
+    from app.modules.indexing.embed_resume import is_first_index_vrid, mark_fresh_vrid
 except ImportError:  # a checkout from before the mark existed
-    mark_fresh_vrid = None
+    is_first_index_vrid = mark_fresh_vrid = None
 from tests.support.embedding_config import config_service, embedding_config  # noqa: E402
 
 RECORDS = CollectionNames.RECORDS.value
-DIM = 32
+DIM = 1024
 ORG = "5f0c1d2e3a4b5c6d7e8f9a0b"
 logger = logging.getLogger("bench-hold")
 
@@ -74,6 +75,14 @@ class FakeEmbeddings:
         self.counter["embed_texts"] += len(texts)
         await asyncio.sleep(self.latency)
         return [self._vec(t) for t in texts]
+
+    def embed_documents(self, texts):
+        self.counter["embed_requests"] += 1
+        self.counter["embed_texts"] += len(texts)
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vec(text)
 
     async def aembed_query(self, text):
         self.counter["embed_requests"] += 1
@@ -235,11 +244,17 @@ async def main() -> None:
         async with sem:
             ctx = TransformContext(record=rec.model_copy(deep=True), settings={})
             indexing_timing.begin_record(rec.id, "bench", "light")
-            if not args.reindex and mark_fresh_vrid is not None:
-                mark_fresh_vrid(rec.virtual_record_id)  # the handler's mark for a vrid minted by a first index
+            if not args.reindex and is_first_index_vrid is not None:
+                # The handler's own decision (events.py calls this predicate with these inputs for a new record), not a hand-set mark.
+                if is_first_index_vrid(
+                    minted_here=True, stored_vrid=None, marker={}, resumed=False, store_only=False, rebuild_shared=False,
+                    twin_vrid=None, swap_old_vrid=None, prev_vrid=None, abandoned_vrid=None,
+                ):
+                    mark_fresh_vrid(rec.virtual_record_id)
             started = time.perf_counter()
             try:
-                await sink.index(ctx)
+                with org_context.for_org(ORG, job="bench"):
+                    await sink.index(ctx)
             finally:
                 holds.append(time.perf_counter() - started)
                 tl = indexing_timing.current_timeline()

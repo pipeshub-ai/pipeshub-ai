@@ -258,13 +258,13 @@ async def test_the_deferral_fields_are_written_and_honoured_when_the_setting_is_
     assert written and "rateLimitedSinceMs" in written[-1]
 
 
-def test_the_setting_defaults_off_and_the_schema_lists_both_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The setting is off by default in this release, and the schema (the newer one) lists both fields."""
+def test_the_setting_defaults_on_and_the_schema_lists_both_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setting is on by default, and the schema (the newer one) lists both fields."""
     from app.schema.arango.documents import record_schema
     from app.services.messaging.config import messaging_env
 
     monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
-    assert messaging_env.record_deferral_fields_write is False
+    assert messaging_env.record_deferral_fields_write is True
     properties = record_schema["rule"]["properties"]
     assert "deferredUntilMs" in properties and "rateLimitedSinceMs" in properties
 
@@ -479,17 +479,17 @@ async def test_the_final_status_write_does_not_touch_the_fields_while_the_settin
     assert any("rateLimitedSinceMs" in w for w in on), "with the setting on the record's clock is cleared when it ends"
 
 
-def test_the_startup_warning_is_logged_when_the_setting_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_startup_warning_is_logged_unless_the_setting_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     from app.indexing_main import warn_if_deferral_fields_write
 
     logger = MagicMock()
-    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
     warn_if_deferral_fields_write(logger)
     assert logger.warning.call_count == 1 and "rolled back" in logger.warning.call_args.args[0]
     logger.reset_mock()
-    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE")
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "false")
     warn_if_deferral_fields_write(logger)
     logger.warning.assert_not_called()
 

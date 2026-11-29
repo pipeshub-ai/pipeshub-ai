@@ -1370,6 +1370,14 @@ def _unknown_clock_seconds() -> float:
     return messaging_env.embed_record_ceiling_seconds
 
 
+def _forget_presence() -> None:
+    """A write of points makes an earlier "the record is there" answer too old to release an orphan on: the membership resync
+    after the write must read the record again (it closes the window of a delete that ran meanwhile)."""
+    log = _POINTED.get()
+    if log is not None:
+        log.present_at = None
+
+
 _WITNESS_MAX_AGE_SECONDS = 5.0
 _PRESENCE_REUSE_SECONDS = 2.0
 INT8_INTENT = "int8-w"
@@ -1570,6 +1578,7 @@ class VectorStore(Transformer):
                             ))
                     for i in range(0, len(writes), _REKEY_PAGE):
                         attempted = True
+                        _forget_presence()
                         await self.vector_db_service.upsert_points(collection_name, writes[i:i + _REKEY_PAGE])
                     written += len(writes)
             finally:
@@ -1824,6 +1833,7 @@ class VectorStore(Transformer):
                         dense_vector=point.dense_vector, sparse_vector=point.sparse_vector, payload={**payload, "metadata": meta},
                     ))
                 for start in range(0, len(writes), _REKEY_PAGE):
+                    _forget_presence()
                     await self.vector_db_service.upsert_points(collection_name, writes[start:start + _REKEY_PAGE])
         except VectorsNotFetchable:
             return embed_whole_record("unsupported")
@@ -2683,6 +2693,7 @@ class VectorStore(Transformer):
                 must={"orgId": org_id, "blockId": list(block_ids), "virtualRecordId": virtual_record_id}
             )
             async with _fenced("a delete of replaced blocks"):
+                _forget_presence()
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
             self.logger.info(
                 f"Deleted {len(block_ids)} blocks from vector store "
@@ -2706,6 +2717,7 @@ class VectorStore(Transformer):
                 must={"orgId": org_id, "virtualRecordId": virtual_record_id}
             )
             async with _fenced("a delete of the record's embeddings"):
+                _forget_presence()
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
             self.logger.debug(
                 f"Deleted embeddings for virtual record '{virtual_record_id}'"
@@ -2836,6 +2848,7 @@ class VectorStore(Transformer):
         # Batch image upserts to avoid holding all VectorPoints in one call
         batch_size = 500
         for i in range(0, len(points), batch_size):
+            _forget_presence()
             await self.vector_db_service.upsert_points(
                 collection_name=collection_name, points=points[i:i + batch_size]
             )
@@ -3108,6 +3121,7 @@ class VectorStore(Transformer):
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
         ]
         with stage("vector.upsert", detail=f"{len(points)} points"):
+            _forget_presence()
             await self.vector_db_service.upsert_points(
                 collection_name=collection_name, points=points
             )
@@ -3350,6 +3364,7 @@ class VectorStore(Transformer):
                     must_not={field: value},
                 )
                 async with _fenced("the fence of a resumed run"):
+                    _forget_presence()
                     await self.vector_db_service.delete_points(collection_name, stale)
 
     async def _fence_and_verify(

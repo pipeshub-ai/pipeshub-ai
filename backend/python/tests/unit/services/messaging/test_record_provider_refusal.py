@@ -51,7 +51,7 @@ async def test_the_wrapped_refusal_of_a_store_write_is_found(final: bool, monkey
 
 async def test_without_the_deferral_fields_it_waits_on_the_delivery_backstop(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fields are off in the release that adds them: no stored time can bound the wait, so the backstop does."""
-    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "false")
     harness = Harness(_record(indexingStatus="QUEUED"))
     harness.fail_with = _refusal(retry_after=None)
     from app.services.messaging.provider_rate_limit import ProviderRefusalRequeue  # imported here: absent before this change
@@ -79,3 +79,34 @@ async def test_a_record_that_has_waited_past_the_limit_is_failed_with_a_reason_t
     with pytest.raises(ProviderRateLimitedTooLongError) as raised:
         await harness.run(_payload(parseNow=False, is_final_failure=False))
     assert "not available" in str(raised.value) and "Reindex" in str(raised.value)
+
+
+async def test_the_default_configuration_bounds_the_wait_by_wall_time_not_by_the_backstop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With nothing set, a refusal is a deferral (stored start time, 6 h bound): a 3 h outage fails no record from refusals."""
+    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
+    harness = Harness(_record(indexingStatus="QUEUED"))
+    harness.fail_with = _refusal()
+    with pytest.raises(ProviderRateLimitRequeue) as raised:
+        await harness.run(_payload(parseNow=False, is_final_failure=True))
+    assert raised.value.counts_toward_backstop is False
+    assert any(w.get("rateLimitedSinceMs") for w in harness.writes())
+
+
+def test_a_refusal_only_in_the_context_of_another_error_is_not_a_refusal() -> None:
+    from app.exceptions.indexing_exceptions import IndexingError
+    from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
+
+    try:
+        try:
+            raise _refusal()
+        except ProviderUnavailableError:
+            raise IndexingError("the document could not be parsed")  # noqa: B904
+    except IndexingError as got:
+        assert provider_refusal_wait(got) is None
+    try:
+        try:
+            raise _refusal()
+        except ProviderUnavailableError as refusal:
+            raise IndexingError("store write failed") from refusal
+    except IndexingError as got:
+        assert provider_refusal_wait(got) is not None

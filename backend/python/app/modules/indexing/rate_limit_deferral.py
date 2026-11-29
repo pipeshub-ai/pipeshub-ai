@@ -158,10 +158,17 @@ def provider_refusal_wait(exc: BaseException) -> float | None:
     A failure after a request went out (``sent=True``) stays an ordinary counted one: the document may have caused it."""
     from app.utils.llm import LLMUnavailableError
 
-    for cause in _causes(exc):
+    # The operation's own error and what it was raised from (``__cause__``), never ``__context__``: an error raised while a refusal was
+    # being handled is not the refusal.
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        nxt = cause.__cause__
         if isinstance(cause, LLMUnavailableError) and cause.sent is False and getattr(cause, "rate_limited", False) is not True:
             wait = cause.retry_after
             return max(0.0, float(wait)) if isinstance(wait, (int, float)) and math.isfinite(float(wait)) else 0.0
+        cause = nxt
     return None
 
 

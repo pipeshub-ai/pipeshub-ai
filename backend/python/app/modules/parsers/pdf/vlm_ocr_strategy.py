@@ -607,9 +607,19 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     task.cancel()
             # Each stopped worker keeps its error, and that error's frames hold the
             # image of the page it was reading.
-            for outcome in await asyncio.gather(*tasks, return_exceptions=True):
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     _without_frames(outcome)
+            # A provider's refusal before anything was sent says the record is not at fault, but only when no page sent: a page
+            # that went out (answered, failed or unreadable) may be what opened the circuit, so the attempt counts.
+            refusal = next((o for o in outcomes if isinstance(o, LLMUnavailableError) and o.sent is False), None)
+            any_sent = bool(results) or unreadable_count > 0 or any(
+                isinstance(o, LLMUnavailableError) and o.sent is not False for o in outcomes
+            )
+            if refusal is not None and any_sent:
+                refusal.sent = True
+                refusal.requests = max(refusal.requests, 1)
             raise
         finally:
             del tasks
