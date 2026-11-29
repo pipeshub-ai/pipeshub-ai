@@ -29,16 +29,23 @@ describe('MongoOAuthAppRepository.disownInstanceApps', () => {
   const borrowed = new Types.ObjectId();
   let rows: Row[];
   let moveFails: boolean;
+  let afterFind: (() => void) | undefined;
 
   beforeEach(() => {
     moveFails = false;
+    afterFind = undefined;
     rows = [
       { _id: new Types.ObjectId(), orgId: new Types.ObjectId(org), clientId: 'dcr', isDynamic: true, createdBy: borrowed },
       { _id: new Types.ObjectId(), orgId: new Types.ObjectId(org), clientId: FIRST_PARTY_DEVICE_CLIENT_ID, isDynamic: false, createdBy: borrowed },
     ];
     const pick = (filter: Record<string, any>) => rows.filter((r) => matches(r, filter));
+    const found = (filter: Record<string, any>) => {
+      const out = pick(filter).map((r) => ({ _id: r._id, isDynamic: r.isDynamic }));
+      afterFind?.();
+      return out;
+    };
     sinon.stub(OAuthApp, 'find').callsFake(((filter: Record<string, any>) => ({
-      select: () => ({ lean: async () => pick(filter).map((r) => ({ _id: r._id, isDynamic: r.isDynamic })) }),
+      select: () => ({ lean: async () => found(filter) }),
       lean: async () => pick(filter).map((r) => ({ _id: r._id, isDynamic: r.isDynamic })),
     })) as never);
     sinon.stub(OAuthApp, 'distinct').callsFake((async (_field: string, filter: Record<string, any>) =>
@@ -90,6 +97,26 @@ describe('MongoOAuthAppRepository.disownInstanceApps', () => {
 
     expect(await repo.disownInstanceApps(org, org)).to.equal(1);
     expect(String(device.orgId)).to.equal(org);
+  });
+
+  it('marks a device app an older process stores while the repair runs, as it moves it', async () => {
+    rows = [rows[0]!];
+    const late: Row = {
+      _id: new Types.ObjectId(),
+      orgId: new Types.ObjectId(org),
+      clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
+      isDynamic: false,
+      createdBy: borrowed,
+    };
+    afterFind = () => {
+      if (!rows.includes(late)) rows.push(late);
+    };
+
+    await new MongoOAuthAppRepository().disownInstanceApps(org, shared);
+
+    expect(String(late.orgId)).to.equal(shared);
+    expect(late).to.include({ ownerFormat: APP_OWNER_FORMAT });
+    expect(String(late.createdBy)).to.equal(NO_APP_CREATOR);
   });
 
   it('counts each app once', async () => {

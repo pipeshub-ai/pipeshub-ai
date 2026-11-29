@@ -251,14 +251,21 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       );
     }
     if (dynamicClientOrgId === orgId) return apps.length;
-    // A device app an earlier release already marked still sits in `orgId`; it moves without counting twice.
+    // A device app an earlier release already marked still sits in `orgId`; it moves without counting twice. One an older
+    // process stored after the find above is unmarked, so the same write marks it: once moved, a later run would not see it.
     const { modifiedCount } = await OAuthApp.updateMany(
       {
         orgId: oid(orgId),
         clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
         _id: { $nin: apps.map((a) => a._id) },
       },
-      { $set: { orgId: oid(dynamicClientOrgId) } },
+      {
+        $set: {
+          createdBy: oid(NO_APP_CREATOR),
+          ownerFormat: APP_OWNER_FORMAT,
+          orgId: oid(dynamicClientOrgId),
+        },
+      },
     );
     // Each app once, as PostgreSQL's one UPDATE counts.
     return apps.length + modifiedCount;
