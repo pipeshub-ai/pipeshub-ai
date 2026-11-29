@@ -245,7 +245,12 @@ describe('ee/auth SAML licence gate', () => {
         req.user = { userId: ADMIN, orgId: ORG };
         // As the real middleware does: the request runs as the signed-in admin's org.
         runWithOrgContext(
-          makeOrgContext({ orgId: ORG, userId: ADMIN, kind: 'user', source: 'jwt' }),
+          makeOrgContext({
+            orgId: ORG,
+            userId: ADMIN,
+            kind: 'user',
+            source: 'jwt',
+          }),
           next,
         );
       },
@@ -514,6 +519,27 @@ describe('ee/auth SAML licence gate', () => {
         'samlSso',
         'otp',
       ]);
+    });
+
+    it('refuses to save over a stored password-then-SAML policy, which the page shows as one step', async () => {
+      steps = [
+        { order: 1, allowedMethods: [{ type: 'password' }] },
+        { order: 2, allowedMethods: [{ type: 'samlSso' }] },
+      ];
+      const before = JSON.stringify(steps);
+      const refused = await call(
+        'POST',
+        '/api/v1/orgAuthConfig/updateAuthMethod',
+        {
+          authMethod: [{ order: 1, allowedMethods: [{ type: 'password' }] }],
+        },
+      );
+      expect(refused.status).to.equal(400);
+      expect(JSON.parse(refused.text).error.message).to.equal(
+        SAML_KEPT_IN_ONE_STEP,
+      );
+      expect(replaceSteps.called).to.equal(false);
+      expect(JSON.stringify(steps)).to.equal(before);
     });
 
     it('refuses a policy of more than one step while a held-back SAML is saved, and changes nothing', async () => {

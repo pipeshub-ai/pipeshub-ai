@@ -79,9 +79,11 @@ export function withoutRemovedSignInMethods(
 
 /**
  * The policy an admin saves while the edition holds methods back: the held
- * methods the stored policy names go back into the same step at the same
+ * methods the stored policy names go back into the one step at the same
  * place, so a save made without seeing them keeps them. Null when they cannot
- * be kept: SAML in a policy of more than one step (SAML_IN_MULTI_STEP_POLICY).
+ * be kept as they were: the stored policy or the new one has more than one
+ * step. Folding a held method into another step would turn a second factor
+ * into an alternative, so the save is refused and the stored policy kept.
  */
 export function withHeldMethodsKept(
   next: readonly StoredAuthStep[],
@@ -92,33 +94,20 @@ export function withHeldMethodsKept(
     order: step.order,
     allowedMethods: step.allowedMethods.map(({ type }) => ({ type })),
   }));
-  const byOrder = [...(stored ?? [])].sort(
-    (a, b) => (a.order ?? 0) - (b.order ?? 0),
+  const storedSteps = stored ?? [];
+  const held = storedSteps.flatMap((step) =>
+    (step.allowedMethods ?? [])
+      .map(({ type }, place) => ({ type, place }))
+      .filter(({ type }) => unavailable.includes(type)),
   );
-  let kept = false;
-  byOrder.forEach((storedStep, stepIndex) => {
-    (storedStep.allowedMethods ?? []).forEach(({ type }, place) => {
-      if (!unavailable.includes(type)) return;
-      if (steps.some((s) => s.allowedMethods.some((m) => m.type === type))) {
-        return;
-      }
-      // The same step when the new policy has it, else its last step.
-      const target = steps[Math.min(stepIndex, steps.length - 1)];
-      if (!target) return;
-      target.allowedMethods.splice(
-        Math.min(place, target.allowedMethods.length),
-        0,
-        { type },
-      );
-      kept = true;
+  if (held.length === 0) return steps;
+  const [only] = steps;
+  if (storedSteps.length !== 1 || steps.length !== 1 || !only) return null;
+  for (const { type, place } of held) {
+    if (only.allowedMethods.some((m) => m.type === type)) continue;
+    only.allowedMethods.splice(Math.min(place, only.allowedMethods.length), 0, {
+      type,
     });
-  });
-  if (
-    kept &&
-    steps.length > 1 &&
-    steps.some((s) => s.allowedMethods.some((m) => m.type === 'samlSso'))
-  ) {
-    return null;
   }
   return steps;
 }

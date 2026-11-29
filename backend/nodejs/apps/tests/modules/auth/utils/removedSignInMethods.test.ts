@@ -136,4 +136,11 @@ describe('withHeldMethodsKept', () => {
       withHeldMethodsKept([step(1, 'password'), step(2, 'otp')], [step(1, 'samlSso')], held),
     ).to.equal(null);
   });
+
+  it('refuses to fold a held method from a later stored step into the one step saved', () => {
+    // The settings page shows a stored password-then-SAML policy as one step; saving that view must not
+    // turn SAML from a second factor into an alternative to password.
+    expect(withHeldMethodsKept([step(1, 'password')], [step(1, 'password'), step(2, 'samlSso')], held)).to.equal(null);
+    expect(withHeldMethodsKept([step(1, 'otp')], [step(1, 'samlSso'), step(2, 'otp')], held)).to.equal(null);
+  });
 });

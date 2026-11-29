@@ -51,7 +51,7 @@ export const signInMethodRenamed = (type: string, now: string): string =>
 export const signInMethodUnavailable = (type: string): string =>
   `"${type}" sign-in is not available: the licence key here does not cover it. Choose another method, or enter a licence key that covers it.`;
 export const SAML_KEPT_IN_ONE_STEP =
-  'This workspace has SAML single sign-on saved, which is held back until a licence key covers SSO, and SAML must stay a one-step sign-in. Save a one-step policy, or enter a licence key that covers SSO and remove SAML first.';
+  'This workspace has SAML single sign-on saved, which is held back until a licence key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a licence key that covers SSO first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
