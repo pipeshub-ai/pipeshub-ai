@@ -270,7 +270,7 @@ holds one key.
 1. Make a new key with `openssl rand -hex 32` (64 hex characters). Write it in place of the old key, and the old key
    as the previous one:
    - Compose: in `.env`, `SANDBOX_BROKER_COMPONENT_KEY=<new>` and `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS=<old>` (or
-     the `EGRESS_PROXY_` pair).
+     `EGRESS_PROXY_COMPONENT_KEY` and `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS`).
    - Helm: `sandboxBrokerComponentKey=<new>` and `sandboxBrokerComponentKeyPrevious=<old>` (or, in your existing or
      external secret, `sandbox-broker-component-key` and `sandbox-broker-component-key-previous`).
 2. Recreate the app container (Node): `docker compose up -d --force-recreate pipeshub-ai`, or roll the app pods.
