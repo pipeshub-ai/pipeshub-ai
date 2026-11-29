@@ -5957,9 +5957,11 @@ export async function readerView<M extends object>(
         if (isAbsentFor(row)) return absentRow(row) as M;
         // Someone else's answer to a card reads only as answered, as under the label rule.
         const id = idOf(row._id);
-        return id !== undefined && verdicts.get(id)?.cardWithheld === true
-          ? withheldCardAnswer({ ...view, content: row.content })
-          : view;
+        return withoutSourcesRead(
+          id !== undefined && verdicts.get(id)?.cardWithheld === true
+            ? withheldCardAnswer({ ...view, content: row.content })
+            : view,
+        );
       }),
       verdicts,
     };
@@ -6063,8 +6065,18 @@ export async function readerView<M extends object>(
       ? withheldCardAnswer({ ...shown, content: row.content })
       : shown;
   });
-  return { rows: out, verdicts };
+  return { rows: out.map(withoutSourcesRead), verdicts };
 }
+
+/**
+ * A row as it leaves the reader check, without the records its run read (`sourcesRead`): the check has used them, and
+ * they name what a reader may not open.
+ */
+const withoutSourcesRead = <M extends object>(row: M): M => {
+  if (!('sourcesRead' in row)) return row;
+  const { sourcesRead: _read, ...rest } = row as M & { sourcesRead?: unknown };
+  return rest as M;
+};
 
 /** Rows read, at most, before the first row a read is given, to tell whether an answer there is hidden from its reader. */
 const EARLIER_ROWS_MAX = MAX_JUDGED_ROWS;

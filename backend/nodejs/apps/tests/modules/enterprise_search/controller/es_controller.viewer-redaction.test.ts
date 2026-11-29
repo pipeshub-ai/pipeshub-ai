@@ -611,6 +611,37 @@ const fetchAll = async (userId: string) => {
   return { question: messages.find((m) => m.messageType === 'user_query'), answer: messages.find((m) => m.messageType === 'bot_response') }
 }
 
+describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
+  afterEach(() => sinon.restore())
+  const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
+
+  it('the chat read hides it from a reader who cannot open what the run read, and never returns the list', async () => {
+    const calls = stubAccess(['rec-other'])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(VIEWER)
+    expect(a.answerHidden).to.not.equal(undefined)
+    expect(JSON.stringify(a)).to.not.contain('CANARY-CODE-7Q2')
+    expect(JSON.stringify(a)).to.not.contain('rec-private')
+    expect(calls.flat()).to.include('rec-private')
+  })
+
+  it('a reader who can open it reads it; nobody is given the list', async () => {
+    stubAccess(['rec-private'])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(VIEWER)
+    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(a).to.not.have.property('sourcesRead')
+  })
+
+  it("its asker's own read is as before: judged by what it cites", async () => {
+    const calls = stubAccess([])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls).to.have.length(0)
+  })
+})
+
 describe('lost access hides the whole answer, for the owner too', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }

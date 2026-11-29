@@ -30,6 +30,7 @@
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
+import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -633,6 +634,8 @@ const withoutRunIds = (
   view: Record<string, unknown>,
 ): Record<string, unknown> => {
   delete view.runId;
+  // The records the asker's run read name what the reader may not open.
+  delete view.sourcesRead;
   if (Array.isArray(view.feedback))
     view.feedback = view.feedback.map((entry) => withoutKeys(entry, ['runId']));
   if (Array.isArray(view.parts))
@@ -742,11 +745,30 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
+  // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
+  const readOf = (m: M): { ids: string[]; unknown: boolean } => {
+    if (!isAnswer(m) || !isOthers(m)) return { ids: [], unknown: false };
+    const stored = (m as { sourcesRead?: unknown }).sourcesRead;
+    if (stored === undefined || stored === null)
+      return { ids: [], unknown: false };
+    const read = parseSourcesRead(stored);
+    if (read === undefined) return { ids: [], unknown: true };
+    // A live item's temporary id names no record the query service can decide.
+    const live = read.recordIds.some((id) =>
+      id.startsWith(LIVE_RECORD_ID_PREFIX),
+    );
+    return {
+      ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
+      unknown: live || !read.complete,
+    };
+  };
+
   // One batched check for every record the viewer is shown a reference to.
   const readable = await readableRecordIds(
     appConfig,
     viewer,
     checked.flatMap((m) => [
+      ...readOf(m).ids,
       ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
       ...(m.attachments ?? []).map((a) => a?.recordId),
       ...(m.referenceData ?? []).flatMap((e) => {
@@ -810,6 +832,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
+    const read = readOf(m);
+    ids.push(...read.ids);
+    if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };
   // Turns: a question that opens one, up to the next. A turn's rows go with its hidden answer

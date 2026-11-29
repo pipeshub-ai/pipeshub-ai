@@ -140,6 +140,7 @@ import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
+import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
 /** A citation as the AI service returns it with an answer. */
 type ICitation = IAIResponse['citations'][number];
@@ -1183,6 +1184,12 @@ export const buildAIResponseMessage = (
     },
     modelInfo: answeredModelInfo(modelInfo, data.modelInfo),
   };
+
+  // What the turn's tools read, cited or not: the reader check judges another person's answer by it too.
+  const read = parseSourcesRead(data.sourcesRead);
+  if (read !== undefined) message.sourcesRead = read;
+  else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
+    message.sourcesRead = { recordIds: [], complete: false };
 
   // Include referenceData if present (IDs for follow-up queries)
   // This stores technical IDs that were in the response for later reference
