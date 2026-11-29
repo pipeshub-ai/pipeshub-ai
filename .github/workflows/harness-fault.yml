@@ -71,11 +71,14 @@ jobs:
 
       - name: Run the crash catalog
         working-directory: integration-tests/harness/fault
+        # The suite's own options are written `--name=value`: pytest reads the command line before it loads this
+        # directory's conftest, so a separate value that is an existing directory (the artifacts one, made just
+        # above) is taken as a test path, moves the rootdir away from pytest.ini, and the options go unrecognised.
         run: |
           mkdir -p "$RUNNER_TEMP/harness-fault"
-          python -m pytest -v --broker "${{ matrix.broker }}" \
-            --fault-artifacts "$RUNNER_TEMP/harness-fault" \
-            --junitxml "$RUNNER_TEMP/harness-fault/junit.xml"
+          python -m pytest -v --broker="${{ matrix.broker }}" \
+            --fault-artifacts="$RUNNER_TEMP/harness-fault" \
+            --junitxml="$RUNNER_TEMP/harness-fault/junit.xml"
 
       # Logs carry ids, counts and reason codes only; the suite fails if one holds content or a secret.
       - name: Upload logs and results

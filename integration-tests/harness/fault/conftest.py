@@ -1,7 +1,7 @@
 """Fixtures for the L4 fault suite: the Docker infrastructure once, Node once per broker.
 
     cd integration-tests/harness/fault
-    python -m pytest --broker kafka --fault-artifacts ./out
+    python -m pytest --broker=kafka --fault-artifacts=./out   # `=`: a separate existing directory is read as a test path
 
 Needs Docker, ``npm ci`` in backend/nodejs/apps, and a Python with the backend
 installed (the worker runs ``app.harness_main``).

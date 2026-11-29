@@ -12,6 +12,8 @@ import { InMemoryRunWakeup } from '../../../../src/modules/agent-harness/adapter
 import { InteractionService } from '../../../../src/modules/agent-harness/application/interaction-service';
 import { HarnessConflictError } from '../../../../src/modules/agent-harness/domain/errors';
 import {
+  personWaitDeadline,
+  waitForPersonMs,
   canWorkerTransition,
   CommitBatch,
   HarnessRun,
@@ -20,6 +22,7 @@ import {
   TERMINAL_RUN_STATUSES,
   WORKER_OWNED_RUN_STATUSES,
 } from '../../../../src/modules/agent-harness/domain/execution';
+import { personWaitWindowMs } from '../../../../src/modules/agent-harness/domain/run-policy-fields';
 import { RESUMABLE_RUN_STATUSES } from '../../../../src/modules/agent-harness/domain/interactions';
 import { STEERABLE_RUN_STATUSES } from '../../../../src/modules/agent-harness/domain/steering';
 import { describeViolations, journalHistoryViolations } from '../../../support/harness/journal-history';
@@ -452,6 +455,8 @@ interface ModelRun {
   lease: number | null;
   notBefore: number;
   deadline: number;
+  /** FIX-P1-F3: the working time held while the run waits for a person; null when not held. */
+  workLeft: number | null;
   open: string[];
   pending: number;
   claimed: boolean;
@@ -623,6 +628,11 @@ export class RunModel {
         run.resolved += 1;
         run.open = run.open.slice(1);
         if (RESUMABLE_RUN_STATUSES.has(run.status)) {
+          // The answer gives the held working time back, counted from now.
+          if (run.status === 'waiting_approval' && run.workLeft !== null) {
+            run.deadline = this.now + run.workLeft;
+            run.workLeft = null;
+          }
           run.status = 'queued';
           run.lease = null;
           run.notBefore = this.now;
@@ -650,6 +660,7 @@ export class RunModel {
       lease: null,
       notBefore: this.now,
       deadline: this.now + DEADLINE_MS,
+      workLeft: null,
       open: [],
       pending: 0,
       claimed: false,
@@ -672,10 +683,19 @@ export class RunModel {
       run.lease = null;
     };
     switch (step) {
-      case 'suspend_approval':
+      case 'suspend_approval': {
+        // FIX-P1-F3: a person's wait holds the working time and keeps the run answerable for the window.
+        const held = personWaitDeadline(
+          { absoluteDeadlineAt: run.deadline },
+          this.now,
+          personWaitWindowMs({}, waitForPersonMs()),
+        );
+        run.deadline = held.absoluteDeadlineAt;
+        run.workLeft = held.workLeftMs;
         leave('waiting_approval');
         run.attempts = 0;
         return;
+      }
       case 'suspend_input':
         leave('paused');
         run.attempts = 0;
@@ -727,8 +747,8 @@ export class RunModel {
 
   /** The store agrees with the specification, and the run invariants hold. */
   agree(snapshot: WorldSnapshot): void {
-    expect(snapshot.runs.map((r) => [r.status, r.fence, r.attempts, r.open])).to.deep.equal(
-      this.runs.map((r) => [r.status, r.fence, r.attempts, r.open]),
+    expect(snapshot.runs.map((r) => [r.status, r.fence, r.attempts, r.open, r.deadline])).to.deep.equal(
+      this.runs.map((r) => [r.status, r.fence, r.attempts, r.open, r.deadline]),
     );
     expect(snapshot.active.map((runId) => (runId === null ? null : snapshot.runs.findIndex((r) => r.runId === runId)))).to.deep.equal(
       this.active.map((at) => at ?? null),
