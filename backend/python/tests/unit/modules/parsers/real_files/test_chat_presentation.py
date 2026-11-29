@@ -1,0 +1,295 @@
+"""A chat deck read by ``presentation_to_blocks``, on real decks built with python-pptx.
+
+The function is what a parse worker runs; here it runs in the test process, which is what it does in the worker.
+"""
+from __future__ import annotations
+
+import dataclasses
+import io
+import zipfile
+
+import pytest
+
+from app.models.blocks import BlockType
+from app.modules.parsers.pptx.chat_presentation import (
+    PresentationRefused,
+    package_facts,
+    presentation_to_blocks,
+)
+from app.services.chat_attachments.presentations import CAPS
+from tests.support import presentation_decks as decks
+
+
+def _texts(container: object) -> list[str]:
+    out = []
+    for block in container.blocks:  # type: ignore[attr-defined]
+        if block.type == BlockType.TEXT:
+            out.append(block.data)
+        elif block.type == BlockType.TABLE_ROW:
+            out.append(block.data["row_natural_language_text"])
+    return out
+
+
+def _by_slide(container: object) -> dict[int, list[str]]:
+    slides: dict[int, list[str]] = {}
+    for block in container.blocks:  # type: ignore[attr-defined]
+        text = block.data if block.type == BlockType.TEXT else (
+            block.data["row_natural_language_text"] if block.type == BlockType.TABLE_ROW else f"<{block.type.value}>"
+        )
+        slides.setdefault(block.citation_metadata.page_number, []).append(text)
+    return slides
+
+
+def test_each_slide_starts_with_its_number_and_title_and_keeps_its_order() -> None:
+    container = presentation_to_blocks(decks.fidelity_deck(), CAPS)
+
+    slides = _by_slide(container)
+    assert list(slides) == [1, 2, 3, 4, 5, 6, 7]
+    assert [texts[0] for texts in slides.values()] == [
+        "Slide 1: Quarterly review TITLE-ONE",
+        "Slide 2: Numbers TITLE-TWO",
+        "Slide 3: Chart TITLE-THREE",
+        "Slide 4: Group TITLE-FOUR",
+        "Slide 5: SmartArt TITLE-FIVE",
+        "Slide 6 (hidden): Hidden TITLE-SIX",
+        "Slide 7",
+    ]
+
+
+def test_bullets_notes_tables_charts_groups_and_smartart_all_reach_the_blocks() -> None:
+    slides = _by_slide(presentation_to_blocks(decks.fidelity_deck(), CAPS))
+
+    assert slides[1] == [
+        "Slide 1: Quarterly review TITLE-ONE",
+        "Revenue grew BULLET-A",
+        "Costs fell BULLET-B",
+        f"Speaker notes: Mention the {decks.NOTE_SENTINEL} to the board",
+    ]
+    assert slides[2] == ["Slide 2: Numbers TITLE-TWO", "CELL-R0C0: CELL-R1C0, CELL-R0C1: CELL-R1C1", "<image>"]
+    assert slides[3] == [
+        "Slide 3: Chart TITLE-THREE",
+        "Chart: CHART-TITLE-Sales",
+        "Category: CAT-East, SERIES-Sales: 1.5, SERIES-Costs: 0.5",
+        "Category: CAT-West, SERIES-Sales: 2.5, SERIES-Costs: 0.7",
+    ]
+    assert slides[4] == ["Slide 4: Group TITLE-FOUR", "GROUPED-TEXT-1", "NESTED-GROUP-TEXT"]
+    assert slides[5] == ["Slide 5: SmartArt TITLE-FIVE", *decks.SMARTART_SENTINELS]
+    assert slides[6] == ["Slide 6 (hidden): Hidden TITLE-SIX", "HIDDEN-SLIDE-TEXT"]
+    assert slides[7] == ["Slide 7", "UNTITLED-SLIDE-TEXT"]
+
+
+def test_a_table_is_one_group_of_rows_on_its_slide() -> None:
+    container = presentation_to_blocks(decks.fidelity_deck(), CAPS)
+
+    tables = [group for group in container.block_groups if group.type.value == "table"]
+    assert [group.citation_metadata.page_number for group in tables] == [2, 3]
+    rows = [block for block in container.blocks if block.type == BlockType.TABLE_ROW]
+    assert {block.parent_index for block in rows} == {tables[0].index, tables[1].index}
+    assert tables[0].data["column_headers"] == ["CELL-R0C0", "CELL-R0C1"]
+
+
+def test_a_table_without_a_header_row_keeps_every_row() -> None:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.first_row = False
+    for r in range(2):
+        for c in range(2):
+            table.cell(r, c).text = f"v{r}{c}"
+    out = io.BytesIO()
+    deck.save(out)
+
+    texts = _texts(presentation_to_blocks(out.getvalue(), CAPS))
+
+    assert texts[1:] == ["Column_1: v00, Column_2: v01", "Column_1: v10, Column_2: v11"]
+
+
+def test_pictures_past_the_cap_become_text_saying_where_they_were() -> None:
+    caps = dataclasses.replace(CAPS, max_pictures=2)
+
+    container = presentation_to_blocks(decks.picture_deck([decks.png(color=(i, 0, 0)) for i in range(4)]), caps)
+
+    images = [block for block in container.blocks if block.type == BlockType.IMAGE]
+    assert [block.citation_metadata.page_number for block in images] == [1, 2]
+    assert "[picture on slide 3]" in _texts(container)
+    assert "[picture on slide 4]" in _texts(container)
+    assert all(block.data["uri"].startswith("data:image/png;base64,") for block in images)
+
+
+def test_pictures_stop_at_the_byte_budget() -> None:
+    pictures = [decks.noisy_jpeg(seed) for seed in range(6)]
+    sizes = [
+        len(next(b.data["uri"] for b in presentation_to_blocks(decks.picture_deck([p]), CAPS).blocks
+                 if b.type == BlockType.IMAGE))
+        for p in pictures
+    ]
+    caps = dataclasses.replace(CAPS, max_picture_bytes=sum(sizes[:3]) + 10)
+
+    container = presentation_to_blocks(decks.picture_deck(pictures), caps)
+
+    kept = [block for block in container.blocks if block.type == BlockType.IMAGE]
+    assert len(kept) == 3
+    assert sum(len(block.data["uri"]) for block in kept) <= caps.max_picture_bytes
+
+
+def test_a_large_picture_is_downscaled_to_the_record_limits() -> None:
+    import base64
+
+    from PIL import Image
+
+    from app.utils.image_utils import normalize_image_to_base64
+
+    container = presentation_to_blocks(decks.picture_deck([decks.noisy_jpeg(1, size=(4000, 3000))]), CAPS)
+
+    uri = next(block.data["uri"] for block in container.blocks if block.type == BlockType.IMAGE)
+    with Image.open(io.BytesIO(base64.b64decode(normalize_image_to_base64(uri)))) as image:
+        assert max(image.size) <= CAPS.picture_long_edge_px
+
+
+def test_a_picture_a_model_does_not_take_is_sent_as_png() -> None:
+    from PIL import Image
+
+    bmp = io.BytesIO()
+    Image.new("RGB", (20, 10), (1, 2, 3)).save(bmp, "BMP")
+
+    container = presentation_to_blocks(decks.picture_deck([bmp.getvalue()]), CAPS)
+
+    uri = next(block.data["uri"] for block in container.blocks if block.type == BlockType.IMAGE)
+    assert uri.startswith("data:image/png;base64,")
+
+
+def test_a_deck_with_a_picture_too_large_to_decode_is_refused_before_it_is_read() -> None:
+    deck = decks.picture_deck([decks.png()])
+    with zipfile.ZipFile(io.BytesIO(deck)) as archive:
+        media = next(name for name in archive.namelist() if name.startswith("ppt/media/"))
+    hostile = decks.rewrite_members(deck, {media: decks.declared_png(20_000, 20_000)})
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(hostile, CAPS)
+
+    assert refused.value.reason == "too_heavy"
+
+
+def test_an_entity_expansion_bomb_is_refused_as_malformed() -> None:
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(decks.billion_laughs_slide(decks.text_deck(2)), CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_member_that_inflates_past_its_declared_size_is_refused() -> None:
+    hostile = decks.lying_size_member(decks.text_deck(1), "ppt/slides/slide1.xml", b"<p:sld/>" + b" " * 5_000_000)
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(hostile, CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_package_that_declares_more_than_the_inflate_limit_is_refused_from_its_directory() -> None:
+    caps = dataclasses.replace(CAPS, max_uncompressed_bytes=1000)
+
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(decks.text_deck(1), caps)
+
+    assert refused.value.reason == "too_complex"
+
+
+def test_a_package_with_too_many_entries_is_refused() -> None:
+    caps = dataclasses.replace(CAPS, max_entries=5)
+
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(decks.text_deck(1), caps)
+
+    assert refused.value.reason == "too_complex"
+
+
+def test_the_slide_count_comes_from_the_slide_parts() -> None:
+    assert package_facts(decks.text_deck(3), CAPS) == 3
+
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(decks.with_slide_count(decks.text_deck(1), CAPS.max_slides + 1), CAPS)
+
+    assert (refused.value.reason, refused.value.count) == ("too_many_slides", CAPS.max_slides + 1)
+
+
+def test_the_worker_checks_the_slide_cap_itself() -> None:
+    """The worker reads a converted deck too (a .ppt), whose slides no earlier check counted."""
+    caps = dataclasses.replace(CAPS, max_slides=4)
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(decks.text_deck(5), caps)
+
+    assert (refused.value.reason, refused.value.count) == ("too_many_slides", 5)
+
+
+def test_a_zip_entry_marked_encrypted_is_refused_as_password_protected() -> None:
+    with pytest.raises(PresentationRefused) as refused:
+        package_facts(decks.with_encrypted_entry(decks.text_deck(1)), CAPS)
+
+    assert refused.value.reason == "encrypted"
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"PK\x03\x04 not really a zip", "not_presentation"),
+        (b"plain text", "not_presentation"),
+    ],
+)
+def test_bytes_that_are_not_a_package_are_refused(content: bytes, reason: str) -> None:
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(content, CAPS)
+
+    assert refused.value.reason == reason
+
+
+def test_a_word_document_is_not_a_presentation() -> None:
+    from tests.unit.modules.parsers.real_files.samples import make_docx
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(make_docx("Heading", ["text"]), CAPS)
+
+    assert refused.value.reason == "not_presentation"
+
+
+def test_a_deck_missing_its_slide_part_is_refused_as_malformed() -> None:
+    deck = decks.text_deck(1)
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck)) as source, zipfile.ZipFile(out, "w") as target:
+        for info in source.infolist():
+            if info.filename != "ppt/slides/slide1.xml":
+                target.writestr(info, source.read(info))
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(out.getvalue(), CAPS)
+
+    assert refused.value.reason == "malformed"
+
+
+def test_a_refusal_survives_the_trip_from_a_worker() -> None:
+    import pickle
+
+    refused = pickle.loads(pickle.dumps(PresentationRefused("too_many_slides", 201)))
+
+    assert (refused.reason, refused.count) == ("too_many_slides", 201)
+
+
+def test_reading_a_deck_loads_neither_docling_nor_torch() -> None:
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from app.modules.parsers.pptx.chat_presentation import presentation_to_blocks\n"
+        "from app.services.chat_attachments.presentations import CAPS\n"
+        "from tests.support.presentation_decks import fidelity_deck\n"
+        "presentation_to_blocks(fidelity_deck(), CAPS)\n"
+        "print(sorted(m for m in ('docling', 'torch', 'transformers') if m in sys.modules))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True)
+
+    assert out.stdout.strip().splitlines()[-1] == "[]"

@@ -1,0 +1,443 @@
+"""A PowerPoint deck attached to a chat message, through the upload route.
+
+The deck is checked before its bytes are stored, read in a worker of the deck pool under the upload's deadline, and
+every way that can fail ends in a message the user can act on, with nothing left stored.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.modules.parsers.parse_pool import ParseWorkerError
+from app.modules.parsers.pptx.chat_presentation import (
+    PresentationRefused,
+    presentation_to_blocks,
+)
+from app.services.chat_attachments import presentations
+from tests.support import presentation_decks as decks
+
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_ENCRYPTED_PPTX = Path(__file__).resolve().parents[3] / "support" / "encrypted_office" / "encrypted.pptx"
+
+
+def _item(name: str, content: bytes, mime: str = PPTX, size: int | None = None) -> dict[str, Any]:
+    return {
+        "fileName": name,
+        "mimeType": mime,
+        "size": len(content) if size is None else size,
+        "contentBase64": base64.b64encode(content).decode("ascii"),
+    }
+
+
+def _request(*items: dict[str, Any]) -> MagicMock:
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"conversationId": "conv-1", "attachments": list(items)})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    return req
+
+
+class _Upload:
+    """The route with its stores mocked: what it stored, wrote and sank."""
+
+    def __init__(self) -> None:
+        self.graph = AsyncMock()
+        self.graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+        self.blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+        self.sink = AsyncMock()
+        self.sunk: list[Any] = []
+
+    async def __call__(self, req: MagicMock, **patches: Any) -> dict[str, Any]:  # noqa: ANN401
+        from app.api.routes.chatbot import upload_chat_attachments
+
+        def record(doc: dict[str, Any]) -> MagicMock:
+            record = MagicMock()
+            self.sunk.append(record)
+            return record
+
+        with patch("app.api.routes.chatbot.BlobStorage", return_value=self.blob), patch(
+            "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+        ), patch("app.api.routes.chatbot.SinkOrchestrator", return_value=self.sink), patch(
+            "app.api.routes.chatbot.convert_record_dict_to_record", side_effect=record,
+        ), patch("app.api.routes.chatbot.TransformContext", MagicMock()), patch(
+            "app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock,
+        ) as write:
+            self.write = write
+            ctx = [patch(target, value) for target, value in patches.items()]
+            for each in ctx:
+                each.start()
+            try:
+                return await upload_chat_attachments(req, self.graph, AsyncMock())
+            finally:
+                for each in ctx:
+                    each.stop()
+
+
+def _blocks() -> BlocksContainer:
+    return BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="Slide 1")])
+
+
+@pytest.mark.asyncio
+async def test_a_deck_is_read_in_the_deck_pool_and_stored_with_its_real_size() -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    async def submit(spec: Any, fn: Any, *args: Any, **kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        calls.append((spec, fn, args, kwargs))
+        return _blocks()
+
+    deck = decks.text_deck(2)
+    upload = _Upload()
+    out = await upload(
+        _request(_item("deck.pptx", deck, size=1)),
+        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit},
+    )
+
+    [(spec, fn, args, kwargs)] = calls
+    assert spec == presentations._POOL
+    assert fn is presentation_to_blocks
+    assert args == (deck, presentations.CAPS)
+    assert kwargs["kind"] is presentations._PARSE_KIND
+    assert 0 < kwargs["timeout"] <= 50
+    assert out["attachments"][0]["parseMode"] == "presentation"
+    assert out["attachments"][0]["extension"] == "pptx"
+    upload.blob.save_binary_to_storage.assert_awaited_once()
+    record_docs = upload.write.await_args.args[2]
+    assert record_docs[0]["sizeInBytes"] == len(deck)
+    assert upload.sunk[0].block_containers.blocks[0].data == "Slide 1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "status", "message"),
+    [
+        (decks.OLE2_MAGIC + b"\x00" * 600, 400, "is an older PowerPoint (.ppt) file"),
+        (_ENCRYPTED_PPTX.read_bytes(), 400, "is password-protected"),
+        (b"%PDF-1.7 not a deck", 400, "isn't a PowerPoint file"),
+        (decks.with_slide_count(decks.text_deck(1), 201), 400, "has 201 slides, more than the 200 slides"),
+        (decks.with_encrypted_entry(decks.text_deck(1)), 400, "is password-protected"),
+    ],
+    ids=["legacy-ppt", "encrypted", "not-a-deck", "too-many-slides", "zip-encrypted"],
+)
+async def test_a_deck_that_will_never_be_read_is_refused_before_anything_is_stored(
+    content: bytes, status: int, message: str,
+) -> None:
+    submit = AsyncMock()
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(
+            _request(_item("deck.pptx", content)),
+            **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit},
+        )
+
+    assert exc.value.status_code == status
+    assert exc.value.detail.startswith("deck.pptx ")
+    assert message in exc.value.detail
+    upload.blob.save_binary_to_storage.assert_not_called()
+    submit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_deck_over_the_cap_is_refused_by_its_bytes_whatever_size_it_declares() -> None:
+    content = b"PK\x03\x04" + b"\x00" * (presentations.CHAT_PRESENTATION_MAX_BYTES - 3)
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(_request(_item("big.pptx", content, size=10)))
+
+    assert exc.value.status_code == 413
+    assert exc.value.detail == (
+        "big.pptx is larger than the 25 MB a file attached to a message can be. "
+        "Attach a smaller file, or add it to a knowledge base."
+    )
+    upload.blob.save_binary_to_storage.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_deck_of_exactly_the_cap_is_read() -> None:
+    content = b"PK\x03\x04" + b"\x00" * (presentations.CHAT_PRESENTATION_MAX_BYTES - 4)
+
+    async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return _blocks()
+
+    out = await _Upload()(
+        _request(_item("big.pptx", content)),
+        **{
+            "app.services.chat_attachments.presentations.preflight": MagicMock(return_value=1),
+            "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+        },
+    )
+
+    assert out["attachments"][0]["parseMode"] == "presentation"
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_not_a_deck_keeps_the_five_megabyte_cap() -> None:
+    content = b"a" * (5 * 1024 * 1024 + 1)
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(_request(_item("notes.txt", content, mime="text/plain", size=1)))
+
+    assert exc.value.status_code == 413
+    assert "larger than the 5 MB" in exc.value.detail
+    upload.blob.save_binary_to_storage.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_file_is_refused_before_its_base64_is_decoded() -> None:
+    item = _item("notes.txt", b"x")
+    item["contentBase64"] = "A" * (5 * 1024 * 1024 * 4 // 3 + 8)
+    upload = _Upload()
+
+    with patch("app.api.routes.chatbot.base64.b64decode") as decode, pytest.raises(HTTPException) as exc:
+        await upload(_request({**item, "mimeType": "text/plain"}))
+
+    assert exc.value.status_code == 413
+    decode.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_of_more_than_ten_files_is_refused() -> None:
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(_request(*[_item(f"n{i}.txt", b"x", mime="text/plain") for i in range(11)]))
+
+    assert exc.value.status_code == 400
+    assert "at most 10 attachments" in exc.value.detail
+    upload.blob.save_binary_to_storage.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_past_the_total_is_refused_before_the_file_that_crosses_it_is_stored() -> None:
+    deck = b"PK\x03\x04" + b"\x00" * (20 * 1024 * 1024)
+    upload = _Upload()
+    preflight = MagicMock(return_value=1)
+
+    async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return _blocks()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(
+            _request(*[_item(f"d{i}.pptx", deck) for i in range(3)]),
+            **{
+                "app.services.chat_attachments.presentations.preflight": preflight,
+                "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+            },
+        )
+
+    assert exc.value.status_code == 413
+    assert upload.blob.save_binary_to_storage.await_count == 2
+    assert upload.blob.purge_document.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_body_larger_than_an_upload_can_be_is_refused_before_it_is_read() -> None:
+    from starlette.requests import Request
+
+    from app.api.routes.chatbot import (
+        _CHAT_ATTACHMENT_MAX_BODY_BYTES,
+        upload_chat_attachments,
+    )
+
+    received: list[str] = []
+
+    async def receive() -> dict[str, Any]:
+        received.append("chunk")
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    request = Request({
+        "type": "http", "method": "POST", "path": "/", "query_string": b"",
+        "headers": [(b"content-length", str(_CHAT_ATTACHMENT_MAX_BODY_BYTES + 1).encode())],
+    }, receive)
+
+    with pytest.raises(HTTPException) as exc:
+        await upload_chat_attachments(request, AsyncMock(), AsyncMock())
+
+    assert exc.value.status_code == 413
+    assert received == []
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_body_is_refused_once_it_passes_the_limit() -> None:
+    from starlette.requests import Request
+
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    sent = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        sent += 1
+        return {"type": "http.request", "body": b"x" * (1024 * 1024), "more_body": True}
+
+    request = Request({"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": []}, receive)
+
+    with patch("app.api.routes.chatbot._CHAT_ATTACHMENT_MAX_BODY_BYTES", 3 * 1024 * 1024), pytest.raises(
+        HTTPException
+    ) as exc:
+        await upload_chat_attachments(request, AsyncMock(), AsyncMock())
+
+    assert exc.value.status_code == 413
+    assert sent == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "message"),
+    [
+        (ParseWorkerError("internal", "crashed"), 422, "is too large or complex to read right now"),
+        (ParseWorkerError("internal", "at_memory_limit"), 422, "is too large or complex to read right now"),
+        (ParseWorkerError("internal", "timed_out"), 422, "took too long to read"),
+        (ParseWorkerError("internal", "no_worker"), 503, "presentations can't be read on this server right now"),
+        (MemoryError(), 422, "is too large or complex to read right now"),
+        (PresentationRefused("malformed", cause="KeyError"), 400, "Couldn't read deck.pptx. It may be damaged."),
+        (PresentationRefused("too_heavy"), 422, "is too large or complex to read right now"),
+        (RuntimeError("bug"), 400, "Couldn't read deck.pptx. It may be damaged."),
+    ],
+)
+async def test_a_deck_the_worker_could_not_read_says_why_and_leaves_nothing_stored(
+    error: BaseException, status: int, message: str,
+) -> None:
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(
+            _request(_item("deck.pptx", decks.text_deck(1))),
+            **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock(side_effect=error)},
+        )
+
+    assert exc.value.status_code == status
+    assert message in exc.value.detail
+    upload.blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
+    upload.write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_deck_still_being_read_at_the_deadline_is_stopped_and_explained() -> None:
+    stopped = asyncio.Event()
+
+    async def never_finishes(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    upload = _Upload()
+    with pytest.raises(HTTPException) as exc:
+        await upload(
+            _request(_item("deck.pptx", decks.text_deck(1))),
+            **{
+                "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": never_finishes,
+                "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 0.3,
+                "app.services.chat_attachments.presentations._PARSE_RESERVE_S": 0.0,
+            },
+        )
+
+    assert stopped.is_set()
+    assert exc.value.status_code == 422
+    assert exc.value.detail == (
+        "deck.pptx took too long to read, so it wasn't attached. "
+        "Try again, attach fewer slides, or add it to a knowledge base."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_deck_that_cannot_get_a_worker_in_time_is_told_the_service_is_busy() -> None:
+    gate = presentations._gate()
+    for _ in range(presentations._POOL.workers):
+        await gate.acquire()
+    submit = AsyncMock()
+    upload = _Upload()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await upload(
+                _request(_item("deck.pptx", decks.text_deck(1))),
+                **{
+                    "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+                    "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 10.3,
+                },
+            )
+    finally:
+        for _ in range(presentations._POOL.workers):
+            gate.release()
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == (
+        "deck.pptx wasn't attached because other presentations are being read right now. Try again in a minute."
+    )
+    submit.assert_not_called()
+    upload.blob.purge_document.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_deck_waits_for_a_worker_while_the_deadline_leaves_room_to_read_it() -> None:
+    gate = presentations._gate()
+    for _ in range(presentations._POOL.workers):
+        await gate.acquire()
+
+    async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return _blocks()
+
+    upload = _Upload()
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit},
+    ))
+    await asyncio.sleep(0.3)
+    assert not task.done()
+    for _ in range(presentations._POOL.workers):
+        gate.release()
+
+    out = await asyncio.wait_for(task, 5)
+
+    assert out["attachments"][0]["parseMode"] == "presentation"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_logs_its_phase_and_record_but_not_the_file(caplog: pytest.LogCaptureFixture) -> None:
+    upload = _Upload()
+    caplog.set_level(logging.DEBUG, logger="app.services.chat_attachments.presentations")
+
+    with pytest.raises(HTTPException):
+        await upload(
+            _request(_item("secret-plans.pptx", decks.text_deck(1))),
+            **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock(
+                side_effect=ParseWorkerError("internal", "crashed"))},
+        )
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "app.services.chat_attachments.presentations"]
+    assert any("phase=preflight outcome=ok" in line and "record_id=" in line and "slides=1" in line for line in lines)
+    failed = [line for line in lines if "phase=parse outcome=crashed" in line]
+    assert failed and "record_id=" in failed[0]
+    assert all("secret-plans" not in line for line in lines)
+    assert [r.levelno for r in caplog.records if "outcome=crashed" in r.getMessage()] == [logging.INFO]
+
+
+def test_a_deck_is_a_document_both_attachment_readers_render() -> None:
+    from app.agents.chat_modes.attachments import _is_doc
+    from app.utils.attachment_mime_types import (
+        DOC_ATTACHMENT_MIME_TYPES,
+        is_doc_attachment_mime,
+    )
+
+    assert PPTX in DOC_ATTACHMENT_MIME_TYPES
+    assert is_doc_attachment_mime(PPTX.upper())
+    assert _is_doc(PPTX)
+
+
+def test_the_chat_limits_are_decisions() -> None:
+    assert presentations.CHAT_PRESENTATION_MAX_BYTES == 25 * 1024 * 1024
+    assert presentations.CHAT_PRESENTATION_SLIDE_CAP == 200
+    assert presentations.CHAT_PRESENTATION_PICTURE_CAP == 60
+    assert presentations._POOL.workers == 2

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -44,12 +45,13 @@ from app.api.middlewares.auth import (
     require_scopes,
     require_service_token,
 )
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
 from app.containers.query import QueryAppContainer
-from app.core.org_context import bound_org_id
+from app.core.org_context import bound_org_id, spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.legacy.errors import ResolvedTurnRefused
 from app.harness.legacy.resolved_request import resolved_turn_for, with_resolved_stages
@@ -93,6 +95,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.chat_attachments import presentations
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
     AttachmentEraser,
@@ -128,6 +131,7 @@ from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
+    PRESENTATION_MIME_TYPES,
     SPREADSHEET_MIME_TYPES,
     SUPPORTED_ATTACHMENT_MIME_TYPES,
     TEXT_ATTACHMENT_MIME_TYPES,
@@ -275,16 +279,42 @@ class AttachmentUploadRequest(BaseModel):
 _BodyT = TypeVar("_BodyT", bound=BaseModel)
 
 
-async def _parse_body(request: Request, model: type[_BodyT], problem: str) -> _BodyT:
-    """The JSON body as ``model``, or a 400 naming each refused field and rule, never the value sent."""
+async def _parse_body(
+    request: Request, model: type[_BodyT], problem: str, *, max_bytes: int | None = None,
+) -> _BodyT:
+    """The JSON body as ``model``, or a 400 naming each refused field and rule, never the value sent.
+
+    With *max_bytes*, a body past it is refused with a 413 as soon as it is seen to be, before it is held whole.
+    """
     try:
-        body = await request.json()
+        if max_bytes is not None and isinstance(request, Request):
+            body = json.loads(await _read_body(request, max_bytes))
+        else:  # a stand-in request with no ASGI stream to read
+            body = await request.json()
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON in request body")
     try:
         return model.model_validate(body)
     except ValidationError as e:
         raise HTTPException(status_code=400, detail=f"{problem}: {validation_error_text(e)}") from e
+
+
+async def _read_body(request: Request, max_bytes: int) -> bytes:
+    too_large = HTTPException(
+        status_code=413,
+        detail="These attachments are too large to upload together. Attach fewer or smaller files.",
+    )
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > max_bytes:
+        raise too_large
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > max_bytes:
+            raise too_large
+    return bytes(body)
 
 
 def _build_pdf_image_blocks(png_pages: list[bytes]) -> BlocksContainer:
@@ -565,9 +595,19 @@ def _attachment_too_slow(file_name: str) -> str:
 # Cap tabular chat-attachment context so large CSV/XLSX files don't blow the LLM window.
 _CHAT_ATTACHMENT_MAX_TABLE_ROWS = 500
 
-# The browser gives an attachment upload 90s, and one stalled vision call can run
-# for minutes. An image left undescribed still reaches a multimodal chat model.
+# One stalled vision call can run for minutes, and the upload must answer within its
+# budget below. An image left undescribed still reaches a multimodal chat model.
 _CHAT_ATTACHMENT_IMAGE_DESCRIPTION_BUDGET_S = 40
+
+# The same limits as Node's upload routes, held here too: the internal route and a direct
+# caller reach this service without passing them. Sizes are the decoded bytes, never the
+# size a caller declares.
+CHAT_ATTACHMENT_MAX_FILES = 10
+CHAT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+# What one upload may carry in all: ten files at the general cap, or two decks.
+CHAT_ATTACHMENT_MAX_REQUEST_BYTES = CHAT_ATTACHMENT_MAX_FILES * CHAT_ATTACHMENT_MAX_BYTES
+# The JSON body that carries that much as base64, with room for the field names.
+_CHAT_ATTACHMENT_MAX_BODY_BYTES = (CHAT_ATTACHMENT_MAX_REQUEST_BYTES * 4) // 3 + 1024 * 1024
 
 # Reading the PDFs and describing images share this, so the upload answers
 # before a proxy in front of the app gives up on it (60s on a load balancer,
@@ -600,6 +640,21 @@ def _is_delimited_attachment(mime_type: str) -> bool:
     return mime_type.lower() in DELIMITED_MIME_TYPES
 
 
+def _is_presentation_attachment(mime_type: str) -> bool:
+    return mime_type.lower() in PRESENTATION_MIME_TYPES
+
+
+def _attachment_max_bytes(mime_type: str) -> int:
+    return file_types.chat_attachment_max_bytes().get(mime_type.lower(), CHAT_ATTACHMENT_MAX_BYTES)
+
+
+def _attachment_too_large(file_name: str, max_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {max_bytes // (1024 * 1024)} MB a file attached to a message can be. "
+        "Attach a smaller file, or add it to a knowledge base."
+    )
+
+
 def _attachment_extension(file_name: str, mime_type: str) -> str:
     suffix = Path(file_name).suffix.strip().lower()
     if suffix:
@@ -621,6 +676,8 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
+    if mime_lower in PRESENTATION_MIME_TYPES:
+        return "pptx"
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -707,19 +764,59 @@ async def upload_chat_attachments(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(get_config_service),
 ) -> dict[str, Any]:
+    payload = await _parse_body(
+        request, AttachmentUploadRequest, "Invalid attachment upload payload",
+        max_bytes=_CHAT_ATTACHMENT_MAX_BODY_BYTES,
+    )
     # A person is waiting: every parse below, however deep in a parser, runs on
     # the chat attachment pool, never behind background indexing.
     with interactive_parsing():
-        return await _upload_chat_attachments(request, graph_provider, config_service)
+        return await _until_disconnected(
+            request, _upload_chat_attachments(request, payload, graph_provider, config_service),
+        )
 
+
+# How often an upload checks that its caller is still there.
+_DISCONNECT_POLL_S = 0.5
+
+
+async def _until_disconnected(request: Request, work: Any) -> Any:  # noqa: ANN401 - the coroutine's own result
+    """Await *work*, cancelling it when the caller goes away (a removed chip, a closed tab, Node's abort).
+
+    The cancellation reaches whatever the upload is doing: a parse worker is killed, a LibreOffice run is stopped,
+    vision calls end, and the upload's own cleanup removes what it stored. Starts only once the body is read: until
+    then a check for a disconnect would take a chunk of the body.
+    """
+    task = spawn_in_request(work, name="chat-attachment-upload")
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=_DISCONNECT_POLL_S)
+            if done:
+                return task.result()
+            try:
+                gone = await request.is_disconnected()
+            except Exception:
+                logger.debug("chat_attachment.upload cannot watch for a disconnect", exc_info=True)
+                return await task
+            if gone is True:
+                logger.info("chat_attachment.upload outcome=client_disconnected")
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                return JSONResponse(status_code=499, content={"detail": "The upload was cancelled."})
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 async def _upload_chat_attachments(
     request: Request,
+    payload: AttachmentUploadRequest,
     graph_provider: IGraphDBProvider,
     config_service: ConfigurationService,
 ) -> dict[str, Any]:
-    payload = await _parse_body(request, AttachmentUploadRequest, "Invalid attachment upload payload")
 
     user = request.state.user or {}
     org_id = user.get("orgId")
@@ -734,6 +831,11 @@ async def _upload_chat_attachments(
 
     if not payload.attachments:
         raise HTTPException(status_code=400, detail="No attachments provided")
+    if len(payload.attachments) > CHAT_ATTACHMENT_MAX_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A message can have at most {CHAT_ATTACHMENT_MAX_FILES} attachments. Attach fewer files.",
+        )
 
     # Resolve the auth `userId` to the User node's internal key so that
     # permission edges MATCH the User node (graph providers key User nodes
@@ -755,6 +857,7 @@ async def _upload_chat_attachments(
     file_docs: list[dict[str, Any]] = []
     parsed_blocks_by_record: dict[str, BlocksContainer] = {}
     ocr_image_pages_used = 0
+    request_bytes = 0
     loop = asyncio.get_running_loop()
     upload_deadline = loop.time() + _CHAT_ATTACHMENT_UPLOAD_BUDGET_S
 
@@ -774,12 +877,16 @@ async def _upload_chat_attachments(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), CSV, TSV, text, Markdown, "
-                        "JPEG and PNG files."
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "Markdown, JPEG and PNG files."
                     ),
                 )
             if item.size <= 0:
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
+            max_bytes = _attachment_max_bytes(item.mimeType)
+            # Checked on the base64 first, so an oversized file is never decoded.
+            if len(item.contentBase64) > (max_bytes * 4) // 3 + 4:
+                raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
 
             record_id = str(uuid4())
             virtual_record_id = str(uuid4())
@@ -789,11 +896,28 @@ async def _upload_chat_attachments(
             is_docx = _is_docx_attachment(item.mimeType)
             is_spreadsheet = _is_spreadsheet_attachment(item.mimeType)
             is_delimited = _is_delimited_attachment(item.mimeType)
+            is_presentation = _is_presentation_attachment(item.mimeType)
 
             try:
                 file_binary = base64.b64decode(item.contentBase64, validate=True)
             except Exception:
                 raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "upload"))
+            if not file_binary:
+                raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
+            if len(file_binary) > max_bytes:
+                raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            request_bytes += len(file_binary)
+            if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="These attachments are too large to upload together. Attach fewer or smaller files.",
+                )
+            if is_presentation:
+                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
+                try:
+                    presentations.preflight(file_binary, item.fileName, record_id=record_id)
+                except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
 
             storage_doc_id, _ = await blob_storage.save_binary_to_storage(
                 org_id=org_id,
@@ -814,7 +938,7 @@ async def _upload_chat_attachments(
                     file_name=item.fileName,
                     extension=extension,
                     mime_type=item.mimeType,
-                    size=item.size,
+                    size=len(file_binary),
                     external_record_id=external_record_id,
                 ),
                 uploader,
@@ -869,6 +993,15 @@ async def _upload_chat_attachments(
                 except Exception as e:
                     logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
+            elif is_presentation:
+                try:
+                    block_containers = await presentations.read_presentation(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "presentation"
             elif is_delimited:
                 try:
                     block_containers = await _build_csv_blocks(
@@ -993,7 +1126,8 @@ async def _upload_chat_attachments(
                     },
                 )
                 await sink_orchestrator.index(ctx)
-        except Exception:
+        except BaseException:
+            # A cancelled upload (its caller went away) is undone too: nobody will ever name these records.
             await _rollback_attachment_records(
                 graph_provider, [rd["_key"] for rd in record_docs]
             )

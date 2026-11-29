@@ -34,12 +34,14 @@ def test_supported_mime_types_include_office_formats():
     assert _is_supported_attachment_mime("text/csv")
     assert _is_supported_attachment_mime("text/tab-separated-values")
 
+    assert _is_supported_attachment_mime(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
     # Legacy formats remain unsupported in phase 1.
     assert not _is_supported_attachment_mime("application/msword")
     assert not _is_supported_attachment_mime("application/vnd.ms-excel")
-    assert not _is_supported_attachment_mime(
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
+    assert not _is_supported_attachment_mime("application/vnd.ms-powerpoint")
 
     assert _attachment_extension(
         "x.docx",

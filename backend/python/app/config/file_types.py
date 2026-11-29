@@ -118,6 +118,9 @@ class FileType:
     # Checked for a password by its extension or mime wherever it is routed. Off for dotx/potx,
     # which are checked only when read as themselves, so a cell read as another type stays as it was.
     password_check_by_name: bool = True
+    # A chat message takes it as an attachment of up to this many bytes. The chat types not yet
+    # here (PDF, DOCX, XLSX, CSV, text, images) keep their own lists until they move.
+    chat_max_bytes: int | None = None
 
     @property
     def indexable(self) -> bool:
@@ -136,6 +139,7 @@ _DOCM = "application/vnd.ms-word.document.macroEnabled.12"
 _XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _OCTET = "application/octet-stream"
+_MIB = 1024 * 1024
 
 
 def _roles(*names: MimeRole) -> frozenset[MimeRole]:
@@ -371,7 +375,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _offer(key="pptx", format="pptx", extensions=("pptx",), mimes=(_PPTX, f"{_PPTX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="docling_docx",
            mime_kind="docling_docx", route=Route.PPTX, ooxml_container=True, docling_name_ext=".pptx",
-           legacy_parser=True, file_mime_map=True, upload=True),
+           legacy_parser=True, file_mime_map=True, upload=True, chat_max_bytes=25 * _MIB),
     _offer(key="ppt", format="ppt", extensions=("ppt",),
            mimes=("application/vnd.ms-powerpoint", "application/x-mspowerpoint", "application/powerpoint",
                   "application/x-ppt", "zz-application/zz-winassoc-ppt"),
@@ -1483,6 +1487,16 @@ def node_indexable_extensions() -> tuple[str, ...]:
     return tuple(sorted(_extensions(
         ft for ft in FILE_TYPES if ft.ext_indexable and ft.upload and not ft.internal
     )))
+
+
+def chat_attachment_types() -> tuple[FileType, ...]:
+    """The types a chat message takes through this registry (``chat_max_bytes``), in registry order."""
+    return tuple(ft for ft in FILE_TYPES if ft.chat_max_bytes and not ft.internal)
+
+
+def chat_attachment_max_bytes() -> dict[str, int]:
+    """Each mime spelling of a registry chat type, lower case, to that type's byte cap."""
+    return {mime.lower(): ft.chat_max_bytes for ft in chat_attachment_types() for mime in ft.mimes if ft.chat_max_bytes}
 
 
 # --------------------------------------------------------------------------- Node emit

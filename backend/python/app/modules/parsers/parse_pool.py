@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 __all__ = [
+    "DedicatedPool",
     "ParseWorkerError",
     "parse_pool_workers",
     "pool_stats",
@@ -77,6 +78,7 @@ __all__ = [
     "should_offload",
     "shutdown_parse_pool",
     "submit",
+    "submit_dedicated",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -137,6 +139,8 @@ class _State:
     pool: _ParsePool | LanePool | None = None
     # Chat attachments under PARSE_LANES=on: a pool of their own, outside the budget.
     interactive_pool: LanePool | None = None
+    # Pools of their own for one kind of interactive job (``submit_dedicated``), by name.
+    dedicated: dict[str, _ParsePool] = {}
     lock = threading.Lock()
 
 
@@ -408,6 +412,9 @@ class _Lane:
             raise self._crashed(job) from exc
         if ok:
             return payload
+        if isinstance(payload, MemoryError):
+            # The heap that ran out stays fragmented in that process; the next job gets a fresh one.
+            self._drop_worker()
         payload.add_note(f"Raised in a parse worker:\n{remote_traceback}")
         raise payload
 
@@ -628,6 +635,62 @@ async def submit(
             held.release()
 
 
+@dataclass(frozen=True)
+class DedicatedPool:
+    """A pool of *workers* lanes kept for one kind of job, by *name*.
+
+    For work a person waits on that is slow enough to hold a lane for seconds (a chat deck): on the shared pool,
+    which is often one lane wide, it would queue every other upload in the process behind it.
+    """
+
+    name: str
+    workers: int
+
+
+def _dedicated_pool(spec: DedicatedPool) -> _ParsePool:
+    with _State.lock:
+        pool = _State.dedicated.get(spec.name)
+        if pool is None:
+            pool = _State.dedicated[spec.name] = _ParsePool(max(1, spec.workers))
+            _logger.info("Parse pool %s ready: up to %d worker process(es)", spec.name, pool.workers)
+        return pool
+
+
+async def submit_dedicated(
+    spec: DedicatedPool,
+    fn: Callable[..., T],
+    *args: object,
+    label: str = "",
+    size: int = 0,
+    timeout: float | None = None,
+    kind: object | None = None,
+) -> T:
+    """Run ``fn(*args)`` in a worker of the pool *spec* names, never in this process.
+
+    The same lanes as ``submit``, with the same admission charge for *kind*, but in a pool of its own whatever
+    ``PARSE_LANES`` and ``PARSE_ADMISSION`` say: no other caller's job queues ahead of it, and it queues ahead of no
+    one else's. Cancelling the awaiting coroutine kills the job's worker. Raises ``ParseWorkerError`` when this
+    process has no workers (no governor, not POSIX), and as ``submit`` does when the worker dies or overruns.
+    """
+    if parse_pool_workers() <= 0:
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "no_worker")
+    permit = class_pools.lane_permit(kind) if wiring.classes_enabled() else None
+    wait_s = timeout or _LANE_WAIT_S
+    try:
+        held = await reserve_or_adopt(permit, _lane_demand(kind, size), deadline_s=wait_s)
+    except AdmissionTimeout as exc:
+        raise _capacity_timeout(wait_s) from exc
+    job = _Job(fn, args, label, size, timeout, require_worker=True, kind=kind)
+    if held is not None:
+        job.future.add_done_callback(lambda _f, p=held: p.release())
+    try:
+        return await _dedicated_pool(spec).submit(job)
+    except _PoolClosed:
+        if held is not None:
+            held.release()
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "pool_closed") from None
+
+
 class _OneShotPool:
     """Stands in for a pool so a lane can run a single job on a worker of its own."""
 
@@ -720,10 +783,13 @@ def shutdown_parse_pool() -> bool:
     with _State.lock:
         pool, _State.pool = _State.pool, None
         interactive, _State.interactive_pool = _State.interactive_pool, None
+        dedicated, _State.dedicated = list(_State.dedicated.values()), {}
+    for each in dedicated:
+        each.shutdown()
     if interactive is not None:
         interactive.shutdown()
     if pool is None:
-        return interactive is not None or closed_classes
+        return interactive is not None or closed_classes or bool(dedicated)
     pool.shutdown()
     return True
 

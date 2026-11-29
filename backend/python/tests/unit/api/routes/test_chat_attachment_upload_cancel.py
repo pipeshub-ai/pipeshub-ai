@@ -1,0 +1,227 @@
+"""An upload whose caller went away (a removed chip, a closed tab, Node's abort) stops, and leaves nothing behind.
+
+Without this a deck went on being read, stored and described for up to the whole upload budget after nobody could
+use it, and its record stayed in the graph. The last test runs a real server, a real socket closed mid-read, and a
+real parse worker.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import socket
+import threading
+import time
+import uuid
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.modules.parsers import parse_pool
+from tests.support import presentation_decks as decks
+from tests.support.free_port import free_port
+from tests.support.presentation_worker_jobs import RELEASE_ENV, held_deck
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def _request(content: bytes, disconnect_after: float) -> MagicMock:
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [{
+        "fileName": "deck.pptx", "mimeType": PPTX, "size": len(content),
+        "contentBase64": base64.b64encode(content).decode("ascii"),
+    }]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    started = time.monotonic()
+
+    async def is_disconnected() -> bool:
+        return time.monotonic() - started >= disconnect_after
+
+    req.is_disconnected = is_disconnected
+    return req
+
+
+@pytest.mark.asyncio
+async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_nothing() -> None:
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    cancelled = asyncio.Event()
+
+    async def reading(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.05), patch(
+        "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", reading,
+    ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock) as write:
+        response = await upload_chat_attachments(_request(decks.text_deck(1), 0.2), graph, AsyncMock())
+
+    assert response.status_code == 499
+    assert cancelled.is_set()
+    blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
+    write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_cancelled_while_its_images_are_described_takes_its_records_back_out() -> None:
+    from app.api.routes.chatbot import upload_chat_attachments
+    from app.models.blocks import BlocksContainer
+
+    describing = asyncio.Event()
+    vision_call_cancelled = asyncio.Event()
+
+    async def index(_ctx: object) -> None:
+        describing.set()
+        try:
+            await asyncio.Event().wait()  # a vision call that has not answered
+        except asyncio.CancelledError:
+            vision_call_cancelled.set()
+            raise
+
+    async def read(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return BlocksContainer(blocks=[], block_groups=[])
+
+    blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.05), patch(
+        "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", read,
+    ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock), patch(
+        "app.api.routes.chatbot.SinkOrchestrator", return_value=MagicMock(index=index),
+    ), patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock()), patch(
+        "app.api.routes.chatbot.TransformContext", MagicMock(),
+    ):
+        response = await upload_chat_attachments(_request(decks.text_deck(1), 0.3), graph, AsyncMock())
+
+    assert describing.is_set()
+    assert vision_call_cancelled.is_set()
+    assert response.status_code == 499
+    assert graph.delete_nodes_and_edges.await_count == 2  # RECORDS, then FILES
+    blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
+
+
+@pytest.mark.asyncio
+async def test_an_upload_still_answers_when_its_request_cannot_say_whether_the_caller_is_there() -> None:
+    from app.api.routes.chatbot import _until_disconnected
+
+    async def work() -> str:
+        await asyncio.sleep(0.2)
+        return "done"
+
+    req = MagicMock()
+    req.is_disconnected = AsyncMock(side_effect=RuntimeError("no receive channel"))
+
+    with patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.05):
+        assert await _until_disconnected(req, work()) == "done"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        _, status = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return True
+    return status == 0
+
+
+@pytest.mark.timeout(180)
+def test_a_real_client_that_closes_its_socket_mid_read_stops_the_parse_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import uvicorn
+
+    from app import query_main
+    from app.api.routes import chatbot
+
+    monkeypatch.setenv(RELEASE_ENV, str(tmp_path / f"never-{uuid.uuid4().hex}"))
+    monkeypatch.setenv(parse_pool.WORKERS_ENV, "1")
+    monkeypatch.delenv("PARSE_LANES", raising=False)
+    monkeypatch.delenv("PARSE_ADMISSION", raising=False)
+    workers: list[int] = []
+    spawn = parse_pool._Worker.__init__
+
+    def recording(self: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        spawn(self, *args, **kwargs)
+        workers.append(self.process.pid)
+
+    async def authenticated(request: Any) -> None:  # noqa: ANN401
+        request.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+
+    blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    write = AsyncMock()
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    # The service's own app, its middleware included: what reads a disconnect off the socket is part of the test.
+    app = query_main.app
+    monkeypatch.setattr(app, "container", MagicMock(), raising=False)
+    monkeypatch.setattr(query_main, "authMiddleware", authenticated)
+    monkeypatch.setitem(app.dependency_overrides, query_main.get_initialized_container, lambda: MagicMock())
+    monkeypatch.setitem(app.dependency_overrides, chatbot.get_graph_provider, lambda: graph)
+    monkeypatch.setitem(app.dependency_overrides, chatbot.get_config_service, lambda: AsyncMock())
+
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    body = json.dumps({"attachments": [{
+        "fileName": "deck.pptx", "mimeType": PPTX, "size": 1,
+        "contentBase64": base64.b64encode(decks.text_deck(2)).decode("ascii"),
+    }]}).encode()
+
+    with patch.object(parse_pool._Worker, "__init__", recording), patch(
+        "app.api.routes.chatbot.BlobStorage", return_value=blob,
+    ), patch("app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()), patch(
+        "app.api.routes.chatbot.write_attachment_graph", write,
+    ), patch("app.services.chat_attachments.presentations.presentation_to_blocks", held_deck):
+        parse_pool.set_resource_governor(MagicMock(ceilings=SimpleNamespace(heavy=2)))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            client = socket.create_connection(("127.0.0.1", port))
+            client.sendall(
+                b"POST /api/v1/chat/attachments/upload HTTP/1.1\r\nHost: localhost\r\n"
+                b"Content-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+            )
+            for _ in range(600):
+                if workers and blob.save_binary_to_storage.await_count:
+                    break
+                time.sleep(0.05)
+            time.sleep(1.0)  # the deck is held in its worker
+            assert workers and _alive(workers[-1])
+
+            client.close()
+
+            for _ in range(200):
+                if not _alive(workers[-1]) and blob.purge_document.await_count:
+                    break
+                time.sleep(0.05)
+            assert not _alive(workers[-1])
+            blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
+            write.assert_not_called()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+            parse_pool.shutdown_parse_pool()
+            parse_pool.set_resource_governor(None)
