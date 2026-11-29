@@ -2544,6 +2544,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await self.client.execute_query(
                 query, parameters={"nodes": _in_lock_order(rows, lambda r: _by_id(r["rest"]))}, txn_id=transaction
             )
+            await self._stamp_repo_keys_of((row["rest"] for row in rows), transaction)
             return True
         query = f"""
         UNWIND $nodes AS node
@@ -2561,6 +2562,42 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         return True
 
+
+    async def _stamp_repo_keys_of(self, written: Iterable[dict[str, Any]], transaction: str | None) -> None:
+        """After a write of code records: give the record groups they name (and those groups' parents) the ``repoKey`` a group written before it lacks,
+        as the backfill derives it (the key is computed here, not by Cypher's toLower: it is not str.casefold)."""
+        ids = sorted({r["recordGroupId"] for r in written if r.get("recordGroupId") and r.get("recordType", "CODE_FILE") == "CODE_FILE"})
+        if not ids:
+            return
+        group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
+        found = await self.client.execute_query(
+            f"UNWIND $ids AS id MATCH (g:{group} {{id: id}}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL "
+            "RETURN g.id AS id, g.groupName AS name, g.orgId AS org, g.connectorId AS conn, g.parentExternalGroupId AS parent",
+            {"ids": ids}, txn_id=transaction,
+        ) or []
+        if not found:          # every group has its key (the read of the parents is only for a group written before it)
+            return
+        keyed = {g["id"]: g["name"] for g in found}
+        parents = [{"org": g["org"], "conn": g["conn"], "parent": g["parent"]} for g in found if g.get("conn") and g.get("parent")]
+        if parents:
+            for p in await self.client.execute_query(
+                f"UNWIND $ps AS q MATCH (p:{group}) WHERE p.orgId = q.org AND p.connectorId = q.conn AND p.externalGroupId = q.parent "
+                "AND p.repoKey IS NULL AND p.groupName IS NOT NULL RETURN p.id AS id, p.groupName AS name",
+                {"ps": parents}, txn_id=transaction,
+            ) or []:
+                keyed[p["id"]] = p["name"]
+        rows = [{"id": i, "name": n, "key": repo_key(n)} for i, n in keyed.items()]
+        await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (g:{group} {{id: row.id}}) WHERE g.orgId IS NOT NULL
+            SET g.{_MATCH_LOCK} = true
+            REMOVE g.{_MATCH_LOCK}
+            WITH g, row WHERE g.repoKey IS NULL AND g.groupName = row.name
+            SET g.repoKey = row.key
+            """,
+            {"rows": rows}, txn_id=transaction,
+        )
 
     def _nodes_for_upsert(
         self, nodes: list[dict], collection: str, incomplete: dict[str, list[str]] | None = None
@@ -2781,6 +2818,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 parameters={"key": key, "updates": updates},
                 txn_id=transaction
             )
+            if results and label == "Record" and "recordGroupId" in updates:
+                await self._stamp_repo_keys_of([{**updates, "recordGroupId": updates["recordGroupId"]}], transaction)
 
             return len(results) > 0
 
@@ -2915,6 +2954,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 parameters={"nodes": _in_lock_order(neo4j_nodes, _by_id)},
                 txn_id=transaction
             )
+            if label == "Record":
+                await self._stamp_repo_keys_of(neo4j_nodes, transaction)
 
             # Check if all updates succeeded
             if results is not None and isinstance(results, list):

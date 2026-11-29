@@ -4280,7 +4280,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # A write conflict or a refusal by a narrow schema rolls the whole transaction back; it is run again, as a write outside one is.
             attempt = 0
             while True:
-                txn = await self.http_client.begin_transaction([], [CollectionNames.RECORDS.value, CollectionNames.CODE_FILES.value])
+                txn = await self.http_client.begin_transaction([], [CollectionNames.RECORDS.value, CollectionNames.CODE_FILES.value, CollectionNames.RECORD_GROUPS.value])
                 committed = False
                 try:
                     written = await self._upsert_record_nodes(arango_nodes, txn)
@@ -11798,6 +11798,36 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER r != null AND r.recordType == "CODE_FILE" AND r.orgId == c.orgId AND (c.connectorId != r.connectorId OR c.recordGroupId != r.recordGroupId)
                 UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
         """, {"keys": sorted(set(keys)), "@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value}, txn_id=transaction)
+        await self._stamp_repo_keys_of(keys, transaction)
+
+    async def _stamp_repo_keys_of(self, record_keys: list[str], transaction: str | None) -> None:
+        """Give the record groups these code records name (and those groups' parents) the ``repoKey`` a group written before it lacks, as the backfill derives it."""
+        groups_c, records_c = CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value
+        groups = await self.http_client.execute_aql("""
+        FOR k IN @keys
+            LET r = DOCUMENT(@@records, k)
+            FILTER r != null AND r.recordType == "CODE_FILE" AND r.recordGroupId != null
+            LET g = DOCUMENT(@@groups, r.recordGroupId)
+            FILTER g != null AND g.repoKey == null AND g.groupName != null
+            RETURN DISTINCT { key: g._key, name: g.groupName, conn: g.connectorId, parent: g.parentExternalGroupId }
+        """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []
+        if not groups:          # every group has its key (the read of the parents is only for a group written before it)
+            return
+        found = {g["key"]: g["name"] for g in groups}
+        for g in groups:
+            if g.get("conn") and g.get("parent"):
+                for p in await self.http_client.execute_aql("""
+                FOR p IN @@groups FILTER p.connectorId == @conn AND p.externalGroupId == @parent AND p.repoKey == null AND p.groupName != null
+                    RETURN { key: p._key, name: p.groupName }
+                """, {"@groups": groups_c, "conn": g["conn"], "parent": g["parent"]}, txn_id=transaction) or []:
+                    found[p["key"]] = p["name"]
+        rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, n in found.items()]
+        await self.http_client.execute_aql("""
+        FOR row IN @rows
+            FOR g IN @@groups
+                FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey == null
+                UPDATE g WITH { repoKey: row.repoKey } IN @@groups
+        """, {"@groups": groups_c, "rows": rows}, txn_id=transaction)
 
     @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:

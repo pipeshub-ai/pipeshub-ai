@@ -367,10 +367,34 @@ _SYNC_CODE_FILE_SCOPE = """/* pipeshub:graph.sync_code_file_scope */ UPDATE grap
       AND (c.doc->'connectorId' IS DISTINCT FROM r.doc->'connectorId' OR c.doc->'recordGroupId' IS DISTINCT FROM r.doc->'recordGroupId')"""
 
 
+_UNKEYED_GROUPS = """/* pipeshub:graph.code_record_groups_without_repo_key */ SELECT g.id, g.doc->>'groupName' AS name, g.doc->>'connectorId' AS conn, g.doc->>'parentExternalGroupId' AS parent
+    FROM graph.nodes r JOIN graph.nodes g ON g.org_id = r.org_id AND g.coll = 'recordGroups' AND g.id = r.doc->>'recordGroupId'
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'recordType' = 'CODE_FILE'
+      AND NOT (g.doc ? 'repoKey') AND g.doc->>'groupName' IS NOT NULL"""
+_UNKEYED_PARENTS = """/* pipeshub:graph.record_group_parents_without_repo_key */ SELECT p.id, p.doc->>'groupName' AS name FROM graph.nodes p
+    WHERE p.org_id = $1 AND p.coll = 'recordGroups' AND p.doc->>'connectorId' = $2 AND p.doc->>'externalGroupId' = $3
+      AND NOT (p.doc ? 'repoKey') AND p.doc->>'groupName' IS NOT NULL"""
+_STAMP_REPO_KEYS = """/* pipeshub:graph.stamp_repo_keys */ UPDATE graph.nodes g SET doc = g.doc || jsonb_build_object('repoKey', k.key)
+    FROM unnest($2::text[], $3::text[], $4::text[]) k(id, name, key)
+    WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = k.id AND g.doc->>'groupName' = k.name AND NOT (g.doc ? 'repoKey')"""
+
+
 async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None:
-    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them."""
-    if record_ids:
-        await tx.execute(_SYNC_CODE_FILE_SCOPE, org, sorted(set(record_ids)))
+    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them, and give the record groups
+    they name (and those groups' parents) the ``repoKey`` a group written before it lacks, as the backfill derives it."""
+    if not record_ids:
+        return
+    ids = sorted(set(record_ids))
+    await tx.execute(_SYNC_CODE_FILE_SCOPE, org, ids)
+    from app.models.entities import repo_key
+    groups = list(await tx.fetch(_UNKEYED_GROUPS, org, ids))
+    if not groups:          # every group has its key (the read of the parents is only for a group written before it)
+        return
+    keyed = {r["id"]: r["name"] for r in groups}
+    for r in groups:
+        if r["conn"] and r["parent"]:
+            keyed.update({p["id"]: p["name"] for p in await tx.fetch(_UNKEYED_PARENTS, org, r["conn"], r["parent"])})
+    await tx.execute(_STAMP_REPO_KEYS, org, list(keyed), list(keyed.values()), [repo_key(n) for n in keyed.values()])
 
 
 def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] | None:

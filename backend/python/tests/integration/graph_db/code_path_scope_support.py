@@ -328,3 +328,24 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
             # Named as a person names a repo ("acme/repo1", "repo2"): the groups have no repoKey in this setup (as a build that predates it writes them).
             found = {i: await records_at(g, org, connectors[org], world, name) for i, name in ((1, "acme/repo1"), (2, "repo2"))}
         assert found == {1: [world["records"][1]], 2: [world["records"][2]]}, (org, found)
+
+
+async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+    """A group an older build wrote has no ``repoKey``. When the current build then writes a code record into it (after the store settled), the same
+    write stamps the key of the group and of its parent, so a repo-by-name lookup finds the file: no later backfill is needed."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    org, connector = _uuid.uuid4().hex[:24], f"conn-{_uuid.uuid4().hex[:6]}"
+    with for_org(org, job="code-path-scope-test"):
+        world = await write_world(g, org, connector, 3)
+    await backfill(g, logger)
+    await strip(org)          # the groups as an older build wrote them: no repoKey (and the code files without their scope)
+    code_group = world["groups"][1][1]
+    with for_org(org, job="code-path-scope-test"):
+        doc = await g.get_document(world["records"][1], "records")          # the current build writes the record again
+        await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
+        found = {name: await records_at(g, org, connector, world, name) for name in ("acme/repo1", "repo1")}
+        groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", list(world["groups"][1]), raise_on_error=True)}
+    assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
+    assert {groups[world["groups"][1][0]]["repoKey"], groups[code_group]["repoKey"]} == {"repo1", "code repository"}, groups

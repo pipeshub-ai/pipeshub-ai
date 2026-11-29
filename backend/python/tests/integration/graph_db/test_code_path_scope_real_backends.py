@@ -246,3 +246,8 @@ async def test_both_scoped_lookups_seek_an_index_on_the_path(store) -> None:
             assert any("IndexSeek" in o for o in operators) and not any("NodeByLabelScan" in o for o in operators), (where, operators)
     finally:
         await driver.close()
+
+
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(store) -> None:
+    g, strip = store
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(g, LOG, lambda org: strip(g, org))

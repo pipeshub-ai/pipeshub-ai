@@ -287,3 +287,7 @@ async def test_both_scoped_lookups_read_the_code_files_by_the_path_index(pg_prov
     finally:
         await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
         await con.close()
+
+
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip)
