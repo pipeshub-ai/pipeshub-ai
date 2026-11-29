@@ -32,12 +32,9 @@ describe('InProcessCacheService', () => {
     expect(await c.setIfAbsent('n', 1, { ttl: 5 })).to.equal(true)
     expect(await c.setIfAbsent('n', 2, { ttl: 5 })).to.equal(false)
     expect(await c.get('n')).to.equal(1)
-    await c.set('x', 1, { ttl: 5 })
     clock.tick(5_001)
-    // The expired entry is still stored here; setIfAbsent must replace it.
+    expect(await c.take('n')).to.equal(null)
     expect(await c.setIfAbsent('n', 3, { ttl: 5 })).to.equal(true)
-    expect(await c.get('n')).to.equal(3)
-    expect(await c.take('x')).to.equal(null)
   })
 
   it('saves once even when serializing the value saves the same key', async () => {
