@@ -120,8 +120,9 @@ async def test_the_verdict_equals_check_access_and_the_code_maps_from_the_oracle
                         len(compile_world(world, ns.prefix)["nodes"]):
                     continue  # the store cannot hold a node of this world (an unknown rule on Arango)
                 nodes = targets(world)
-                # Explain answers about members of the asking org only (a membership edge to it); anyone else is not found.
-                members = {p.id for p in world.principals if p.kind == "user" and p.org_member}
+                # Explain answers about people of the asking org only (a membership edge to it, or their own orgId names it); anyone
+                # else is not found.
+                members = {p.id for p in world.principals if p.kind == "user" and (p.org_member or p.org is None)}
                 for viewer in world.users():
                     truth = oracle.explain(world, viewer, nodes)
                     admitted = await layer.admitted(world, viewer, nodes)
@@ -293,18 +294,29 @@ async def test_a_person_is_found_through_the_membership_edge_to_the_asking_org_n
 
 @pytest.mark.integration
 @pytest.mark.timeout(3000)
-async def test_a_person_with_no_membership_edge_to_the_asking_org_is_not_found_whatever_their_own_org_id(graph_layers: list[GraphCheckLayer]) -> None:
+async def test_a_person_whose_own_org_id_names_the_asking_org_is_explained_without_a_membership_edge(graph_layers: list[GraphCheckLayer]) -> None:
+    world = _two_orgs_world()
+    for layer in graph_layers:
+        ns = await layer._ns(world)
+        service = ExplainService(layer._provider)  # type: ignore[arg-type]
+        # u2's only edge is to B, but the creator limit lets it read rA2, and explain says so
+        assert await layer.admitted(world, "u2", ["rA1", "rA2", "rAO"]) == {"rA2"}, layer.name
+        got = await _explain(service, ns, ns.id("u2"), ns.id("rA2"), asker_key=ns.id("m"))
+        assert (got.admitted, got.code) == (True, ex.GRANTED), layer.name
+        assert (await _explain(service, ns, ns.id("u2"), ns.id("rA1"), asker_key=ns.id("m"))).admitted is False
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(3000)
+async def test_a_person_with_neither_a_membership_edge_nor_their_own_org_id_in_the_asking_org_is_not_found(graph_layers: list[GraphCheckLayer]) -> None:
     world = _two_orgs_world()
     for layer in graph_layers:
         ns = await layer._ns(world)
         service = ExplainService(layer._provider)  # type: ignore[arg-type]
         assert await layer.admitted(world, "n", ["rA1", "rA2", "rAO"]) == set(), layer.name
-        # u2 is not a member of A: the creator limit lets it read rA2, but explain answers only about the asking org's members.
-        assert await layer.admitted(world, "u2", ["rA1", "rA2", "rAO"]) == {"rA2"}, layer.name
-        for viewer in ("u2", "n"):
-            for node in ("rA1", "rA2", "rAO"):
-                with pytest.raises(ExplainNotFound):
-                    await _explain(service, ns, ns.id(viewer), ns.id(node), asker_key=ns.id("m"))
+        for node in ("rA1", "rA2", "rAO"):
+            with pytest.raises(ExplainNotFound):
+                await _explain(service, ns, ns.id("n"), ns.id(node), asker_key=ns.id("m"))
         assert (await _explain(service, ns, ns.id("m"), ns.id("rAO"), asker_key=ns.id("m"))).admitted  # a member of A is explained
 
 

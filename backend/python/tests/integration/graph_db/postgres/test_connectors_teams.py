@@ -117,17 +117,19 @@ async def test_a_limited_team_connector_follows_the_membership_edge_not_the_user
     assert await keys("uid-u2") == ["byU2"]
 
 
-async def test_explain_finds_a_person_through_the_membership_edge_not_the_users_own_org_id(w: World) -> None:
-    """The person lookup of the explain service follows the same edge (RULE-L23 on ArangoDB and Neo4j, where the whole explanation runs; this
-    store has no stamp graph to explain from): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse, ``n`` has
-    no edge at all. Only ``u1`` is a member here."""
+async def test_explain_finds_a_person_through_the_membership_edge_or_their_own_org_id(w: World) -> None:
+    """The person lookup of the explain service (RULE-L23 on ArangoDB and Neo4j, where the whole explanation runs; this store has no stamp graph
+    to explain from): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse, ``n`` has neither though its user
+    node is stored in this org. ``u1`` and ``u2`` are found, ``n`` and an unknown key are not."""
     await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "email": "u1@x.com", "orgId": "elsewhere"},
-                  {"_key": "u2", "userId": "uid-u2", "email": "u2@x.com", "orgId": w.org}, {"_key": "n", "userId": "uid-n", "email": "n@x.com"})
+                  {"_key": "u2", "userId": "uid-u2", "email": "u2@x.com", "orgId": w.org},
+                  {"_key": "n", "userId": "uid-n", "email": "n@x.com", "orgId": "elsewhere"})
     await w.nodes("organizations", {"_key": "elsewhere"})
     await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
     await w.edge("belongsTo", ("users", "u2"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "n"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
     service = ExplainService(w.p)
-    assert [await service._in_org(w.org, k) for k in ("u1", "u2", "n", "nobody")] == [True, False, False, False]
+    assert [await service._in_org(w.org, k) for k in ("u1", "u2", "n", "nobody")] == [True, True, False, False]
 
 
 async def test_a_connector_name_clashes_by_scope_ignoring_case_and_surrounding_whitespace(w: World) -> None:
