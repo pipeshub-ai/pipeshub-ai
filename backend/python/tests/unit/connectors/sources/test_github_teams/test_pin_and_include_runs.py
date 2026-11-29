@@ -343,6 +343,38 @@ class TestRefOutsideARun:
         with pytest.raises(PinError):
             await ReposSync(c).ref_of(make_repo())  # the backfill and content reads fail closed
 
+    async def test_a_proof_that_cannot_be_deleted_is_overwritten_so_reads_still_fail_closed(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{A}"]))
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        git.commit("d" * 40)
+        git.refs["heads/main"] = ("commit", "d" * 40)
+        c.record_sync_point.delete_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+        assert await _sync(c).run(make_repo()) is False
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
+
+    async def test_a_proof_that_could_not_be_read_by_the_refusing_run_is_still_cleared(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{A}"]))
+        assert await _sync(c).run(make_repo()) is True
+        git.commit("d" * 40)
+        git.refs["heads/main"] = ("commit", "d" * 40)
+        real = c.record_sync_point.read_sync_point
+        calls = {"n": 0}
+
+        async def flaky(key: str) -> dict | None:
+            if "pin-check" in key and calls["n"] == 0:
+                calls["n"] += 1
+                raise RuntimeError("store hiccup")  # the refusing run cannot read the old proof
+            return await real(key)
+
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=flaky)
+        assert await _sync(c).run(make_repo()) is False
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
+
     async def test_a_tag_pin_is_resolved_once_and_cached(self) -> None:
         git = _git()
         c = _connector(git, _filters(pins=["acme/widgets@v1"]))
