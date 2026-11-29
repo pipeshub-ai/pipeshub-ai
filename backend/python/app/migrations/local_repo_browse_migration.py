@@ -247,7 +247,7 @@ async def run_local_repo_browse_migration(
             totals[key] += value
 
     try:
-        failed = await for_each_org(graph_provider, "local_repo_browse", work, logger, raise_on_error=True, external=True)
+        failed = await for_each_org(graph_provider, "local_repo_browse", work, logger, raise_on_error=True)
     except Exception as e:
         logger.error(f"Local repository browse migration failed: {e}", exc_info=True)
         return {"success": False, "error": str(e), **totals}

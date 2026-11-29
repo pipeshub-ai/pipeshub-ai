@@ -30,7 +30,8 @@ def world(monkeypatch) -> tuple:
     monkeypatch.setattr(migration, "migrate_org", migrate_org)
     monkeypatch.setattr(migration, "note_org_structure_change", AsyncMock(return_value=True))
     provider = MagicMock()
-    provider.get_all_orgs = AsyncMock(side_effect=lambda **kw: [] if kw.get("is_external") else [{"_key": "o1"}, {"_key": "o2"}])
+    # the entity organisations (named entities extracted from content) are listed apart, as external, and are not tenants
+    provider.get_all_orgs = AsyncMock(side_effect=lambda **kw: [{"_key": "entity-org"}] if kw.get("is_external") else [{"_key": "o1"}, {"_key": "o2"}])
     return provider, config, ran
 
 
@@ -49,7 +50,8 @@ async def test_it_runs_each_org_once_and_sets_the_flag(world) -> None:
     provider, config, ran = world
     out = await run_local_repo_browse_migration(provider, config, LOGGER)
     assert out == {"success": True, "groups": 2, "listed": 4}
-    assert sorted(ran) == ["o1", "o2"]
+    assert sorted(ran) == ["o1", "o2"], "the entity organisations are not walked"
+    assert not any(call.kwargs.get("is_external") for call in provider.get_all_orgs.await_args_list)
     assert config.set_config.await_args.args[0] == MIGRATION_FLAG_KEY
     assert config.set_config.await_args.args[1]["done"] is True
 
