@@ -33,3 +33,63 @@ async def test_text_the_json_parser_rejects_is_indexed_as_text() -> None:
 async def test_bytes_that_are_not_text_still_fail_the_file() -> None:
     with pytest.raises(DocumentProcessingError):
         await _run(b"\x00\x01\x02\xff" * 64)
+
+
+async def _run_html(page: bytes, parser_error: Exception | None):
+    graph = _graph("p.html", "html", "text/html")
+    proc = _processor(graph)
+    proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+    html_parser = MagicMock()
+    html_parser.parse_to_blocks = AsyncMock(side_effect=parser_error)
+    html_parser.clean_html = MagicMock(side_effect=lambda h: h)
+    html_parser.replace_relative_image_urls = MagicMock(side_effect=lambda h: h)
+    html_parser.extract_and_replace_images = MagicMock(side_effect=lambda h: (h, []))
+    proc.parsers["html"] = html_parser
+    events = [e async for e in proc.process_html_document("p.html", "rec-1", 1, "src", "org-1", page, "vr-1")]
+    return proc, graph, events
+
+
+@pytest.mark.asyncio
+async def test_html_the_reader_rejects_is_indexed_as_text_with_a_note() -> None:
+    proc, graph, events = await _run_html(b"<p>stored on your computer</p>", RuntimeError("reader failed"))
+    proc._pipeline.return_value.apply.assert_awaited_once()
+    blocks = proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks
+    assert any("stored on your computer" in str(b.data) for b in blocks)
+    notes = [c.args[2] for c in graph.update_node.await_args_list if len(c.args) > 2 and "indexingNote" in c.args[2]]
+    assert notes and "plain text" in notes[0]["indexingNote"]
+    assert [e.event.value for e in events][-1] == "indexing_complete"
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_is_gone_is_not_turned_into_text() -> None:
+    from app.exceptions.indexing_exceptions import RecordDeletedError
+
+    with pytest.raises(RecordDeletedError):
+        await _run_html(b"<p>x</p>", RecordDeletedError("rec-1"))
+
+
+async def _run_msg(content: bytes):
+    from unittest.mock import patch
+
+    from app.services.parsing.interface import UnreadableFileError
+
+    graph = _graph("404.msg", "msg", "application/vnd.ms-outlook")
+    proc = _processor(graph)
+    proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+    with patch("app.events.processor.parse_pool.run_blocking", side_effect=UnreadableFileError("msg", "damaged")):
+        return proc, [e async for e in proc.process_msg_document("404.msg", "rec-1", 1, "src", "org-1", content, "vr-1")]
+
+
+@pytest.mark.asyncio
+async def test_a_text_file_named_msg_is_indexed_as_text() -> None:
+    proc, _ = await _run_msg(b"not found\n")
+    blocks = proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks
+    assert any("not found" in str(b.data) for b in blocks)
+
+
+@pytest.mark.asyncio
+async def test_a_binary_file_named_msg_keeps_its_reason() -> None:
+    from app.services.parsing.interface import UnreadableFileError
+
+    with pytest.raises(UnreadableFileError):
+        await _run_msg(bytes(range(256)) * 4)

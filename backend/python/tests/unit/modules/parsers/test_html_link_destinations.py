@@ -138,8 +138,16 @@ async def test_linked_image_leaves_no_bracket_fragments(href: str, encoded: str)
 
 
 def test_inline_data_uri_source_is_not_encoded() -> None:
-    svg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'></svg>"
+    svg = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnPjwvc3ZnPg=="
     container = _convert(f'<p><img alt="Logo" src="{svg}"></p>')
 
     image = next(b for b in container.blocks if b.type == BlockType.IMAGE)
     assert image.data["uri"] == svg
+
+
+def test_inline_data_uri_that_is_not_base64_gets_no_image_block() -> None:
+    """An IMAGE block holds a base64 URI only; a text one would fail the page's validation."""
+    svg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'></svg>"
+    container = _convert(f'<p>before</p><img alt="Logo" src="{svg}">')
+
+    assert not [b for b in container.blocks if b.type == BlockType.IMAGE]

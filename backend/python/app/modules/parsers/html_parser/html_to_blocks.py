@@ -639,6 +639,16 @@ def original_alt(img: LexborNode) -> str:
     return (attrs.get("alt") or "").strip()
 
 
+def _is_embedded_image(uri: str) -> bool:
+    """A ``data:image/...;base64,`` URI, the only inline form an IMAGE block can hold.
+
+    ``data:image/svg+xml;utf8,<svg ...>`` and the like are not base64: stored as they are, the block fails
+    validation and the whole page is refused, so such an image is left out like one that is only linked.
+    """
+    head, _, _ = uri.partition(",")
+    return head.startswith("data:image/") and head.lower().endswith(";base64")
+
+
 def _img_data_uri(img: LexborNode, caption_map: dict[str, str]) -> str | None:
     """The ``data:image`` URI an ``<img>`` will be stored with, or ``None``.
 
@@ -649,14 +659,14 @@ def _img_data_uri(img: LexborNode, caption_map: dict[str, str]) -> str | None:
     alt_text = (attrs.get("alt") or "").strip()
     if alt_text and alt_text in caption_map:
         caption_uri = (caption_map[alt_text] or "").strip()
-        if caption_uri.startswith("data:image"):
+        if _is_embedded_image(caption_uri):
             return caption_uri
     src = (attrs.get("src") or "").strip()
     if not src and attrs.get("srcset"):
         first_part = attrs["srcset"].split(",")[0].split()
         if first_part:
             src = first_part[0].strip()
-    return src if src.startswith("data:image") else None
+    return src if _is_embedded_image(src) else None
 
 
 def _is_generic_label(text: str | None) -> bool:
@@ -2013,7 +2023,7 @@ class _DomWalker:
         for match in _MD_IMAGE_RE.finditer(markdown_source):
             if match.group(1).strip().lower() == normalized_alt:
                 src = match.group(2).strip()
-                if src.startswith("data:image"):
+                if _is_embedded_image(src):
                     if matched == skip:
                         return src
                     matched += 1
@@ -2035,7 +2045,7 @@ class _DomWalker:
         """
         if alt_text and alt_text in self.caption_map:
             uri = (self.caption_map[alt_text] or "").strip()
-            if uri.startswith("data:image"):
+            if _is_embedded_image(uri):
                 return uri
         if img_node is not None:
             uri = self._uri_from_img_node(img_node)

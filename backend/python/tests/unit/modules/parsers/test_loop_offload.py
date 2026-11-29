@@ -245,6 +245,8 @@ async def test_process_html_document_runs_both_passes_off_the_loop(monkeypatch: 
     proc = _processor()
     proc.parsers = {ExtensionTypes.HTML.value: parser}
     html = b"<html><body><p>" + b"w" * 4096 + b"</p></body></html>"
+    # This test is about the passes' threads: leave the parse error to stand instead of the plain-text fallback.
+    monkeypatch.setattr(type(proc), "_text_of", staticmethod(lambda content: None))
 
     with pytest.raises(Exception, match="stop after the passes"):
         await _drain(proc.process_html_document("a.html", "r1", "1", "web", "o1", html, "vr1"))
