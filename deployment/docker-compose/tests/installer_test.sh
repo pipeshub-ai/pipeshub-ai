@@ -667,6 +667,18 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
     check_exact "an empty saved line takes the exported password ${mode:-on reuse}" "$(bash_reads)" "exportedmonitor"
     check_exact "an empty saved line leaves one password line ${mode:-on reuse}" "$(grep -c '^PG_MONITOR_PASSWORD=' "$work/.env")" "1"
   done
+  # A saved '' or "" is no password either: the quotes must not make it count as set.
+  for q in "''" '""'; do
+    for mode in "" --upgrade --reconfigure; do
+      printf '%bPG_MONITOR_PASSWORD=%s\n' "$base" "$q" >"$work/.env"
+      (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+      check_exact "a saved $q takes the exported password ${mode:-on reuse}" "$(bash_reads)" "exportedmonitor"
+      printf '%bPG_MONITOR_PASSWORD=%s\n' "$base" "$q" >"$work/.env"
+      (cd "$work" && env -u PG_MONITOR_PASSWORD bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+      [[ "$(bash_reads)" =~ ^[0-9a-f]{32}$ ]] && pass "a saved $q gets a new password ${mode:-on reuse}" || fail "a saved $q gets a new password ${mode:-on reuse}"
+      check_exact "a saved $q leaves one password line ${mode:-on reuse}" "$(grep -c '^PG_MONITOR_PASSWORD=' "$work/.env")" "1"
+    done
+  done
   # A leading ~ is allowed by the server rule; an unquoted ~ in .env would be read by bash as the home directory.
   for mode in "" --upgrade --reconfigure; do
     printf "$base" >"$work/.env"
