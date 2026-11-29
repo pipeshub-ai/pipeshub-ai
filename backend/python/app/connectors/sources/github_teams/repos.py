@@ -147,6 +147,16 @@ def _oversized(file_path: str, repo_name: str, size: int) -> HTTPException:
     )
 
 
+class _Walk:
+    """What a subtree walk reports back: whether every node was listed, and how many tree calls it made."""
+
+    __slots__ = ("ok", "tree_calls")
+
+    def __init__(self) -> None:
+        self.ok = True
+        self.tree_calls = 0
+
+
 class ReposSync:
     """Handles code repository (file/blob) synchronisation for ``GitHubTeamsConnector``."""
 
@@ -556,33 +566,15 @@ class ReposSync:
         # A failed prune holds the checkpoint back, so the next sync walks and prunes again.
         return persisted_ok and await self._prune_deleted_paths(repo, {path for path, *_ in entries})
 
-    async def _full_sync_untruncated(self, repo: GhObject, head_sha: str) -> bool:
-        """Subtree walk for a repo whose recursive Git Tree came back truncated.
+    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):  # noqa: ANN202
+        """Walk a truncated tree one node at a time and yield each node's entries (``(path, type, sha, size)``), nothing written.
 
-        Each queued node is fetched *recursively*, so one call normally covers a
-        whole subtree; only a node that itself comes back truncated is split into
-        its immediate children and re-queued. A repo with a few dozen top-level
-        directories therefore costs tens of calls rather than one per directory,
-        and the recursion only deepens where the API limit is really hit.
-
-        Entries are persisted per node as the walk proceeds rather than
-        accumulated and written at the end — the same streaming shape the GitLab
-        connector uses. Memory stays flat and records land continuously, so a
-        walk that dies at 90% keeps the 90%. Out-of-order arrival is safe: a blob
-        whose parent folder has not been written yet gets a placeholder parent
-        from the data-entities processor, upgraded in place when the real folder
-        record arrives.
-        """
+        Each queued node is fetched *recursively*, so one call normally covers a whole subtree; only a node that itself comes back truncated is split
+        into its immediate children and re-queued. A failed or unsplittable node sets ``walk.ok = False`` and is skipped. Folders the filters drop are
+        not walked at all, which saves their tree calls on a giant repo."""
         c = self.c
         owner, name = repo.owner.login, repo.name
-        all_ok = True
-        walked_paths: set[str] = set()
-        folders_walked = blobs_walked = tree_calls = 0
-
-        # The root's recursive fetch already returned truncated — that is why
-        # this path is running — so it is seeded as pre-split instead of being
-        # re-fetched recursively just to be told the same thing again.
-        tally = FilterTally(self._policy)
+        # The root's recursive fetch already returned truncated — that is why this path is running — so it is seeded as pre-split.
         queue: deque[tuple[str, str, bool]] = deque([("", head_sha, True)])
         while queue:
             prefix, sha, known_truncated = queue.popleft()
@@ -590,89 +582,86 @@ class ReposSync:
             children: list[tuple[str, str]] = []
 
             if not known_truncated:
-                tree_calls += 1
+                walk.tree_calls += 1
                 res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, sha, True)
                 if not res.success or res.data is None:
                     self.logger.warning(
-                        "Recursive subtree fetch failed for %s at %r (sha=%s): %s",
-                        repo.full_name, prefix, sha, res.error,
+                        "Recursive subtree fetch failed for %s at %r (sha=%s): %s", repo.full_name, prefix, sha, res.error,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 if not getattr(res.data, "truncated", False):
                     entries = _git_tree_entries(prefix, res.data)
 
             if entries is None:
-                # Subtree too large for one recursive call: take only this level
-                # and walk each child directory on its own.
-                tree_calls += 1
+                walk.tree_calls += 1
                 res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, sha, False)
                 if not res.success or res.data is None:
                     self.logger.warning(
-                        "Subtree fetch failed for %s at %r (sha=%s): %s",
-                        repo.full_name, prefix, sha, res.error,
+                        "Subtree fetch failed for %s at %r (sha=%s): %s", repo.full_name, prefix, sha, res.error,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 if getattr(res.data, "truncated", False):
-                    # One directory with more direct children than the API will
-                    # return: there is no smaller unit left to split into, so the
-                    # walk is knowingly incomplete. Fail the sync so pruning is
-                    # skipped and the checkpoint withheld — silently accepting it
+                    # One directory with more direct children than the API will return: there is no smaller unit left to split into, so the
+                    # walk is knowingly incomplete. Fail the sync so pruning is skipped and the checkpoint withheld — silently accepting it
                     # would let the next prune delete files that still exist.
                     self.logger.error(
-                        "Directory %r in %s exceeds the Git Tree limit even without "
-                        "recursion; it cannot be split further, so this walk is "
-                        "incomplete. Not pruning and not advancing the checkpoint.",
-                        prefix or "<root>", repo.full_name,
+                        "Directory %r in %s exceeds the Git Tree limit even without recursion; it cannot be split further, so this walk is "
+                        "incomplete. Not pruning and not advancing the checkpoint.", prefix or "<root>", repo.full_name,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 entries = _git_tree_entries(prefix, res.data)
-                children = [(p, sha_) for p, t, sha_, _sz in entries if t == "tree"]
+                children = [(p, sha_) for p, t, sha_, _sz in entries if t == "tree" and self._keeps_folder(p)]
 
-            if tally.active:
-                tally.add(p for p, kind, *_ in entries if kind == "blob")
-            # Excluded subtrees are not walked at all, which also saves their
-            # tree calls on a giant repo.
-            entries = self._kept_entries(entries)
-            children = [(p, sha_) for p, sha_ in children if self._keeps_folder(p)]
-
-            if entries:
-                ok, n_folders, n_blobs = await self._persist_tree_entries(repo, entries, head_sha)
-                all_ok = ok and all_ok
-                folders_walked += n_folders
-                blobs_walked += n_blobs
-                walked_paths.update(path for path, *_ in entries)
-                # One line per subtree rather than a fixed cadence: a subtree is
-                # a whole recursive call, so the count is proportional to real
-                # work (tens of lines, not thousands) and a stall is visible at
-                # the path it stalled on.
-            # Enqueue before logging so the reported queue depth includes the
-            # children this node just produced.
+            yield entries
             for child_path, child_sha in children:
                 queue.append((child_path, child_sha, False))
 
-            if entries:
-                self.logger.info(
-                    "Subtree walk %s: %s -> %s folder(s), %s file(s) "
-                    "[total %s folder(s), %s file(s); %s subtree(s) queued]",
-                    repo.full_name, prefix or "<root>", n_folders, n_blobs,
-                    folders_walked, blobs_walked, len(queue),
-                )
+    async def _full_sync_untruncated(self, repo: GhObject, head_sha: str) -> bool:
+        """Subtree walk for a repo whose recursive Git Tree came back truncated, in two passes when filters are set.
 
+        The first pass lists every node and only counts what the filters keep (``FilterTally``: a few counters, memory flat); a refusal (an Include
+        path that selects nothing, or filters that leave no file) is decided there, before anything is written, as on the single-call path. The
+        second pass persists each node as the walk proceeds rather than accumulating it — the streaming shape the GitLab connector uses — so a walk
+        that dies at 90% keeps the 90%. Out-of-order arrival is safe: a blob whose parent folder has not been written yet gets a placeholder parent
+        from the data-entities processor, upgraded in place when the real folder record arrives. Without filters one pass is made.
+        """
+        tally = FilterTally(self._policy)
+        if tally.active:
+            first = _Walk()
+            async for entries in self._tree_nodes(repo, head_sha, first):
+                tally.add(p for p, kind, *_ in entries if kind == "blob")
+            if first.ok:  # a partial listing proves nothing about what is missing
+                why = tally.refusal(repo.full_name, head_sha)
+                if why is not None:
+                    await self._refuse(repo, head_sha, why)
+                    return False
+
+        walk = _Walk()
+        all_ok = True
+        walked_paths: set[str] = set()
+        folders_walked = blobs_walked = 0
+        async for node in self._tree_nodes(repo, head_sha, walk):
+            kept = self._kept_entries(node)
+            if kept:
+                ok, n_folders, n_blobs = await self._persist_tree_entries(repo, kept, head_sha)
+                all_ok = ok and all_ok
+                folders_walked += n_folders
+                blobs_walked += n_blobs
+                walked_paths.update(path for path, *_ in kept)
+                self.logger.info(
+                    "Subtree walk %s: %s folder(s), %s file(s) [total %s folder(s), %s file(s)]",
+                    repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
+                )
+        all_ok = all_ok and walk.ok
         self.logger.info(
             "Full code sync for %s: %s folder(s), %s file(s) persisted in %s tree call(s)%s",
-            repo.full_name, folders_walked, blobs_walked, tree_calls,
+            repo.full_name, folders_walked, blobs_walked, walk.tree_calls,
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
-        # Deliberately no pruning after a partial walk: anything "missing" may
-        # simply not have been walked.
-        if all_ok:
-            why = tally.refusal(repo.full_name, head_sha)
-            if why is not None:
-                await self._refuse(repo, head_sha, why)
-                return False
+        # Deliberately no pruning after a partial walk: anything "missing" may simply not have been walked.
         return all_ok and await self._prune_deleted_paths(repo, walked_paths)
 
     async def _persist_tree_entries(

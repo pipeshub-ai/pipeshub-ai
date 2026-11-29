@@ -233,6 +233,47 @@ async def _full(c: MagicMock, paths: tuple[str, ...]) -> tuple[bool, ReposSync]:
     return await sync._full_sync(make_repo(), A), sync
 
 
+class TestATruncatedListingIsJudgedBeforeAnythingIsWritten:
+    """The subtree walk (a tree too large for one call) checks the Include paths in a first pass, so a missing one refuses before any write."""
+
+    @staticmethod
+    def _walk(c: MagicMock) -> ReposSync:
+        sync = ReposSync(c)
+        sync._persist_tree_entries = AsyncMock(return_value=(True, 0, 1))
+        sync._prune_deleted_paths = AsyncMock(return_value=True)
+        sync._policy = PathPolicy(include_specs=getattr(c, "_include", ()))
+        root = SimpleNamespace(truncated=False, tree=[
+            SimpleNamespace(path="src", type="tree", sha="t-src", size=None),
+            SimpleNamespace(path="lib", type="tree", sha="t-lib", size=None),
+        ])
+        leaf = {"t-src": ["a.py"], "t-lib": ["b.py"]}
+
+        async def dispatch(_fn: object, _owner: str, _name: str, sha: str, recursive: bool) -> MagicMock:
+            if sha == A:
+                return ok_response(root)
+            return ok_response(SimpleNamespace(truncated=False, tree=[SimpleNamespace(path=p, type="blob", sha="s", size=1) for p in leaf[sha]]))
+
+        c.runtime.ds_call = AsyncMock(side_effect=dispatch)
+        c.record_sync_point.update_sync_point = AsyncMock()
+        return sync
+
+    async def test_a_missing_include_writes_nothing_and_names_the_entry(self) -> None:
+        c = make_mock_connector()
+        c._include = ("src/", "contnet/")
+        sync = self._walk(c)
+        assert await sync._full_sync_untruncated(make_repo(), A) is False
+        sync._persist_tree_entries.assert_not_awaited()
+        sync._prune_deleted_paths.assert_not_awaited()
+        assert "contnet/" in str(c.logger.error.call_args)
+
+    async def test_when_every_include_selects_something_the_second_pass_writes(self) -> None:
+        c = make_mock_connector()
+        c._include = ("src/",)
+        sync = self._walk(c)
+        assert await sync._full_sync_untruncated(make_repo(), A) is True
+        sync._persist_tree_entries.assert_awaited()
+
+
 class TestPruneGuards:
     async def test_one_misspelt_include_among_good_ones_refuses_before_anything_is_written(self) -> None:
         c = make_mock_connector()
