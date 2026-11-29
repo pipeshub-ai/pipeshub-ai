@@ -137,7 +137,10 @@ jobs:
       # The Electron local-sync tests drive a real file watcher against a real
       # temporary directory, so they are slower than the vitest suite (~45s) and
       # must run one file at a time — see the note on test:electron.
+      # About 1.5 minutes. A test file whose process never exits (a watcher left running) made `node --test` wait
+      # until the 6-hour job limit: fail it in minutes instead.
       - name: Run Electron main-process tests
+        timeout-minutes: 15
         run: |
           cd frontend
           npm run test:electron
