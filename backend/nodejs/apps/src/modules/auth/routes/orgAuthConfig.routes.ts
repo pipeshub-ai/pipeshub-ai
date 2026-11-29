@@ -15,7 +15,12 @@ import {
 } from '../../../edition';
 import { findSignInRemovalNotice } from '../services/signInRemoval.service';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
-import { ForbiddenError } from '../../../libs/errors/http.errors';
+import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
+import { withHeldMethodsKept } from '../utils/removedSignInMethods';
+import {
+  BadRequestError,
+  ForbiddenError,
+} from '../../../libs/errors/http.errors';
 const authMethodSchema = z.object({
   type: z.enum(AuthMethodType),
 });
@@ -44,6 +49,8 @@ export const signInMethodRenamed = (type: string, now: string): string =>
   `"${type}" sign-in is now "${now}". Use "${now}" instead.`;
 export const signInMethodUnavailable = (type: string): string =>
   `"${type}" sign-in is not available: the licence key here does not cover it. Choose another method, or enter a licence key that covers it.`;
+export const SAML_KEPT_IN_ONE_STEP =
+  'This workspace has SAML single sign-on saved, which is held back until a licence key covers SSO, and SAML must stay a one-step sign-in. Save a one-step policy, or enter a licence key that covers SSO and remove SAML first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
@@ -167,6 +174,19 @@ export function createOrgAuthConfigRouter(container: Container) {
           .flatMap((step) => step.allowedMethods)
           .find((method) => unavailable.includes(method.type));
         if (held) throw new ForbiddenError(signInMethodUnavailable(held.type));
+        if (unavailable.length > 0) {
+          // The admin never saw the held-back methods, so a save keeps what is stored of them.
+          const stored = await getOrgAuthConfigRepository().get(
+            String(req.user?.orgId),
+          );
+          const kept = withHeldMethodsKept(
+            steps,
+            stored?.authSteps,
+            unavailable,
+          );
+          if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
+          (req.body as { authMethod: unknown }).authMethod = kept;
+        }
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);

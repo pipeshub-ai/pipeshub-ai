@@ -76,3 +76,49 @@ export function withoutRemovedSignInMethods(
     );
   return { steps, removed, changed: comparable(stored) !== comparable(steps) };
 }
+
+/**
+ * The policy an admin saves while the edition holds methods back: the held
+ * methods the stored policy names go back into the same step at the same
+ * place, so a save made without seeing them keeps them. Null when they cannot
+ * be kept: SAML in a policy of more than one step (SAML_IN_MULTI_STEP_POLICY).
+ */
+export function withHeldMethodsKept(
+  next: readonly StoredAuthStep[],
+  stored: readonly SavedAuthStep[] | undefined | null,
+  unavailable: readonly string[],
+): StoredAuthStep[] | null {
+  const steps = next.map((step) => ({
+    order: step.order,
+    allowedMethods: step.allowedMethods.map(({ type }) => ({ type })),
+  }));
+  const byOrder = [...(stored ?? [])].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0),
+  );
+  let kept = false;
+  byOrder.forEach((storedStep, stepIndex) => {
+    (storedStep.allowedMethods ?? []).forEach(({ type }, place) => {
+      if (!unavailable.includes(type)) return;
+      if (steps.some((s) => s.allowedMethods.some((m) => m.type === type))) {
+        return;
+      }
+      // The same step when the new policy has it, else its last step.
+      const target = steps[Math.min(stepIndex, steps.length - 1)];
+      if (!target) return;
+      target.allowedMethods.splice(
+        Math.min(place, target.allowedMethods.length),
+        0,
+        { type },
+      );
+      kept = true;
+    });
+  });
+  if (
+    kept &&
+    steps.length > 1 &&
+    steps.some((s) => s.allowedMethods.some((m) => m.type === 'samlSso'))
+  ) {
+    return null;
+  }
+  return steps;
+}

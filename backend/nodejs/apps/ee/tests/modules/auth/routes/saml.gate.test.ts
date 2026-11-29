@@ -37,6 +37,7 @@ import { setOrgAuthConfigRepository } from '../../../../../src/libs/repositories
 import { UserAccountController } from '../../../../../src/modules/auth/controller/userAccount.controller';
 import {
   createOrgAuthConfigRouter,
+  SAML_KEPT_IN_ONE_STEP,
   signInMethodUnavailable,
 } from '../../../../../src/modules/auth/routes/orgAuthConfig.routes';
 import { SSO_AUTH_CONFIG_PATH } from '../../../../../src/modules/auth/services/cm.service';
@@ -463,6 +464,68 @@ describe('ee/auth SAML licence gate', () => {
       expect(started.authProviders.saml).to.deep.equal({
         samlPlatform: 'Okta',
       });
+    });
+
+    it('stays in the policy when an admin saves while SAML is held back, and is offered again once a key is entered', async () => {
+      steps = [
+        { order: 1, allowedMethods: [{ type: 'otp' }, { type: 'samlSso' }] },
+      ];
+      // The admin sees only OTP (and the password fallback) and saves password and OTP.
+      const saved = await call(
+        'POST',
+        '/api/v1/orgAuthConfig/updateAuthMethod',
+        {
+          authMethod: [
+            {
+              order: 1,
+              allowedMethods: [{ type: 'password' }, { type: 'otp' }],
+            },
+          ],
+        },
+      );
+      expect(saved.status).to.equal(200);
+      // SAML is kept where it was: second in the first step.
+      expect(steps).to.deep.equal([
+        {
+          order: 1,
+          allowedMethods: [
+            { type: 'password' },
+            { type: 'samlSso' },
+            { type: 'otp' },
+          ],
+        },
+      ]);
+      expect((await initAuth()).allowedMethods).to.deep.equal([
+        'password',
+        'otp',
+      ]);
+
+      await install(['sso']);
+      expect((await initAuth()).allowedMethods).to.deep.equal([
+        'password',
+        'samlSso',
+        'otp',
+      ]);
+    });
+
+    it('refuses a policy of more than one step while a held-back SAML is saved, and changes nothing', async () => {
+      const before = JSON.stringify(steps);
+      const refused = await call(
+        'POST',
+        '/api/v1/orgAuthConfig/updateAuthMethod',
+        {
+          authMethod: [
+            { order: 1, allowedMethods: [{ type: 'password' }] },
+            { order: 2, allowedMethods: [{ type: 'otp' }] },
+          ],
+        },
+      );
+      expect(refused.status).to.equal(400);
+      expect(JSON.parse(refused.text).error.message).to.equal(
+        SAML_KEPT_IN_ONE_STEP,
+      );
+      expect(replaceSteps.called).to.equal(false);
+      expect(JSON.stringify(steps)).to.equal(before);
     });
   });
 });

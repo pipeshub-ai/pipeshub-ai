@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import {
   StoredAuthStep,
+  withHeldMethodsKept,
   withoutRemovedSignInMethods,
 } from '../../../../src/modules/auth/utils/removedSignInMethods';
 import { useCommunitySignInLists, useSignInLists } from '../../../helpers/sign-in-lists';
@@ -109,5 +110,30 @@ describe('withoutRemovedSignInMethods in an edition that removes nothing', () =>
     expect(result.steps).to.deep.equal(stored);
     expect(result.removed).to.deep.equal([]);
     expect(result.changed).to.equal(false);
+  });
+});
+
+describe('withHeldMethodsKept', () => {
+  const held = ['samlSso'];
+
+  it('puts a held method back in its step, at its place', () => {
+    expect(
+      withHeldMethodsKept([step(1, 'password', 'otp')], [step(1, 'otp', 'samlSso')], held),
+    ).to.deep.equal([step(1, 'password', 'samlSso', 'otp')]);
+    expect(
+      withHeldMethodsKept([step(1, 'otp')], [step(1, 'samlSso', 'otp')], held),
+    ).to.deep.equal([step(1, 'samlSso', 'otp')]);
+  });
+
+  it('leaves the saved policy as sent when it names no held method, or nothing is held', () => {
+    expect(withHeldMethodsKept([step(1, 'otp')], [step(1, 'password')], held)).to.deep.equal([step(1, 'otp')]);
+    expect(withHeldMethodsKept([step(1, 'otp')], [step(1, 'samlSso')], [])).to.deep.equal([step(1, 'otp')]);
+    expect(withHeldMethodsKept([step(1, 'otp')], null, held)).to.deep.equal([step(1, 'otp')]);
+  });
+
+  it('cannot keep SAML in a policy of more than one step', () => {
+    expect(
+      withHeldMethodsKept([step(1, 'password'), step(2, 'otp')], [step(1, 'samlSso')], held),
+    ).to.equal(null);
   });
 });
