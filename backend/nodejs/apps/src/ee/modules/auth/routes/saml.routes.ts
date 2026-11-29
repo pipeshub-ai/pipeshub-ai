@@ -203,7 +203,7 @@ const exchangeValidationSchema = z.object({
 });
 
 /**
- * The `InResponseTo` on the SAML Response element, read from the posted XML.
+ * The `InResponseTo` on the SAML Response (the document element), read from the posted XML.
  * node-saml puts it on the profile only when a signature covers it; an IdP
  * that signs only the assertion and confirms no request there leaves it off.
  */
@@ -211,10 +211,15 @@ export function responseInResponseTo(
   samlResponse: unknown,
 ): string | undefined {
   if (typeof samlResponse !== 'string' || samlResponse === '') return undefined;
-  const xml = Buffer.from(samlResponse, 'base64').toString('utf8');
+  const xml = Buffer.from(samlResponse, 'base64')
+    .toString('utf8')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\?[\s\S]*?\?>/g, '');
+  // Only the document element's attribute, the one node-saml checked; never a nested tag.
+  const root = /<(?![!?])[^>]*>/.exec(xml)?.[0] ?? '';
   const match =
-    /<(?:[A-Za-z_][\w.-]*:)?Response\b[^>]*?\sInResponseTo\s*=\s*("([^"]*)"|'([^']*)')/.exec(
-      xml,
+    /^<(?:[A-Za-z_][\w.-]*:)?Response\b[^>]*?\sInResponseTo\s*=\s*("([^"]*)"|'([^']*)')/.exec(
+      root,
     );
   const value = match?.[2] ?? match?.[3];
   return value ? value : undefined;

@@ -13,7 +13,10 @@ import type { AddressInfo } from 'net';
 import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
 import { inflateRawSync } from 'zlib';
 import { Container } from 'inversify';
-import { createSamlRouter } from '../../../../../src/ee/modules/auth/routes/saml.routes';
+import {
+  createSamlRouter,
+  responseInResponseTo,
+} from '../../../../../src/ee/modules/auth/routes/saml.routes';
 import { SamlController } from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import { SamlDesktopHandoffService } from '../../../../../src/ee/modules/auth/services/samlDesktopHandoff.service';
 import { ConfigurationManagerServiceCommand } from '../../../../../src/libs/commands/configuration_manager/cm.service.command';
@@ -809,5 +812,29 @@ describe('ee/auth/SamlDesktopHandoffService redeem', () => {
       (r) => r.status === 'rejected',
     ) as PromiseRejectedResult;
     expect(refused.reason).to.be.instanceOf(UnauthorizedError);
+  });
+});
+
+describe('ee/auth/saml.routes responseInResponseTo', () => {
+  const b64 = (xml: string) => Buffer.from(xml).toString('base64');
+
+  it('reads the request ID on the Response element, after any declaration or comment', () => {
+    expect(
+      responseInResponseTo(
+        b64(
+          '<?xml version="1.0"?><!-- x --><samlp:Response xmlns:samlp="p" InResponseTo="_r1"><a/></samlp:Response>',
+        ),
+      ),
+    ).to.equal('_r1');
+  });
+
+  it('never reads an ID node-saml did not check: one in a comment or on a nested element', () => {
+    expect(
+      responseInResponseTo(
+        b64(
+          '<!-- <samlp:Response InResponseTo="_c"> --><samlp:Response xmlns:samlp="p"><x:Response InResponseTo="_n"/></samlp:Response>',
+        ),
+      ),
+    ).to.equal(undefined);
   });
 });
