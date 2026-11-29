@@ -1294,10 +1294,13 @@ engines_app_env_differs() { # args: true|false
 }
 
 # Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
-# Compared here and never printed, since the value can be a credential. Not running: nothing to recreate.
+# Compared here and never printed, since the value can be a credential. Not running: nothing to recreate. A lookup
+# that fails is not "not running": the run stops, since it cannot tell how the container was started.
 engines_env_differs() { # args: service key value
   local cid env line val=""
-  cid="$(engines_compose ps -q "$1" 2>/dev/null | head -n 1)"
+  cid="$(engines_compose ps -q "$1" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+  cid="${cid%%$'\n'*}"
   [[ -n "$cid" ]] || return 1
   env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
   while IFS= read -r line; do

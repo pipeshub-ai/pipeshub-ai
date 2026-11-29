@@ -40,6 +40,7 @@
 #   EN-29 a stopped data store is guarded too
 #   EN-30 engines on without gVisor say so
 #   EN-31 a launch turns engines on only once the broker reports healthy
+#   EN-32 a failed lookup of the proxy stops the run
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -157,6 +158,7 @@ if [[ "$1" == compose ]]; then
     version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
     ps)
       svc="${*: -1}"
+      [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
       # -a: stopped containers (STATE/stopped) too.
       [[ " $* " == *" -a"* ]] && awk -v s="$svc" '$1 == s {print $2}' "$STATE/stopped" 2>/dev/null
       awk -v s="$svc" '$1 == s {print $2}' "$STATE/running"; exit 0 ;;
@@ -1061,6 +1063,19 @@ RUN_ENV=()
 lacks "a launch that fails: refused" "$RC" "0"
 contains "leaves engines off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
 lacks "and never says they are on" "$OUT" "Coding engines are on"
+
+echo "== EN-32 a failed lookup of the proxy stops the run instead of reading as nothing to recreate =="
+new_install proxy-lookup repo
+printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+RUN_ENV=(FAIL_PS=docker-socket-proxy)
+run_install --enable-engines
+RUN_ENV=()
+lacks "refused (non-zero exit)" "$RC" "0"
+contains "saying the state could not be read" "$OUT" "Could not read how docker-socket-proxy was started"
+eq "engines stay off in .env" "$(same_env)" "same"
+lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+lacks "no credential is printed" "$OUT" "apptoken"
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi
