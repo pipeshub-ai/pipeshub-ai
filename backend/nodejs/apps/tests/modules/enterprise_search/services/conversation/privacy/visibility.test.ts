@@ -1701,6 +1701,91 @@ describe('the reader check: who may see an answer', () => {
       expect(hers.map((r) => r.content)).to.deep.equal([SELECTIONS, 'Tool approval: allow'])
     })
 
+    it("on the screen too: Dana's answers to cards, read with no id, read to anyone else only as answered", async () => {
+      const t = cardTurn()
+      const picks: Row = { ...t.reply }
+      const decided: Row = { ...question('Tool approval: allow') }
+      delete picks._id
+      delete decided._id
+      const rows = [t.asked, t.card, t.waiting, picks, decided]
+      const w = world(rows)
+      for (const who of [BOB, CAROL]) {
+        const shown = (await view(who, rows, w)).filter((r) => r.messageType === 'user_query' && r._id === undefined)
+        expect(shown.map((r) => r.content), who).to.deep.equal([PICKS_WITHHELD, APPROVAL_WITHHELD])
+        expect(JSON.stringify(shown), who).to.not.include('CANARY-R')
+      }
+      const hers = (await view(DANA, rows, w)).filter((r) => r.messageType === 'user_query' && r._id === undefined)
+      expect(hers.map((r) => r.content)).to.deep.equal([SELECTIONS, 'Tool approval: allow'])
+    })
+
+    it('picks that open with a control character Python strips are still picks: nobody else reads them', async () => {
+      const t = cardTurn()
+      for (const lead of ['\x1c', '\x1f', '\x85', '\x1e\n ']) {
+        // Stored before the card was recorded with it, so only its words say it answers the card.
+        const picks: Row = { ...question(`${lead}${SELECTIONS}`), runId: 'run-2' }
+        const rows = [t.asked, t.card, t.waiting, picks, t.resumed]
+        const w = world(rows)
+        for (const who of [BOB, CAROL]) {
+          const got = byId(await view(who, rows, w), picks._id)
+          expect(got.content, `${who} ${JSON.stringify(lead)}`).to.equal(PICKS_WITHHELD)
+          expect(JSON.stringify(got)).to.not.include('CANARY-R')
+        }
+        expect(byId(await view(DANA, rows, w), picks._id).content).to.equal(`${lead}${SELECTIONS}`)
+      }
+    })
+
+    it("a question Dana typed that only opens like an approval's answer is her own words: everyone reads it, and so does their model", async () => {
+      const t = approvalTurn()
+      for (const typed of ['Tool approval: who signs off on the Q3 plan?', 'Tool approval:allow it only for the sales folder', 'Tool approval: deny\nand say why']) {
+        const own: Row = { ...question(typed), runId: 'run-3' }
+        const rows = [...t.rows, own]
+        const w = world(rows)
+        for (const who of [CAROL, BOB]) {
+          expect(byId(await view(who, rows, w), own._id).content, `${who}: ${typed}`).to.equal(typed)
+          const models = (await includableRows(reader(who), session, rows, { deps: w.deps })) as Row[]
+          expect(byId(models, own._id).content, `${who}'s model: ${typed}`).to.equal(typed)
+        }
+      }
+      // The app's own answers still read as answered, whatever space Python strips around the decision.
+      for (const decision of ['Tool approval: allow', 'Tool approval:deny', '\x1cTool approval:  allow \n']) {
+        const d = approvalTurn(decision)
+        const w = world(d.rows)
+        expect(byId(await view(CAROL, d.rows, w), d.decided._id).content, JSON.stringify(decision)).to.equal(APPROVAL_WITHHELD)
+      }
+    })
+
+    it("names none of Dana's runs to anyone else: not a row's, a rating's or a kept part's; Dana keeps them", async () => {
+      const asked: Row = { ...question('@assistant sum up the board deck'), runId: 'run-dana-1' }
+      const said: Row = answer(
+        'It is about the budget.',
+        {
+          runId: 'run-dana-1',
+          inReplyTo: asked._id,
+          feedback: [{ isHelpful: true, runId: 'run-dana-1', userId: DANA }],
+          parts: [
+            { type: 'text', content: 'It is about the budget.', isFinal: true, runId: 'run-dana-1' },
+            { type: 'job', runId: 'run-dana-sub', parentRunId: 'run-dana-1', taskId: 'task-dana-9' },
+          ],
+        },
+        null,
+      )
+      // Labelled with the parts it is stored with, as the writer seals it.
+      said.provenance = label({ direct: { records: [R] } }, said.labelVer as string, labelContentHash(said.content as string, said.parts as never))
+      const rows = [asked, said]
+      const w = world(rows)
+      for (const who of [CAROL, BOB]) {
+        const got = await view(who, rows, w)
+        expect(JSON.stringify(got), who).to.not.match(/run-dana|task-dana/)
+      }
+      const carols = await view(CAROL, rows, w)
+      expect(byId(carols, said._id).content, 'Carol still reads the answer').to.equal('It is about the budget.')
+      expect(byId(carols, said._id).feedback).to.deep.equal([{ isHelpful: true, userId: DANA }])
+      const danas = await view(DANA, rows, w)
+      expect(byId(danas, asked._id).runId).to.equal('run-dana-1')
+      expect(byId(danas, said._id).runId).to.equal('run-dana-1')
+      expect(JSON.stringify(byId(danas, said._id))).to.include('task-dana-9')
+    })
+
     it("Dana's own model, where others read the chat, gets her card whole: its questions go with its run's answer, sealed", async () => {
       // A card carries no label of its own; it goes with the answer of its run, which was written under the rules.
       const t = cardTurn()
@@ -2193,6 +2278,23 @@ describe('the reader check: who may see an answer', () => {
         expect(view).to.not.have.property('status')
       }
       expect(JSON.stringify(await viewOf(DANA, a, w))).to.include('Two paragraphs so far.')
+    })
+
+    it('one stopped before its label was whole (its last event never came) is told the same: it was stopped', async () => {
+      const a = answer('Two paragraphs so far.', { status: 'stopped' }, { complete: false, incomplete: ['no_final_event'] })
+      const w = world([a])
+      for (const who of [BOB, CAROL]) {
+        const view = await viewOf(who, a, w)
+        expect(view, who).to.deep.include({
+          content: 'The person who asked stopped this answer.',
+          answerHidden: { redacted: true, reason: 'stopped' },
+        })
+        expect(JSON.stringify(view)).to.not.include('Two paragraphs')
+      }
+      expect(JSON.stringify(await viewOf(DANA, a, w))).to.include('Two paragraphs so far.')
+      // Not stopped, the same label keeps the note of any hidden answer.
+      const b = answer('Partly labelled.', {}, { complete: false, incomplete: ['no_final_event'] })
+      expect(await viewOf(BOB, b, world([b]))).to.deep.include({ answerHidden: { redacted: true, reason: 'no_access' } })
     })
 
     it('one stopped after its label came is judged by that label, as any answer', async () => {

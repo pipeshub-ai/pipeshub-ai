@@ -1485,26 +1485,35 @@ async def readable_for_reader(
     return readable
 
 
-async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str]) -> set[str]:
+def _of_org(row: Mapping[str, Any], org_id: str) -> bool:
+    """Whether a looked-up node is the reader's org's. A node stored with no org is taken as theirs."""
+    owner = row.get("orgId")
+    return owner in (None, "") or str(owner) == org_id
+
+
+async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
-    no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
-    answer whose only missing source was deleted stays with its asker. A lookup that fails says none."""
+    no record, record group or app of the reader's org at all: gone. Said apart from the ones the reader may
+    not open, so an answer whose only missing source was deleted stays with its asker. Another org's node
+    reads as gone, as an id that names nothing does, so the answer never tells whether it exists. A lookup
+    that fails says none."""
     if not ids:
         return set()
     try:
         rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted"], raise_on_error=True,
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted", "orgId"],
+            raise_on_error=True,
         )
-        found = {str(r.get("id")): r for r in rows or [] if r.get("id")}
+        found = {str(r.get("id")): r for r in rows or [] if r.get("id") and _of_org(r, org_id)}
         deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
         rest = [i for i in ids if i not in found]
         for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
             if not rest:
                 break
             named = await graph_provider.get_nodes_by_field_in(
-                collection, "id", rest, return_fields=["id"], raise_on_error=True,
+                collection, "id", rest, return_fields=["id", "orgId"], raise_on_error=True,
             )
-            have = {str(r.get("id")) for r in named or [] if r.get("id")}
+            have = {str(r.get("id")) for r in named or [] if r.get("id") and _of_org(r, org_id)}
             rest = [i for i in rest if i not in have]
     except Exception:
         logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
@@ -1559,7 +1568,7 @@ async def check_viewer_record_access(
                     if any(limit.values()) else set(readable)
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
-            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable])
+            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:

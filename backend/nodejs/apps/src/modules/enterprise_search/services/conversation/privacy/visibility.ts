@@ -653,20 +653,24 @@ const runOf = (row: ReaderRow): string | undefined =>
 const answeredCardOf = (row: ReaderRow): string | undefined =>
   row.messageType === 'user_query' ? idOf(row.answersCard) : undefined;
 
-/** A question in the form the app answers a card with, stored before the card was recorded with it. */
+/**
+ * A question in the form the app answers a card with, stored before the card was recorded with it. Read as Python
+ * reads it (`SELECTIONS_TEXT`): picks that open with a control character Python strips are still picks.
+ */
 const isUnboundCardAnswer = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' &&
   row.answersCard == null &&
   typeof row.content === 'string' &&
-  row.content.trimStart().startsWith('User selections:');
+  SELECTIONS_TEXT.test(row.content);
 
 /**
  * The words the app answers a card with: a question card's picks (`User selections:`), or an approval card's decision
- * (`Tool approval:`). Python reads them after `str.lstrip()`, whose whitespace also covers \x1c-\x1f and \x85.
+ * (`Tool approval: allow` or `deny`, `APPROVAL_ANSWER_TEXT`). Python reads them after `str.lstrip()`, whose
+ * whitespace also covers \x1c-\x1f and \x85.
  */
 const CARD_ANSWER_TEXT =
   // eslint-disable-next-line no-control-regex -- matching those characters is the point
-  /^[\s\x1c-\x1f\x85]*(?:User selections|Tool approval):/u;
+  /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$)/u;
 
 /**
  * Whether a row answers a card: a question bound to the card it answers, or one in the words the app answers a card
@@ -702,10 +706,19 @@ const SELECTIONS_TEXT =
   // eslint-disable-next-line no-control-regex -- matching those characters is the point
   /^[\s\x1c-\x1f\x85]*User selections:/u;
 
-/** The app's answer to an approval card, as Python reads it (`CARD_ANSWER_TEXT`). */
+/** The opening of the app's answer to an approval card, as Python reads it (`CARD_ANSWER_TEXT`). */
 const APPROVAL_TEXT =
   // eslint-disable-next-line no-control-regex -- matching those characters is the point
   /^[\s\x1c-\x1f\x85]*Tool approval:/u;
+
+/**
+ * The whole of the app's answer to an approval card: the opening and its decision, nothing else (the app sends
+ * `Tool approval: allow` or `deny`, and the route accepts no other decision). A person's own words that only open
+ * the same way are theirs, read as any question is.
+ */
+const APPROVAL_ANSWER_TEXT =
+  // eslint-disable-next-line no-control-regex -- matching those characters is the point
+  /^[\s\x1c-\x1f\x85]*Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$/u;
 
 /**
  * An answer to an approval card, as the app stores it: its decision alone, bound to no card (`bindApproval` keeps the
@@ -714,7 +727,7 @@ const APPROVAL_TEXT =
 const isApprovalAnswer = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' &&
   typeof row.content === 'string' &&
-  APPROVAL_TEXT.test(row.content);
+  APPROVAL_ANSWER_TEXT.test(row.content);
 
 /**
  * What a reader other than its author gets of an answer to a card: the form its author's words have, with nothing they
@@ -5504,8 +5517,14 @@ const notTheirsReason = (
 ): NotTheirs => {
   if (reason === 'personal' || reason === 'agent' || reason === 'deleted')
     return reason;
-  // Stopped before its label came, so nothing says what the kept text was made from: its asker stopped it.
-  if (reason === 'label_missing' && stoppedBeforeLabel(row)) return 'stopped';
+  // Stopped before its label came, or before the label was whole (the run's last event never came), so nothing says
+  // what the kept text was made from: its asker stopped it.
+  if (
+    (reason === 'label_missing' || reason === 'label_incomplete') &&
+    row.status === 'stopped' &&
+    ['missing', 'incomplete'].includes(labelStateOf(row))
+  )
+    return 'stopped';
   // An earlier answer hidden from the reader, or a label that can't be relied on, reads as restricted sources: the
   // note never tells whether it built on something shared only with its asker, or a run failed.
   return 'no_access';
@@ -5960,9 +5979,14 @@ export async function readerView<M extends object>(
         // Someone else's answer to a card reads only as answered, as under the label rule.
         const id = idOf(row._id);
         return withoutSourcesRead(
-          id !== undefined && verdicts.get(id)?.cardWithheld === true
-            ? withheldCardAnswer({ ...view, content: row.content })
-            : view,
+          othersWithoutRunIds(
+            id !== undefined && verdicts.get(id)?.cardWithheld === true
+              ? withheldCardAnswer({ ...view, content: row.content })
+              : view,
+            rows[i] as M,
+            viewer.userId,
+            ownerId,
+          ),
         );
       }),
       verdicts,
@@ -6019,7 +6043,7 @@ export async function readerView<M extends object>(
     if (rowAuthorOf(row, ownerId) === viewer.userId) return checked;
     return withoutSteps(withoutQuote(checked), row, now);
   };
-  const out = rows.map((m, i) => {
+  const viewOf = (m: M, i: number): M => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? undefined : verdicts.get(id);
@@ -6034,7 +6058,14 @@ export async function readerView<M extends object>(
     }
     if (!verdict) {
       if (!isLabelledType(row) && row.messageType !== 'tool_call') {
-        return shownView(viewed[i] ?? m, row);
+        const shown = shownView(viewed[i] ?? m, row);
+        // Someone else's answer to a card, read with no id, holds the card's words as one with an id does: it reads
+        // as answered, never with what (as the model path does).
+        return id === undefined &&
+          rowAuthorOf(row, ownerId) !== viewer.userId &&
+          answersACard(row)
+          ? withheldCardAnswer({ ...shown, content: row.content })
+          : shown;
       }
       // A row read with no id has no stored label: what was shown before labels, to those it was shown to then.
       if (
@@ -6066,9 +6097,58 @@ export async function readerView<M extends object>(
     return verdict.cardWithheld === true
       ? withheldCardAnswer({ ...shown, content: row.content })
       : shown;
-  });
-  return { rows: out.map(withoutSourcesRead), verdicts };
+  };
+  const out = rows.map((m, i) =>
+    withoutSourcesRead(
+      othersWithoutRunIds(viewOf(m, i), m, viewer.userId, ownerId),
+    ),
+  );
+  return { rows: out, verdicts };
 }
+
+/** Another person's row names none of their runs: a reader follows no run of anyone else's. */
+const othersWithoutRunIds = <M extends object>(
+  view: M,
+  row: M,
+  viewerId: string,
+  ownerId: string | undefined,
+): M =>
+  rowAuthorOf(row, ownerId) === viewerId
+    ? view
+    : (withoutRunIds(view as unknown as Plain) as unknown as M);
+
+/** `value` without `keys`, when it is a plain object; anything else as it is. */
+const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>
+  isPlain(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(([key]) => !keys.includes(key)),
+      )
+    : value;
+
+/**
+ * A row with none of its writer's run ids: its own `runId`, the one each rating names, and those a kept part names (a
+ * job card's `runId` and `parentRunId`, an engine task's `taskId`).
+ */
+const withoutRunIds = (row: Plain): Plain => {
+  const has =
+    'runId' in row ||
+    (Array.isArray(row.feedback) &&
+      row.feedback.some((f) => isPlain(f) && 'runId' in f)) ||
+    (Array.isArray(row.parts) &&
+      row.parts.some(
+        (p) =>
+          isPlain(p) && ('runId' in p || 'parentRunId' in p || 'taskId' in p),
+      ));
+  if (!has) return row;
+  const { runId: _r, ...view } = row;
+  if (Array.isArray(view.feedback))
+    view.feedback = view.feedback.map((entry) => withoutKeys(entry, ['runId']));
+  if (Array.isArray(view.parts))
+    view.parts = view.parts.map((part) =>
+      withoutKeys(part, ['runId', 'parentRunId', 'taskId']),
+    );
+  return view;
+};
 
 /**
  * A row as it leaves the reader check, without the records its run read (`sourcesRead`): the check has used them, and

@@ -128,8 +128,9 @@ describe('copySessionUpToMessage', () => {
 
     const result = await copySessionUpToMessage(source, String(theirs._id), String(reader), String(orgId), { sessionType: 'chat' })
 
+    // Its question is another person's and goes only with an answer of its turn: it stays behind too.
     const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
-    expect(forked).to.deep.equal(['What does the board say?'])
+    expect(forked).to.deep.equal([])
   })
 
   it("a copied answer keeps its label, bound to the copy's own version and text", async () => {
@@ -188,9 +189,10 @@ describe('copySessionUpToMessage', () => {
 
       const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
 
+      // The forker's own question is copied; the other person's goes only with its answer, which stays behind.
       const copied = store.messagesOf(result.conversation._id)
-      expect(copied.map((m) => m.messageType)).to.deep.equal(['user_query', 'user_query'])
-      expect(result.messageCount).to.equal(2)
+      expect(copied.map((m) => m.messageType)).to.deep.equal(['user_query'])
+      expect(result.messageCount).to.equal(1)
     })
 
     it('decided by the closures the row writer kept: a new process forks from them and leaves the same answers behind', async () => {
@@ -234,7 +236,7 @@ describe('copySessionUpToMessage', () => {
 
       const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
 
-      expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query', 'user_query'])
+      expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
       expect(kept.counts.gets, 'the fork read the kept closures').to.be.greaterThan(gets)
       expect(kept.counts.kept, 'and made none again').to.equal(2)
     })
@@ -298,8 +300,9 @@ describe('copySessionUpToMessage', () => {
 
       const { rows, shown } = await w.fork()
 
-      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query'])
-      expect(shown).to.deep.equal(['visible'])
+      // The question is the uploader's, not the forker's: it goes only with its answer.
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
+      expect(shown).to.deep.equal([])
     })
 
     it('stays behind when the forker may not read that chat', async () => {
@@ -307,7 +310,7 @@ describe('copySessionUpToMessage', () => {
 
       const { rows } = await w.fork()
 
-      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query'])
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
     })
   })
 
