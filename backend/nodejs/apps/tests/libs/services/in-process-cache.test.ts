@@ -24,6 +24,19 @@ describe('InProcessCacheService', () => {
     expect(await c.get('k')).to.equal(null)
   })
 
+  it('takes a value once, and saves only when a key is absent or expired', async () => {
+    const c = new InProcessCacheService()
+    await c.set('t', { a: 1 }, { ttl: 10 })
+    const [first, second] = await Promise.all([c.take('t'), c.take('t')])
+    expect([first, second]).to.deep.equal([{ a: 1 }, null])
+    expect(await c.setIfAbsent('n', 1, { ttl: 5 })).to.equal(true)
+    expect(await c.setIfAbsent('n', 2, { ttl: 5 })).to.equal(false)
+    expect(await c.get('n')).to.equal(1)
+    clock.tick(5_001)
+    expect(await c.take('n')).to.equal(null)
+    expect(await c.setIfAbsent('n', 3, { ttl: 5 })).to.equal(true)
+  })
+
   it('deletes, and counts with the expiry fixed when the counter is created', async () => {
     const c = new InProcessCacheService()
     await c.set('d', 1)
