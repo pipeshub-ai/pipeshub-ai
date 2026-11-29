@@ -13,7 +13,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from app.connectors.core.base.content_cache.owner import start_ticks_of
@@ -29,6 +29,8 @@ class LedgerRow:
     start_ticks: int
     ticket: str
     committed: int
+    # The process groups of the git commands this fetch started: the only memory that counts as the commitment already taken.
+    groups: tuple[int, ...] = ()
 
 
 def _live(row: LedgerRow) -> bool:
@@ -50,12 +52,15 @@ class RssLedger:
             while chunk := os.read(fd, 65536):
                 raw += chunk
             try:
-                loaded = [LedgerRow(int(r[0]), int(r[1]), str(r[2]), int(r[3])) for r in json.loads(raw or b"[]")]
+                loaded = [
+                    LedgerRow(int(r[0]), int(r[1]), str(r[2]), int(r[3]), tuple(int(g) for g in (r[4] if len(r) > 4 else ())))
+                    for r in json.loads(raw or b"[]")
+                ]
             except (ValueError, TypeError, IndexError):
                 loaded = []  # an unreadable ledger holds nobody: fail open for admission, never wedge it
             rows = [r for r in loaded if _live(r)]
             yield rows
-            data = json.dumps([[r.pid, r.start_ticks, r.ticket, r.committed] for r in rows]).encode()
+            data = json.dumps([[r.pid, r.start_ticks, r.ticket, r.committed, list(r.groups)] for r in rows]).encode()
             os.lseek(fd, 0, os.SEEK_SET)
             os.ftruncate(fd, 0)
             os.write(fd, data)
@@ -90,18 +95,22 @@ class RssLedger:
             rows.append(LedgerRow(pid, start_ticks_of(pid) or 0, ticket, max(0, expected)))
             return ticket
 
+    def attach(self, ticket: str, group: int) -> None:
+        """Records a process group of the fetch ``ticket`` (a git command it started): its resident memory is what counts as
+        the commitment already taken."""
+        with self._locked() as rows:
+            rows[:] = [replace(r, groups=(*r.groups, group)) if r.ticket == ticket else r for r in rows]
+
     def release(self, ticket: str) -> None:
         with self._locked() as rows:
             rows[:] = [r for r in rows if r.ticket != ticket]
 
 
 def _outstanding(rows: Sequence[LedgerRow]) -> int:
-    """Committed bytes not yet resident: per process, its rows' commitments less the anonymous memory its children (git and
-    its helpers; never the process itself, which also holds everything else) hold now."""
-    per_pid: dict[int, int] = {}
-    for row in rows:
-        per_pid[row.pid] = per_pid.get(row.pid, 0) + row.committed
-    return sum(max(0, held - children_rss_anon(pid)) for pid, held in per_pid.items())
+    """Committed bytes not yet resident: each fetch's commitment less the anonymous memory of its own git process groups.
+    Nothing else counts (not the service's other children, not the process itself): a commitment is only taken up by the
+    fetch that made it."""
+    return sum(max(0, row.committed - sum(group_rss_anon(g) for g in row.groups)) for row in rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,8 +242,3 @@ def group_io_bytes(pid: int) -> int:
         total += _io_of(current)
         todo.extend(_children_of(current))
     return total
-
-
-def children_rss_anon(pid: int) -> int:
-    """``RssAnon`` of everything below ``pid``, not of ``pid`` itself."""
-    return sum(group_rss_anon(child) for child in _children_of(pid))

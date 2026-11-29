@@ -220,7 +220,7 @@ class ContentCache:
                     held = self._ledger.committed()
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
-                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits)
+                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
@@ -255,6 +255,7 @@ class ContentCache:
         stop: StopSignal,
         members: Mapping[str, Sequence[str]] | None,
         limits: tuple[float | None, float | None] | None,
+        ticket: str | None = None,
     ) -> _Once:
         staging = layout.staging_dir(self.cache_dir, key, uuid.uuid4().hex)
         try:
@@ -281,13 +282,21 @@ class ContentCache:
                 first_byte_s=limits[0] if limits else None,
                 deadline_s=limits[1] if limits else None,
                 progress_of=lambda: tree_size(staging / "objects"),
-                on_spawn=(lambda pid, spawned=self._on_spawn: spawned(staging, pid)) if self._on_spawn else None,
+                on_spawn=lambda pid: self._spawned(staging, pid, ticket),
                 git_bin=self._git,
                 sample_memory=self._observer is not None,
             )
             if run.stopped:
                 return _Once(ChunkResult(0, (), 0, GitFailure("stopped")))
             if run.stalled:
+                if run.stall == "deadline" and self._observer is not None:
+                    # a kill at the deadline is a rate sample (bytes received over the run): see ``observe_fetch``
+                    self._observer(
+                        FetchObservation.of(
+                            "chunk", run, received=run.progress_bytes, units=len(wanted), killed=True,
+                            expected_bytes=float(limits[2]) if limits and len(limits) > 2 else 0.0,
+                        )
+                    )
                 return _Once(ChunkResult(0, (), 0, GitFailure("stalled", run.stall)))
             if run.returncode != 0:
                 failure = classify_failure(
@@ -301,6 +310,13 @@ class ContentCache:
             return admitted
         finally:
             await asyncio.to_thread(shutil.rmtree, staging, True)
+
+    def _spawned(self, staging: Path, pid: int, ticket: str | None) -> None:
+        """A git command of this fetch started: its group is what the memory ledger counts as the commitment taken."""
+        if self._ledger is not None and ticket is not None:
+            self._ledger.attach(ticket, pid)
+        if self._on_spawn is not None:
+            self._on_spawn(staging, pid)
 
     async def _admit_packs(
         self,

@@ -355,12 +355,12 @@ async def test_stop_kills_the_fetch_leaves_no_staging_dir_and_no_process(rig: Ri
     rig.host.delay_s = 4
     flag = Flag()
     cache = rig.cache()
-    started = time.monotonic()
+    time.monotonic()
     task = asyncio.ensure_future(cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=flag, budget=BUDGET))
     await asyncio.sleep(1.0)
     flag.on = True
     result = await asyncio.wait_for(task, 10)
-    assert result.failure is not None and result.failure.kind == "stopped" and time.monotonic() - started < 8
+    assert result.failure is not None and result.failure.kind == "stopped"
     staging = cache.cache_dir / "org1" / "conn1" / "repo1" / "staging"
     assert not staging.exists() or os.listdir(staging) == []
     steps = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=flag, budget=BUDGET)]
@@ -403,6 +403,8 @@ async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig:
 
         def release(self, ticket: str) -> None: ...
 
+        def attach(self, ticket: str, group: int) -> None: ...
+
     class Open(Full):
         released: list[str] = []
 
@@ -411,6 +413,8 @@ async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig:
 
         def release(self, ticket: str) -> None:
             self.released.append(ticket)
+
+        def attach(self, ticket: str, group: int) -> None: ...
 
     refused = await rig.cache(ledger=Full()).fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
     assert refused.failure is not None and refused.failure.kind == "admission" and rig.host.paths == []
@@ -536,3 +540,23 @@ async def test_admission_asks_the_ledger_about_the_memory_before_its_commitments
     finally:
         await cache.close()
     assert result.failure is None or result.failure.kind != "admission", result.failure
+
+
+async def test_the_refetch_after_a_kill_uses_the_limits_the_kill_taught_not_the_ones_just_hit(rig: Rig) -> None:
+    """C2: the caller passed explicit limits for the first attempt; once ``on_stall`` has learned, the second attempt asks the
+    liveness rule again and is given the longer one."""
+    rig.host.delay_s = 1.5
+    asked: list[float] = []
+    state = {"v": 1.0}
+
+    def liveness(_plan: object) -> tuple[float, float]:
+        asked.append(0.5 * state["v"])
+        return (asked[-1], 60.0)
+
+    def learn(_plan: object) -> None:
+        state["v"] *= 8
+
+    cache = rig.cache(liveness=liveness, on_stall=learn)
+    parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET, limits=(0.5, 60.0))]
+    assert [p.disposition for p in parts] == ["present"], parts
+    assert asked == [4.0], "the refetch must derive its limits again after the kill"

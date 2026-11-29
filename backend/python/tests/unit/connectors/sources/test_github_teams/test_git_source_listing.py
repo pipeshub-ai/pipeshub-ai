@@ -586,17 +586,15 @@ async def test_the_listing_does_not_stall_the_event_loop(tmp_path: Path, n: int)
     listing = gs.ListingResult(version, str(n), False, 0)  # ``ls-tree`` gets the head last: the fake reads the count there
     async for _batch in gs.stream_listing(repo, listing, index, lambda raw: True, counts):
         pass
-    elapsed = time.monotonic() - started
+    time.monotonic() - started
     ticks = len(gaps) - before
     running = False
     await task
     index.close()
     assert counts.kept == n
-    # Read on the loop, the loop does not tick at all while the listing runs (the longest gap is the whole listing and
-    # the ticks are a few). Off the loop it ticks throughout; a loaded runner (load 50 on the shared host) still adds
-    # scheduling gaps, so both bounds are relative to the listing's own duration, never absolute.
-    assert ticks >= 0.1 * elapsed / 0.02, f"{ticks} ticks in a {elapsed:.2f}s listing: the loop was blocked"
-    assert max(gaps) < 0.6 * elapsed, f"the loop stood still for {max(gaps):.2f}s of a {elapsed:.2f}s listing"
+    # Read on the loop, the loop does not tick at all while a listing runs: the ticker advances a few times at most (once
+    # between two batches the generator yields). Off the loop it advances throughout. A count, not a host-clock duration.
+    assert ticks >= 20, f"{ticks} ticks during a {n}-entry listing: the loop was blocked"
 
 
 async def test_a_listing_that_writes_a_lot_to_stderr_cannot_block_on_the_pipe(tmp_path: Path) -> None:

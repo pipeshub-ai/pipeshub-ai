@@ -419,7 +419,7 @@ async def test_the_fetches_teach_the_cost_model_and_it_is_saved_per_account(rig:
     assert fresh.git.rates.estimate("want_factor", -1) == rates.estimate("want_factor", -1)
     plan = SimpleNamespace(shas=("a" * 40,), known=(("a" * 40, 10_000_000),), unknown=0)
     huge = SimpleNamespace(shas=("a" * 40,), known=(("a" * 40, 10**12),), unknown=0)
-    first, total = fresh.git._chunk_limits(plan)
+    first, total = fresh.git._chunk_limits(plan)[:2]
     assert 0 < first <= total < 600.0, "derived limits: the first byte then the whole fetch, from this account's history"
     assert fresh.git._chunk_limits(huge)[1] > total, "a bigger chunk is allowed longer"
 
@@ -452,6 +452,8 @@ class _Ledger:
         return None if self.asked <= self.refusals else f"t{self.asked}"
 
     def release(self, ticket: str) -> None: ...
+
+    def attach(self, ticket: str, group: int) -> None: ...
 
 
 async def test_a_memory_admission_refusal_waits_and_then_fetches_it_does_not_send_the_chunk_to_rest(rig: Rig) -> None:

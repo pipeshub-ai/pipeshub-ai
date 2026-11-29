@@ -21,7 +21,7 @@ import math
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from urllib.parse import quote, unquote
 
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
@@ -262,24 +262,30 @@ def data_deadline_s(observed: ObservedRates, expected_bytes: float, key: str) ->
     return SLACK * (max(expected_bytes, 0.0) / rate + after) if _finite_pos(rate) else INF
 
 
+class Limits(NamedTuple):
+    """The time limits of one fetch and the bytes it is expected to bring (what a kill's rate sample is judged against)."""
+
+    first_byte_s: float
+    deadline_s: float
+    expected_bytes: float = 0.0
+
+
 def fetch_limits(
     observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0
-) -> tuple[float, float]:
-    """``(first_byte_s, deadline_s)`` of one fetch. ``factor`` is what earlier first-byte kills taught (doubling per kill). The
-    first-byte limit it scales never exceeds the data deadline of the same fetch (a host that needs longer to say its first
-    byte than the whole pack is allowed is dead), except that a retry always gets at least one doubling of the account's own
-    limit (on a slow account that limit is already above the data deadline). The data deadline doubles with each kill, up to
-    the slowest honest case measured for these bytes: that, with the first-byte wait, is the most a hostile host can cost, in
-    time, of this fetch."""
+) -> Limits:
+    """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
+    data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
+    fetch's grown deadline (a host that needs longer to say its first byte than the whole pack is allowed is dead), with at
+    least one doubling of the account's own limit (on a slow account it is already above the data deadline). A deadline kill
+    is also a rate sample (``observe_fetch``): the retry's deadline is then the bytes over that real rate, which is what
+    lets a slow honest link finish. With the first-byte wait, the data deadline bounds what a hostile host can cost."""
+    f = max(factor, 1.0)
     base = first_byte_limit_s(observed, units)
     data = data_deadline_s(observed, expected_bytes, key)
-    f = max(factor, 1.0)
-    first = min(base * f, max(2.0 * base, data))
-    # The data phase grows with the factor too (a fetch killed at its deadline is refetched once with a longer one), but never
-    # past what the slowest honest case measured (the prior rate and the prior fixed work) allows for these bytes: that is
-    # the most any one fetch may cost, however many kills an account has had.
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
-    return first, first + min(data * f, max(data, worst))
+    grown = min(data * f, max(data, worst))
+    first = min(base * f, max(2.0 * base, grown))
+    return Limits(first, first + grown, expected_bytes)
 
 
 def chunk_expected_bytes(observed: ObservedRates, known: Iterable[tuple[str, int]], unknown: int, prior_blob_bytes: int) -> float:
@@ -293,6 +299,14 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
     """Feeds one finished fetch to the rates: the time to the first received byte (and its growth per unit of work beyond the
     account's fastest), the whole-run rate, and for a want-mode chunk the bytes per second once flowing and the received
     bytes over the blob bytes wanted."""
+    if fetch.killed:
+        # A fetch killed at its deadline did receive bytes at a real rate. If it had a quarter of what it was expected to bring
+        # (SLACK squared: a slow link, not a dead host) the rate is a sample, and the retry's deadline is the bytes over it;
+        # a host that drips cannot buy time this way, it never gets that far. At most about SLACK**2 times the deadline is
+        # then spent on it, whatever the host does.
+        if fetch.expected_bytes > 0 and fetch.elapsed_s > 0 and fetch.bytes_received * SLACK * SLACK >= fetch.expected_bytes:
+            observed.observe("run_bps" if fetch.kind == "chunk" else "listing_bps", fetch.bytes_received / fetch.elapsed_s)
+        return
     if fetch.first_progress_s is not None:
         fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)

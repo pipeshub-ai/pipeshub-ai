@@ -177,6 +177,8 @@ class RunResult:
     pid: int = 0
     # Which limit ended it: "first_byte" or "deadline" (empty when it was not killed for time).
     stall: str = ""
+    # Bytes received when it ended (growth of ``progress_of`` since it started): a killed fetch's real rate sample.
+    progress_bytes: int = 0
     # What the run showed of the host and of git, measured here and fed to the cost model (never to a log):
     elapsed_s: float = 0.0
     first_progress_s: float | None = None  # spawn to the first byte received: connect plus the server's enumeration and build
@@ -224,15 +226,19 @@ class FetchObservation:
     blob_p99_bytes: int = 0
     # The size of the work known before the fetch: tree entries of a listing, wants of a chunk.
     units: int = 0
+    # Killed at its deadline (not finished): ``bytes_received`` over ``elapsed_s`` is a rate sample, ``expected_bytes`` what it was
+    # expected to bring.
+    killed: bool = False
+    expected_bytes: float = 0.0
 
     @classmethod
     def of(
         cls, kind: str, run: RunResult, *, received: int, blob_bytes: int = 0, objects: int = 0, largest: int = 0,
-        blob_p99: int = 0, units: int = 0,
+        blob_p99: int = 0, units: int = 0, killed: bool = False, expected_bytes: float = 0.0,
     ) -> FetchObservation:
         return cls(
             kind, received, blob_bytes, run.elapsed_s, run.first_progress_s, objects, largest,
-            run.peak_anon_bytes, blob_p99, units,
+            run.peak_anon_bytes, blob_p99, units, killed, expected_bytes,
         )
 
 
@@ -300,9 +306,13 @@ async def run_git(
     stopped = stalled = False
     stall = ""
     last_data = progress_of() if progress_of else 0
+    baseline = last_data
+    # While no byte has come, the store is looked at often enough to stamp the first byte close to when it arrives (a fraction
+    # of the limit, not the runner's tick): the stamp is what the first-byte history is learned from.
+    quick = min(tick_s, max(0.01, (first_byte_s or tick_s) / 20))
     try:
         while True:
-            done, _ = await asyncio.wait({waiter}, timeout=tick_s)
+            done, _ = await asyncio.wait({waiter}, timeout=tick_s if first or progress_of is None else quick)
             if done:
                 break
             if stop is not None and stop():
@@ -346,4 +356,5 @@ async def run_git(
     return RunResult(
         process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid, stall,
         elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, peak_anon_bytes=peak,
+        progress_bytes=max(0, (await asyncio.to_thread(progress_of) - baseline) if progress_of is not None else 0),
     )

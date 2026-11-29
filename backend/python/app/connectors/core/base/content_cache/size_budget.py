@@ -62,6 +62,8 @@ class RssLedger(Protocol):
 
     def release(self, ticket: str) -> None: ...
 
+    def attach(self, ticket: str, group: int) -> None: ...
+
 
 def effective_cpus() -> int:
     """CPUs this process may use: the affinity mask, lowered by a cgroup v2 quota."""

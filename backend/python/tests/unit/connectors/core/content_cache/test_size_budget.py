@@ -176,7 +176,7 @@ def test_the_budget_and_the_ledger_agree_on_free_memory_beside_a_running_fetch(t
     from app.connectors.core.base.content_cache import rss_ledger
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
-    monkeypatch.setattr(rss_ledger, "children_rss_anon", lambda _pid: 0)  # nothing of the commitment is resident yet
+    monkeypatch.setattr(rss_ledger, "group_rss_anon", lambda _pid: 0)  # nothing of the commitment is resident yet
     ledger = RssLedger(tmp_path / "ledger")
     held = ledger.admit(256 * MIB, available=10**15)
     assert held is not None
@@ -215,7 +215,7 @@ def test_a_chunk_the_budget_sized_is_admitted_when_two_fetches_share_the_memory(
     from app.connectors.core.base.content_cache import rss_ledger
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
-    monkeypatch.setattr(rss_ledger, "children_rss_anon", lambda _pid: 0)
+    monkeypatch.setattr(rss_ledger, "group_rss_anon", lambda _pid: 0)
     limit = 8 * GIB
     monkeypatch.setattr(sb, "memory_limit", lambda: limit)
     monkeypatch.setattr(sb, "_anonymous_in_use", lambda _limit: GIB)
@@ -225,26 +225,27 @@ def test_a_chunk_the_budget_sized_is_admitted_when_two_fetches_share_the_memory(
     assert ledger.admit(budget.mem_anon_bytes, available=budget.mem_anon_bytes + budget.mem_committed) is not None
 
 
-def test_a_running_fetch_at_its_peak_is_counted_once(tmp_path, monkeypatch) -> None:
-    """R4-6: what a fetch committed and its git children already hold is in the cgroup's anonymous memory; the ledger counts
-    only the part not yet resident, so the running fetch is not subtracted twice."""
+def test_a_running_fetch_at_its_peak_is_counted_once_and_only_its_own_group_counts(tmp_path) -> None:
+    """R4-6 / R5-7: what a fetch committed and its own git group already holds is in the cgroup's anonymous memory, so the ledger
+    counts only the part not yet resident. Another child of the same process (a cat-file server, anything) is not the fetch's
+    and takes nothing off the commitment."""
     import subprocess
     import sys
 
     from app.connectors.core.base.content_cache.rss_ledger import RssLedger
 
-    held = 200 * MIB
-    child = subprocess.Popen(
-        [sys.executable, "-c", f"import sys, time\nb = bytearray({held})\nfor i in range(0, len(b), 4096): b[i] = 1\nprint('up', flush=True)\ntime.sleep(60)"],
-        stdout=subprocess.PIPE,
-    )
+    code = "import time\nb = bytearray(200 * 1024 * 1024)\nfor i in range(0, len(b), 4096): b[i] = 1\nprint('up', flush=True)\ntime.sleep(60)"
+    mine = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    other = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
     try:
-        assert child.stdout.readline().strip() == b"up"
+        assert mine.stdout.readline().strip() == b"up" and other.stdout.readline().strip() == b"up"
         ledger = RssLedger(tmp_path / "ledger")
-        assert ledger.admit(300 * MIB, available=10**15) is not None  # this process committed 300 MiB; its child holds 200 MiB
-        outstanding = ledger.committed()
-        assert outstanding <= 300 * MIB - 180 * MIB, f"the resident part was counted again: {outstanding / MIB:.0f} MiB outstanding"
-        assert outstanding >= 50 * MIB
+        ticket = ledger.admit(300 * MIB, available=10**15)  # this process committed 300 MiB
+        assert ticket is not None
+        assert ledger.committed() == 300 * MIB, "a child that is not the fetch's was counted as the fetch's"
+        ledger.attach(ticket, mine.pid)  # the fetch's own git group holds 200 MiB
+        assert 50 * MIB <= ledger.committed() <= 300 * MIB - 180 * MIB, ledger.committed() / MIB
     finally:
-        child.kill()
-        child.wait()
+        for child in (mine, other):
+            child.kill()
+            child.wait()

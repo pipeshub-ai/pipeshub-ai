@@ -566,9 +566,9 @@ def test_the_data_deadline_is_the_expected_bytes_over_a_low_percentile_of_the_ob
 def test_fetch_limits_bound_what_a_hostile_host_can_cost() -> None:
     """``first_byte <= deadline`` always, and a kill's factor cannot push the first-byte wait past the data deadline."""
     rates = _seen()
-    first, total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps")
+    first, total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps")[:2]
     assert 0 < first <= total
-    grown, grown_total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps", factor=2**20)
+    grown, grown_total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps", factor=2**20)[:2]
     data = data_deadline_s(rates, 20e6, "listing_bps")
     assert grown <= max(2 * first, data) and grown_total <= grown + data + 1e-9
 
@@ -577,7 +577,7 @@ def test_fetch_limits_bound_what_a_hostile_host_can_cost() -> None:
 @given(st.integers(0, 2_000_000), st.floats(0, 5e9), st.floats(1, 2**20))
 def test_fetch_limits_are_finite_ordered_and_monotone(units, nbytes, factor) -> None:
     rates = _seen()
-    first, total = fetch_limits(rates, units=units, expected_bytes=nbytes, key="run_bps", factor=factor)
+    first, total = fetch_limits(rates, units=units, expected_bytes=nbytes, key="run_bps", factor=factor)[:2]
     assert math.isfinite(first) and math.isfinite(total) and 0 < first <= total
     assert fetch_limits(rates, units=units + 1000, expected_bytes=nbytes, key="run_bps", factor=factor)[0] >= first
     assert fetch_limits(rates, units=units, expected_bytes=nbytes * 2, key="run_bps", factor=factor)[1] >= total
@@ -707,7 +707,7 @@ def test_a_host_that_stalls_every_time_is_held_no_longer_than_the_data_deadline(
             limits.append(sync._listing_limits(KEY))
             sync._learn_listing_stall()
         assert limits[1][0] > limits[0][0] or limits[0][0] >= limits[0][1] / 2, "a kill did not raise the retry's limit"
-        assert max(first for first, _ in limits) <= max(total for _, total in limits)
+        assert max(l[0] for l in limits) <= max(l[1] for l in limits)
         assert limits[-1] == limits[-2], "the growth must stop"
 
 
@@ -777,10 +777,81 @@ def test_a_deadline_kill_gives_the_retry_a_longer_deadline_but_never_past_the_sl
     for _ in range(5):
         rates.observe("run_bps", 20e6)
         rates.observe("after_first_byte_s", 0.2)
-    first, total = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps")
-    first2, total2 = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=2)
+    first, total = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps")[:2]
+    first2, total2 = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=2)[:2]
     assert total2 - first2 > total - first, "the data phase got no longer"
     worst = 2 * (2e5 / 1e6 + 12.5)
     for factor in (2, 8, 2**20):
-        f, t = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=factor)
+        f, t = fetch_limits(rates, units=50, expected_bytes=2e5, key="run_bps", factor=factor)[:2]
         assert t - f <= max(total - first, worst) + 1e-9
+
+
+def test_an_honest_host_slower_than_the_history_is_passed_within_a_few_kills_even_when_the_data_is_small() -> None:
+    """R5-1: a host whose first byte comes at 3 s when the account has seen 0.3 s. A kill is not fed to the rates, so only the
+    factor can raise the limit; the first-byte wait must follow the same fetch's grown deadline, or it stalls below the host
+    for ever (it did: 1.2 s for four syncs while the deadline grew to 26 s). Counted in kills, not seconds."""
+    sync = _bare_sync()
+    kills = 0
+    while sync._listing_limits(KEY).first_byte_s < 3.0 and kills < 20:
+        sync._learn_listing_stall()
+        kills += 1
+    assert sync._listing_limits(KEY).first_byte_s >= 3.0 and kills <= 6, kills
+
+
+def test_a_first_byte_kill_that_is_followed_by_a_finished_fetch_teaches_the_slower_host() -> None:
+    rates = _seen()
+    before = first_byte_limit_s(rates, 100)
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=3.0, elapsed_s=6.0, units=100, bytes_received=3_500))
+    assert first_byte_limit_s(rates, 100) >= 2 * 3.0 > before
+
+
+def test_the_worst_first_byte_seen_not_the_median_sets_the_wait() -> None:
+    """U3: seven fast first bytes and one slow one: the limit follows the slow one (a loaded host shows as an outlier)."""
+    rates = ObservedRates()
+    for first in (0.2,) * 7 + (5.0,):
+        rates.observe("connect_s", first)
+    assert first_byte_limit_s(rates, 0) >= 10.0
+
+
+def test_a_rate_is_read_only_from_runs_whose_bytes_outlast_their_first_byte() -> None:
+    """O1: a run that ended at its first byte says how long the host takes to answer, not how fast it sends."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(elapsed_s=0.7, first_progress_s=0.7, bytes_received=9_000_000))
+    observe_fetch(rates, chunk_fetch(kind="listing", elapsed_s=0.7, first_progress_s=0.7, bytes_received=9_000_000))
+    assert "run_bps" not in rates.to_dict() and "listing_bps" not in rates.to_dict()
+
+
+def test_the_data_deadline_grows_with_each_kill_but_never_past_the_slowest_honest_case() -> None:
+    """F3: a deadline that never grows would end the retry the same way."""
+    rates = _seen()
+    first, total = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps")[:2]
+    grown = [fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=f)[1] for f in (2, 4, 2**20)]
+    assert grown[0] > total and grown == sorted(grown)
+    assert grown[-1] <= first + max(total - first, 2 * (2e6 / 1e6 + 12.5)) + 1e-9
+
+
+def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_deadline() -> None:
+    """R5-2: 20 MB over 120 kB/s needs about 170 s. With no history the first deadline is the prior's (about 65 s); the kill had
+    received real bytes at a real rate, so the retry's deadline is the bytes over that rate and the link completes. The prior is
+    a prior, not a minimum link speed."""
+    rates = ObservedRates()
+    expected = 20e6
+    first_limits = fetch_limits(rates, units=1, expected_bytes=expected, key="run_bps")
+    assert first_limits.deadline_s < 170, "the premise: the prior alone would kill this honest link"
+    received = int(120e3 * first_limits.deadline_s)
+    observe_fetch(rates, chunk_fetch(
+        kind="chunk", killed=True, bytes_received=received, elapsed_s=first_limits.deadline_s, first_progress_s=0.5,
+        expected_bytes=expected,
+    ))
+    retry = fetch_limits(rates, units=1, expected_bytes=expected, key="run_bps", factor=2)
+    assert retry.deadline_s >= expected / 120e3, retry
+
+
+def test_a_host_that_drips_cannot_buy_time_with_a_kill_sample() -> None:
+    """The sample is accepted only for a fetch that had a quarter of what it was expected to bring: a drip never gets there,
+    so the retry's deadline stays at what the priors allow, however slowly it sent."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="chunk", killed=True, bytes_received=500, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6))
+    assert "run_bps" not in rates.to_dict()
+    capped = fetch_limits(rates, units=1, expected_bytes=20e6, key="run_bps", factor=2**20)
+    assert capped.deadline_s <= 2 * (20e6 / 1e6 + 12.5) + capped.first_byte_s + 1e-9

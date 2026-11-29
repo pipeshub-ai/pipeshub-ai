@@ -191,13 +191,14 @@ class GitHttpHost:
             return response
         finally:
             # a client that went away (killed for silence, stopped) must not leave http-backend and its pipes behind
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-            # closed here, on every path (a client that dies mid-answer raises out of ``response.write``), not by a destructor
-            # that may run after the event loop is gone
+            # Closed first and unconditionally: a handler that is cancelled (the host stops, the client went away) raises out of
+            # the next await and anything after it is skipped. ``close`` also kills a process still running.
             with contextlib.suppress(Exception):
                 process._transport.close()  # type: ignore[attr-defined]
+            if process.returncode is None:
+                process.kill()
+            with contextlib.suppress(BaseException):  # the reap may be cancelled too: the process is already ended
+                await asyncio.shield(process.wait())
 
 
 

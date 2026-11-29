@@ -177,7 +177,8 @@ class GitFetchRunner:
     async def __call__(self, repo: Path, sha: str, *, stop: StopSignal) -> FetchResult:
         before = await asyncio.to_thread(_tree_bytes, repo)
         fsize = self.fsize_bytes() if callable(self.fsize_bytes) else self.fsize_bytes
-        first_byte, deadline = self.limits() if self.limits is not None else (None, None)
+        limits_seen = tuple(self.limits()) if self.limits is not None else (None, None)
+        first_byte, deadline = limits_seen[0], limits_seen[1]
         tick = self.tick_s if not first_byte else max(0.02, min(self.tick_s, first_byte / 4))  # a limit under the tick is real
         run = await run_git(
             self.git_args(repo, sha),
@@ -195,6 +196,13 @@ class GitFetchRunner:
         if run.stopped:
             return FetchResult(received, git_cli.GitFailure("stopped"))
         if run.stalled:
+            if run.stall == "deadline" and self.observer is not None:
+                self.observer(
+                    FetchObservation.of(
+                        "listing", run, received=run.progress_bytes, units=self.units, killed=True,
+                        expected_bytes=float(limits_seen[2]) if len(limits_seen) > 2 else 0.0,
+                    )
+                )
             return FetchResult(received, git_cli.GitFailure("stalled", run.stall))
         if run.returncode:
             limit = bool(fsize) and await asyncio.to_thread(reached_file_limit, repo, fsize or 0)

@@ -64,6 +64,7 @@ from app.connectors.core.base.content_cache.source_choice import (
     DeltaRates,
     LedgerUnavailable,
     ObservedRates,
+    Limits,
     OwedLedger,
     SourceDecision,
     SourceInputs,
@@ -344,6 +345,8 @@ class GitSync:
 
     def _observe(self, fetch: FetchObservation) -> None:
         observe_fetch(self.rates, fetch)
+        if fetch.killed:
+            return  # a kill is a rate sample only: it is not a finished fetch, so nothing eases back and nothing else is learned
         self._relearn_after_success(fetch.kind)
         if fetch.kind == "listing" and fetch.units > 0 and fetch.bytes_received > 0:
             self.rates.observe("listing_bytes_per_unit", fetch.bytes_received / fetch.units)
@@ -375,17 +378,18 @@ class GitSync:
 
     def _units(self, key: RepoKey) -> int:
         """The size of a listing's work before it is fetched: the paths the last listing of this repository had, else the
-        median of the repositories this account has listed, else the prior."""
-        return self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL))
+        largest of the repositories this account has listed (a repository seen for the first time is priced as the biggest the
+        account has, not the middle one), else the prior."""
+        return self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL, 1.0))
 
-    def _listing_limits(self, key: RepoKey) -> tuple[float, float]:
+    def _listing_limits(self, key: RepoKey) -> Limits:
         units = self._units(key)
         expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.99)
         return fetch_limits(
             self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0)
         )
 
-    def _chunk_limits(self, plan: ChunkPlan) -> tuple[float, float]:
+    def _chunk_limits(self, plan: ChunkPlan) -> Limits:
         blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
         expected = blob_bytes * git_rates(self.rates).want_factor
         return fetch_limits(
