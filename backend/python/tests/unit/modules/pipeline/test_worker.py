@@ -1774,3 +1774,34 @@ async def test_a_refusal_reached_before_a_forced_reset_does_not_finalize_the_fre
     await h.judge.finalize(job, attempt=5, gen=seen.gen)
     fresh = await h.pause_state(job)
     assert fresh is not None and fresh.sends == 1 and not fresh.final
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_commit_failed_keeps_its_reservation_when_it_completes(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run made failed sends and then completed, but the store failed to commit them. Releasing its reservation anyway
+    would make the budget forget them; the reservation stays (it goes stale and then counts as fully spent). Three runs hold
+    the three sends; with the first one's commit failing, a fourth still gets none."""
+    h, job = _BudgetHarness(fleet), _job()
+    runs = [_job(virtual_record_id=f"vr-run-{i}", text_digest=job.text_digest, blocks_digest=job.blocks_digest) for i in range(3)]
+    for i, run in enumerate(runs, start=1):
+        assert await h.judge.reserve(run, attempt=i, stale_ms=60_000) == 1
+    from app.services.llm_gateway.gateway import JobTrace
+
+    trace = JobTrace()
+    trace.meter.failed = 1
+
+    async def down(self, *args, **kwargs):  # noqa: ANN202
+        raise PauseStoreUnavailable("redis blinked")
+
+    monkeypatch.setattr(PauseStore, "apply", down)
+    assert await h.judge.commit(runs[0], attempt=1, trace=trace) is None
+    monkeypatch.undo()
+    await h.judge.release(runs[0], attempt=1)  # the run completes and cleans up
+    assert await h.judge.reserve(job, attempt=9, stale_ms=60_000) == 0, "its reservation still holds a send"
+    # a run whose commit succeeded releases normally
+    await h.judge.commit(runs[1], attempt=2, trace=trace)
+    await h.judge.release(runs[1], attempt=2)
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 1
