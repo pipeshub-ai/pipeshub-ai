@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import json
 
 import aiohttp  # type: ignore
@@ -85,11 +87,15 @@ def _source_reason(headers: object, body: str) -> str | None:
     return detail if isinstance(detail, str) and detail.strip() else None
 
 
+class ContentMismatchError(Exception):
+    """A download whose body does not hash to what its sender declared (short, damaged, or another file): it is never parsed or indexed."""
+
+
 def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, aiohttp.ClientPayloadError):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
     if isinstance(exc, ApiCallError):
         status = exc.status_code
@@ -151,6 +157,21 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
                     )
 
                 content_type = response.headers.get("Content-Type", "").lower()
+                digest = (response.headers.get("X-Content-SHA256") or "").strip().lower()
+
+                if digest:
+                    # The sender said what the body must hash to: it is read whole, checked, and only then handed on or parsed, so a body that was cut
+                    # short, or is not the stored bytes, never reaches a parser whatever a proxy or a middleware did to the stream.
+                    body = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
+                    actual = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
+                    if actual != digest:
+                        raise ContentMismatchError(f"the body of {url} is not what its sender said ({len(body)} bytes, sha-256 {actual[:12]}, expected {digest[:12]})")
+                    if "application/json" in content_type:
+                        try:
+                            return {"is_json": True, "data": json.loads(body)}
+                        except ValueError:
+                            pass
+                    return {"is_json": False, "data": body}
 
                 if max_bytes is not None:
                     # Held to a size: the body is read in chunks and refused once it passes it.
@@ -179,7 +200,7 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError):
+    except (ApiCallError, ResponseTooLargeError, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except Exception as e:

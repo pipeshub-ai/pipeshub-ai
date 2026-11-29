@@ -1,0 +1,16 @@
+object nlink 2 same inode as tree True
+  event IndexingEvent.START_DOWNLOAD
+  download raised ClientPayloadError Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy content length header (received 1048576 of 1179680 bytes).'>
+delivery 1: Exception Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy content length header (received 1048576 of 1179680 bytes).'> parser got [] of 1179680 bytes
+object taken away: True
+  event IndexingEvent.START_DOWNLOAD
+  download raised ApiCallError API call to http://127.0.0.1:37707/api/v1/internal/stream/record/0c95364d-9ad0-446a-9008-1911daa87ddf failed with status 404: {"detail":"File unavailable: cannot open: object_missing"}
+delivery 2: Exception API call to http://127.0.0.1:37707/api/v1/internal/stream/record/0c95364d-9ad0-446a-9008-1911daa87ddf failed with status 404: {"detail":"File unavailable: cannot open: object_missing"} ["call.update_node('0c95364d-9ad0-446a-9008-1911daa87ddf', 'records', {'indexingStatus': 'FAILED', 'extractionStatus': 'FAILED', 'processingStartedAt': None, 'embedVrid': None, 'embedRev': None, 'embedKey': None, 'embedDigest': None, 'embedTotal': None, 'embedDeliveryId': None, 'embedStartedMs': None,", 'call.update_node().__bool__()', 'call.update_queued_duplicates_status(\'0c95364d-9ad0-446a-9008-1911daa87ddf\', \'FAILED\', \'vr1\', reason="An identical file failed to index, so this copy was skipped. We couldn\'t index this file. Try Reindex; if it keeps failing, ask your admin for help.")']
+  event IndexingEvent.START_DOWNLOAD
+  download raised ApiCallError API call to http://127.0.0.1:37707/api/v1/internal/stream/record/0c95364d-9ad0-446a-9008-1911daa87ddf failed with status 404: {"detail":"File unavailable: cannot open: object_missing"}
+delivery 3 (final): Exception API call to http://127.0.0.1:37707/api/v1/internal/stream/record/0c95364d-9ad0-446a-9008-1911daa87ddf failed with status 404: {"detail":"File unavailable: cannot open: object_missing"} ["call.update_node('0c95364d-9ad0-446a-9008-1911daa87ddf', 'records', {'indexingStatus': 'FAILED', 'extractionStatus': 'FAILED', 'processingStartedAt': None, 'embedVrid': None, 'embedRev': None, 'embedKey': None, 'embedDigest': None, 'embedTotal': None, 'embedDeliveryId': None, 'embedStartedMs': None,", 'call.update_queued_duplicates_status(\'0c95364d-9ad0-446a-9008-1911daa87ddf\', \'FAILED\', \'vr1\', reason="An identical file failed to index, so this copy was skipped. We couldn\'t index this file. Try Reindex; if it keeps failing, ask your admin for help.")']
+repair fixed 0 row state (0,) object back False object intact False
+next sync re-sent the record: False record still there: True
+  event IndexingEvent.START_DOWNLOAD
+  download raised ApiCallError API call to http://127.0.0.1:37707/api/v1/internal/stream/record/0c95364d-9ad0-446a-9008-1911daa87ddf failed with status 404: {"detail":"File unavailable: cannot open: object_missing"}
+a later delivery (manual reindex): Exception parsed intact: False

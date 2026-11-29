@@ -233,7 +233,7 @@ def test_repair_makes_an_object_that_is_gone_from_the_tree_file(base):
     repo._object(sha("bytes\n")).unlink()
     repo.repair_objects()
     with repo._db().read() as conn:
-        assert ManifestDB.row(conn, "a.py")[3] == manifest_db.MISSING
+        assert ManifestDB.row(conn, "a.py")[3] == manifest_db.COMMITTED and ManifestDB.is_damaged(conn, "a.py")  # kept in its generations; the client is asked
 
 
 # ---- query plans (TC-26) -------------------------------------------------------------------------------------------------------------

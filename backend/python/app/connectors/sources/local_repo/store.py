@@ -1407,6 +1407,20 @@ class Repo:
             ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
         return removed
 
+    def resend_paths(self) -> set[str]:
+        """Paths whose record the next sync must send again whatever it thinks of them (their object was made again)."""
+        db = self._db()
+        if db is None:
+            return set()
+        with db.read() as conn:
+            return {r[0] for r in conn.execute("SELECT path FROM resend")}
+
+    def clear_resend(self, paths: set[str]) -> None:
+        db = self._db()
+        if db is not None and paths:
+            with db.tx() as conn:
+                conn.executemany("DELETE FROM resend WHERE path = ?", [(p,) for p in paths])
+
     def lease_seconds(self) -> float:
         """How long a sync's lease lasts between renewals: three times the longest a renewal gap could be at this repository's measured cost of reading
         a file (a first sync has no measurement and starts from the cost of a manifest entry), never under a minute. The lease is renewed by a timer
@@ -1524,8 +1538,10 @@ class Repo:
                 except OSError:
                     data = None
                 if data is None or hashlib.sha256(data).hexdigest() != sha:
+                    # Not re-makeable here: the row stays committed (the path stays in every generation it was in, and its record is kept, as for any file
+                    # that cannot be read), and the diff asks the client for the bytes again.
                     with db.tx() as conn:
-                        conn.execute("UPDATE files SET state = ? WHERE path = ? AND sha = ? AND state = ?", (MISSING, path, sha, COMMITTED))
+                        conn.execute("INSERT OR REPLACE INTO damaged (path, sha) VALUES (?, ?)", (path, sha))
                     continue
                 obj.parent.mkdir(parents=True, exist_ok=True)
                 obj.unlink(missing_ok=True)
@@ -1534,6 +1550,9 @@ class Repo:
                 except OSError:
                     _clone_or_copy(src, obj)
                 fixed += 1
+                with db.tx() as conn:  # the record may have been indexed from other bytes (or not at all): the next sync sends it again
+                    conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))
+                    conn.execute("DELETE FROM damaged WHERE path = ?", (path,))
             with db.tx() as conn:
                 done_all = looked == len(rows) and len(rows) < scan
                 ManifestDB.set_meta(conn, "repair_cursor", "" if done_all else rows[looked - 1][0] if looked else "")
@@ -1622,7 +1641,8 @@ class Repo:
                 continue
             listed.add(path)
             cur = ManifestDB.row(conn, path)
-            if cur and cur[0] == sha and ((cur[3] == STAGED and self._object(sha).is_file()) or (cur[3] == COMMITTED and (tree / path).is_file())):
+            if cur and cur[0] == sha and ((cur[3] == STAGED and self._object(sha).is_file())
+                                          or (cur[3] == COMMITTED and (tree / path).is_file() and not ManifestDB.is_damaged(conn, path))):
                 out.unchanged += 1
                 continue
             if not cur:
@@ -1721,6 +1741,7 @@ class Repo:
                     ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
                     if old is not None and old[3] == STAGED and old[0] != sha:
                         conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named
+                    conn.execute("DELETE FROM damaged WHERE path = ?", (path,))  # new bytes for the path: whatever was wrong with the old ones is over
                     conn.execute("INSERT INTO files (path, sha, size, blocks, state, born, mtime_ns) VALUES (?, ?, ?, ?, ?, 0, ?) "
                                  "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state, "
                                  "born = 0, mtime_ns = excluded.mtime_ns",
