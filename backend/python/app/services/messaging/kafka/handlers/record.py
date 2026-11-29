@@ -176,6 +176,7 @@ from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import current_timeline, note, stage
 from app.utils.jwt import generate_jwt
 from app.utils.loop_bridge import run_on_loop
+from app.utils.spool import REQUEUE_DELAY_S, BodySink, SpoolFull, SpoolHandle
 from app.utils.table_row_memory import end_previous_rows
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -2253,6 +2254,9 @@ class RecordEventHandler(BaseEventService):
         # A same-bytes update handed back: the record is indexed and nothing of it is written.
         skip_pending = False
         record = None
+        # This record run's spool file, when its download was large. Never put in ``payload``; released first
+        # thing in the ``finally`` below, whatever way the run ends.
+        spool_handle: SpoolHandle | None = None
         orphan_guard: DeliveryGuard | None = None
         resuming_enrichment = False
         source_name: str | None = None
@@ -3105,6 +3109,8 @@ class RecordEventHandler(BaseEventService):
                         )
                     if not response:
                         raise Exception("Failed to download file from signed URL")
+                except RequeueWithoutAttempt:
+                    raise  # the spool is full: queue time, and the connector stream would need the same room
                 except ResponseTooLargeError:
                     # Refused for its size: the connector stream would only fetch the same bytes.
                     await self._refuse_too_large(record_id, decision.limited_as)
@@ -3117,6 +3123,10 @@ class RecordEventHandler(BaseEventService):
                         self.logger, "index.download_fallback", e, level=logging.WARNING, include_error_text=False,
                     )
                 else:
+                    if isinstance(response, SpoolHandle):
+                        spool_handle = response
+                        # Until the parsers read a file, the parse holds one copy; the download itself held none.
+                        response = await asyncio.to_thread(spool_handle.read_bytes)
                     payload["buffer"] = response
                     note(size_bytes=len(response))
                     on_event_gen = self.event_processor.on_event(event_data_for_processor)
@@ -3153,8 +3163,13 @@ class RecordEventHandler(BaseEventService):
                         with stage("download"):
                             response = await make_api_call(
                                 route=f"{connector_url}/api/v1/internal/stream/record/{record_id}", token=token,
-                                max_bytes=download_limit,
+                                max_bytes=download_limit, spool_body=True,
+                                size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
                             )
+                    except SpoolFull as full:
+                        raise RequeueWithoutAttempt(
+                            f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
+                        ) from full
                     except ResponseTooLargeError:
                         await self._refuse_too_large(record_id, decision.limited_as)
                         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -3177,6 +3192,9 @@ class RecordEventHandler(BaseEventService):
                     if is_deferred(record):
                         await self._end_rate_limit_wait(record_id)
 
+                    if isinstance(response["data"], SpoolHandle):
+                        spool_handle = response["data"]
+                        response["data"] = await asyncio.to_thread(spool_handle.read_bytes)
                     event_data_for_processor["payload"]["buffer"] = response["data"]
                     if isinstance(response["data"], (bytes, bytearray)):
                         note(size_bytes=len(response["data"]))
@@ -3321,6 +3339,10 @@ class RecordEventHandler(BaseEventService):
             # Not logged: the consumer's index.end writes the failure once.
             raise  # bare re-raise — preserves IndexingError / DocumentProcessingError
         finally:
+            # First, and synchronous: a cancel or GeneratorExit during the awaits below cannot skip it.
+            if spool_handle is not None:
+                spool_handle.release()
+                spool_handle = None
             if orphan_guard is not None:
                 orphan_guard.finish()
             if stage_redrive or held_for_delete or held_for_refresh or skip_pending:
@@ -3606,7 +3628,7 @@ class RecordEventHandler(BaseEventService):
     async def _download_from_signed_url(
         self, signed_url: str, record_id: str, doc: dict, from_route: bool = False,
         max_bytes: int | None = None,
-    ) -> bytes|None:
+    ) -> bytes | SpoolHandle | None:
         """
         Download file from signed URL with exponential backoff retry
 
@@ -3616,11 +3638,17 @@ class RecordEventHandler(BaseEventService):
             doc: Document object for status updates
 
         Returns:
-            bytes: The downloaded file content
+            The file content as bytes below the spool threshold; a ``SpoolHandle`` (the body is a file on disk,
+            and the caller releases it) at or above it. Nothing is kept across a retry back-off.
+
+        Raises:
+            RequeueWithoutAttempt: the spool volume or its budget is full.
         """
         chunk_size = 1024 * 1024 * 3  # 3MB chunks
         max_retries = 3
         base_delay = 1  # Start with 1 second delay
+        size_hint = doc.get("sizeInBytes") if isinstance(doc, dict) else None
+        size_hint = size_hint if isinstance(size_hint, int) and size_hint > 0 else None
 
         timeout = aiohttp.ClientTimeout(
             total=1200,  # 20 minutes total
@@ -3630,7 +3658,7 @@ class RecordEventHandler(BaseEventService):
 
         for attempt in range(max_retries):
             delay = base_delay * (2**attempt)  # Exponential backoff
-            file_buffer = bytearray()
+            sink = BodySink(size_hint=size_hint)
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     try:
@@ -3650,6 +3678,8 @@ class RecordEventHandler(BaseEventService):
                                 self.logger.info(
                                     f"Expected file size: {int(content_length) / (1024*1024):.2f} MB"
                                 )
+                            # Decided here, before any byte: a body at or above the threshold goes to a file.
+                            sink.begin(int(content_length) if content_length and content_length.isdigit() else None)
 
                             last_logged_size = 0
                             total_size = 0
@@ -3660,7 +3690,7 @@ class RecordEventHandler(BaseEventService):
                                 async for chunk in response.content.iter_chunked(
                                     chunk_size
                                 ):
-                                    file_buffer.extend(chunk)
+                                    await sink.write(chunk)
                                     total_size += len(chunk)
                                     if max_bytes is not None and total_size > max_bytes:
                                         raise ResponseTooLargeError(max_bytes)
@@ -3674,7 +3704,7 @@ class RecordEventHandler(BaseEventService):
                                     f"IO error during chunk download: {str(io_err)}"
                                 ) from io_err
 
-                            file_content = bytes(file_buffer)
+                            file_content = sink.finish()
                             self.logger.info(
                                 f"Download complete. Total size: {total_size / (1024*1024):.2f} MB"
                             )
@@ -3685,7 +3715,16 @@ class RecordEventHandler(BaseEventService):
                     except aiohttp.ClientConnectorError as cce:
                         raise aiohttp.ClientError(f"Connection error: {str(cce)}") from cce
 
+            except SpoolFull as full:
+                # No room is queue time, not a failure of the file: back in line with no attempt counted, and
+                # never answered with the body in memory (a full disk would grow the process without bound).
+                sink.discard()
+                raise RequeueWithoutAttempt(
+                    f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
+                ) from full
             except (aiohttp.ClientError, asyncio.TimeoutError, IOError) as e:
+                # The partial body goes before the back-off: no buffer or file is kept while this waits.
+                sink.discard()
                 error_type = type(e).__name__
                 self.logger.warning(
                     f"Download attempt {attempt + 1} failed with {error_type}: {str(e)}. "
@@ -3698,3 +3737,7 @@ class RecordEventHandler(BaseEventService):
                         f"Error: {error_type} - {str(e)}. File id: {record_id}"
                     ) from e
                 await asyncio.sleep(delay)
+            finally:
+                # A cap crossed, a cancel, any other error: the partial body is removed on every way out.
+                # After a successful finish() the sink owns nothing, so this is a no-op then.
+                sink.discard()
