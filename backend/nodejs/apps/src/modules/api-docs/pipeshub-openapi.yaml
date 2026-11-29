@@ -30245,7 +30245,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     LicenseProcurementUnreachable:
-      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable (a price that is not well formed, or a checkout address that is not https on `checkout.stripe.com`). A key can still be got on its website and installed with `POST /license`."
+      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable (a price that is not well formed, or a checkout address that is not https on `checkout.stripe.com`). A key can still be got on its website and installed with `POST /license`. A checkout also answers 502, with no `reasonCode`, when another purchase was being saved at the same moment; trying again works."
       content:
         application/json:
           schema:

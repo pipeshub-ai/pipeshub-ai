@@ -322,23 +322,47 @@ interface StartedCheckout {
   claimToken: string;
   startedAt: string;
 }
-async function startedCheckouts(
-  store: LicenseStore,
-): Promise<StartedCheckout[]> {
-  const kept = (await store.read(CHECKOUT_KEY)) as {
-    checkouts?: unknown;
-  } | null;
+const checkoutsIn = (stored: unknown): StartedCheckout[] => {
+  const kept = stored as { checkouts?: unknown } | null;
   return Array.isArray(kept?.checkouts)
     ? (kept.checkouts as (Partial<StartedCheckout> | null)[]).filter(
         (item): item is StartedCheckout => isId(item?.claimToken),
       )
     : [];
+};
+const startedCheckouts = async (
+  store: LicenseStore,
+): Promise<StartedCheckout[]> => checkoutsIn(await store.read(CHECKOUT_KEY));
+
+/**
+ * Changes one stored value only if nobody changed it since it was read,
+ * trying again a few times; false when it kept moving.
+ */
+export type StoreUpdate = (
+  key: string,
+  change: (current: unknown) => unknown,
+) => Promise<boolean>;
+
+/** Adds or removes checkouts without losing one stored by a request running at the same moment. */
+async function changeCheckouts(
+  update: StoreUpdate,
+  change: (checkouts: StartedCheckout[]) => StartedCheckout[],
+): Promise<void> {
+  const changed = await update(CHECKOUT_KEY, (stored) => ({
+    checkouts: change(checkoutsIn(stored)),
+  }));
+  if (!changed) {
+    throw new BadGatewayError(
+      'Another purchase was being saved at the same moment. Try again.',
+    );
+  }
 }
 
 /** Starts a Stripe checkout; keeps the claim token here and gives the browser only the checkout address. */
 export async function startCheckout(
   store: LicenseStore,
   metricsConfig: MetricsConfigReader,
+  update: StoreUpdate,
   body: unknown,
 ): Promise<{ checkoutUrl: string }> {
   const { email: address, seats: count } = parse(checkoutBody, body);
@@ -354,12 +378,10 @@ export async function startCheckout(
   const { checkoutUrl, claimToken } = answer;
   // Checked before anything is kept: a refused answer leaves no claim token.
   if (!isStripeCheckout(checkoutUrl) || !isId(claimToken)) throw unusable();
-  await store.write(CHECKOUT_KEY, {
-    checkouts: [
-      { claimToken, startedAt: new Date().toISOString() },
-      ...(await startedCheckouts(store)),
-    ].slice(0, MAX_CHECKOUTS),
-  });
+  const startedAt = new Date().toISOString();
+  await changeCheckouts(update, (checkouts) =>
+    [{ claimToken, startedAt }, ...checkouts].slice(0, MAX_CHECKOUTS),
+  );
   return { checkoutUrl };
 }
 
@@ -403,12 +425,10 @@ export async function claimCheckout(
 }
 
 /** Forgets a checkout once its key is installed, so its token is not kept longer than needed. */
-export async function forgetCheckout(
-  store: LicenseStore,
+export const forgetCheckout = (
+  update: StoreUpdate,
   claimToken: string,
-): Promise<void> {
-  const checkouts = (await startedCheckouts(store)).filter(
-    (item) => item.claimToken !== claimToken,
+): Promise<void> =>
+  changeCheckouts(update, (checkouts) =>
+    checkouts.filter((item) => item.claimToken !== claimToken),
   );
-  await store.write(CHECKOUT_KEY, checkouts.length > 0 ? { checkouts } : null);
-}

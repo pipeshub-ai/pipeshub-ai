@@ -5,21 +5,27 @@
 
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
+import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'crypto';
 import express from 'express';
 import { Container } from 'inversify';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
-import { createLicenseRouter } from '../../../../src/ee/modules/license/license-boot';
+import {
+  createLicenseRouter,
+  encryptedLicenseStore,
+  encryptedUpdate,
+} from '../../../../src/ee/modules/license/license-boot';
 import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   CHECKOUT_KEY,
+  forgetCheckout,
   INSTALL_ID_KEY,
   metricsConfigReader,
   PROCUREMENT_API_URL_ENV,
+  startCheckout as beginCheckout,
 } from '../../../../src/ee/modules/license/license-procurement';
 import {
   LICENSE_FILES_KEY,
@@ -43,14 +49,72 @@ const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CLAIM_TOKEN = 'claim_token_never_leaves_the_server';
 
+/** Encryption with a fresh IV each time, like the real one: the same JSON never encrypts to the same text twice. */
+const ivEncryption = {
+  encrypt: (text: string): string => `iv:${randomUUID()}:${text}`,
+  decrypt: (text: string): string => {
+    if (!text.startsWith('iv:')) throw new Error('not encrypted');
+    return text.slice(3 + 36 + 1);
+  },
+};
+
+/**
+ * The configuration store in memory, as the routes use it: encrypted values,
+ * and compare-and-set on the stored text. `hold` pauses reads of a key so a
+ * test can line up requests that run at the same moment.
+ */
 class MemoryStore implements LicenseStore {
   data = new Map<string, string>();
-  async read(key: string): Promise<unknown> {
-    const value = this.data.get(key);
-    return value === undefined ? null : JSON.parse(value);
+  private held: {
+    key: string;
+    count: number;
+    lastInFirstOut: boolean;
+    waiting: (() => void)[];
+  } | null = null;
+  private readonly kv = {
+    get: async <T>(key: string): Promise<T | null> => {
+      await this.wait(key);
+      return (this.data.get(key) ?? null) as T | null;
+    },
+    set: async (key: string, value: unknown): Promise<void> => {
+      this.data.set(key, value as string);
+    },
+    compareAndSet: async <T>(
+      key: string,
+      expected: T | null,
+      next: T,
+    ): Promise<boolean> => {
+      if ((this.data.get(key) ?? null) !== expected) return false;
+      this.data.set(key, next as string);
+      return true;
+    },
+  };
+  private readonly inner = encryptedLicenseStore(this.kv, ivEncryption);
+  readonly update = encryptedUpdate(this.kv, ivEncryption);
+  read(key: string): Promise<unknown> {
+    return this.inner.read(key);
   }
-  async write(key: string, value: unknown): Promise<void> {
-    this.data.set(key, JSON.stringify(value));
+  write(key: string, value: unknown): Promise<void> {
+    return this.inner.write(key, value);
+  }
+  /** The next `count` reads of `key` wait until all have arrived, then go on together, oldest or newest first. */
+  hold(key: string, count: number, lastInFirstOut = false): void {
+    this.held = { key, count, lastInFirstOut, waiting: [] };
+  }
+  private async wait(key: string): Promise<void> {
+    const held = this.held;
+    if (!held || held.key !== key || held.count === 0) return;
+    held.count -= 1;
+    await new Promise<void>((resolve) => {
+      held.waiting.push(resolve);
+      if (held.count === 0) {
+        this.held = null;
+        const order = held.lastInFirstOut
+          ? [...held.waiting].reverse()
+          : held.waiting;
+        order.forEach((go) => go());
+      }
+    });
   }
 }
 
@@ -152,6 +216,7 @@ describe('licence: trial and purchase through the procurement site', () => {
           ),
           encryption,
         ),
+        store.update,
       ),
     );
     app.use(sendError);
@@ -582,6 +647,72 @@ describe('licence: trial and purchase through the procurement site', () => {
     });
   });
 
+  describe('checkouts started at the same moment', () => {
+    const tokens = (kept: unknown): string[] =>
+      (
+        (kept as { checkouts?: { claimToken: string }[] } | null)?.checkouts ??
+        []
+      ).map((item) => item.claimToken);
+    const tokenFor = (seats: unknown): string =>
+      `claim_token_for_${String(seats)}_users`;
+
+    beforeEach(() => {
+      replies.checkout = (body) => ({
+        status: 200,
+        body: {
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_1',
+          claimToken: tokenFor(body.seats),
+        },
+      });
+    });
+
+    it('keeps both claim tokens when two checkouts are stored together', async () => {
+      // Both read the stored list before either writes it.
+      store.hold(CHECKOUT_KEY, 2);
+      const answers = await Promise.all([
+        route('checkout', { email: 'buyer@example.com', seats: 25 }),
+        route('checkout', { email: 'buyer@example.com', seats: 30 }),
+      ]);
+      expect(answers.map((a) => a.status)).to.deep.equal([200, 200]);
+      expect(tokens(await store.read(CHECKOUT_KEY)).sort()).to.deep.equal(
+        [tokenFor(25), tokenFor(30)].sort(),
+      );
+    });
+
+    it('keeps a new checkout stored while a claimed one is forgotten', async () => {
+      await route('checkout', { email: 'buyer@example.com', seats: 25 });
+      // Both read the list; the forget goes last, so a blind write would drop the new token.
+      store.hold(CHECKOUT_KEY, 2, true);
+      await Promise.all([
+        forgetCheckout(store.update, tokenFor(25)),
+        beginCheckout(store, async () => null, store.update, {
+          email: 'buyer@example.com',
+          seats: 30,
+        }),
+      ]);
+      expect(tokens(await store.read(CHECKOUT_KEY))).to.deep.equal([
+        tokenFor(30),
+      ]);
+    });
+
+    it('answers 502 when the stored list keeps moving', async () => {
+      const moving = encryptedUpdate(
+        {
+          get: async <T>() => `iv:${randomUUID()}:{}` as T,
+          compareAndSet: async () => false,
+        },
+        ivEncryption,
+      );
+      let status = 0;
+      try {
+        await forgetCheckout(moving, tokenFor(25));
+      } catch (error) {
+        status = (error as BaseError).statusCode;
+      }
+      expect(status).to.equal(502);
+    });
+  });
+
   describe('checkout and claim', () => {
     const startCheckout = async () => {
       replies.checkout = {
@@ -719,7 +850,7 @@ describe('licence: trial and purchase through the procurement site', () => {
       expect(answer.status).to.equal(200);
       expect(answer.json).to.include({ claim: 'issued', installed: true });
       expect(answer.json.status.license).to.include({ type: 'pro', seats: 25 });
-      expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+      expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
     });
 
     it('refuses an issued key that fails verification and keeps nothing installed', async () => {

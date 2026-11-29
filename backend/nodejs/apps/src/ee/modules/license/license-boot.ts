@@ -65,6 +65,7 @@ import {
   startTrial,
   verifyTrial,
   type MetricsConfigReader,
+  type StoreUpdate,
 } from './license-procurement';
 import {
   installLicense,
@@ -149,6 +150,46 @@ export function encryptedClaims(
     release: (key) => kv.delete(key),
   };
 }
+
+/** How often a stored value is read again when another request changed it first. */
+const UPDATE_TRIES = 5;
+
+/**
+ * Changes one encrypted value only if it is still exactly what was read.
+ * Compared on the stored ciphertext: each encryption uses a new IV, so the
+ * same JSON encrypted again would never match.
+ */
+export function encryptedUpdate(
+  kv: Pick<KeyValueStoreService, 'get' | 'compareAndSet'>,
+  encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
+  tries: number = UPDATE_TRIES,
+): StoreUpdate {
+  return async (key, change) => {
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const current =
+        stored === null || stored === ''
+          ? null
+          : (JSON.parse(encryption.decrypt(stored)) as unknown);
+      const next = encryption.encrypt(JSON.stringify(change(current)));
+      if (await kv.compareAndSet<string>(key, stored, next)) return true;
+    }
+    return false;
+  };
+}
+
+let update: StoreUpdate | null = null;
+/** The configured store's compare-and-set update, opened on first use like the store. */
+const defaultUpdate: StoreUpdate = (key, change) => {
+  if (!update) {
+    const config = loadConfigurationManagerConfig();
+    update = encryptedUpdate(
+      KeyValueStoreService.getInstance(config),
+      EncryptionService.getInstance(config.algorithm, config.secretKey),
+    );
+  }
+  return update(key, change);
+};
 
 let claims: Pick<GraceReminderDeps, 'claim' | 'release'> | null = null;
 const configuredClaims = (): Pick<GraceReminderDeps, 'claim' | 'release'> => {
@@ -337,6 +378,7 @@ export function createLicenseRouter(
   container: Container,
   licenseStore: LicenseStore = defaultStore,
   metricsConfig: MetricsConfigReader = defaultMetricsConfig,
+  updateStored: StoreUpdate = defaultUpdate,
 ): Router {
   const router = Router();
   // Resolved per request, so mounting needs nothing from the container yet.
@@ -450,14 +492,21 @@ export function createLicenseRouter(
   );
   adminPost('/quote', (body) => quote(licenseStore, body));
   adminPost('/checkout', (body) =>
-    startCheckout(licenseStore, metricsConfig, body),
+    startCheckout(licenseStore, metricsConfig, updateStored, body),
   );
   adminPost('/checkout/claim', async (body) => {
     const claimed = await claimCheckout(licenseStore, body);
     // `claim`, not `status`: the install result's `status` is the licence view.
     if (claimed.status === 'pending') return { claim: 'pending' };
     const result = await install(claimed.key, 'purchase');
-    await forgetCheckout(licenseStore, claimed.claimToken);
+    // The key is in: a token that could not be forgotten is only a stale entry, never a reason to answer an error.
+    await forgetCheckout(updateStored, claimed.claimToken).catch(
+      (error: unknown) => {
+        logger.warn('Could not forget a claimed checkout', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
     return { claim: 'issued', ...result };
   });
   return router;
