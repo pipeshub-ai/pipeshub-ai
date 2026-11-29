@@ -299,13 +299,16 @@ Two more exceptions:
 - A store that refuses `ACL SETUSER` (some managed Redis offerings): create the new user with the lines
   `node dist/scripts/component-acl.js` prints, and delete the old user yourself (`ACL DELUSER`) after step 3; Node
   manages no user there. Run the script while the `_PREVIOUS` variable is still set: it then also prints the old
-  key's user (`previous user pipeshub-<component>-<fingerprint>`), which is the one to delete.
+  key's user (`previous user pipeshub-<component>-<fingerprint>`), which is the one to delete. First check that no
+  other install on the same Redis was given the same component key: the user name comes from the key alone, so
+  installs sharing a key share the user, and deleting it cuts theirs off too.
 - Node deletes only the users it recorded applying, in the set `harness:component-logins:<kvPrefix><component>`
   under the install's key namespace (`REDIS_KEY_NAMESPACE`, then `REDIS_KV_PREFIX`, default `pipeshub:kv:`); the
   previous key's user is recorded in step 2. Delete a user by hand only when you know it is this install's: it is
   in that set (`SMEMBERS`), or it is the `previous user` `component-acl.js` printed for the key you rotated away
-  from. A name in the set with no user behind it is a retirement that stopped after the delete; a later publish
-  drops it. Leave every other `pipeshub-<component>-<fingerprint>` user that `ACL LIST` shows alone: user names carry
+  from. The set never shrinks, so a name in it with no user behind it is normal: a user Node already retired, or one
+  whose create failed or stopped after the name was recorded (the next publish creates it, or retires it if its key
+  is no longer configured). Leave every other `pipeshub-<component>-<fingerprint>` user that `ACL LIST` shows alone: user names carry
   only a fingerprint of the key, so on a Redis that other installs share (lane stacks on one host, a shared managed
   Redis) it may be another install's, and deleting it cuts that install's component off its store. A user left by
   a rotation on a release before this record existed, which you can no longer name, stays: it has rights only to

@@ -59,14 +59,17 @@ to it. The component holds one key only.
   `harness:component-logins:<kvPrefix><component>` under the install's key namespace and KV prefix (user names carry
   only the key's fingerprint, so name alone cannot tell this install's old user from another install's on the same
   Redis; installs may share a namespace and differ only in prefix) and deletes the recorded users that are neither
-  the current nor the previous key's. A user exists only while it is recorded: Node records it before creating it,
-  and creates it in a MULTI/EXEC (ACL commands cannot run in a script) that rewrites its record entry; a record write
-  that fails there is written again before the publish fails. Retirement deletes the user first and unrecords it
-  only once `ACL GETUSER` finds it gone, in a transaction that WATCHes the record on a connection of its own, so a
-  replica that re-applies the user in between aborts the unrecord. A failed delete, a stop between the steps or a
-  concurrent re-apply leaves at worst a recorded user that no longer exists, which the next publish unrecords; never
-  an enabled user no publish would retire (PR #6782 review: deleting and unrecording in one transaction left the
-  user enabled and unrecorded when the delete failed as EXEC ran). It deletes them only after reading
+  the current nor the previous key's. The record is grow-only: Node adds the name (`SADD`) before it creates the
+  user and never removes one, so an enabled user is always recorded, whatever fails or stops after, on any replica.
+  A record Redis cannot write fails the apply before any user exists. Every publish then runs `ACL DELUSER` for each
+  recorded name of the component's shape that is not kept; deleting a user that is gone deletes nothing, and a
+  refused delete fails the publish, which retries it. The record holds one short name per rotation. (PR #6782
+  review rejected removing names: deleting and unrecording in one MULTI left a user enabled and unrecorded when the
+  delete failed as EXEC ran, and a check-then-unrecord needs WATCH and a dedicated connection for a race a record
+  that never shrinks does not have.) On a Redis Cluster each node keeps its own ACL users and a keyless command
+  reaches one node, so `ACL SETUSER` and `ACL DELUSER` run on every master; a master that refuses or fails fails the
+  apply (retried), a master added later gets the users on the next publish, and only every master refusing
+  `SETUSER` is taken for a store that manages its own users. It deletes them only after reading
   the record and then confirming that the document is still sealed under its own current key; a replica writes the
   document before it records its user, so a replica that finds a newer user in the record finds the newer document
   too and deletes nothing.
