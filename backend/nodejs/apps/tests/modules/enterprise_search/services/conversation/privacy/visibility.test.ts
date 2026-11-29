@@ -2740,6 +2740,46 @@ describe('the reader check: who may see an answer', () => {
       expect(bob.verdicts.get(String(q._id))).to.include({ verdict: 'visible' })
     })
 
+    it("Dana's answers to cards reach Bob and Carol only as answered; Dana gets her own whole", async () => {
+      type Row = ReaderRow & Record<string, unknown>
+      const CARD = 'Which code word do you want: CANARY-PICK-1 or CANARY-PICK-2?'
+      const PICKS = `User selections:\n1. "${CARD}" → CANARY-PICK-1`
+      const asked = question('@assistant which code word?')
+      const card: Row = {
+        _id: nextId(),
+        sessionId: ROOM,
+        orgId: ORG,
+        messageType: 'tool_call',
+        requestedBy: DANA,
+        inReplyTo: asked._id,
+        content: '',
+        tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: CARD }] } }],
+      }
+      // Bound to its card, as the app sends it; in the card's words with no binding; an approval's decision.
+      const bound: Row = { ...question(PICKS), answersCard: card._id }
+      const unbound: Row = question(`  ${PICKS}`)
+      const decided: Row = question('Tool approval: allow')
+      const rows = [asked, card, bound, unbound, decided]
+      const w = world(rows)
+      const perRecordView = async <M extends object>(list: M[]): Promise<M[]> => list
+      const read = async (who: string) =>
+        (await readerView(reader(who), session, rows, { deps: off(w), member: true, perRecordView })).rows as Row[]
+      const byId = (got: Row[], id: unknown) => got.find((r) => String(r._id) === String(id)) as Row
+      for (const who of [BOB, CAROL]) {
+        const got = await read(who)
+        expect(byId(got, bound._id).content, who).to.equal('User selections:\nAnswered a question from the assistant.')
+        expect(byId(got, unbound._id).content, who).to.equal('User selections:\nAnswered a question from the assistant.')
+        expect(byId(got, decided._id).content, who).to.equal('Tool approval:\nAnswered a question from the assistant.')
+        expect(JSON.stringify([byId(got, bound._id), byId(got, unbound._id)]), who).to.not.include('CANARY-PICK')
+        expect(byId(got, asked._id).content, who).to.equal('@assistant which code word?')
+      }
+      const dana = await read(DANA)
+      expect(byId(dana, bound._id).content).to.equal(PICKS)
+      expect(byId(dana, unbound._id).content).to.equal(`  ${PICKS}`)
+      expect(byId(dana, decided._id).content).to.equal('Tool approval: allow')
+      expect(w.asked).to.deep.equal([])
+    })
+
     it("the sender's history goes as their own filter left it, sealed", async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
       const w = world([a])

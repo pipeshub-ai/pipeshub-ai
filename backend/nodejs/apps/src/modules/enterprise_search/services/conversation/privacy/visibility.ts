@@ -3808,7 +3808,10 @@ interface Judged {
   judge?: Judge;
 }
 
-/** Every row shown, to be shaped by the per-record view; nothing asked, nothing stored. */
+/**
+ * Every row shown, to be shaped by the per-record view; nothing asked, nothing stored. Someone else's answer to a card
+ * is read only as answered (`cardWithheld`), as the label rule reads it.
+ */
 const perRecordJudged = (
   reader: Reader,
   rows: readonly ReaderRow[],
@@ -3819,10 +3822,15 @@ const perRecordJudged = (
   for (const row of rows) {
     const id = idOf(row._id);
     if (id === undefined) continue;
+    const own = rowAuthorOf(row, ownerId) === reader.userId;
+    const card =
+      answeredCardOf(row) !== undefined ||
+      isApprovalAnswer(row) ||
+      isUnboundCardAnswer(row);
     verdicts.set(id, {
       verdict: 'visible',
-      basis:
-        rowAuthorOf(row, ownerId) === reader.userId ? 'asker' : 'before_labels',
+      basis: own ? 'asker' : 'before_labels',
+      ...(!own && card && { cardWithheld: true as const }),
       validUntil: now + VERDICT_TTL_MS,
     });
   }
@@ -5795,12 +5803,19 @@ export async function readerView<M extends object>(
       if (id === undefined || !isPlain(hidden)) return;
       verdicts.set(id, perRecordVerdict(hidden));
     });
+    const viewedRows = withoutLabels(viewer, asRows, shown, verdicts, {
+      ownerId,
+      before,
+      agentThread: session?.agentRoomId != null,
+      now,
+    });
     return {
-      rows: withoutLabels(viewer, asRows, shown, verdicts, {
-        ownerId,
-        before,
-        agentThread: session?.agentRoomId != null,
-        now,
+      // Someone else's answer to a card reads only as answered, as under the label rule.
+      rows: viewedRows.map((view, i) => {
+        const id = idOf(asRows[i]?._id);
+        return id !== undefined && verdicts.get(id)?.cardWithheld === true
+          ? withheldCardAnswer({ ...view, content: asRows[i]?.content })
+          : view;
       }),
       verdicts,
     };
