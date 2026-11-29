@@ -23,7 +23,7 @@ from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 
 logging.disable(logging.WARNING)
 LANG = {".py": "python", ".ts": "typescript", ".js": "javascript", ".go": "go", ".rs": "rust", ".java": "java",
-        ".kt": "kotlin", ".cs": "csharp", ".php": "php", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp"}
+        ".kt": "kotlin", ".cs": "csharp", ".php": "php", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp", ".cc": "cpp", ".hh": "cpp"}
 PARSER = CodeFileParser()
 
 

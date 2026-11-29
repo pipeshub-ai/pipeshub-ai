@@ -172,6 +172,7 @@ async def build_partitioned_edges(
     log = log or logging.getLogger(__name__)
     fence = fence or eb._no_fence
     started = time.monotonic()
+    gc_counts: dict[str, int] = {}
 
     def phase(name: str, **fields: object) -> None:
         log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
@@ -179,6 +180,14 @@ async def build_partitioned_edges(
             with open("/proc/self/statm") as f:
                 rss = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
             print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB {name} {fields}", flush=True)
+        if os.environ.get("CODE_GRAPH_GC_COUNTS") and name in ("bindings batch", "partition"):
+            import collections
+            now = collections.Counter(type(o).__name__ for o in gc.get_objects())
+            grew = {k: v - gc_counts.get(k, 0) for k, v in now.items() if v - gc_counts.get(k, 0) > 5000}
+            gc_counts.clear()
+            gc_counts.update(now)
+            print(f"GC {name} {fields} objects={sum(now.values())} grew={dict(sorted(grew.items(), key=lambda kv: -kv[1])[:6])}",
+                  flush=True)
         if os.environ.get("CODE_GRAPH_TRACEMALLOC") and name in ("blocks indexed", "repo globals taken", "bindings batch", "partition"):
             import tracemalloc
             if tracemalloc.is_tracing():
