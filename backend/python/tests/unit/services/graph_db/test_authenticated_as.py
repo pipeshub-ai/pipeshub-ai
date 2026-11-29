@@ -45,7 +45,7 @@ class TestAppListsIncludeLinkedConnectors:
         provider = _arango()
         provider.execute_query = AsyncMock(return_value=["own-1", "jira-1"])
 
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
+        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
 
         provider.execute_query.assert_awaited_once()
         query = provider.execute_query.await_args.args[0]
@@ -58,7 +58,7 @@ class TestAppListsIncludeLinkedConnectors:
         provider = _neo4j()
         provider.client.execute_query = AsyncMock(return_value=[{"app_id": "own-1"}, {"app_id": "jira-1"}])
 
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
+        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
 
         provider.client.execute_query.assert_awaited_once()
         query = provider.client.execute_query.await_args.args[0]

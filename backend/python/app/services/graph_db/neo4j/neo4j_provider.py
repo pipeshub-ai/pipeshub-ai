@@ -9311,7 +9311,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 RETURN app
                 UNION
                 WITH u
-                MATCH (u)-[:PERMISSION {type: 'USER'}]->(:Teams)-[:USER_APP_RELATION]->(app:App)
+                MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app:App)
+                // Only a team and an app of the request's organization count
+                WHERE team.orgId = $org_id AND app.orgId = $org_id
                 RETURN app
                 UNION
                 WITH u
@@ -9320,8 +9322,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 RETURN app
                 UNION
                 WITH u
-                MATCH (u)-[:PERMISSION {type: 'USER'}]->(:Teams)-[:PERMISSION {type: 'TEAM'}]->(app:App {type: $kb_type})
-                WHERE app.orgId = $org_id
+                MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:PERMISSION {type: 'TEAM'}]->(app:App {type: $kb_type})
+                WHERE app.orgId = $org_id AND team.orgId = $org_id
                 RETURN app
                 UNION
                 WITH principals
@@ -9361,7 +9363,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UNWIND principals AS principal
                 WITH principal.user AS pu, principal.connectorId AS linked_connector, record_level_app_ids
                 MATCH (pu)-[:PERMISSION {type: 'USER'}]->(grp)
-                WHERE grp:Group OR grp:Role
+                WHERE (grp:Group OR grp:Role) AND (grp.orgId = $org_id OR (coalesce(grp.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: grp.connectorId}) WHERE kh_pa.orgId = $org_id }))
                 MATCH (grp)-[:PERMISSION]->(rg:RecordGroup)
                 WHERE (linked_connector IS NULL OR rg.connectorId = linked_connector)
                   AND rg.orgId = $org_id
@@ -9382,6 +9384,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UNWIND principals AS principal
                 WITH principal.user AS pu, principal.connectorId AS linked_connector, record_level_app_ids
                 MATCH (pu)-[:PERMISSION {type: 'USER'}]->(team:Teams)
+                WHERE team.orgId = $org_id
                 MATCH (team)-[:PERMISSION {type: 'TEAM'}]->(rg:RecordGroup)
                 WHERE (linked_connector IS NULL OR rg.connectorId = linked_connector)
                   AND rg.orgId = $org_id
@@ -19371,7 +19374,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             }}
             OR EXISTS {{
                 MATCH ({principal_var})-[:PERMISSION {{type: 'USER'}}]->(via)-[:PERMISSION]->(granted)
-                WHERE (via:Group OR via:Role OR via:Teams)
+                WHERE {cypher_principal_of_org('via', app_var + '.orgId')}
                   AND (granted:Record OR granted:RecordGroup)
                   AND granted.connectorId = {app_var}.id
                   AND coalesce(granted.isDeleted, false) = false
@@ -19756,6 +19759,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {scope: $team_scope})
         WITH u, collect(DISTINCT a1.id) AS direct_ids
         OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {scope: $team_scope})
+        WHERE t.orgId = a2.orgId AND u.orgId = a2.orgId
         WITH direct_ids, collect(DISTINCT a2.id) AS team_ids
         WITH direct_ids + team_ids AS all_ids
         UNWIND all_ids AS app_id
@@ -20986,6 +20990,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_t)
             WITH kh_link,
                  collect(DISTINCT CASE WHEN kh_e.type = 'USER' AND (kh_t:Group OR kh_t:Role OR kh_t:Teams)
+                                            AND {cypher_principal_of_org('kh_t', '$org_id')}
                                        THEN kh_t END) AS kh_badges,
                  collect(DISTINCT CASE WHEN (kh_t:Record OR kh_t:RecordGroup)
                                         AND kh_t.connectorId = kh_link.connectorId
@@ -21072,6 +21077,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
+            WHERE {cypher_principal_of_org('kh_b', 'u.orgId')}
             WITH u, collect(DISTINCT kh_b) AS kh_badges
             OPTIONAL MATCH (u)-[:BELONGS_TO]->(kh_org:Organization)
             WITH u, kh_badges, collect(DISTINCT kh_org) AS kh_orgs
@@ -21087,6 +21093,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_b)
                 WITH collect(DISTINCT CASE WHEN kh_e.type = 'USER'
                                             AND (kh_b:Group OR kh_b:Role OR kh_b:Teams)
+                                            AND {cypher_principal_of_org('kh_b', 'u.orgId')}
                                            THEN kh_b END) AS kh_badges,
                      collect(DISTINCT CASE WHEN (kh_b:Record OR kh_b:RecordGroup)
                                             AND {granted.format(v="kh_b")}
@@ -21621,6 +21628,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """
             MATCH (u:User {id: $user_key})
             OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(kh_b:Group|Role|Teams)
+            WHERE ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
             WITH u, collect(DISTINCT kh_b.id) AS kh_badges
             OPTIONAL MATCH (u)-[:BELONGS_TO]->(kh_org:Organization)
             WITH u, kh_badges, collect(DISTINCT kh_org.id) AS kh_orgs
@@ -21628,6 +21636,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User)
                 OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_lb)
                 WHERE (kh_lb:Group OR kh_lb:Role OR kh_lb:Teams) AND kh_e.type = 'USER'
+                  AND ((kh_lb:Teams AND kh_lb.orgId = u.orgId) OR ((kh_lb:Group OR kh_lb:Role) AND (kh_lb.orgId = u.orgId OR (coalesce(kh_lb.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_lb.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
                 RETURN collect(DISTINCT [kh_link.connectorId, kh_src.id])
                        + collect(DISTINCT [kh_link.connectorId, kh_lb.id]) AS kh_linked
             }
@@ -21694,6 +21703,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """
             MATCH (u:User {id: $user_key})
             OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(kh_b:Group|Role|Teams)
+            WHERE ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
             WITH u, collect(DISTINCT kh_b.id) AS kh_badges
             OPTIONAL MATCH (u)-[:BELONGS_TO]->(kh_org:Organization)
             WITH u, kh_badges, collect(DISTINCT kh_org.id) AS kh_orgs
@@ -21702,6 +21712,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WHERE kh_link.connectorId = $connector_id
                 OPTIONAL MATCH (kh_src)-[kh_e:PERMISSION]->(kh_b)
                 WHERE (kh_b:Group OR kh_b:Role OR kh_b:Teams) AND kh_e.type = 'USER'
+                  AND ((kh_b:Teams AND kh_b.orgId = u.orgId) OR ((kh_b:Group OR kh_b:Role) AND (kh_b.orgId = u.orgId OR (coalesce(kh_b.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: kh_b.connectorId}) WHERE kh_pa.orgId = u.orgId }))))
                 RETURN collect(DISTINCT kh_src.id) + collect(DISTINCT kh_b.id) AS kh_linked
             }
             RETURN [u.id] + kh_badges + kh_orgs + kh_linked AS grantees
@@ -26367,22 +26378,35 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def get_user_app_ids(
         self,
         user_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> list[str]:
         """Get list of app IDs the user has access to.
 
         Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
         so hidden KBs (e.g. a project's linked file collection) are excluded
         here rather than threading an extra flag through every caller.
+
+        Scoped to ``org_id`` (else the request's bound organisation): the user and every app returned are of it.
+        With no organisation the answer is empty.
         """
+        org = request_org(org_id)
+        if not org:
+            return []
         try:
             query = """
             MATCH (u:User {id: $user_key})
+            WHERE u.orgId = $org_id
             OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(app1:App)
+            WHERE app1.orgId = $org_id
+            // Only a team of the app's own organization counts, and the user's own organization is the app's
             OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app2:App)
+            WHERE team.orgId = $org_id AND team.orgId = app2.orgId AND u.orgId = app2.orgId
             // Connectors the user authenticated as another source account
             OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(:User)
             OPTIONAL MATCH (app3:App {id: linked.connectorId})
+            WHERE app3.orgId = $org_id
             WITH collect(DISTINCT app1) + collect(DISTINCT app2) + collect(DISTINCT app3) AS app_list
             UNWIND app_list AS app
             WITH app WHERE app IS NOT NULL AND coalesce(app.isHidden, false) = false
@@ -26390,7 +26414,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """
             results = await self.client.execute_query(
                 query,
-                parameters={"user_key": user_key},
+                parameters={"user_key": user_key, "org_id": org},
                 txn_id=transaction
             )
             return [r["app_id"] for r in results if r.get("app_id")] if results else []
@@ -26417,7 +26441,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE app1.orgId = $org_id
             OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)
                             -[:PERMISSION {type: 'TEAM'}]->(app2:App)
-            WHERE app2.orgId = $org_id
+            WHERE app2.orgId = $org_id AND team.orgId = $org_id
             WITH collect(DISTINCT app1) + collect(DISTINCT app2) AS app_list
             UNWIND app_list AS app
             WITH app WHERE app IS NOT NULL AND coalesce(app.isHidden, false) = false

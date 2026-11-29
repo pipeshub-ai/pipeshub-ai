@@ -682,8 +682,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_user_app_ids(self, user_key: str, transaction: str | None=None) -> list[str]:
-        """Get list of app IDs the user has access to."""
+    async def get_user_app_ids(self, user_key: str, transaction: str | None=None, *, org_id: str | None=None) -> list[str]:
+        """Get list of app IDs the user has access to, all of ``org_id`` (else the request's bound org; none gives an empty list)."""
         pass
 
     @abstractmethod

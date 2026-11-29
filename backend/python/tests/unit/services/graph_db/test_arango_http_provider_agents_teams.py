@@ -1081,15 +1081,15 @@ class TestGetUserAppIds:
         """The user-app relation, direct or through a team: an extension hook,
         not the gate, as on Neo4j."""
         connected_provider.execute_query = AsyncMock(return_value=["a1", "a2"])
-        result = await connected_provider.get_user_app_ids("u1")
+        result = await connected_provider.get_user_app_ids("u1", org_id="org-1")
         assert result == ["a1", "a2"]
-        assert connected_provider.execute_query.await_args.kwargs["bind_vars"] == {"user_from": "users/u1"}
+        assert connected_provider.execute_query.await_args.kwargs["bind_vars"] == {"user_from": "users/u1", "org_id": "org-1"}
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_app_ids("u1")
+            await connected_provider.get_user_app_ids("u1", org_id="org-1")
 
 
 class TestGetUserPermissionAppIds:

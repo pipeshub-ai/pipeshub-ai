@@ -2989,8 +2989,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
                 FILTER DOCUMENT(perm._to) != null
+                LET org_team_doc = DOCUMENT(perm._to)
                 FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
                     FILTER app.scope == @team_scope
+                    FILTER app.orgId != null AND org_team_doc.orgId == app.orgId AND user_doc.orgId == app.orgId
                     RETURN app._key
         )
         FOR key IN UNION_DISTINCT(direct_keys, team_keys)
@@ -9650,6 +9652,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         OR STARTS_WITH(perm._to, "{role}/")
                         OR STARTS_WITH(perm._to, "{team}/")
                     FILTER DOCUMENT(perm._to) != null
+                    LET kh_pdoc = DOCUMENT(perm._to)
+                    LET kh_app_org = FIRST(FOR kh_ao IN apps FILTER kh_ao._key == {app_key_expr} RETURN kh_ao.orgId)
+                    FILTER ((IS_SAME_COLLECTION("teams", kh_pdoc) AND (kh_app_org != null AND kh_pdoc.orgId == kh_app_org)) OR ((IS_SAME_COLLECTION("groups", kh_pdoc) OR IS_SAME_COLLECTION("roles", kh_pdoc)) AND (kh_app_org != null AND (kh_pdoc.orgId == kh_app_org OR (NOT_NULL(kh_pdoc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_pdoc.connectorId RETURN kh_pa.orgId) == kh_app_org)))))
                     FOR perm2 IN {perm}
                         FILTER perm2._from == perm._to
                         FILTER STARTS_WITH(perm2._to, "{rec}/") OR STARTS_WITH(perm2._to, "{rg}/")
@@ -20592,6 +20597,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
                         // A group, role or team counts only while it exists, as the user's own do (_kh_gate_aql).
                         FILTER DOCUMENT(p._to) != null
+                        LET kh_bdoc = DOCUMENT(p._to)
+                        FILTER ((IS_SAME_COLLECTION("teams", kh_bdoc) AND (u.orgId != null AND kh_bdoc.orgId == u.orgId)) OR ((IS_SAME_COLLECTION("groups", kh_bdoc) OR IS_SAME_COLLECTION("roles", kh_bdoc)) AND (u.orgId != null AND (kh_bdoc.orgId == u.orgId OR (NOT_NULL(kh_bdoc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_bdoc.connectorId RETURN kh_pa.orgId) == u.orgId)))))
                         RETURN p._to
                 ))
                 FOR g IN src_grantees
@@ -24061,25 +24068,38 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def get_user_app_ids(
         self,
         user_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> list[str]:
         """Get list of app IDs the user has access to: direct User->App and via User->Team->App.
 
         Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
         so hidden KBs (e.g. a project's linked file collection) are excluded
         here rather than threading an extra flag through every caller.
+
+        Scoped to ``org_id`` (else the request's bound organisation): the user and every app returned are of it.
+        With no organisation the answer is empty.
         """
+        org = request_org(org_id)
+        if not org:
+            return []
         try:
             user_from = f"{CollectionNames.USERS.value}/{user_key}"
             apps = await self.execute_query(
                 f"""
-                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} RETURN app)
+                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER app.orgId == @org_id RETURN app)
                 LET via_team = (
                     FOR perm IN {CollectionNames.PERMISSION.value}
                         FILTER perm._from == @user_from AND perm.type == "USER"
                         FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
                         FILTER DOCUMENT(perm._to) != null
+                        LET org_team_doc = DOCUMENT(perm._to)
+                        LET org_user_doc = DOCUMENT(@user_from)
                         FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
+                            // Only a team of the app's own organization counts, and the user's is the app's
+                            FILTER app.orgId != null AND org_team_doc.orgId == app.orgId AND org_user_doc.orgId == app.orgId
+                            FILTER org_team_doc.orgId == @org_id
                             RETURN app
                 )
                 // Connectors the user authenticated as another source account
@@ -24087,14 +24107,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                         FILTER link._from == @user_from
                         LET app = DOCUMENT("{CollectionNames.APPS.value}", link.connectorId)
-                        FILTER app != null
+                        FILTER app != null AND app.orgId == @org_id
                         RETURN app
                 )
                 FOR app IN UNION_DISTINCT(direct, via_team, linked)
                     FILTER app.isHidden != true
                     RETURN app._key
                 """,
-                bind_vars={"user_from": user_from},
+                bind_vars={"user_from": user_from, "org_id": org},
                 transaction=transaction,
             )
             return [k for k in apps or [] if k]
@@ -24135,6 +24155,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER perm._from == user_from AND perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
                     FILTER DOCUMENT(perm._to) != null
+                    FILTER DOCUMENT(perm._to).orgId == @org_id
                     RETURN SPLIT(perm._to, '/')[1]
             )
 
@@ -27328,11 +27349,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         LET principals = APPEND([{{ from: user_from, connectorId: null }}], links, true)
 
+        // Only a team of the request's organization counts
         LET user_team_ids = (
             FOR perm IN {permission}
                 FILTER perm._from == user_from AND perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{teams}/")
                 FILTER DOCUMENT(perm._to) != null
+                FILTER DOCUMENT(perm._to).orgId == @org_id
                 RETURN perm._to
         )
 
@@ -27344,6 +27367,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET team_apps = (
             FOR team_id IN user_team_ids
                 FOR app IN 1..1 OUTBOUND team_id {user_app_relation}
+                    FILTER app.orgId == @org_id
                     RETURN app
         )
 
@@ -27415,6 +27439,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR group, userEdge IN 1..1 ANY p.from {permission}
                 FILTER userEdge.type == "USER"
                 FILTER IS_SAME_COLLECTION("{groups}", group) OR IS_SAME_COLLECTION("{roles}", group)
+                FILTER (@org_id != null AND (group.orgId == @org_id OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @org_id)))
                 FOR rg, groupEdge IN 1..1 ANY group._id {permission}
                     FILTER groupEdge.type == "GROUP" OR groupEdge.type == "ROLE"
                     FILTER IS_SAME_COLLECTION("{record_groups}", rg)
@@ -27441,6 +27466,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER teamPerm._from == p.from AND teamPerm.type == "USER"
                 FILTER STARTS_WITH(teamPerm._to, "{teams}/")
                 FILTER DOCUMENT(teamPerm._to) != null
+                FILTER DOCUMENT(teamPerm._to).orgId == @org_id
                 FOR perm IN {permission}
                     FILTER perm._from == teamPerm._to AND perm.type == "TEAM"
                     FILTER STARTS_WITH(perm._to, "{record_groups}/")

@@ -3298,7 +3298,7 @@ class TestDuplicateAndSyncOperations:
         # Knowledge Hub then reports as "No items found" for files that exist.
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1")
+            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
         with pytest.raises(RuntimeError):
             await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
 

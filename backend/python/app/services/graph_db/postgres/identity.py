@@ -681,8 +681,10 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
-    async def get_user_app_ids(self, user_key: str, transaction: str | None = None) -> list[str]:
+    async def get_user_app_ids(self, user_key: str, transaction: str | None = None, *, org_id: str | None = None) -> list[str]:
         """Apps the user is linked to, directly, through a team, or by authenticating as another account; hidden ones left out."""
+        if org_id is not None and org_id != current_org_id():     # a request of another org than the one the read is bound to: nothing
+            return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_app_ids */ WITH ids AS (
               SELECT e.to_id AS app FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps'
               UNION SELECT t.to_id FROM graph.edges p JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id

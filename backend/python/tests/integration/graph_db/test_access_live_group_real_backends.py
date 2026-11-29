@@ -207,7 +207,7 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
     w, g = teams, teams.graph
     u, live, gone = w.sid("u"), "own-live", "own-gone"
     kbs, _, _ = await g.list_user_knowledge_bases(u, w.org, 0, 100)
-    app_ids = {w.plain(a) for a in await g.get_user_app_ids(u)}
+    app_ids = {w.plain(a) for a in await g.get_user_app_ids(u, org_id=w.org)}
     got = {
         "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u, org_id=w.org) for h in (live, gone)},
         "kbs listed": {w.plain(k["id"]) for k in kbs},
