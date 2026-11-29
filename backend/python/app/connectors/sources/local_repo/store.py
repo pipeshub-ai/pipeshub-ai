@@ -166,11 +166,6 @@ def _syncfs(path: Path) -> bool:
         os.close(fd)
 
 
-def _held(size: int, blocks: int) -> int:
-    """What a row holds on disk: its recorded blocks, or the whole blocks of its size for a row that did not record them."""
-    return max(blocks, budget.physical(size))
-
-
 def _physical_of(db_file: Path) -> int:
     """One repository's physical bytes, from its database (the summary's rebuild reads these)."""
     with ManifestDB(db_file).read() as conn:
@@ -533,6 +528,7 @@ class Repo:
         conn.execute("DELETE FROM pins")
         conn.execute("DELETE FROM sync_cursor")  # a cursor's generation no longer names what it read
         count, total = ManifestDB.recount(conn)
+        ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])  # the earlier release wrote its own figure over the one the triggers keep
         ManifestDB.set_meta(conn, "file_count", count)
         ManifestDB.set_meta(conn, "total_bytes", total)
         for key, name in (("committedAt", "c_committed_at"), ("codeChangedAt", "c_code_changed_at")):
@@ -618,7 +614,6 @@ class Repo:
             conn.execute("UPDATE files SET born = ? WHERE state = ?", (ManifestDB.generation(conn), COMMITTED))
             ManifestDB.set_meta(conn, "file_count", len(rows))
             ManifestDB.set_meta(conn, "total_bytes", sum(r[2] for r in rows))
-            ManifestDB.set_meta(conn, "physical_bytes", sum(_held(r[2], r[3]) for r in rows))
             ManifestDB.set_meta(conn, "imported_from", digest)
             ManifestDB.bump_seq(conn)
         shutil.rmtree(self.staging, ignore_errors=True)  # the older layout, now in objects/
@@ -1595,7 +1590,6 @@ class Repo:
         conn.execute("DELETE FROM files WHERE path = ?", (path,))
         ManifestDB.bump(conn, -1, -row[1])
         ManifestDB.bump_seq(conn)
-        ManifestDB.add_physical(conn, -_held(row[1], row[2]))
         if row[3] == STAGED:
             doomed.append(row[0])
             conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (row[0],))
@@ -1663,8 +1657,6 @@ class Repo:
                 budget.write_reservation(base, name, room)
             with _Reservation(base, name) as res, db.tx() as conn:
                 count, total = ManifestDB.counters(conn)
-                held_before = int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
-                held = held_before
                 stored_bytes = 0
                 for entry in files:
                     try:
@@ -1697,7 +1689,10 @@ class Repo:
                     if ManifestDB.has_below(conn, path):
                         rejected.append({"path": path, "reason": "invalid_path"})  # a directory with files in it; the client sends those deletions first
                         continue
-                    growth = budget.physical(len(data)) - (_held(old[1], old[2]) if old else 0)
+                    shared = ManifestDB.has_object(conn, hashlib.sha256(data).hexdigest())  # bytes some row already names cost nothing more
+                    growth = 0 if shared else budget.physical(len(data))
+                    if old is not None and old[3] == STAGED and old[0] != hashlib.sha256(data).hexdigest() and ManifestDB.ref_count(conn, old[0]) == 1:
+                        growth -= budget.physical(old[1])  # the staged bytes this upload replaces are named by no other row: they go
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
                         continue
@@ -1712,8 +1707,6 @@ class Repo:
                             count -= 1
                             total -= gone[1]
                             user_total -= gone[1]
-                            held -= _held(gone[1], gone[2])
-                            room += _held(gone[1], gone[2])
                     sha = hashlib.sha256(data).hexdigest()
                     try:
                         blocks = self._put_object(sha, data, written)
@@ -1736,14 +1729,11 @@ class Repo:
                         count += 1
                     total += len(data) - old_size
                     user_total += len(data) - old_size
-                    new_held = max(blocks, budget.physical(len(data)))
-                    held += new_held - (_held(old[1], old[2]) if old else 0)
-                    room -= new_held - (_held(old[1], old[2]) if old else 0)
+                    room -= growth
                     stored_bytes += len(data)
                     stored.append(path)
                 ManifestDB.set_meta(conn, "file_count", count)
                 ManifestDB.set_meta(conn, "total_bytes", total)
-                ManifestDB.set_meta(conn, "physical_bytes", max(held, 0))
                 pending = int(ManifestDB.get_meta(conn, "pending_upload_bytes", "0") or 0)
                 ManifestDB.set_meta(conn, "pending_upload_bytes", max(pending - stored_bytes, 0))
                 ManifestDB.set_meta(conn, "ingest_bytes", int(ManifestDB.get_meta(conn, "ingest_bytes", "0") or 0) + stored_bytes)
@@ -1751,7 +1741,7 @@ class Repo:
                 if stored:
                     ManifestDB.bump_seq(conn)
                 self._make_durable(written)  # the bytes are on disk before the rows that name them are committed
-                res.held = max(held, 0)  # the summary takes it after the rows commit, in a short store-wide section
+                res.held = int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)  # the summary takes it after the rows commit, in a short store-wide section
         return stored, rejected
 
     def file_limit(self, path: str) -> int:

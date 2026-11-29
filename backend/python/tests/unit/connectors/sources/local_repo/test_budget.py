@@ -55,7 +55,7 @@ def test_a_repository_that_fits_keeps_accepting_a_replacement_of_the_same_size_w
 def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):
     state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     before = repo.budget().budget
-    put(repo, **{f"f{i}.py": "x" * 5000 for i in range(20)})
+    put(repo, **{f"f{i}.py": f"{i}" + "x" * 5000 for i in range(20)})
     state["available"] -= 20 * 8192  # what the files took from the volume
     after = repo.budget()
     assert after.terms["ownHeld"] == 20 * 8192 and after.budget >= before - 4096  # held bytes are added back: the repository's size is not charged twice
@@ -64,7 +64,7 @@ def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):
 def test_a_push_does_not_move_the_others_estimate_because_held_bytes_are_counted_physically(repo, monkeypatch):
     state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     repo.budget()
-    put(repo, **{f"f{i}.py": "x" * 100 for i in range(50)})  # 50 small files: 4 KiB each on disk, 100 bytes logically
+    put(repo, **{f"f{i}.py": f"{i}" + "x" * 100 for i in range(50)})  # 50 small files: 4 KiB each on disk, 100 bytes logically
     state["used"] += 50 * 4096
     state["available"] -= 50 * 4096
     terms = repo.budget().terms
@@ -95,7 +95,7 @@ def test_a_dedicated_volume_reserves_only_the_largest_step(tmp_path, monkeypatch
 
 def test_the_summary_is_a_cache_that_is_rebuilt_from_the_repositories_when_it_is_damaged(repo, monkeypatch):
     volume(monkeypatch, available=40 * GIB, used=10 * GIB)
-    put(repo, **{f"f{i}.py": "x" * 10 for i in range(5)})
+    put(repo, **{f"f{i}.py": f"{i}" + "x" * 10 for i in range(5)})
     base = repo.dir.parents[2]
     name = str(repo.dir.relative_to(base))
     assert budget.read_summary(base, store._physical_of)[name] == 5 * 4096

@@ -40,6 +40,33 @@ CREATE INDEX IF NOT EXISTS history_sha ON history (sha);
 """
 SCHEMA_VERSION = 1
 
+# What the repository holds on disk is the bytes of the DISTINCT objects its rows name (current rows, staged and missing ones included, and the
+# superseded versions in history until they are collected): a file that many paths share is held once. ``refs`` counts the rows that name each sha;
+# triggers keep it, and the ``physical_bytes`` counter, in step in the transaction of whatever changes a row, so no writer has to remember to.
+_ROW_BYTES = "MAX({r}.blocks, (({r}.size + 4095) / 4096) * 4096)"
+
+
+def _refs_triggers() -> str:
+    out = []
+    for table in ("files", "history"):
+        add = lambda r: f"""
+            INSERT INTO refs (sha, n, blocks) VALUES ({r}.sha, 1, {_ROW_BYTES.format(r=r)}) ON CONFLICT(sha) DO UPDATE SET n = n + 1;
+            UPDATE meta SET v = CAST(CAST(v AS INTEGER) + {_ROW_BYTES.format(r=r)} AS TEXT)
+              WHERE k = 'physical_bytes' AND (SELECT n FROM refs WHERE sha = {r}.sha) = 1;"""
+        drop = lambda r: f"""
+            UPDATE meta SET v = CAST(MAX(CAST(v AS INTEGER) - (SELECT blocks FROM refs WHERE sha = {r}.sha), 0) AS TEXT)
+              WHERE k = 'physical_bytes' AND (SELECT n FROM refs WHERE sha = {r}.sha) = 1;
+            UPDATE refs SET n = n - 1 WHERE sha = {r}.sha;
+            DELETE FROM refs WHERE sha = {r}.sha AND n <= 0;"""
+        out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_ins AFTER INSERT ON {table} BEGIN {add('new')} END;")
+        out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_del AFTER DELETE ON {table} BEGIN {drop('old')} END;")
+        out.append(f"CREATE TRIGGER IF NOT EXISTS {table}_refs_upd AFTER UPDATE OF sha ON {table} WHEN old.sha != new.sha BEGIN {drop('old')} {add('new')} END;")
+    return "\n".join(out)
+
+
+_REFS = ("CREATE TABLE IF NOT EXISTS refs (sha TEXT PRIMARY KEY, n INTEGER NOT NULL, blocks INTEGER NOT NULL) WITHOUT ROWID;\n"
+         "INSERT OR IGNORE INTO meta (k, v) VALUES ('physical_bytes', '0');\n" + _refs_triggers())
+
 
 class ManifestDB:
     """Short-lived connections (one per call, one transaction per ``tx``): safe across threads, nothing held open between calls."""
@@ -61,7 +88,31 @@ class ManifestDB:
                 with contextlib.suppress(sqlite3.OperationalError):  # another connection added it first
                     conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_VERSIONED)
+        conn.executescript(_REFS)
+        self._backfill_refs(conn)
         return conn
+
+    @staticmethod
+    def _backfill_refs(conn: sqlite3.Connection) -> None:
+        """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them."""
+        if conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
+            return
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            return
+        try:
+            if not conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
+                conn.execute("DELETE FROM refs")
+                # the triggers are not firing for this bulk insert into refs itself; it counts files and history together
+                conn.execute(f"INSERT INTO refs (sha, n, blocks) SELECT sha, COUNT(*), MAX({_ROW_BYTES.format(r='u')}) "
+                             "FROM (SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) u GROUP BY sha")
+                conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
+                conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
     @contextlib.contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
@@ -106,10 +157,22 @@ class ManifestDB:
         cls.set_meta(conn, "file_count", count + files)
         cls.set_meta(conn, "total_bytes", total + size)
 
-    @classmethod
-    def add_physical(cls, conn: sqlite3.Connection, delta: int) -> None:
-        """The repository's bytes on disk (whole blocks of what it holds), kept beside the other counters."""
-        cls.set_meta(conn, "physical_bytes", max(int(cls.get_meta(conn, "physical_bytes", "0") or 0) + delta, 0))
+    @staticmethod
+    def has_object(conn: sqlite3.Connection, sha: str) -> bool:
+        """Whether some row already names these bytes (so another path to them costs no space)."""
+        return conn.execute("SELECT 1 FROM refs WHERE sha = ?", (sha,)).fetchone() is not None
+
+    @staticmethod
+    def ref_count(conn: sqlite3.Connection, sha: str) -> int:
+        row = conn.execute("SELECT n FROM refs WHERE sha = ?", (sha,)).fetchone()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def refs_recount(conn: sqlite3.Connection) -> tuple[int, int]:
+        """(distinct shas, bytes) from the rows themselves: what ``refs`` and ``physical_bytes`` must equal (a check, never on the request path)."""
+        row = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(b), 0) FROM (SELECT sha, MAX({_ROW_BYTES.format(r='u')}) AS b FROM "
+                           "(SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) u GROUP BY sha)").fetchone()
+        return int(row[0]), int(row[1])
 
     @classmethod
     def bump_seq(cls, conn: sqlite3.Connection) -> None:
