@@ -154,6 +154,14 @@ def _next_after(data: Mapping[str, Any]) -> str | None:
     return ((data.get("paging") or {}).get("next") or {}).get("after")
 
 
+def _repeat_safe_next(data: Mapping[str, Any], current: str | None, operation: str) -> str | None:
+    """The next cursor; a cursor HubSpot repeats would page the same results forever."""
+    after = _next_after(data)
+    if after is not None and after == current:
+        raise RuntimeError(f"HubSpot repeated the page cursor while {operation}")
+    return after
+
+
 def _with_index_filters(builder: Any) -> Any:  # noqa: ANN401 - the registry's builder type is private
     for spec in OBJECT_SPECS:
         builder = builder.add_filter_field(FilterField(
@@ -337,7 +345,7 @@ class HubSpotConnector(BaseConnector):
         while True:
             data = await self._api(operation, method, *args, after=after, **kwargs)
             yield list(data.get("results") or [])
-            after = _next_after(data)
+            after = _repeat_safe_next(data, after, operation)
             if not after:
                 return
 
@@ -431,7 +439,13 @@ class HubSpotConnector(BaseConnector):
                     "name": name or None,
                 }
         for object_type in ("deals", "tickets"):
-            data = await self._api(f"list {object_type} pipelines", "list_pipelines", object_type)
+            try:
+                data = await self._api(f"list {object_type} pipelines", "list_pipelines", object_type)
+            except HubSpotApiError as e:
+                # Without that type's scope; the type itself is skipped and named in the sync's notice.
+                if isinstance(e, (HubSpotAuthError, HubSpotQuotaError)) or e.response.status_code != HTTPStatus.FORBIDDEN:
+                    raise
+                continue
             for pipeline in data.get("results") or []:
                 directory.pipelines[(object_type, str(pipeline["id"]))] = pipeline.get("label")
                 for stage in pipeline.get("stages") or []:
@@ -460,13 +474,20 @@ class HubSpotConnector(BaseConnector):
                 "Each person connects their own HubSpot user, signed in to PipesHub with the same email."
             )
         user_id = str(user["id"])
+        owner_id = next((oid for oid, o in directory.owners.items() if o.get("user_id") == user_id), None)
+        # The users API has no active flag; a deactivated user keeps no active owner.
+        if owner_id is None:
+            raise ConnectorInitError(
+                f"The HubSpot user of the PipesHub account that set up {self.display_name} is deactivated or has no "
+                "HubSpot owner record, so nothing was synced."
+            )
         teams = (await self._api("list teams", "list_teams")).get("results") or []
         # Secondary teams count, as in HubSpot.
         team_ids = frozenset(str(t["id"]) for t in teams
                              if user_id in {str(u) for u in (t.get("user_ids") or []) + (t.get("secondary_user_ids") or [])})
         return Me(
             user_id=user_id,
-            owner_id=next((oid for oid, o in directory.owners.items() if o.get("user_id") == user_id), None),
+            owner_id=owner_id,
             team_ids=team_ids,
             super_admin=bool(user.get("super_admin")),
         )
@@ -518,11 +539,12 @@ class HubSpotConnector(BaseConnector):
                 for stamp in stamps:
                     failed.add(stamp)
             newest = max([newest, *[s for s in stamps if s]])
+        # Before the checkpoint moves: a failed sweep is retried with the same cutoff.
+        if since is not None and spec.lists_archived:
+            await self._delete_archived(spec, int(since))
         checkpoint = started if since is None else min(newest, started)
         await self.records_sync_point.update_sync_point(spec.name, {"lastModifiedMs": failed.checkpoint(checkpoint)})
         self.logger.info("HubSpot connector %s: %d %s written, %d failed", self.connector_id, written, spec.name, failed.count)
-        if since is not None and spec.lists_archived:
-            await self._delete_archived(spec, int(since))
 
     async def _search_pages(
         self, spec: ObjectSpec, since: int, access: list[dict[str, Any]] | None = None
@@ -552,10 +574,11 @@ class HubSpotConnector(BaseConnector):
                 seen += len(results)
                 for obj in results:
                     newest = max(newest, to_ms((obj.get("properties") or {}).get(spec.modified_property)) or newest)
-                after = _next_after(data)
+                after = _repeat_safe_next(data, after, f"search {spec.name}")
                 if not after:
                     return
-                if seen + PAGE_SIZE >= SEARCH_RESULT_CAP:
+                # The page starting at 9,900 is still within HubSpot's 10,000-result cap.
+                if seen + PAGE_SIZE > SEARCH_RESULT_CAP:
                     break
             if newest <= lower:
                 raise RuntimeError(f"More than {SEARCH_RESULT_CAP} HubSpot {spec.name} share one modified time; cannot page past them")
@@ -573,7 +596,8 @@ class HubSpotConnector(BaseConnector):
                 from_id = str((result.get("_from") or {}).get("id"))
                 ids = [str(link["to_object_id"]) for link in result.get("to") or []]
                 linked_ids.setdefault(from_id, {})[to_type] = ids
-                wanted.setdefault(to_type, set()).update(ids[:25])
+                # All of them: whether each is the user's decides the link; only the first MAX_LINKED are named.
+                wanted.setdefault(to_type, set()).update(ids)
         details: dict[str, dict[str, Any]] = {}
         for to_type, ids in wanted.items():
             id_list = sorted(ids)
@@ -648,10 +672,9 @@ class HubSpotConnector(BaseConnector):
     async def _sync_files(self, directory: Directory, me: Me, *, reread: bool = False) -> None:
         # Files have no owner and the API does not say who may open the file manager: Super Admins only.
         if not me.super_admin:
-            if reread:
-                # ponytail: plain paging stops at HubSpot's 10,000 search results; restart by updatedAt past that.
-                async for page in self._pages("list files", "search_files", limit=PAGE_SIZE):
-                    await self._forget([f"file:{f['id']}" for f in page])
+            # Every stored file, not what the file search returns: it hides archived and hidden files.
+            for record in await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE):
+                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record.external_record_id)
             return
         saved = await self.records_sync_point.read_sync_point(FILES_SYNC_KEY)
         since = None if reread else (saved or {}).get("lastModifiedMs")
@@ -680,8 +703,8 @@ class HubSpotConnector(BaseConnector):
                             failed.add(stamp)
                 newest = max([newest, *[s for s in stamps if s]])
                 seen += len(data.get("results") or [])
-                after = _next_after(data)
-                if not after or seen + PAGE_SIZE >= SEARCH_RESULT_CAP:
+                after = _repeat_safe_next(data, after, "search files")
+                if not after or seen + PAGE_SIZE > SEARCH_RESULT_CAP:
                     break
             if not after:
                 break

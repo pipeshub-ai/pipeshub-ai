@@ -78,7 +78,7 @@ class FakeHubSpot:
         self.details = {"companies": {"501": {"name": "Northwind", "domain": "northwind.example"}},
                         "contacts": {"601": {"firstname": "Maya", "lastname": "Chen", "email": "maya@northwind.example"}}}
         self.files = [{"id": "7", "name": "spec", "extension": "pdf", "size": 10, "created_at": T0, "updated_at": T0,
-                       "archived": False}]
+                       "archived": False, "file_md5": "abc123"}]
 
     def _answer(self, method: str, data: object) -> HubSpotResponse:
         queue = self.failures.get(method)
@@ -201,6 +201,8 @@ def _connector(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch, *, creator
     stored = stored if stored is not None else set()
     processor.get_record_by_external_id = AsyncMock(
         side_effect=lambda connector_id, external_id, raise_on_error=False: MagicMock() if external_id in stored else None)
+    processor.get_records_by_record_type = AsyncMock(side_effect=lambda connector_id, record_type: [
+        MagicMock(external_record_id=e) for e in sorted(stored) if e.startswith("file:")])
     connector = HubSpotConnector(MagicMock(), processor, MagicMock(), AsyncMock(), CONNECTOR_ID, "personal", "user-1")
 
     async def load_creator_email(raise_on_error: bool = False) -> None:
@@ -264,6 +266,7 @@ async def test_a_super_admin_gets_every_record_and_file(hubspot: FakeHubSpot, mo
     file_record = written["file:7"][0]
     assert isinstance(file_record, FileRecord) and file_record.record_name == "spec.pdf"
     assert file_record.mime_type == MimeTypes.PDF.value
+    assert file_record.external_revision_id == "md5:abc123"  # a rename alone does not re-index
 
     [groups_call] = connector.data_entities_processor.on_new_record_groups.await_args_list
     assert sorted(g.external_group_id for g, _ in groups_call.args[0]) == [
@@ -661,3 +664,49 @@ async def test_a_type_without_its_scope_is_skipped_and_the_rest_syncs(hubspot: F
     assert not connector.full_sync_coverage().complete
     [notice] = connector.notify.await_args_list
     assert "Emails" in notice.args[3] and "sales-email-read" in notice.args[3]
+
+
+async def test_a_hubspot_user_without_an_active_owner_is_refused(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    # teammate@acme.com (user 3) has no active owner: HubSpot deactivated them.
+    connector = _connector(hubspot, monkeypatch, creator="teammate@acme.com")
+
+    with pytest.raises(ConnectorInitError, match="deactivated or has no HubSpot owner record"):
+        await connector.run_sync()
+    connector.data_entities_processor.on_new_records.assert_not_awaited()
+
+
+async def test_a_refused_pipeline_read_skips_only_that_type(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing = HubSpotResponse(success=False, status_code=403, category="MISSING_SCOPES", error="MISSING_SCOPES (HTTP 403)")
+    real_pipelines = hubspot._list_pipelines
+    hubspot._list_pipelines = lambda object_type: missing if object_type == "tickets" else real_pipelines(object_type)
+    connector = _connector(hubspot, monkeypatch)
+
+    await connector.run_sync()
+
+    assert "0-3:11" in _written(connector)
+
+
+async def test_a_repeated_page_cursor_stops_the_listing(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    hubspot._list_users = lambda limit=100, after=None: HubSpotResponse(
+        success=True, data={"results": [], "paging": {"next": {"after": "5"}}})
+    connector = _connector(hubspot, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="repeated the page cursor"):
+        await connector.run_sync()
+
+
+async def test_a_failed_archive_sweep_keeps_the_checkpoint(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch)
+    await connector.run_sync()
+    before = connector.records_sync_point.store["deals"]["lastModifiedMs"]
+    real_list = hubspot._list_objects
+
+    def list_objects(object_type: str, **kwargs: object) -> HubSpotResponse:
+        if kwargs.get("archived"):
+            return HubSpotResponse(success=False, status_code=500, error="ERROR: boom (HTTP 500)")
+        return real_list(object_type, **kwargs)
+    hubspot._list_objects = list_objects
+
+    with pytest.raises(connector_module.HubSpotApiError):
+        await connector.run_sync()
+    assert connector.records_sync_point.store["deals"]["lastModifiedMs"] == before
