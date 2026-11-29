@@ -442,6 +442,22 @@ async def test_a_quarter_drip_host_lengthens_only_the_retry_of_its_own_fetch_acr
         assert not {"run_bps", "listing_bps"} & set(g.rates.to_dict()), "a kill reached the history"
 
 
+async def test_the_rate_of_a_kill_prices_its_retry_and_nothing_after_a_fetch_finished(rig: SyncRig) -> None:
+    """R6-1: once a fetch of that kind has finished, the next fetch is priced from the history again."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    g = repos.git
+    g._last_paths[KEY0] = 5_000
+    before = g._listing_limits(KEY0).deadline_s
+    _kill(g, "listing", 0.3)
+    retry = g._listing_limits(KEY0).deadline_s
+    assert retry > before, "the premise: the retry is given the time the kill's rate needs"
+    g._stall_factor.clear()
+    g._observe(FetchObservation("listing", 5_000_000, 0, 2.0, 0.1))  # a fast listing finished
+    assert g._listing_limits(KEY0).deadline_s < retry / 2, "a finished fetch left the kill's rate in force"
+
+
 async def test_a_listing_is_observed_with_the_entries_it_really_had(rig: SyncRig) -> None:
     """R6-2: per-entry quantities divide by the count read after the fetch, not by the estimate it was priced with. After a
     one-entry listing and a 287-entry one, a very large repository's first-byte wait is priced from what those showed."""

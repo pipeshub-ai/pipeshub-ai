@@ -311,7 +311,7 @@ def _reap(pid: int) -> None:
 
 
 async def test_run_git_closes_the_transport_of_a_command_whose_straggler_holds_the_pipes(tmp_path, monkeypatch) -> None:
-    """R6-4 (T1): a command killed at its limit can leave a straggler (a child in another session) holding its stdout. The
+    """R6-4 (T1): a command killed at its limit can leave a straggler (a daemon in another session, out of the tree) holding its stdout. The
     transport is then closed by ``run_git`` itself, not by its destructor, which can run after the event loop is gone
     (the leaked-transport warning the suite runs with as an error)."""
     pidfile = tmp_path / "straggler.pid"
@@ -324,7 +324,8 @@ async def test_run_git_closes_the_transport_of_a_command_whose_straggler_holds_t
         return process
 
     monkeypatch.setattr(git_spawn.asyncio, "create_subprocess_exec", recording)
-    script = f"setsid sleep 60 & echo $! > {pidfile}; sleep 60"
+    # a daemon: its parent is gone (reparented to init) and it has its own session, so ``kill_group`` cannot reach it
+    script = f"(setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' &); sleep 60"
     try:
         result = await run_git(
             ["-c", script], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", first_byte_s=0.4, tick_s=0.05, progress_of=lambda: 0
