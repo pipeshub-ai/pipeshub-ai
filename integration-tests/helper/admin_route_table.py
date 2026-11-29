@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from helper import suite_extensions
-from helper.admin_route_conditional_table import HARNESS_OFF
+from helper.admin_route_conditional_table import HARNESS_OFF, HARNESS_OFF_FOR_ORG
 
 # A well-formed Mongo ObjectId that no document has.
 ABSENT_ID = "65f0c0ffee00000000000000"
@@ -165,6 +165,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/crawlingManager/schedule/all"),
     _no_admin("DELETE", "/api/v1/crawlingManager/schedule/all",
               "removes every sync schedule in the org"),
+    # enterprise_search/routes/es.routes.ts (agent router): which agents use a model or a web search provider
+    AdminRoute("GET", "/api/v1/agents/model-usage/:model_key"),
+    AdminRoute("GET", "/api/v1/agents/web-search-usage/:provider"),
     # oauth_provider routes
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
@@ -478,9 +481,12 @@ class SwitchedOff:
 
 
 SWITCHED_OFF: tuple[SwitchedOff, ...] = (
-    # agent-harness/transport/harness-switch.ts: off unless the install sets AGENT_HARNESS_WORKER_ENABLED.
+    # agent-harness/transport/harness-switch.ts: off unless the install sets AGENT_HARNESS_WORKER_ENABLED,
+    # and then off for an org until its admin turns on the Labs flag (the test org does not).
     SwitchedOff(_HARNESS, 404, HARNESS_OFF,
                 "the agent harness is off on this stack"),
+    SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
+                "the agent harness is off for the test org"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the

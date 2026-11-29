@@ -5,6 +5,11 @@ backend is chosen at import time, and ``app.edition_config`` pulls in routers
 that import telemetry, so importing it from there would cycle.
 """
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from app.config.providers.postgres_store import PostgresKeyValueStore
+
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
 
@@ -41,6 +46,13 @@ def sandbox_org_share() -> float | None:
     return None
 
 
+def db_org_limits() -> object:
+    """The org limits hook every ``KernelDB`` of this process gets (``app.core.db.uow.OrgLimitsHook``): an async function of
+    an org id that returns ``OrgLimits``, which can only lower the statement class defaults. ``None`` for the class defaults.
+    Typed ``object`` so this module stays import-free. Here there is none."""
+    return None
+
+
 def kv_key_binds_org(key: str) -> bool:
     """Whether the PostgreSQL key-value store binds the ambient org (``app.org_id``) while it reads or writes ``key`` (for a
     listing, the prefix it lists). This build's keys belong to the whole install, so it binds none."""
@@ -69,3 +81,9 @@ def kv_key_org(key: str) -> str | None:
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
     the whole install, so none."""
     return None
+
+
+async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
+    """Every key the PostgreSQL key-value store holds under ``directory``, for a tool that compares the whole store with another
+    (``app.scripts.kv_redis_to_postgres``). This build's keys all show to one listing."""
+    return await store.list_keys_in_directory(directory)

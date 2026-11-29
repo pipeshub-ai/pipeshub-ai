@@ -64,6 +64,7 @@ from app.agents.versions import (
     definition_digest,
     pinned_agent,
 )
+from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     connection_limit,
     is_request_admin,
@@ -154,6 +155,7 @@ from app.modules.retrieval.selection_scope import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above
 )
+from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
 from app.services.featureflag.platform_settings import is_agent_harness_on
 from app.services.graph_db.common.utils import (
@@ -3542,9 +3544,15 @@ async def get_agent_internal(request: Request, agent_id: str) -> JSONResponse:
         raise _route_failure(request, e, "load this agent") from e
 
 
-@router.get("/web-search-usage/{provider}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Admins only: these answer "which agents still use this?" before an admin deletes a
+# web search provider or a model, and they list every agent in the org by name and
+# creator, private ones included. A member must not learn about agents they can't open.
+@router.get(
+    "/web-search-usage/{provider}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
+)
 async def get_web_search_provider_usage(request: Request, provider: str) -> JSONResponse:
-    """Return agents in the org that use a specific web search provider."""
+    """Return agents in the org that use a specific web search provider. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -3571,9 +3579,12 @@ async def get_web_search_provider_usage(request: Request, provider: str) -> JSON
         raise _route_failure(request, e, "check where this web search provider is used") from e
 
 
-@router.get("/model-usage/{model_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+@router.get(
+    "/model-usage/{model_key}",
+    dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ)), Depends(require_admin_caller)],
+)
 async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
-    """Return agents in the org that use a specific AI model."""
+    """Return agents in the org that use a specific AI model. Admins only."""
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -6028,8 +6039,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # A project-scoped chat sets this so an empty effective
                 # apps/kb selection stays empty at retrieval time instead of
                 # `get_accessible_virtual_record_ids` falling back to
-                # "search everything the user can access".
-                if chat_query.strictScope:
+                # "search everything the user can access". A service-account
+                # agent needs the same: anyone in the org runs it as one
+                # identity, so with no source left it must read nothing, not
+                # everything that identity can read.
+                if chat_query.strictScope or is_service_account:
                     filters["strictScope"] = True
 
                 agent_knowledge = _filter_knowledge_by_enabled_sources(agent_knowledge, filters)
@@ -6121,7 +6135,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     agent_id,
                 )
                 if not caps.internal_search:
-                    filters = {"apps": [], "kb": [NO_KB_SELECTED_FILTER]}
+                    # The tools that read stored records still load, so a strict scope stays.
+                    filters = {
+                        "apps": [], "kb": [NO_KB_SELECTED_FILTER],
+                        **({"strictScope": True} if filters.get("strictScope") else {}),
+                    }
                     agent_knowledge = []
 
                 # Universal Agent Mode (agentIdPlaceholder) is still Chat Assistant —
@@ -6205,6 +6223,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "isAssistantChat": bool(is_placeholder),
                     "chatStreaming": getattr(request.state, "chat_streaming", True) is not False,
                     "toolApproval": chat_query.toolApproval,
+                    "scheduleFiring": scheduled_turn(request.headers),
+                    "nodeAuthorization": request.headers.get("authorization"),
                 }
 
                 client_name = request.headers.get("client-name")

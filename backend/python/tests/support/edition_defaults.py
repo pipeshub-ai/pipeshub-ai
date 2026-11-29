@@ -56,6 +56,18 @@ def agents_run_as_the_caller() -> bool:
     return edition.AGENTS_RUN_AS_THE_CALLER
 
 
+async def verify_loop_caller(user: dict[str, object]) -> None:
+    """What an agent-loop route verifies of the person asking before the loop runs, for a driver that calls the
+    route handler or the loop below the route (``tests/harness_replay/legacy_driver.py``,
+    ``tests/contracts/golden_support.py``). Here nothing."""
+
+
+def golden_contract_patches() -> tuple[tuple[str, object], ...]:
+    """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
+    scenario, for a rule this build adds that the shared goldens do not record. Here none."""
+    return ()
+
+
 def agent_context_extras(*, owner_key: str) -> dict[str, object]:
     """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
     whose owner is ``owner_key``. Here none."""

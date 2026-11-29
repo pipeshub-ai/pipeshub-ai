@@ -41,6 +41,13 @@ export const EDITION_PLATFORM_FEATURE_FLAGS: readonly import('./modules/configur
 export const EDITION_WORKER_STAGES: readonly string[] = [];
 
 /**
+ * Sign-in history entries this edition writes besides the built-in ones: activity types and login modes that both
+ * document stores accept (`USER_ACTIVITY_TYPES`, `USER_LOGIN_MODES` in libs/utils/userActivities.utils.ts).
+ */
+export const EDITION_ACTIVITY_TYPES: readonly string[] = [];
+export const EDITION_LOGIN_MODES: readonly string[] = [];
+
+/**
  * Logging provider override, or `null` for the default text logging. Typed
  * `unknown` so this file stays import-free; `getProvider` in
  * `libs/services/structured-logging` checks the shape.
@@ -58,10 +65,33 @@ export function kvKeyBindsOrg(_key: string): boolean {
 }
 
 /**
+ * Runs once per request after `AuthMiddleware.authenticate` accepts its token and before the request runs (before its org
+ * is bound): an error to answer the request with, or null to let it go on. Typed `unknown` so this file stays
+ * import-free; the middleware passes the request and its logger. This build refuses none.
+ * Requests on scoped tokens (`AuthMiddleware.scopedTokenValidator`) are outside it on purpose: they carry the services' own
+ * traffic (storage, user lookup, fetch-config), which a build's request admission must not slow, or indexing could stall.
+ */
+export function admitRequest(
+  _req: unknown,
+  _logger: unknown,
+): Promise<Error | null> {
+  return Promise.resolve(null);
+}
+
+/**
  * Keys inside an AI model's `configuration`, besides the built-in public ones,
  * that hold settings rather than secrets, so reads return them as stored.
  */
 export const EXTRA_AI_PUBLIC_CONFIG_KEYS: readonly string[] = [];
+
+/**
+ * Schema branches of the edition's own migration locations (`EXTRA_MIGRATION_LOCATIONS` in backend/python/app/edition.py)
+ * that this process reads under `DOC_STORE=postgres`, with the epoch its code needs: it waits for them at start-up as it
+ * waits for the shipped branches (`schemaRequirements`, libs/repositories/doc-store.ts).
+ */
+export const EDITION_SCHEMA_REQUIREMENTS: Readonly<
+  Record<string, { requires: number; code: number }>
+> = {};
 
 /**
  * Collections this edition stores besides this build's, for a move of the document store to PostgreSQL

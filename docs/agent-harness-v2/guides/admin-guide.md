@@ -36,7 +36,11 @@ whether durable agent runs are on, and why not.
 
 Coding engines need one more operator switch, `HARNESS_ENGINE_RUNS=true`, which is off by default. On Compose,
 set it in `.env` and restart the app container; the Helm chart does not set it. They also need `SANDBOX_MODE=broker`, the shipped default
-(`backend/python/app/utils/env_flags.py`).
+(`backend/python/app/utils/env_flags.py`). While live workers run none (the switch is off, or the sandbox broker
+could not be reached when the worker started), the coding-engine pickers grey every engine with `ENGINE_RUNS_OFF`:
+admins read the switch to set, everyone else to ask their admin. `ENGINE_SANDBOX_MISSING` is only for a broker that
+reports no engine sandbox on the deployment (Helm today). Pinned by
+`backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
 ### Switches
 
