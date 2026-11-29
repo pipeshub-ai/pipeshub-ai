@@ -2660,7 +2660,7 @@ def _sweep_graph(pages, active_ids):
 
     # The stranded sweep's keyset read: the org's waiting records of one connector in key order after the cursor. The signature is spelled out so a
     # caller that pages by offset, or without the connector, fails here.
-    async def _waiting(org_id, connector_id, status, after_key, limit, count_foreign=True):
+    async def _waiting(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
         rows = [r for r in pages.get(status, []) if r.get("connectorId") == connector_id and (not after_key or r["_key"] > after_key)]
         return sorted(rows, key=lambda r: r["_key"])[:limit]
 
@@ -2934,7 +2934,7 @@ def _orphan_graph(mappings, records_by_vrid, trashed_by_vrid=None):
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
     # The keyset read of the mapping walks: rows after the cursor key, in the order given (the rows' own order stands for key order).
-    async def _mappings_page(org_id, after_key, limit):
+    async def _mappings_page(org_id, after_key, limit) -> list[dict]:
         keys = [row["_key"] for row in state["rows"]]
         start = keys.index(after_key) + 1 if after_key in keys else 0
         return state["rows"][start : start + limit]

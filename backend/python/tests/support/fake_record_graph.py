@@ -78,7 +78,7 @@ class FakeRecordGraph:
         )
         return [dict(r) for r in matching[skip:skip + limit]]
 
-    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, count_foreign: bool = True) -> list[dict]:
+    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict]:
         """The keyset read of the stranded sweep: the connector's records in ``status`` after the cursor, in key order."""
         matching = sorted(
             (r for r in self.records.values()

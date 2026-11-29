@@ -80,8 +80,15 @@ def offset_reads(source: str, methods: dict[str, tuple[int, str]]) -> collection
             for node in ast.walk(fn):
                 owner[id(node)] = fn.name       # the innermost function wins (ast.walk is breadth first, so nested ones overwrite)
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    # An f-string is one statement: its pieces are read together (``MATCH`` and ``SKIP`` sit in different constants around a ``{where}``).
+    in_fstring = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in ast.walk(node) if isinstance(part, ast.Constant)}
     for node in ast.walk(tree):
         name = owner.get(id(node), "<module>")
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " {} " for v in node.values)
+            if _STATEMENT.search(text) and _RAW_OFFSET.search(text):
+                found[(name, "raw SKIP/OFFSET in a statement")] += 1
+            continue
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in methods:
             index, param = methods[node.func.attr]
             by_keyword = any((k.arg in ("skip", "offset") and not _zero(k.value)) or k.arg is None for k in node.keywords)
@@ -92,7 +99,7 @@ def offset_reads(source: str, methods: dict[str, tuple[int, str]]) -> collection
             found[(name, f"alias {node.attr}")] += 1
         elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr" and len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in methods:
             found[(name, f"alias getattr {node.args[1].value}")] += 1
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings and _STATEMENT.search(node.value) and _RAW_OFFSET.search(node.value):
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings and id(node) not in in_fstring and _STATEMENT.search(node.value) and _RAW_OFFSET.search(node.value):
             found[(name, "raw SKIP/OFFSET in a statement")] += 1
     return found
 
@@ -165,6 +172,7 @@ BYPASSES = {
     "a lowercase skip in Cypher": "async def job(g):\n    await g.execute_query('match (n) return n skip $k limit 5')\n",
     "an AQL two-argument LIMIT": "async def job(g):\n    await g.execute_aql('FOR d IN c LIMIT @n, 100 RETURN d')\n",
     "getattr by name": "async def job(g):\n    read = getattr(g, 'get_documents_paginated')\n    await read('c', skip=n)\n",
+    "a raw SKIP in an f-string statement": "async def job(g, where):\n    await g.execute_query(f'MATCH (n){where} RETURN n SKIP $k LIMIT 5')\n",
     "a raw OFFSET statement": "def job(c):\n    c.fetch('SELECT x FROM t OFFSET $1')\n",
 }
 CLEAN = {

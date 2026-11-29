@@ -73,7 +73,9 @@ class _PerKeyOrg:
             return await self._dst.may_write(key)
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
-        return await self._dst.list_keys_in_directory(directory)
+        from app import edition
+
+        return await edition.kv_list_keys(self._dst, directory)
 
 
 def _prefix_of(key: str) -> str:

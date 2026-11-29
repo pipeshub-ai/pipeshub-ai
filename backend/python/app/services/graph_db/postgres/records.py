@@ -427,7 +427,7 @@ class RecordsMixin(PgBase):
                 ORDER BY n.id COLLATE ucs_basic LIMIT $5""", org, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, connector_id, after, n), None)
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
 
-    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, count_foreign: bool = True) -> list[dict[str, Any]]:
+    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
         """Pages of the vetted read of graph_0027 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
         several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
         plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
@@ -437,10 +437,20 @@ class RecordsMixin(PgBase):
         org = current_org_id()
         n = max(1, int(limit))
         after = after_key or ""
+        async def plain(after_key_: str, count: int) -> list[Any]:
+            return await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_waiting_record_page */ SELECT n.id, n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
+                  AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
+                ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT $5""", org, status, connector_id, after_key_, count), None)
+
         try:
-            if isinstance(connector_id, str) and 0 < len(connector_id) <= 200 and len(after) <= 200:
-                rows: list[Any] = []
+            rows: list[Any] = []
+            if isinstance(connector_id, str) and 0 < len(connector_id) <= 200:
                 while len(rows) < n:
+                    if len(after) > 200:
+                        # A chunk ended on an id the function refuses as a cursor: the rest of the page is read by the plain statement.
+                        rows += await plain(after, n - len(rows))
+                        break
                     take = min(_WAITING_FUNCTION_MAX, n - len(rows))
                     page = await self._q(lambda tx, take=take, after=after: tx.fetch(
                         "/* pipeshub:graph.records_waiting_page */ SELECT node_id AS id, doc FROM graph.records_waiting_page($1, $2, $3, $4)",
@@ -450,10 +460,7 @@ class RecordsMixin(PgBase):
                         break
                     after = page[-1]["id"]
             else:
-                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_waiting_record_page */ SELECT n.id, n.doc FROM graph.nodes n
-                    WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
-                      AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
-                    ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT $5""", org, status, connector_id, after, n), None)
+                rows = await plain(after, n)
         except Exception as e:
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = [_arango(_doc(r["doc"]), "records") for r in rows]

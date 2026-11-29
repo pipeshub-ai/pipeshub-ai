@@ -22,7 +22,6 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Collection, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -259,11 +258,11 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
-    WaitingRecordPage,
     AccessibleContainers,
     CodeFileInfo,
     IGraphDBProvider,
     MoveDestinationMissing,
+    WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -1030,6 +1029,13 @@ _STAGE_STATE_STALE_INDEX = "stage_state_status_updated"
 _STAGE_STATE_STALE_HINT = "USING INDEX SEEK n:StageState(status, updatedAtMs)"
 _MAPPING_PAGE_INDEX = "virtualrecordtodocidmapping_org_id_key"
 _MAPPING_PAGE_HINT = "USING INDEX SEEK n:Virtualrecordtodocidmapping(orgId, id)"      # the label of virtualRecordToDocIdMapping (a unit test pins it)
+# What each hinted index of a recovery scan is, by definition: ``CREATE INDEX ... IF NOT EXISTS`` does nothing when the same index exists under another
+# name, and the hint names the label and properties, so readiness is asked of whichever index that is.
+_HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    _UNSUPPORTED_PAGE_INDEX: ("Record", ("connectorId", "indexingStatus", "id")),
+    _STAGE_STATE_STALE_INDEX: ("StageState", ("status", "updatedAtMs")),
+    _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
+}
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
@@ -16378,11 +16384,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards."""
         if index in self._index_online:
             return True
+        definition = _HINTED_INDEX_DEFINITIONS.get(index)
         try:
-            rows = await self.client.execute_query("SHOW INDEXES YIELD name, state WHERE name = $name RETURN state", parameters={"name": index})
+            if definition is None:
+                rows = await self.client.execute_query("SHOW INDEXES YIELD name, state WHERE name = $name RETURN state", parameters={"name": index})
+            else:
+                rows = await self.client.execute_query(
+                    "SHOW INDEXES YIELD type, entityType, labelsOrTypes, properties, state "
+                    "WHERE type = 'RANGE' AND entityType = 'NODE' AND labelsOrTypes = [$label] AND properties = $properties RETURN state",
+                    parameters={"label": definition[0], "properties": list(definition[1])})
         except Exception:
             return True
-        ready = bool(rows) and rows[0].get("state") == "ONLINE"
+        ready = any(row.get("state") == "ONLINE" for row in rows or [])
         if ready:
             self._index_online.add(index)
         return ready
@@ -17692,6 +17705,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         status: str,
         after_key: str | None,
         limit: int,
+        *,
         count_foreign: bool = True,
     ) -> list[dict[str, Any]]:
         if status not in WAITING_RECORD_STATUSES:

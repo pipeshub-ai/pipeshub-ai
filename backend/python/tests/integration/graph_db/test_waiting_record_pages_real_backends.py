@@ -6,7 +6,6 @@ of its leg. The PostgreSQL half is ``postgres/test_waiting_record_pages_pg.py``,
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from typing import Any
@@ -17,7 +16,12 @@ from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from tests.integration.graph_db.waiting_pages_support import RECORDS, World, record_doc, world  # noqa: F401  (world is a fixture)
+from tests.integration.graph_db.waiting_pages_support import (  # noqa: F401  (world is a fixture)
+    RECORDS,
+    World,
+    record_doc,
+    world,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -88,14 +92,14 @@ async def test_another_orgs_records_of_the_same_connector_id_are_never_returned_
         assert page.foreign_org_rows == 0 and page.rows_read == len(page)
     # A walk of a connector that belongs to no org asks not to count (nor read) the other orgs' rows.
     with for_org(world.org, job="test"):
-        unowned = await world.provider.get_waiting_record_page(world.org, s["c1"], QUEUED, None, 1000, False)
+        unowned = await world.provider.get_waiting_record_page(world.org, s["c1"], QUEUED, None, 1000, count_foreign=False)
     assert unowned.foreign_org_rows == 0 and unowned.rows_read == len(unowned) == len(page)
 
 
 async def test_a_status_that_is_not_waiting_is_refused_not_answered_empty(world: World) -> None:  # noqa: F811
     s = await small_world(world)
     for status in (COMPLETED, ProgressStatus.IN_PROGRESS.value, "queued", ""):
-        with pytest.raises(ValueError):  # noqa: PT011 - the message names the statuses
+        with pytest.raises(ValueError):  # the message names the statuses
             await world.page(world.org, s["c1"], status, None, 5)
 
 
@@ -135,12 +139,16 @@ async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: 
     await world.seed([record_doc(k, world.org, c, QUEUED) for k in keys])
     leaving = {keys[2], keys[3], keys[9], keys[10], keys[11], keys[40], keys[41], keys[59]}
 
+    changed: set[str] = set()
+
     async def move_out(page_number: int, so_far: list[str]) -> None:
         if page_number == 1:
-            await world.set_status(world.org, [k for k in leaving if k in so_far] + [keys[40], keys[41]], COMPLETED)
+            changed.update([k for k in leaving if k in so_far] + [keys[40], keys[41]])
+            await world.set_status(world.org, sorted(changed), COMPLETED)
 
     got = await world.walk(world.org, c, QUEUED, 10, between=move_out)
-    staying = [k for k in keys if k not in {keys[40], keys[41]} and (k not in leaving or k in got[:10])]
+    assert changed, "the departures ran"
+    staying = [k for k in keys if k not in changed]      # every record that was not moved is still waiting, wherever it is
     assert sorted(set(got)) == sorted(got), "a record was returned twice"
     assert set(staying) <= set(got), f"lost: {sorted(set(staying) - set(got))}"
     assert not ({keys[40], keys[41]} & set(got)), "a record that left before the cursor reached it was returned"
@@ -264,7 +272,7 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
         assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
 
 
-async def postgres_buffers(world: World, connector: str, after: str | None) -> int:
+async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
     """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
     with for_org(world.org, job="test"):
         rows = await world.provider._q(lambda tx: tx.fetch(
@@ -350,7 +358,7 @@ class _SpyTx:
         return getattr(self._tx, name)
 
 
-def record_postgres_statements(world: World, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def record_postgres_statements(world: World, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: F811 - the parameter is the fixture's value
     seen: list[str] = []
     if world.store == "postgres":
         real = world.provider._q

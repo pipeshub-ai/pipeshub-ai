@@ -302,10 +302,10 @@ from app.services.graph_db.interface.graph_db_provider import (
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
     AccessibleContainers,
-    WaitingRecordPage,
     CodeFileInfo,
     FolderChangedDuringDelete,
     IGraphDBProvider,
+    WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -3667,6 +3667,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         status: str,
         after_key: str | None,
         limit: int,
+        *,
         count_foreign: bool = True,
     ) -> list[dict[str, Any]]:
         if status not in WAITING_RECORD_STATUSES:

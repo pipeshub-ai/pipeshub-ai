@@ -3,7 +3,7 @@ and the unscoped Neo4j mapping walk leaves the org index's fallback bookkeeping 
 from __future__ import annotations
 
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -14,6 +14,7 @@ from app.services.graph_db.arango.arango_http_provider import (
 )
 from app.services.graph_db.neo4j import neo4j_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.records import _WAITING_FUNCTION_MAX, RecordsMixin
 
 
 def _arango(indexes: list[dict]) -> tuple[ArangoHTTPProvider, AsyncMock]:
@@ -103,3 +104,34 @@ def test_the_indexes_are_created_with_fixed_names() -> None:
     assert (a._WAITING_PAGE_INDEX_NAME, a._MAPPING_ORG_KEY_INDEX_NAME) == ("records_waiting_page", "mapping_org_key")
     source = open(a.__file__).read()
     assert "name=_WAITING_PAGE_INDEX_NAME" in source and "name=_MAPPING_ORG_KEY_INDEX_NAME" in source
+
+
+# ---- PostgreSQL: a chunk that ends on a cursor the function refuses --------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_postgres_page_finishes_with_the_plain_statement_when_a_chunk_ends_on_an_id_the_function_refuses() -> None:
+    """A page larger than the function's 1,000 rows is several calls, each after the last id of the one before. An id longer than 200 characters is refused
+    as a cursor; the rest of the page is then read by the plain statement instead of failing the walk."""
+    long_id = "k" * 201
+    calls: list[tuple[str, str, int]] = []
+
+    class _Tx:
+        async def fetch(self, sql: str, *args: object) -> list[dict]:
+            if "records_waiting_page" in sql:
+                connector, status, after, take = args
+                assert len(after) <= 200, "the function was given a cursor it refuses"
+                calls.append(("function", after, take))
+                return [{"id": f"{i:05d}" if i < take - 1 else long_id, "doc": {"id": "x"}} for i in range(take)]
+            calls.append(("plain", args[3], args[4]))
+            return [{"id": "zzz", "doc": {"id": "zzz"}}]
+
+    provider = RecordsMixin.__new__(RecordsMixin)
+
+    async def _q(fn, _tx, **_kw) -> list:
+        return await fn(_Tx())
+
+    provider._q = _q  # type: ignore[method-assign]
+    with patch("app.services.graph_db.postgres.records.current_org_id", return_value="org"):
+        page = await provider.get_waiting_record_page("org", "c1", "QUEUED", None, _WAITING_FUNCTION_MAX + 5)
+    assert calls == [("function", "", _WAITING_FUNCTION_MAX), ("plain", long_id, 5)]
+    assert len(page) == _WAITING_FUNCTION_MAX + 1

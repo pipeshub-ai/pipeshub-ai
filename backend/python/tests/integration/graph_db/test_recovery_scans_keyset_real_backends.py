@@ -15,9 +15,15 @@ from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label
 from app.services.graph_db.neo4j import neo4j_provider as m
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from tests.integration.graph_db.test_waiting_record_pages_real_backends import neo4j_profile
+from tests.integration.graph_db.test_waiting_record_pages_real_backends import (
+    neo4j_profile,
+)
 from tests.integration.graph_db.waiting_pages_support import World, record_doc
-from tests.integration.real_graph import backend_unavailable, connect_arango, connect_neo4j
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -53,6 +59,11 @@ def store_fixture(stores: tuple[str, ...]):  # noqa: ANN201 - a pytest fixture
                     else:
                         for coll in (STAGES, MAPPING):
                             await provider.http_client.execute_aql("FOR d IN @@c FILTER d.runTag == @r REMOVE d IN @@c", {"@c": coll, "r": run})
+                        for org in (w.org, w.other_org):      # the records of the index-rebuild cases, in slices as the shared world fixture removes them
+                            while await provider.http_client.execute_aql(
+                                    "FOR r IN @@c FILTER r.orgId == @o LIMIT 20000 REMOVE r IN @@c COLLECT WITH COUNT INTO n RETURN n",
+                                    {"@c": CollectionNames.RECORDS.value, "o": org}) != [0]:
+                                pass
 
             cleanup.push_async_callback(remove)
             yield w
@@ -76,11 +87,11 @@ async def seed_stage_states(w: World, docs: list[dict[str, Any]]) -> None:
         from tests.integration.graph_db.test_stage_states_it import _document
 
         for d in docs:
-            document = _document(f"{d['virtualRecordId']}", updated_at_ms=d["updatedAtMs"])
             from app.config.constants.arangodb import ProgressStatus
 
             document = _document(d["virtualRecordId"], status=ProgressStatus(d["status"]), updated_at_ms=d["updatedAtMs"], org=w.org)
             document["id"] = d["id"]
+            document["runTag"] = w.run      # what the store's cleanup removes by
             assert await w.provider.stage_state_create(document)
         return
     if w.store == "neo4j":
@@ -296,29 +307,33 @@ async def test_an_arango_index_dropped_and_rebuilt_between_pages_skips_the_pass_
             if index.get("fields") == a._WAITING_PAGE_FIELDS:
                 await client.drop_index(index["id"])
 
-    got: list[str] = []
-    page = await store.page(store.org, c, "QUEUED", None, 100)
-    got += [d["_key"] for d in page]
-    after = page[-1]["_key"]
-    await drop()
-    for _ in range(3):
-        with pytest.raises(GraphIndexNotReady):
-            await store.page(store.org, c, "QUEUED", after, 100)
-    await client.ensure_persistent_index(records, a._WAITING_PAGE_FIELDS, name=a._WAITING_PAGE_INDEX_NAME if rebuilt_as.startswith("the same") else None)
-    attempts = 0
-    while True:
-        try:
-            page = await store.page(store.org, c, "QUEUED", after, 100)
-            break
-        except GraphIndexNotReady:
-            attempts += 1
-            assert attempts <= 1, "found again within one more call"
-    while page:
+    try:
+        got: list[str] = []
+        page = await store.page(store.org, c, "QUEUED", None, 100)
         got += [d["_key"] for d in page]
-        if len(page) < 100:
-            break
         after = page[-1]["_key"]
-        page = await store.page(store.org, c, "QUEUED", after, 100)
-    assert sorted(got) == sorted(keys) and len(got) == len(set(got))
+        await drop()
+        for _ in range(3):
+            with pytest.raises(GraphIndexNotReady):
+                await store.page(store.org, c, "QUEUED", after, 100)
+        await client.ensure_persistent_index(records, a._WAITING_PAGE_FIELDS, name=a._WAITING_PAGE_INDEX_NAME if rebuilt_as.startswith("the same") else None)
+        attempts = 0
+        while True:
+            try:
+                page = await store.page(store.org, c, "QUEUED", after, 100)
+                break
+            except GraphIndexNotReady:
+                attempts += 1
+                assert attempts <= 1, "found again within one more call"
+        while page:
+            got += [d["_key"] for d in page]
+            if len(page) < 100:
+                break
+            after = page[-1]["_key"]
+            page = await store.page(store.org, c, "QUEUED", after, 100)
+        assert sorted(got) == sorted(keys) and len(got) == len(set(got))
+    finally:
+        # a failed assertion leaves the fixed-name index in place for the cases after this one
+        await client.ensure_persistent_index(records, a._WAITING_PAGE_FIELDS, name=a._WAITING_PAGE_INDEX_NAME)
     if provider._index_names:
         assert all(isinstance(v, str) for v in provider._index_names.values())

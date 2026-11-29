@@ -3036,6 +3036,7 @@ class IGraphDBProvider(ABC):
         status: str,
         after_key: str | None,
         limit: int,
+        *,
         count_foreign: bool = True,
     ) -> list[dict[str, Any]]:
         """One page of a connector's records of ``org_id`` that wait for indexing (``status`` is QUEUED or NOT_STARTED, anything else
@@ -3043,8 +3044,9 @@ class IGraphDBProvider(ABC):
 
         Each row is the whole record document, as ``get_documents_paginated`` returns it, with ``_key``. The cost of a page is the cost
         of ``limit`` rows wherever the page is and however many other records the store holds: the read is a seek of an index on
-        (connector, status, key) and its order is the index's, so no store sorts the waiting set. A page shorter than ``limit`` is the
-        last. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
+        (connector, status, key) and its order is the index's, so no store sorts the waiting set. The result carries ``rows_read`` and ``last_key``: where
+        the store reads other orgs' rows (Neo4j) a page can hold fewer than ``limit`` of this org's records, or none, and more can follow, so the
+        walk ends when ``rows_read`` is below ``limit`` and otherwise continues from ``last_key``. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
         no org passes it, since every org's rows on such a connector are legitimately another org's. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
         offset. A failure raises ``GraphQueryError`` (an empty page reads as "nothing left", and the sweeps act on that).
         """
