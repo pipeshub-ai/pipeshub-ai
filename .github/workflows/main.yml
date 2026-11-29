@@ -316,6 +316,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/sandbox_plane_test.sh
 
+      - name: Installer coding-engine tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/engines_installer_test.sh
+
       - name: Release tooling unit tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/release_tooling_test.sh
