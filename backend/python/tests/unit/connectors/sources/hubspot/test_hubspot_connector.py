@@ -176,7 +176,8 @@ def _memory_sync_point() -> MagicMock:
         return dict(store.get(key) or {})
 
     async def update(key: str, data: dict) -> None:
-        store[key] = dict(data)
+        # Like the real store: a read returns the store's own timestamps as well.
+        store[key] = {**data, "createdAtTimestamp": 1, "updatedAtTimestamp": 2}
 
     sync_point = MagicMock()
     sync_point.store = store
@@ -269,7 +270,8 @@ async def test_a_super_admin_gets_every_record_and_file(hubspot: FakeHubSpot, mo
         "calls", "companies", "contacts", "deals", "emails", "files", "meetings", "notes", "products", "tasks", "tickets"]
     assert all(grants == [] and g.inherit_permissions for g, grants in groups_call.args[0])
     assert connector.records_sync_point.store["identity"] == {
-        "user_id": "1", "owner_id": "102", "team_ids": [], "super_admin": True}
+        "user_id": "1", "owner_id": "102", "team_ids": [], "super_admin": True,
+        "createdAtTimestamp": 1, "updatedAtTimestamp": 2}
     assert connector.full_sync_coverage().complete
 
 
@@ -301,6 +303,21 @@ async def test_a_user_gets_what_they_own_or_is_shared_with_them_or_their_team(
     ]
     assert not [c for c in hubspot.calls if c[0] == "search_files"]
     assert _deleted(connector) == []
+
+
+async def test_a_user_gets_no_link_to_or_name_of_a_record_that_is_not_theirs(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Deal 11 is the rep's; its company (501) and contact (601) have no owner and are shared with nobody.
+    hubspot.details["contacts"]["601"]["hubspot_owner_id"] = "101"
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com")
+
+    await connector.run_sync()
+
+    deal = _written(connector)["0-3:11"][0]
+    assert [r.external_record_id for r in deal.related_external_records] == ["0-1:601"]
+    text = json.loads(b"".join([c async for c in (await connector.stream_record(deal)).body_iterator]))["block_groups"][0]["data"]
+    assert "Maya Chen" in text and "Northwind" not in text
 
 
 async def test_a_record_that_stops_being_theirs_is_dropped(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,6 +354,17 @@ async def test_a_team_change_rereads_everything_and_drops_what_is_no_longer_thei
     assert connector.records_sync_point.store["identity"]["team_ids"] == []
 
 
+async def test_an_unchanged_user_reads_only_what_changed(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com")
+    await connector.run_sync()
+    hubspot.calls.clear()
+
+    await connector.run_sync()
+
+    assert not [c for c in hubspot.calls if c[0] == "list_objects" and not c[2].get("archived") and c[1] != ("products",)]
+    assert [c for c in hubspot.calls if c[0] == "search_objects" and c[1] == ("deals",)]
+
+
 async def test_a_super_admin_demoted_loses_the_files(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
     connector = _connector(hubspot, monkeypatch, stored={"file:7", "0-3:12"})
     await connector.run_sync()
@@ -365,14 +393,15 @@ async def test_no_hubspot_user_with_the_creators_email_stops_the_sync(
 ) -> None:
     connector = _connector(hubspot, monkeypatch, creator="stranger@acme.com")
 
-    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email stranger@acme.com"):
+    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email of the PipesHub account"):
         await connector.run_sync()
-    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email stranger@acme.com"):
+    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email of the PipesHub account"):
         await connector.test_connection_and_access()
 
     connector.notify.assert_awaited_once()
     connector.data_entities_processor.on_new_records.assert_not_awaited()
     connector.ensure_creator_user_app_relation.assert_not_awaited()
+    assert "stranger@acme.com" not in connector.notify.await_args.args[3]
 
 
 async def test_activities_people_and_products_become_records(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:

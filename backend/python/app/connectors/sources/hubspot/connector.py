@@ -60,9 +60,11 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.hubspot.common.apps import HubSpotApp
 from app.connectors.sources.hubspot.mapping import (
+    ACCESS_PROPERTIES,
     FILES_GROUP_ID,
     LINKED_PROPERTIES,
     OBJECT_SPECS,
+    SPECS_BY_NAME,
     SPECS_BY_TYPE_ID,
     Directory,
     Me,
@@ -74,6 +76,7 @@ from app.connectors.sources.hubspot.mapping import (
     external_id,
     is_mine,
     render_markdown,
+    sees_all,
     to_ms,
 )
 from app.models.blocks import (
@@ -353,7 +356,8 @@ class HubSpotConnector(BaseConnector):
             await self.withdraw_app_users_except_creator()
             self._directory, self._me = directory, me
             saved = await self.records_sync_point.read_sync_point(IDENTITY_SYNC_KEY)
-            reread = bool(saved) and saved != me.fingerprint()
+            # The stored sync point carries timestamps of its own: compare only the identity's fields.
+            reread = bool(saved) and {k: saved.get(k) for k in me.fingerprint()} != me.fingerprint()
             await self._sync_record_groups(directory)
             refused = []
             for spec in OBJECT_SPECS:
@@ -452,8 +456,8 @@ class HubSpotConnector(BaseConnector):
                 break
         if not email or user is None:
             raise ConnectorInitError(
-                f"No active HubSpot user has the email {email or '(none)'} of the PipesHub account that set up "
-                f"{self.display_name}. Each person connects their own HubSpot user, signed in to PipesHub with the same email."
+                f"No active HubSpot user has the email of the PipesHub account that set up {self.display_name}. "
+                "Each person connects their own HubSpot user, signed in to PipesHub with the same email."
             )
         user_id = str(user["id"])
         teams = (await self._api("list teams", "list_teams")).get("results") or []
@@ -576,7 +580,7 @@ class HubSpotConnector(BaseConnector):
             for start in range(0, len(id_list), PAGE_SIZE):
                 data = await self._api(
                     f"read linked {to_type}", "batch_read_objects", to_type, id_list[start:start + PAGE_SIZE],
-                    properties=list(LINKED_PROPERTIES[to_type]),
+                    properties=list(LINKED_PROPERTIES[to_type]) + list(ACCESS_PROPERTIES),
                 )
                 for obj in data.get("results") or []:
                     details[f"{to_type}:{obj['id']}"] = obj
@@ -589,7 +593,7 @@ class HubSpotConnector(BaseConnector):
         if not mine:
             return 0
         # No grants: records inherit up to the App. replace_permissions clears what a team-scope sync stored.
-        batch = [(record, []) for _, record, _ in await self._build_records(spec, mine, directory)]
+        batch = [(record, []) for _, record, _ in await self._build_records(spec, mine, directory, me)]
         await self.data_entities_processor.on_new_records(batch, replace_permissions=True)
         return len(batch)
 
@@ -602,9 +606,19 @@ class HubSpotConnector(BaseConnector):
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record_external_id)
 
     async def _build_records(
-        self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory
+        self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory, me: Me
     ) -> list[tuple[dict[str, Any], Record, str]]:
         linked_ids, details = await self._read_linked(spec, [str(o["id"]) for o in objects])
+        # Only linked records that are the user's own: no placeholder, and no name, for one they cannot see.
+        def visible(to_type: str, object_id: str) -> bool:
+            linked_spec = SPECS_BY_NAME.get(to_type)
+            if linked_spec is None or sees_all(linked_spec, me):
+                return True
+            obj = details.get(f"{to_type}:{object_id}")
+            return obj is not None and is_mine(linked_spec, obj.get("properties") or {}, me)
+        details = {key: obj for key, obj in details.items() if visible(*key.split(":", 1))}
+        linked_ids = {oid: {t: [i for i in ids if visible(t, i)] for t, ids in by_type.items()}
+                      for oid, by_type in linked_ids.items()}
         index = self._indexing_on(spec.name)
         built = []
         for obj in objects:
@@ -711,7 +725,7 @@ class HubSpotConnector(BaseConnector):
             # Read live: a record handed to someone else since the last sync is not served until it is dropped.
             if not is_mine(spec, obj.get("properties") or {}, me):
                 raise map_source_status(HTTPStatus.FORBIDDEN, connector=self.display_name)
-            [(_, _, markdown)] = await self._build_records(spec, [obj], directory)
+            [(_, _, markdown)] = await self._build_records(spec, [obj], directory, me)
         except ConnectorInitError as e:
             self.logger.warning("HubSpot connector %s: no HubSpot user to stream for", self.connector_id)
             raise map_source_status(HTTPStatus.FORBIDDEN, connector=self.display_name) from e
