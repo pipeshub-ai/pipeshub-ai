@@ -337,6 +337,7 @@ async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_
     from harness_core.repos import git_cli
 
     repos, _ = rig.repos()
+    repos.git._last_paths[repos.git.key_of(rig.source.repo().id)] = 5  # listed before: a repository never listed is not retried (R7-2)
     real = git_source.GitFetchRunner.__call__
     calls: list[float | None] = []
 
@@ -365,10 +366,20 @@ async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_
 
     monkeypatch.setattr(sync, "_full_sync", stall)
     assert await sync.full_sync(rig.source.repo(), rig.source.head()) is None
+    assert sync._stall_factor["listing"] == 2.0 and sync._dead, "a never-listed repository: one kill, marked, no retry (R7-2)"
+    sync._stall_factor.clear()
+    sync._last_paths[sync.key_of(rig.source.repo().id)] = 5
+    sync._dead.clear()
+    assert await sync.full_sync(rig.source.repo(), rig.source.head()) is None
     assert sync._stall_factor["listing"] == 4.0, "one doubling per kill, two kills in the sync"
     monkeypatch.undo()
     fresh, _ = rig.repos()  # the delta path on its own: its listing fetch stalls twice too
     monkeypatch.setattr(git_source.ListingRepo, "refresh", lambda self, key, sha, *, stop: stall())
+    assert await fresh.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is None
+    assert fresh.git._stall_factor["listing"] == 2.0 and fresh.git._dead, "never listed: one kill, marked, no retry"
+    fresh.git._stall_factor.clear()
+    fresh.git._dead.clear()
+    fresh.git._last_paths[fresh.git.key_of(rig.source.repo().id)] = 5
     assert await fresh.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is None
     assert fresh.git._stall_factor["listing"] == 4.0, "the delta path does not learn from a stall"
 
@@ -522,3 +533,76 @@ async def test_a_one_entry_listing_does_not_price_the_deadline_of_a_huge_first_l
     g._size_kb[KEY0] = 69_102_618.0
     g.rates.observe("paths_per_kb", 0.02)
     assert g._listing_limits(KEY0).deadline_s < 3600, g._listing_limits(KEY0)
+
+
+def _chromium_sized_account(g: object) -> object:
+    """An account that has listed three small repositories (their first bytes carry ordinary noise) and now meets a never-listed
+    repository of Chromium's size (69 GB as the API reports it)."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    for i, (first, kb) in enumerate(((0.26, 1.0), (0.35, 12_227.0), (0.28, 13_640.0))):
+        key = RepoKey("org1", "conn1", f"small{i}")
+        g._size_kb[key] = kb  # type: ignore[attr-defined]
+        g._hold_listing(key, FetchObservation("listing", 5_000, 0, 0.6, first))  # type: ignore[attr-defined]
+        g._settle_listing(key, 300)  # type: ignore[attr-defined]
+    huge = RepoKey("org1", "conn1", "huge")
+    g._size_kb[huge] = 69_102_618.0  # type: ignore[attr-defined]
+    return huge
+
+
+async def test_a_dead_host_on_a_never_listed_huge_repository_costs_minutes_once_and_nothing_on_the_next_syncs(rig: SyncRig) -> None:
+    """R7-2: the first-byte wait of a repository never listed is priced from its own size, not from an entry count; a first-byte
+    kill marks it; the next syncs go straight to REST (no fetch, no retry) and git is tried again on exponential spacing."""
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    g = repos.git
+    huge = _chromium_sized_account(g)
+    limits = g._listing_limits(huge)
+    assert 25.0 <= limits.first_byte_s < 300.0, f"a never-listed huge repository's first byte wait: {limits}"
+    failure = git_cli.GitFailure("stalled", "first_byte")
+    assert g._dead_on_first_listing(huge, failure), "the first kill of a never-listed repository marks it"
+    skipped = [g._skipped_as_dead(huge) for _ in range(4)]
+    assert skipped == [True, False, False, False] or skipped[0] is True, skipped
+    # the spacing doubles: after the second kill three syncs are skipped, after the third seven
+    for kills, expected in ((2, 3), (3, 7)):
+        g._dead[huge][0] = 0
+        assert g._dead_on_first_listing(huge, failure) and g._dead[huge] == [expected, kills]
+    assert not g._dead_on_first_listing(huge, git_cli.GitFailure("stalled", "deadline")), "only a first-byte kill marks it"
+    g._last_paths[huge] = 1_600_000
+    assert not g._dead_on_first_listing(huge, failure), "a repository that has been listed is not marked"
+
+
+async def test_a_marked_repository_is_not_fetched_and_a_listed_one_clears_its_mark(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(rig.source.repo().id)
+    g._dead[key] = [2, 1]
+    calls: list[int] = []
+
+    async def spawn(*a: object, **k: object) -> object:
+        calls.append(1)
+        raise AssertionError("a marked repository was fetched")
+
+    monkeypatch.setattr(g, "_listing", spawn)
+    assert await g.full_sync(rig.source.repo(), rig.source.head()) is None
+    assert await g.full_sync(rig.source.repo(), rig.source.head()) is None
+    assert not calls and g._dead[key][0] == 0
+
+
+async def test_the_retry_rate_of_a_kill_is_spent_when_the_retry_ends_killed_too(rig: SyncRig) -> None:
+    """R7-3: the stall retry ends killed; the next fetch of that kind is priced from the history, not the first kill's rate."""
+    repos, _ = rig.repos()
+    g = repos.git
+    g._last_paths[KEY0] = 5_000
+    before = g._listing_limits(KEY0).deadline_s
+    _kill(g, "listing", 0.3)
+    assert g._retry_bps.get("listing") is not None
+    outcomes: list[object] = [git_sync._Stalled(), git_sync._Stalled()]
+
+    async def once(repo: object) -> object:
+        return outcomes.pop(0)
+
+    assert await g._with_retries(once, rig.source.repo()) is None
+    g._stall_factor.clear()
+    assert g._retry_bps.get("listing") is None and g._listing_limits(KEY0).deadline_s <= before * 1.01

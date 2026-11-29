@@ -245,14 +245,21 @@ PER_UNIT_QUANTILE = 0.9
 SLACK = 2.0  # a host a little slower than anything observed is alive: the limit is twice the worst expectation
 
 
-def first_byte_limit_s(observed: ObservedRates, units: int) -> float:
+def first_byte_limit_s(observed: ObservedRates, units: int, size_kb: float | None = None) -> float:
     """How long a fetch may take to show its first received byte. The server enumerates before it sends, so the wait grows
     with the work (``units``: tree entries of a listing, wants of a chunk): the account's p99 of the first-byte times plus
     the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
     # the worst first byte seen (not a percentile of a few samples: a loaded host shows up as an outlier, not as a tail)
     base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 1.0)
     per_unit = observed.estimate("first_byte_per_unit_s", 0.0, PER_UNIT_QUANTILE)
-    return SLACK * (base + max(units, 0) * per_unit)
+    wait = max(units, 0) * per_unit
+    if size_kb is not None and size_kb > 0 and "first_byte_per_kb_s" in observed.to_dict():
+        # the repository's own size is known before the fetch (the entry count is not): the server's seconds per KB it has shown
+        wait = size_kb * observed.estimate("first_byte_per_kb_s", 0.0, PER_UNIT_QUANTILE)
+        # nothing small shows how a very large repository's server behaves, so the wait is never below the slowest honest first
+        # byte the priors measure (a repository never listed is not killed before that)
+        return max(SLACK * (base + wait), SLACK * PRIOR_FIRST_BYTE_S)
+    return SLACK * (base + wait)
 
 
 def kill_sample_bps(fetch: FetchObservation) -> float | None:
@@ -288,7 +295,8 @@ class Limits(NamedTuple):
 
 
 def fetch_limits(
-    observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None
+    observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None,
+    size_kb: float | None = None,
 ) -> Limits:
     """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
     data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
@@ -297,7 +305,7 @@ def fetch_limits(
     is also a rate sample (``observe_fetch``): the retry's deadline is then the bytes over that real rate, which is what
     lets a slow honest link finish. With the first-byte wait, the data deadline bounds what a hostile host can cost."""
     f = max(factor, 1.0)
-    base = first_byte_limit_s(observed, units)
+    base = first_byte_limit_s(observed, units, size_kb)
     data = data_deadline_s(observed, expected_bytes, key, kill_bps)
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
     grown = min(data * f, max(data, worst))
@@ -325,21 +333,25 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
             observed.observe("first_byte_per_unit_s", max(0.0, fetch.first_progress_s - fastest) / fetch.units)
         if fetch.kind == "chunk":
             observed.observe("build_s", 0.0)
+    fixed_work_s = observed.estimate("after_first_byte_s", 0.0, 0.0)  # the fastest seen before this fetch
     if fetch.first_progress_s is not None:
         observed.observe("after_first_byte_s", max(0.0, fetch.elapsed_s - fetch.first_progress_s))
     if fetch.bytes_received <= 0:
         return
-    # Rates are read only from a run in which the bytes took longer than the wait for them: a run that ended at or just
-    # after its first byte says how long the host takes to answer, not how fast it sends.
+    # A fetch is the time to its first byte (latency, learned above) plus the body over a bandwidth. The bandwidth is read from
+    # the body phase only (the bytes over the time after the first byte), and only from a fetch whose body is long enough to
+    # measure: long against its own latency (SLACK times it) and against the account's fastest fixed work after a first byte
+    # (index-pack's resolve, the connectivity check: SLACK squared times it). A smaller fetch is latency and fixed work: it
+    # teaches latency only, and cannot set the rate every later deadline is divided by.
     first = fetch.first_progress_s or 0.0
-    if fetch.elapsed_s > 2 * first and fetch.elapsed_s > 0:
-        observed.observe("run_bps" if fetch.kind == "chunk" else "listing_bps", fetch.bytes_received / fetch.elapsed_s)
-    if fetch.kind != "chunk":
-        return
     flowing = fetch.elapsed_s - first
-    if flowing > first and flowing > 0:
-        observed.observe("throughput_bps", fetch.bytes_received / flowing)
-    observed.observe_want_factor(fetch.bytes_received, fetch.blob_bytes)
+    fixed = fixed_work_s
+    if flowing > 0 and flowing >= SLACK * first and flowing >= SLACK * SLACK * fixed:
+        observed.observe("run_bps" if fetch.kind == "chunk" else "listing_bps", fetch.bytes_received / flowing)
+        if fetch.kind == "chunk":
+            observed.observe("throughput_bps", fetch.bytes_received / flowing)
+    if fetch.kind == "chunk":
+        observed.observe_want_factor(fetch.bytes_received, fetch.blob_bytes)
 
 
 def wait_or_defer(t_wait_s: float, t_defer_s: float) -> Literal["wait", "defer"]:

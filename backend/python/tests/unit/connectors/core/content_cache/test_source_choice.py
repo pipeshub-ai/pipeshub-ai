@@ -572,7 +572,8 @@ def test_fetch_limits_bound_what_a_hostile_host_can_cost() -> None:
     assert 0 < first <= total
     grown, grown_total = fetch_limits(rates, units=520_000, expected_bytes=20e6, key="listing_bps", factor=2**20)[:2]
     data = data_deadline_s(rates, 20e6, "listing_bps")
-    assert grown <= max(2 * first, data) and grown_total <= grown + data + 1e-9
+    worst = 2 * (20e6 / 1e6 + 12.5)  # the slowest honest case the priors measure for these bytes
+    assert grown <= max(2 * first, data, worst) and grown_total <= grown + max(data, worst) + 1e-9
 
 
 @settings(max_examples=60, deadline=None)
@@ -897,3 +898,14 @@ def test_one_outlier_among_the_per_unit_samples_does_not_price_every_later_repos
     ordinary = fetch_limits(rates, units=100_000, expected_bytes=1e6, key="listing_bps").first_byte_s
     per_entry_part = ordinary - SLACK * 5.0  # the worst first byte seen (5 s) is priced as itself; the rest is the per-entry wait
     assert per_entry_part < 10.0, f"the outlier priced the large repository: {per_entry_part} s"
+
+
+def test_a_small_fetch_teaches_latency_only_and_cannot_set_the_rate_later_deadlines_are_divided_by() -> None:
+    """R7-1: a one-blob chunk (250 B in 0.5 s, first byte at 0.2 s) is latency and fixed work, not bandwidth."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(bytes_received=28_000_000, blob_bytes=30_000_000, elapsed_s=2.0, first_progress_s=0.3))
+    before = fetch_limits(rates, units=2000, expected_bytes=30e6, key="run_bps").deadline_s
+    for elapsed, first in ((0.5, 0.2), (0.45, 0.1), (0.3, 0.05)):
+        observe_fetch(rates, chunk_fetch(bytes_received=250, blob_bytes=13, elapsed_s=elapsed, first_progress_s=first))
+    assert fetch_limits(rates, units=2000, expected_bytes=30e6, key="run_bps").deadline_s <= 4 * before
+    assert len(rates.to_dict()["run_bps"]) == 1 and len(rates.to_dict()["connect_s"]) == 4, "it taught latency, not bandwidth"

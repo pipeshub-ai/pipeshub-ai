@@ -16,9 +16,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.connectors.core.base.content_cache import git_spawn
-from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.content_fetch import (
+    ChunkResult,
+    ContentCache,
+    GitRemote,
+)
 from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import Budget, RepoKey, StopReason
+from harness_core.repos.git_cli import GitFailure
 from tests.support.git_host import (
     GitHttpHost,
     bare_repository,
@@ -391,6 +396,19 @@ async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_
     parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
     assert [p.disposition for p in parts] == ["present"], parts
     assert [a[0] for a in asked] == [0.5, 4.0], asked
+
+
+async def test_the_retry_of_a_killed_chunk_reports_its_end_even_when_it_is_killed_too(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R7-3: whatever the first kill taught is spent when the retry ends; a retry killed too must not leave it for the next chunk."""
+    events: list[str] = []
+
+    async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, GitFailure("stalled", "deadline"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
+    cache = rig.cache(on_stall=lambda _p: events.append("stall"), on_retry_end=lambda _p: events.append("end"))
+    parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
+    assert [p.disposition for p in parts] == ["rest"] and events == ["stall", "end"], (parts, events)
 
 
 async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig: Rig) -> None:

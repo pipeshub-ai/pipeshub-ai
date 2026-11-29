@@ -63,6 +63,8 @@ from app.connectors.core.base.content_cache.source_choice import (
     AccountWindow,
     AmortisedOutstanding,
     DeltaRates,
+    PER_UNIT_QUANTILE,
+    SLACK,
     LedgerUnavailable,
     Limits,
     ObservedRates,
@@ -253,6 +255,7 @@ class GitSync:
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
+        self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
         self._names: dict[int | str, str] = {}  # repository id -> the name it was found renamed to
@@ -317,7 +320,7 @@ class GitSync:
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
-                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, server_timeout_s=self._read_timeout,
+                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
             )
         return self._content
 
@@ -363,6 +366,12 @@ class GitSync:
         if entries > 0 and self._size_kb.get(key):
             self.rates.observe("paths_per_kb", entries / self._size_kb[key])
         if fetch is not None:
+            size = self._size_kb.get(key)
+            if size and fetch.first_progress_s is not None:
+                typical = self.rates.estimate("connect_s", fetch.first_progress_s, PER_UNIT_QUANTILE)
+                # a first byte within SLACK times the typical latency is latency, not the server enumerating the repository
+                grown = fetch.first_progress_s - typical if fetch.first_progress_s >= SLACK * typical else 0.0
+                self.rates.observe("first_byte_per_kb_s", max(0.0, grown) / size)
             self._observe(dataclasses.replace(fetch, units=max(0, entries)))
 
     def _observe(self, fetch: FetchObservation) -> None:
@@ -426,6 +435,7 @@ class GitSync:
         return fetch_limits(
             self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0),
             kill_bps=self._retry_bps.get("listing"),
+            size_kb=None if key in self._last_paths else self._size_kb.get(key),
         )
 
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
@@ -458,6 +468,28 @@ class GitSync:
 
     def _learn_listing_stall(self) -> None:
         self._learn_from_stall("listing")
+
+    def _dead_on_first_listing(self, key: RepoKey, failure: git_cli.GitFailure) -> bool:
+        """A first-byte kill of a repository never listed: its host (or the repository's route) is dead for us, and the REST path
+        serves it. It is marked: the next 1, 3, 7, ... syncs go straight to REST (no listing fetch, no retry), then git is tried
+        again, so a recovered host is found at exponentially growing spacing and a dead one costs one first-byte wait per try."""
+        if failure.detail != "first_byte" or key in self._last_paths:
+            return False
+        kills = (self._dead.get(key) or [0, 0])[1] + 1
+        self._dead[key] = [2**kills - 1, kills]
+        return True
+
+    def _skipped_as_dead(self, key: RepoKey) -> bool:
+        mark = self._dead.get(key)
+        if mark is None or mark[0] <= 0:
+            return False
+        mark[0] -= 1
+        return True
+
+    def _end_retry(self, kind: str) -> None:
+        """The retry of a killed fetch of ``kind`` has ended, finished or killed: the rate its kill showed prices nothing after."""
+        self._retry_bps.pop(kind, None)
+        self._kill_bps.pop(kind, None)
 
     def _learn_chunk_stall(self, plan: ChunkPlan) -> None:
         self._learn_from_stall("chunk")
@@ -596,6 +628,8 @@ class GitSync:
         stalls = renames = 0
         while True:
             outcome = await run(repo)
+            if stalls:
+                self._end_retry("listing")  # this was the stall retry: however it ended, its kill rate is spent
             if isinstance(outcome, _Stalled) and stalls < 1:
                 stalls += 1
                 continue
@@ -617,6 +651,8 @@ class GitSync:
         if not await self.enabled():
             return None
         key = self.key_of(repo.id)
+        if self._skipped_as_dead(key):
+            return None  # its git host was dead on the first listing: the REST path, git again on the exponential spacing
         await self._ensure_learned()
         run, watchdog = self._start(key)
         try:
@@ -628,6 +664,9 @@ class GitSync:
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
                 self._learn_listing_stall()
+                if self._dead_on_first_listing(key, err.failure):
+                    logger.warning("github.git_sync.dead_host first listing; REST for the next %d syncs", self._dead[key][0])
+                    return None  # no same-sync retry: the REST path serves this sync
                 return _Stalled()
             if err.failure.kind == "redirect":
                 return _Redirected()
@@ -673,6 +712,7 @@ class GitSync:
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders
+            self._dead.pop(key, None)
             self.rates.observe("paths_total", counts.kept + counts.folders)
             self._settle_listing(key, counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
@@ -1027,6 +1067,8 @@ class GitSync:
         if not await self.enabled():
             return None
         key = self.key_of(repo.id)
+        if self._skipped_as_dead(key):
+            return None
         run, _watchdog = self._start(key)
         try:
             listing_repo = self._listing(repo)
@@ -1056,6 +1098,8 @@ class GitSync:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
                 self._learn_listing_stall()
+                if self._dead_on_first_listing(key, err.failure):
+                    return None
                 return _Stalled()
             return _Redirected() if err.failure.kind == "redirect" else None
         finally:

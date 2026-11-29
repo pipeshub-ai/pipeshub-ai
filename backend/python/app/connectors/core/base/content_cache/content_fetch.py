@@ -134,6 +134,7 @@ class ContentCache:
         observer: Callable[[FetchObservation], None] | None = None,
         liveness: Callable[[ChunkPlan], tuple[float | None, float | None]] | None = None,
         on_stall: Callable[[ChunkPlan], None] | None = None,
+        on_retry_end: Callable[[ChunkPlan], None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float | Callable[[], float] = 30.0,
     ) -> None:
@@ -147,6 +148,7 @@ class ContentCache:
         self._observer = observer
         self._liveness = liveness
         self._on_stall = on_stall
+        self._on_retry_end = on_retry_end
         self._threads = threads or effective_cpus()
         self._tick = tick_s
         self._server_timeout = server_timeout_s  # seconds, or a callable giving the limit of the moment
@@ -398,6 +400,8 @@ class ContentCache:
                     self._on_stall(part)
                     limits = None  # re-derived by the liveness callback with what the kill taught
                 result = await self.fetch_chunk(key, part, stop=stop, budget=budget, members=members, limits=limits)
+                if self._on_retry_end is not None:
+                    self._on_retry_end(part)  # the retry ended, finished or killed: what the kill taught is spent
             if result.not_our_ref:
                 yield Resolved("rest", result.not_our_ref, {}, part, "not_our_ref")
             failure = result.failure
