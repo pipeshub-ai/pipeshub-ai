@@ -1,4 +1,4 @@
-"""HubSpot connector: CRM objects, activities, products and files, with HubSpot's record access."""
+"""HubSpot personal connector: the creator's CRM objects, activities, products and files."""
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
@@ -53,36 +53,26 @@ from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
     FilterField,
-    FilterOption,
     FilterOptionsResponse,
     FilterType,
-    ListOperator,
-    OptionSourceType,
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.hubspot.common.apps import HubSpotApp
 from app.connectors.sources.hubspot.mapping import (
-    ALL_USERS_GROUP_ID,
     FILES_GROUP_ID,
     LINKED_PROPERTIES,
     OBJECT_SPECS,
-    OWNED_SPECS,
-    SCOPE_ALL,
-    SCOPE_TEAM,
     SPECS_BY_TYPE_ID,
-    SUPER_ADMINS_GROUP_ID,
-    TEAM_GROUP_PREFIX,
-    USER_GROUP_PREFIX,
     Directory,
+    Me,
     ObjectSpec,
-    all_group_id,
+    access_filters,
     build_file_record,
     build_record,
     build_record_group,
-    file_permissions,
-    owner_group_id,
-    record_permissions,
+    external_id,
+    is_mine,
     render_markdown,
     to_ms,
 )
@@ -93,14 +83,7 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
-from app.models.entities import (
-    AppUser,
-    AppUserGroup,
-    Record,
-    RecordGroupType,
-    RecordType,
-)
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.entities import Record, RecordGroupType, RecordType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.hubspot.hubspot import HubSpotClient, HubSpotResponse
 from app.sources.external.hubspot.hubspot import HubSpotDataSource
@@ -114,8 +97,9 @@ SEARCH_RESULT_CAP = 10_000
 INDEX_LAG_MS = 5 * 60 * 1000
 SDK_THREADS = 4
 FILES_SYNC_KEY = "files"
-ROLE_OPTION = "role:"
-USER_OPTION = "user:"
+# Who the last complete sync read for. A change (team, owner, Super Admin) that does not
+# touch the records themselves makes the next sync re-read everything and drop what is no longer theirs.
+IDENTITY_SYNC_KEY = "identity"
 HUBSPOT_SCOPES = [
     "oauth",
     "crm.objects.deals.read",
@@ -167,36 +151,7 @@ def _next_after(data: Mapping[str, Any]) -> str | None:
     return ((data.get("paging") or {}).get("next") or {}).get("after")
 
 
-def _access_filter_key(object_type: str, scope: str) -> str:
-    return f"{object_type}_view_{scope}"
-
-
-def _access_filters() -> list[FilterField]:
-    """Per object type, who HubSpot lets see all records, or their teams' records."""
-    fields = []
-    for spec in OWNED_SPECS:
-        for scope, label, meaning in (
-            (SCOPE_ALL, "All", "every record of this type"),
-            (SCOPE_TEAM, "Team", "the records owned by anyone on their teams"),
-        ):
-            fields.append(FilterField(
-                name=_access_filter_key(spec.name, scope),
-                display_name=f"{spec.group_name}: view access \"{label}\"",
-                filter_type=FilterType.LIST,
-                category=FilterCategory.SYNC,
-                description=(
-                    f"Roles or users whose {spec.group_name} view permission in HubSpot is \"{label}\". They read "
-                    f"{meaning}. Anyone not listed reads only what they own or what is shared with them."
-                ),
-                option_source_type=OptionSourceType.DYNAMIC,
-                allowed_operators=[ListOperator.IN.value],
-            ))
-    return fields
-
-
-def _with_access_filters(builder: Any) -> Any:  # noqa: ANN401 - the registry's builder type is private
-    for field in _access_filters():
-        builder = builder.add_filter_field(field)
+def _with_index_filters(builder: Any) -> Any:  # noqa: ANN401 - the registry's builder type is private
     for spec in OBJECT_SPECS:
         builder = builder.add_filter_field(FilterField(
             name=spec.name, display_name=f"Index {spec.group_name}", filter_type=FilterType.BOOLEAN,
@@ -205,23 +160,19 @@ def _with_access_filters(builder: Any) -> Any:  # noqa: ANN401 - the registry's 
     return builder
 
 
-def _group_grant(external_id: str) -> Permission:
-    return Permission(external_id=external_id, type=PermissionType.READ, entity_type=EntityType.GROUP)
-
-
 @ConnectorBuilder("HubSpot")\
     .in_group(AppGroups.HUBSPOT.value)\
     .with_description("Sync deals, tickets, contacts, companies, products, activities and files from HubSpot")\
     .with_categories(["CRM", "Sales"])\
-    .with_scopes([ConnectorScope.TEAM.value])\
-    .with_permission_model(PermissionModel.RECORD_LEVEL)\
+    .with_scopes([ConnectorScope.PERSONAL.value])\
+    .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
             connector_name="HubSpot",
             authorize_url="https://app.hubspot.com/oauth/authorize",
             token_url="https://api.hubapi.com/oauth/v1/token",
             redirect_uri="connectors/oauth/callback/HubSpot",
-            scopes=OAuthScopeConfig(personal_sync=[], team_sync=HUBSPOT_SCOPES, agent=[]),
+            scopes=OAuthScopeConfig(personal_sync=HUBSPOT_SCOPES, team_sync=[], agent=[]),
             fields=[CommonFields.client_id("HubSpot"), CommonFields.client_secret("HubSpot")],
             icon_path=IconPaths.connector_icon(Connectors.HUBSPOT.value),
             app_group=AppGroups.HUBSPOT.value,
@@ -246,7 +197,7 @@ def _group_grant(external_id: str) -> Permission:
     ])\
     .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)\
     .with_resilience_config(rate_limit=9.0, max_retries=4, max_delay=60.0)\
-    .configure(lambda builder: _with_access_filters(builder)
+    .configure(lambda builder: _with_index_filters(builder)
         .with_icon(IconPaths.connector_icon(Connectors.HUBSPOT.value))
         .with_realtime_support(False)
         .add_documentation_link(DocumentationLink(
@@ -286,6 +237,7 @@ class HubSpotConnector(BaseConnector):
         self._client: HubSpotClient | None = None
         self._data_source: HubSpotDataSource | None = None
         self._directory: Directory | None = None
+        self._me: Me | None = None
         self._coverage_complete = True
         self.sync_filters: FilterCollection | None = None
         self.indexing_filters: FilterCollection | None = None
@@ -396,13 +348,17 @@ class HubSpotConnector(BaseConnector):
         try:
             await self._rebuild_client()
             directory = await self._read_directory()
-            await self._sync_people(directory)
-            self._directory = directory
+            me = await self._find_me(directory)
+            await self.ensure_creator_user_app_relation()
+            await self.withdraw_app_users_except_creator()
+            self._directory, self._me = directory, me
+            saved = await self.records_sync_point.read_sync_point(IDENTITY_SYNC_KEY)
+            reread = bool(saved) and saved != me.fingerprint()
             await self._sync_record_groups(directory)
             refused = []
             for spec in OBJECT_SPECS:
                 try:
-                    await self._sync_object_type(spec, directory)
+                    await self._sync_object_type(spec, directory, me, reread=reread)
                 except HubSpotApiError as e:
                     # A connection made before a type was added lacks its scope; the other types still sync.
                     if isinstance(e, (HubSpotAuthError, HubSpotQuotaError)) or e.response.status_code != HTTPStatus.FORBIDDEN:
@@ -410,7 +366,9 @@ class HubSpotConnector(BaseConnector):
                     self.logger.warning("HubSpot connector %s skipped %s: %s", self.connector_id, spec.name, e)
                     self._coverage_complete = False
                     refused.append(spec.group_name)
-            await self._sync_files(directory)
+            await self._sync_files(directory, me, reread=reread)
+            if self._coverage_complete:
+                await self.records_sync_point.update_sync_point(IDENTITY_SYNC_KEY, me.fingerprint())
             if refused:
                 await self.notify(
                     NotificationType.CONNECTOR_SYNC_ERROR,
@@ -419,6 +377,15 @@ class HubSpotConnector(BaseConnector):
                     f"HubSpot refused {self.display_name} access to {', '.join(refused)}. Sign in again, or give the "
                     f"service key the scopes {', '.join(s for s in HUBSPOT_SCOPES if s != 'oauth')}.",
                 )
+        except ConnectorInitError as e:
+            self.logger.error("HubSpot sync for connector %s stopped: its HubSpot user could not be resolved", self.connector_id)
+            await self.notify(
+                NotificationType.CONNECTOR_SYNC_ERROR,
+                NotificationSeverity.ERROR,
+                self._notification_title("sync stopped"),
+                f"{e} Nothing was synced.",
+            )
+            raise
         except HubSpotAuthError as e:
             self.logger.error("HubSpot sync for connector %s stopped: %s", self.connector_id, e)
             await self.notify(
@@ -471,100 +438,36 @@ class HubSpotConnector(BaseConnector):
                     }
         return directory
 
-    async def _sync_people(self, directory: Directory) -> None:
-        """Users, then the groups records grant, all rewritten every run.
-
-        A record grants groups, never users, so a user deactivated, moved to another team
-        or given another role in HubSpot reads the right records after the next sync, even
-        records that never change again.
-        """
-        app_users: dict[str, AppUser] = {}
-        roles: dict[str, set[str]] = {}
-        names = {owner["user_id"]: owner.get("name") for owner in directory.owners.values() if owner.get("user_id")}
+    async def _find_me(self, directory: Directory) -> Me:
+        """The HubSpot user whose email is the creator's, with their owner id and teams."""
+        try:
+            await self._load_creator_email(raise_on_error=True)
+        except Exception as e:
+            raise ConnectorInitError(f"The owner of {self.display_name} could not be looked up.") from e
+        email = (self.creator_email or "").strip().lower()
+        user = None
         async for page in self._pages("list users", "list_users", limit=PAGE_SIZE):
-            for user in page:
-                user_id, email = str(user["id"]), (user.get("email") or "").strip().lower()
-                if not email:
-                    continue
-                directory.users[user_id] = {"email": email, "super_admin": bool(user.get("super_admin"))}
-                roles[user_id] = {str(r) for r in (user.get("role_ids") or []) + [user.get("role_id")] if r}
-                app_users[user_id] = AppUser(
-                    app_name=Connectors.HUBSPOT,
-                    connector_id=self.connector_id,
-                    source_user_id=user_id,
-                    email=email,
-                    full_name=names.get(user_id) or email,
-                    is_active=True,
-                )
-        if app_users:
-            await self.data_entities_processor.on_new_app_users(list(app_users.values()))
-
-        async for page in self._pages("list deactivated owners", "list_owners", limit=PAGE_SIZE, archived=True):
-            for owner in page:
-                user_id = owner.get("user_id_including_inactive") or owner.get("user_id")
-                if user_id and str(user_id) not in app_users:
-                    directory.deactivated.add(str(user_id))
-
+            user = next((u for u in page if (u.get("email") or "").strip().lower() == email), None)
+            if user:
+                break
+        if not email or user is None:
+            raise ConnectorInitError(
+                f"No active HubSpot user has the email {email or '(none)'} of the PipesHub account that set up "
+                f"{self.display_name}. Each person connects their own HubSpot user, signed in to PipesHub with the same email."
+            )
+        user_id = str(user["id"])
         teams = (await self._api("list teams", "list_teams")).get("results") or []
-        # Secondary teams count, as in HubSpot. Nested teams (Enterprise) do not: the Teams API
-        # does not report a team's parent, so a parent team's "Team" viewers miss child-team records.
-        teams_of: dict[str, set[str]] = {}
-        for team in teams:
-            for uid in (team.get("user_ids") or []) + (team.get("secondary_user_ids") or []):
-                teams_of.setdefault(str(uid), set()).add(str(team["id"]))
-
-        groups: list[tuple[AppUserGroup, list[AppUser]]] = [(
-            self._user_group(SUPER_ADMINS_GROUP_ID, "HubSpot Super Admins"),
-            [u for uid, u in app_users.items() if directory.users[uid]["super_admin"]],
-        )]
-        groups.append((self._user_group(ALL_USERS_GROUP_ID, "HubSpot users"), list(app_users.values())))
-        groups += [(self._user_group(f"{USER_GROUP_PREFIX}{uid}", f"HubSpot user {u.email}"), [u]) for uid, u in app_users.items()]
-        groups += [(self._user_group(f"{USER_GROUP_PREFIX}{uid}", "HubSpot user (deactivated)"), []) for uid in directory.deactivated]
-        for team in teams:
-            member_ids = [str(i) for i in (team.get("user_ids") or []) + (team.get("secondary_user_ids") or [])]
-            groups.append((
-                self._user_group(f"{TEAM_GROUP_PREFIX}{team['id']}", f"HubSpot team {team.get('name') or team['id']}"),
-                [app_users[i] for i in dict.fromkeys(member_ids) if i in app_users],
-            ))
-        for spec in OWNED_SPECS:
-            scope_of = self._scopes(spec.name, roles)
-            groups.append((
-                self._user_group(all_group_id(spec.name), f"HubSpot: all {spec.group_name}"),
-                [u for uid, u in app_users.items() if scope_of.get(uid) == SCOPE_ALL],
-            ))
-            team_viewers = [uid for uid in app_users if scope_of.get(uid) == SCOPE_TEAM]
-            for owner_id in list(app_users) + sorted(directory.deactivated):
-                owner_teams = teams_of.get(owner_id, set())
-                members = [owner_id] if owner_id in app_users else []
-                members += [v for v in team_viewers if v != owner_id and teams_of.get(v, set()) & owner_teams]
-                groups.append((
-                    self._user_group(owner_group_id(owner_id, spec.name), f"HubSpot: {spec.group_name} owned by {owner_id}"),
-                    [app_users[m] for m in members],
-                ))
-        await self.data_entities_processor.on_new_user_groups(groups)
-        self.logger.info(
-            "HubSpot connector %s: %d users, %d deactivated, %d teams, %d groups",
-            self.connector_id, len(app_users), len(directory.deactivated), len(teams), len(groups),
-        )
-
-    def _scopes(self, object_type: str, roles: dict[str, set[str]]) -> dict[str, str]:
-        """Each user's view scope for one object type, from the admin's lists; "All" wins over "Team"."""
-        scope_of: dict[str, str] = {}
-        for scope in (SCOPE_TEAM, SCOPE_ALL):
-            chosen = set((self.sync_filters.get_value(_access_filter_key(object_type, scope)) if self.sync_filters else None) or [])
-            for uid, user_roles in roles.items():
-                if f"{USER_OPTION}{uid}" in chosen or any(f"{ROLE_OPTION}{r}" in chosen for r in user_roles):
-                    scope_of[uid] = scope
-        return scope_of
-
-    def _user_group(self, external_id: str, name: str) -> AppUserGroup:
-        return AppUserGroup(
-            app_name=Connectors.HUBSPOT, connector_id=self.connector_id, source_user_group_id=external_id, name=name,
+        # Secondary teams count, as in HubSpot.
+        team_ids = frozenset(str(t["id"]) for t in teams
+                             if user_id in {str(u) for u in (t.get("user_ids") or []) + (t.get("secondary_user_ids") or [])})
+        return Me(
+            user_id=user_id,
+            owner_id=next((oid for oid, o in directory.owners.items() if o.get("user_id") == user_id), None),
+            team_ids=team_ids,
+            super_admin=bool(user.get("super_admin")),
         )
 
     async def _sync_record_groups(self, directory: Directory) -> None:
-        # The folders hold no content of their own and records do not inherit from them;
-        # every HubSpot user may browse them, and sees inside only what their grants reach.
         base = f"https://{directory.ui_domain}"
         groups = [
             build_record_group(spec.name, spec.group_name, spec.group_type, self.connector_id,
@@ -573,30 +476,33 @@ class HubSpotConnector(BaseConnector):
         ]
         groups.append(build_record_group(FILES_GROUP_ID, "Files", RecordGroupType.FILE_SHARE, self.connector_id,
                                          f"{base}/files/{directory.portal_id}/"))
-        await self.data_entities_processor.on_new_record_groups(
-            [(group, [_group_grant(SUPER_ADMINS_GROUP_ID), _group_grant(ALL_USERS_GROUP_ID)]) for group in groups]
-        )
+        # An empty list clears the group grants a team-scope sync stored.
+        await self.data_entities_processor.on_new_record_groups([(group, []) for group in groups])
 
     def _indexing_on(self, key: str) -> bool:
         return self.indexing_filters is None or self.indexing_filters.is_enabled(key, default=True)
 
-    async def _sync_object_type(self, spec: ObjectSpec, directory: Directory) -> None:
+    async def _sync_object_type(self, spec: ObjectSpec, directory: Directory, me: Me, *, reread: bool = False) -> None:
         saved = await self.records_sync_point.read_sync_point(spec.name)
-        since = (saved or {}).get("lastModifiedMs")
+        since = None if reread else (saved or {}).get("lastModifiedMs")
+        mine = access_filters(spec, me)
         # Taken before the listing, so a change made while it runs is read next time.
         started = get_epoch_timestamp_in_ms() - INDEX_LAG_MS
         newest = since or 0
         failed = FailedItems()
-        if since is None:
+        if since is None and mine is not None and not reread:
+            pages = self._search_pages(spec, 0, mine)
+        elif since is None:
             pages = self._pages(f"list {spec.name}", "list_objects", spec.name, limit=PAGE_SIZE, properties=spec.all_properties)
         else:
+            # Not narrowed to the user's records: one that stopped being theirs shows up here and is dropped.
             pages = self._search_pages(spec, int(since))
         written = 0
         async for objects in pages:
             await self._rebuild_client()
             stamps = [to_ms((o.get("properties") or {}).get(spec.modified_property)) or to_ms(o.get("updated_at")) for o in objects]
             try:
-                written += await self._write_objects(spec, objects, directory)
+                written += await self._write_objects(spec, objects, directory, me)
             except (HubSpotAuthError, HubSpotQuotaError):
                 raise
             except Exception:
@@ -614,8 +520,11 @@ class HubSpotConnector(BaseConnector):
         if since is not None and spec.lists_archived:
             await self._delete_archived(spec, int(since))
 
-    async def _search_pages(self, spec: ObjectSpec, since: int) -> AsyncIterator[list[dict[str, Any]]]:
-        """Objects modified at or after ``since``, oldest first, restarting the query before HubSpot's result cap."""
+    async def _search_pages(
+        self, spec: ObjectSpec, since: int, access: list[dict[str, Any]] | None = None
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Objects modified at or after ``since`` (and matching one ``access`` filter), oldest first,
+        restarting the query before HubSpot's result cap."""
         lower = since
         while True:
             after, seen, newest = None, 0, lower
@@ -624,7 +533,11 @@ class HubSpotConnector(BaseConnector):
                     f"search {spec.name} modified since {lower}",
                     "search_objects",
                     spec.name,
-                    filter_groups=[{"filters": [{"propertyName": spec.modified_property, "operator": "GTE", "value": str(lower)}]}],
+                    filter_groups=[
+                        {"filters": [{"propertyName": spec.modified_property, "operator": "GTE", "value": str(lower)},
+                                     *([condition] if condition else [])]}
+                        for condition in (access or [None])
+                    ],
                     sorts=[{"propertyName": spec.modified_property, "direction": "ASCENDING"}],
                     properties=spec.all_properties,
                     limit=PAGE_SIZE,
@@ -669,14 +582,24 @@ class HubSpotConnector(BaseConnector):
                     details[f"{to_type}:{obj['id']}"] = obj
         return linked_ids, details
 
-    async def _write_objects(self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory) -> int:
-        if not objects:
+    async def _write_objects(self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory, me: Me) -> int:
+        mine = [o for o in objects if is_mine(spec, o.get("properties") or {}, me)]
+        mine_ids = {str(o["id"]) for o in mine}
+        await self._forget([external_id(spec, str(o["id"])) for o in objects if str(o["id"]) not in mine_ids])
+        if not mine:
             return 0
-        batch = []
-        for obj, record, _ in await self._build_records(spec, objects, directory):
-            batch.append((record, record_permissions(spec.name, obj.get("properties") or {}, directory)))
+        # No grants: records inherit up to the App. replace_permissions clears what a team-scope sync stored.
+        batch = [(record, []) for _, record, _ in await self._build_records(spec, mine, directory)]
         await self.data_entities_processor.on_new_records(batch, replace_permissions=True)
         return len(batch)
+
+    async def _forget(self, external_ids: list[str]) -> None:
+        """Delete the stored records among these: they are no longer the user's."""
+        for record_external_id in external_ids:
+            if await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, record_external_id, raise_on_error=True
+            ):
+                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, record_external_id)
 
     async def _build_records(
         self, spec: ObjectSpec, objects: list[dict[str, Any]], directory: Directory
@@ -708,9 +631,16 @@ class HubSpotConnector(BaseConnector):
         if deleted:
             self.logger.info("HubSpot connector %s: deleted %d archived %s", self.connector_id, deleted, spec.name)
 
-    async def _sync_files(self, directory: Directory) -> None:
+    async def _sync_files(self, directory: Directory, me: Me, *, reread: bool = False) -> None:
+        # Files have no owner and the API does not say who may open the file manager: Super Admins only.
+        if not me.super_admin:
+            if reread:
+                # ponytail: plain paging stops at HubSpot's 10,000 search results; restart by updatedAt past that.
+                async for page in self._pages("list files", "search_files", limit=PAGE_SIZE):
+                    await self._forget([f"file:{f['id']}" for f in page])
+            return
         saved = await self.records_sync_point.read_sync_point(FILES_SYNC_KEY)
-        since = (saved or {}).get("lastModifiedMs")
+        since = None if reread else (saved or {}).get("lastModifiedMs")
         started = get_epoch_timestamp_in_ms() - INDEX_LAG_MS
         index = self._indexing_on("files")
         failed = FailedItems()
@@ -726,7 +656,7 @@ class HubSpotConnector(BaseConnector):
                 if files:
                     try:
                         await self.data_entities_processor.on_new_records(
-                            [(build_file_record(f, directory, self.connector_id, index=index), file_permissions()) for f in files],
+                            [(build_file_record(f, directory, self.connector_id, index=index), []) for f in files],
                             replace_permissions=True,
                         )
                     except Exception:
@@ -758,7 +688,13 @@ class HubSpotConnector(BaseConnector):
             raise connector_not_ready(self.display_name) from e
         kind, _, object_id = record.external_record_id.partition(":")
         try:
+            if self._directory is None or self._me is None:
+                self._directory = await self._read_directory()
+                self._me = await self._find_me(self._directory)
+            directory, me = self._directory, self._me
             if record.record_type == RecordType.FILE:
+                if not me.super_admin:
+                    raise map_source_status(HTTPStatus.FORBIDDEN, connector=self.display_name)
                 signed = await self._api(f"get a download link for file {object_id}", "get_file_signed_url",
                                          object_id, expiration_seconds=300)
                 return create_stream_record_response(
@@ -772,10 +708,13 @@ class HubSpotConnector(BaseConnector):
                 raise not_found_at_source(self.display_name)
             obj = await self._api(f"read {spec.name} {object_id}", "get_object", spec.name, object_id,
                                   properties=spec.all_properties)
-            if self._directory is None:
-                self._directory = await self._read_directory()
-            directory = self._directory
+            # Read live: a record handed to someone else since the last sync is not served until it is dropped.
+            if not is_mine(spec, obj.get("properties") or {}, me):
+                raise map_source_status(HTTPStatus.FORBIDDEN, connector=self.display_name)
             [(_, _, markdown)] = await self._build_records(spec, [obj], directory)
+        except ConnectorInitError as e:
+            self.logger.warning("HubSpot connector %s: no HubSpot user to stream for", self.connector_id)
+            raise map_source_status(HTTPStatus.FORBIDDEN, connector=self.display_name) from e
         except HubSpotApiError as e:
             self.logger.warning("HubSpot connector %s: streaming %s failed: %s", self.connector_id, record.external_record_id, e)
             retry_after = str(int(e.response.retry_after)) if e.response.retry_after else None
@@ -829,33 +768,16 @@ class HubSpotConnector(BaseConnector):
                 f"{self.display_name} is missing the HubSpot scopes {', '.join(missing)}. Add them to the service key, "
                 "or sign in again so the app asks for them."
             )
+        try:
+            await self._find_me(await self._read_directory())
+        except HubSpotApiError as e:
+            raise ConnectorInitError(f"HubSpot refused {self.display_name}: {e.response.error}") from e
         return True
 
     async def get_filter_options(
         self, filter_key: str, page: int = 1, limit: int = 20, search: str | None = None, cursor: str | None = None
     ) -> FilterOptionsResponse:
-        if filter_key not in {_access_filter_key(spec.name, scope) for spec in OWNED_SPECS for scope in (SCOPE_ALL, SCOPE_TEAM)}:
-            raise ValueError(f"HubSpot has no dynamic filter {filter_key!r}")
-        await self._rebuild_client()
-        options: list[FilterOption] = []
-        try:
-            roles = await self._api("list roles", "list_roles")
-            options += [FilterOption(id=f"{ROLE_OPTION}{r['id']}", label=f"Role: {r.get('name') or r['id']}")
-                        for r in roles.get("results") or []]
-        except HubSpotApiError as e:
-            if e.response.status_code != HTTPStatus.BAD_REQUEST:
-                raise
-            # Only Enterprise accounts have roles; the others pick users.
-        async for page_users in self._pages("list users", "list_users", limit=PAGE_SIZE):
-            options += [FilterOption(id=f"{USER_OPTION}{u['id']}", label=f"User: {u.get('email') or u['id']}")
-                        for u in page_users]
-        if search:
-            options = [o for o in options if search.lower() in o.label.lower()]
-        start = (max(page, 1) - 1) * limit
-        return FilterOptionsResponse(
-            success=True, options=options[start:start + limit], page=page, limit=limit,
-            has_more=start + limit < len(options),
-        )
+        raise ValueError(f"HubSpot has no dynamic filter {filter_key!r}")
 
     async def reindex_records(self, record_results: list[Record]) -> None:
         if record_results:

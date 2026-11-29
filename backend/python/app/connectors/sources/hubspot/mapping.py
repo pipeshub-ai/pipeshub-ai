@@ -1,17 +1,14 @@
-"""HubSpot CRM objects as PipesHub records: their text, their links, and who may read them.
+"""HubSpot CRM objects as PipesHub records: their text, their links, and which are the creator's.
 
-Access copies HubSpot's read rules. Super Admins see every record. Everyone sees the
-records they own and the ones shared with them or their teams. HubSpot's per-object
-"All / Team / Owned" view setting is not in its API, so the admin names, per object type,
-the roles or users whose setting is "All" or "Team"; everyone else counts as "Owned",
-which errs towards hiding.
+The connector is personal: it syncs the records of the HubSpot user whose email is the
+PipesHub creator's, and only the creator reads them (records inherit up to the App).
+A HubSpot token reads the whole account whoever installed it, so the connector picks the
+records itself: those the user owns or that are shared with them or one of their teams.
+HubSpot's per-object "All / Team" view setting is not in its API, so it is not applied;
+that errs towards hiding. A Super Admin sees everything, files included.
 
-A record grants groups, never users: ``all_<type>``, its owner's ``owner_<user>_<type>``,
-``super_admins``, and its shared users' and teams' groups. Memberships are rewritten every
-sync, so a role, team or user change takes effect without touching the records.
-
-Products have no owner and every HubSpot user picks them when adding line items, so they
-are granted to every active user. A deal's line items are part of the deal's text.
+Products have no owner and every HubSpot user picks them when adding line items, so every
+user gets them. A deal's line items are part of the deal's text.
 """
 
 import hashlib
@@ -45,27 +42,14 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
-from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.html_markdown import html_to_markdown
 
-SUPER_ADMINS_GROUP_ID = "super_admins"
-# Every active user: lets them browse the folders. A folder grants no record, so each
-# user still lists only the records their own grants reach.
-ALL_USERS_GROUP_ID = "all_users"
-USER_GROUP_PREFIX = "user_"
-TEAM_GROUP_PREFIX = "team_"
-ALL_GROUP_PREFIX = "all_"
-OWNER_GROUP_PREFIX = "owner_"
-SCOPE_ALL = "all"
-SCOPE_TEAM = "team"
 FILES_GROUP_ID = "files"
 # ponytail: a record's text names its first 25 linked contacts and companies; more is noise.
 MAX_LINKED = 25
 
 ACCESS_PROPERTIES = (
     "hubspot_owner_id",
-    "hubspot_team_id",
-    "hs_all_team_ids",
     "hs_shared_user_ids",
     "hs_shared_team_ids",
 )
@@ -94,7 +78,7 @@ class ObjectSpec:
     # HubSpot refuses to page deleted meetings (HTTP 400 "not yet supported for object type
     # 0-47"); their deletions wait for a full sync's cleanup.
     lists_archived: bool = True
-    # False for objects without an owner (products): no owner groups, no "All"/"Team" lists.
+    # False for objects without an owner (products): every user gets them.
     owned: bool = True
     # Contacts keep it in "lastmodifieddate"; searching them on hs_lastmodifieddate matches nothing.
     modified_property: str = "hs_lastmodifieddate"
@@ -169,7 +153,6 @@ PRODUCTS = ObjectSpec(
     owned=False,
 )
 OBJECT_SPECS = (DEALS, TICKETS, TASKS, MEETINGS, NOTES, CALLS, EMAILS, CONTACTS, COMPANIES, PRODUCTS)
-OWNED_SPECS = tuple(spec for spec in OBJECT_SPECS if spec.owned)
 SPECS_BY_NAME = {spec.name: spec for spec in OBJECT_SPECS}
 SPECS_BY_TYPE_ID = {spec.type_id: spec for spec in OBJECT_SPECS}
 RECORD_TYPE_OF = {spec.name: spec.record_type for spec in OBJECT_SPECS if spec.name in ("deals", "tickets", "contacts", "companies")}
@@ -186,22 +169,15 @@ _TASK_STATUS = {
 
 @dataclass
 class Directory:
-    """What one sync read about the account: who exists, and the labels records refer to."""
+    """What one sync read about the account: its owners, and the labels records refer to."""
 
     portal_id: str
     ui_domain: str = "app.hubspot.com"
-    # Active users by HubSpot user id: {"email", "name", "super_admin"}.
-    users: dict[str, dict[str, object]] = field(default_factory=dict)
     # Active owners by owner id: {"user_id", "email", "name"}.
     owners: dict[str, dict[str, str | None]] = field(default_factory=dict)
     # (object type, pipeline id) -> label, and (object type, stage id) -> {"label", "state"}.
     pipelines: dict[tuple[str, str], str] = field(default_factory=dict)
     stages: dict[tuple[str, str], dict[str, str | None]] = field(default_factory=dict)
-    # User ids HubSpot no longer lists as active but that still own records.
-    deactivated: set[str] = field(default_factory=set)
-
-    def known_user(self, user_id: str) -> bool:
-        return user_id in self.users or user_id in self.deactivated
 
     def record_url(self, type_id: str, object_id: str) -> str:
         return f"https://{self.ui_domain}/contacts/{self.portal_id}/record/{type_id}/{object_id}"
@@ -237,30 +213,45 @@ def to_ms(value: object) -> int | None:
     return int(moment.timestamp() * 1000)
 
 
-def _group(external_id: str) -> Permission:
-    return Permission(external_id=external_id, type=PermissionType.READ, entity_type=EntityType.GROUP)
+@dataclass(frozen=True)
+class Me:
+    """The HubSpot user the connector syncs for: the one whose email is the creator's."""
+
+    user_id: str
+    owner_id: str | None
+    team_ids: frozenset[str]
+    super_admin: bool
+
+    def fingerprint(self) -> dict[str, object]:
+        return {"user_id": self.user_id, "owner_id": self.owner_id,
+                "team_ids": sorted(self.team_ids), "super_admin": self.super_admin}
 
 
-def all_group_id(object_type: str) -> str:
-    return f"{ALL_GROUP_PREFIX}{object_type}"
+def sees_all(spec: ObjectSpec, me: Me) -> bool:
+    return me.super_admin or not spec.owned
 
 
-def owner_group_id(user_id: str, object_type: str) -> str:
-    return f"{OWNER_GROUP_PREFIX}{user_id}_{object_type}"
+def is_mine(spec: ObjectSpec, props: Mapping[str, object], me: Me) -> bool:
+    """Owned by the user, or shared with them or one of their teams."""
+    if sees_all(spec, me):
+        return True
+    if me.owner_id and str(props.get("hubspot_owner_id") or "") == me.owner_id:
+        return True
+    return me.user_id in split_ids(props.get("hs_shared_user_ids")) or bool(
+        me.team_ids.intersection(split_ids(props.get("hs_shared_team_ids"))))
 
 
-def record_permissions(object_type: str, props: Mapping[str, object], directory: Directory) -> list[Permission]:
-    """Super Admins, the type's "All" viewers, the owner with their "Team" viewers, and shares."""
-    if not SPECS_BY_NAME[object_type].owned:
-        return [_group(SUPER_ADMINS_GROUP_ID), _group(ALL_USERS_GROUP_ID)]
-    grants = [SUPER_ADMINS_GROUP_ID, all_group_id(object_type)]
-    owner = directory.owners.get(str(props.get("hubspot_owner_id") or ""))
-    owner_user = owner.get("user_id") if owner else None
-    if owner_user and directory.known_user(owner_user):
-        grants.append(owner_group_id(owner_user, object_type))
-    grants += [f"{USER_GROUP_PREFIX}{uid}" for uid in split_ids(props.get("hs_shared_user_ids")) if uid in directory.users]
-    grants += [f"{TEAM_GROUP_PREFIX}{tid}" for tid in split_ids(props.get("hs_shared_team_ids"))]
-    return [_group(gid) for gid in dict.fromkeys(grants)]
+def access_filters(spec: ObjectSpec, me: Me) -> list[dict[str, object]] | None:
+    """The CRM search filters, ORed, that find ``is_mine`` records; None when every record is."""
+    if sees_all(spec, me):
+        return None
+    filters: list[dict[str, object]] = [
+        {"propertyName": "hs_shared_user_ids", "operator": "IN", "values": [me.user_id]}]
+    if me.owner_id:
+        filters.append({"propertyName": "hubspot_owner_id", "operator": "IN", "values": [me.owner_id]})
+    if me.team_ids:
+        filters.append({"propertyName": "hs_shared_team_ids", "operator": "IN", "values": sorted(me.team_ids)})
+    return filters
 
 
 def _line(label: str, value: object) -> str | None:
@@ -425,8 +416,8 @@ def build_record(
         "weburl": directory.record_url(spec.type_id, object_id),
         "source_created_at": to_ms(obj.get("created_at")),
         "source_updated_at": to_ms(obj.get("updated_at")),
-        # Each record carries its own grants; the Deals/Tickets folder does not open it.
-        "inherit_permissions": False,
+        # Personal: the record inherits its folder, which inherits the App only the creator passes.
+        "inherit_permissions": True,
         "related_external_records": [
             RelatedExternalRecord(
                 external_record_id=external_id(SPECS_BY_NAME[object_type], linked_id),
@@ -514,6 +505,7 @@ def build_record_group(spec_name: str, group_name: str, group_type: RecordGroupT
         connector_name=Connectors.HUBSPOT,
         connector_id=connector_id,
         web_url=web_url,
+        inherit_permissions=True,
     )
 
 
@@ -550,14 +542,9 @@ def build_file_record(file: Mapping[str, object], directory: Directory, connecto
         is_file=True,
         extension=extension,
         path=file.get("path") if isinstance(file.get("path"), str) else None,
-        inherit_permissions=False,
+        inherit_permissions=True,
     )
     if not index:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
     return record
 
-
-def file_permissions() -> list[Permission]:
-    # HubSpot files have no owner and the API does not say who may open the file
-    # manager, so only Super Admins, who can open everything, are granted.
-    return [_group(SUPER_ADMINS_GROUP_ID)]
