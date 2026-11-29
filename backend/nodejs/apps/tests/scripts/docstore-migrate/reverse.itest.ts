@@ -527,7 +527,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect((await cut()).out.ok).to.equal(true);
         const r = await run(['rollback', '--online', '--fail-at', 'finalize-checkpoint'], ONLINE);
         expect(r.code).to.equal(0);
-        expect(r.out.message).to.contain('job record could not be finished').and.to.contain('its release is recorded');
+        expect(r.out.message).to.contain('job record could not be finished').and.to.contain('its release is recorded').and.to.contain('run `rollback` again');
         expect(r.out.message).to.not.contain('by hand');
         expect((await JobState.current(w.rt))?.progress.release).to.deep.equal({ pending: [], end: true });
         const again = await run(['rollback']);

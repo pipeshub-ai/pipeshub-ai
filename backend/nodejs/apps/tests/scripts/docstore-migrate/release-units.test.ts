@@ -232,6 +232,14 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
       expect(r.message).to.not.contain('by hand');
     });
 
+    it('a saved list whose carriers all let go (no note): the sentence still says to run the rollback again, once', () => {
+      const r = unfinishedJob({ ...base, open: true, saved: true, released: '' });
+      expect(r.ok).to.equal(true);
+      expect(r.message).to.contain('run `rollback` again').and.not.contain('by hand');
+      const pending = unfinishedJob({ ...base, open: true, saved: true, released: ' job 7 stays open for qa-b: run `rollback` again: it does only what is left of the release.' });
+      expect(pending.message.split('run `rollback` again').length - 1, 'named once').to.equal(1);
+    });
+
     it('a list the release saved itself: unchanged (the job stays open for the retry)', () => {
       expect(unfinishedJob({ ...base, open: true, saved: false })).to.include({
         ok: true,
