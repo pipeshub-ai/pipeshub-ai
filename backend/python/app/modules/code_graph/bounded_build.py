@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_budget import BuildBudget
 from app.modules.code_graph.build_cost import BuildCosts
+from app.modules.code_graph.facts_source import NodeCodeFactsSource
 from app.modules.code_graph.partitioned_build import build_partitioned_edges
 from app.modules.code_graph.symbol_store import ScratchStore, scratch_dir, sweep_stale
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001
@@ -51,10 +52,8 @@ async def build_repo_edges(
     budget: BuildBudget | None = None,
     directory: str | None = None,
 ) -> eb.EdgeBuildResult:
-    if facts_source is None:     # no stored facts: the node residue is all there is, and it is what the old build used
-        return await eb.build_code_graph_edges(
-            graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id,
-            touched_record_ids=touched_record_ids, deleted_names=deleted_names, facts_source=None, log=log, fence=fence)
+    if facts_source is None:     # no stored facts: the node residue is all there is. Still the bounded build, never a resident one.
+        facts_source = NodeCodeFactsSource(graph_provider)
     blocks = await graph_provider.count_nodes_by_filters(
         collection=eb.CollectionNames.BLOCKS.value, filters={"orgId": org_id, "recordGroupId": record_group_id})
     budget = budget or BuildBudget()

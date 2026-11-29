@@ -115,7 +115,7 @@ class BuildBudget:
     def admit(self, needed: int) -> int:
         """Set the reservation (a ceiling) for a build that wants ``needed`` bytes."""
         free = self.headroom()
-        self.reservation = int(min(needed, free * self.share))
+        self.reservation = int(min(max(needed, self.floor_bytes), free * self.share))
         if self.reservation < self.floor_bytes:
             raise WaitingOnMemory(f"{free} bytes free: below the {self.floor_bytes} a build needs")
         return self.reservation

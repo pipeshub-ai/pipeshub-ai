@@ -66,3 +66,43 @@ async def test_bounded_incremental_matches_full_build(seed: int) -> None:
             f"seed {seed}, {history[-1]}\n" + "\n".join(history[:-1]) + "\n"
             + "missing: " + "; ".join(describe(expected, want - got)) + "\n"
             + "extra: " + "; ".join(describe(graph, got - want)))
+
+
+@pytest.mark.asyncio
+async def test_a_build_without_a_facts_source_still_takes_the_bounded_path(tmp_path, monkeypatch) -> None:
+    """No path runs unbounded: with no stored facts the node residue feeds the same bounded build, which admits on headroom."""
+    from app.modules.code_graph import edge_builder, bounded_build
+    from app.modules.code_graph.build_budget import BuildBudget, WaitingOnMemory
+
+    from .partition_worlds import GENERATORS, project
+
+    graph = Graph()
+    await project(graph, GENERATORS["py"](random.Random(7700)))
+    called = []
+    real = bounded_build.build_partitioned_edges
+
+    async def spy(**kwargs):
+        called.append(kwargs)
+        return await real(**kwargs)
+
+    monkeypatch.setattr(bounded_build, "build_partitioned_edges", spy)
+    monkeypatch.setattr(edge_builder, "build_code_graph_edges",
+                        lambda **_: (_ for _ in ()).throw(AssertionError("the resident build ran")))
+
+    class Plenty:
+        def available(self):
+            return 8 << 30
+
+    await bounded_build.build_repo_edges(
+        graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None, deleted_names=set(),
+        facts_source=None, budget=BuildBudget(source=Plenty()), directory=str(tmp_path))
+    assert called and graph.code_edges(), "the bounded build ran and wrote edges from the node facts"
+
+    class Starved:
+        def available(self):
+            return 1 << 20
+
+    with pytest.raises(WaitingOnMemory):                # and it waits for memory like any other build
+        await bounded_build.build_repo_edges(
+            graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, touched_record_ids=None,
+            deleted_names=set(), facts_source=None, budget=BuildBudget(source=Starved()), directory=str(tmp_path))
