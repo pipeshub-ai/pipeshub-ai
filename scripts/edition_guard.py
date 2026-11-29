@@ -124,19 +124,102 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
         if keyword.arg in bound:
             bound[keyword.arg] = keyword.value
     name, package = bound["name"], bound["package"]
-    if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
-        return []
-    module = name.value
+    module = _literal_name(name)
+    if module is None:
+        return _built_name_targets(name)
     if not module.startswith("."):
         return [_python_module_path(module)]
     dots = len(module) - len(module.lstrip("."))
     rest = [part for part in module[dots:].split(".") if part]
     if isinstance(package, ast.Name) and package.id == "__package__":
         return [posixpath.join(_python_package_path(path, dots), *rest)]
-    if isinstance(package, ast.Constant) and isinstance(package.value, str) and package.value:
-        parts = package.value.split(".")
+    if (package_name := _literal_name(package)):
+        parts = package_name.split(".")
         return [_python_module_path(".".join([*parts[: len(parts) - (dots - 1)], *rest]))]
     return [posixpath.join(PYTHON_ROOT, "app", "ee")]
+
+
+def _literal_name(node: ast.expr | None) -> str | None:
+    """The value of a name made only of constants: a literal, ``+`` and ``%`` of constants, an f-string whose parts
+    are constants, ``"...".format(...)`` and ``".".join([...])`` of constants. None for anything else."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        left = _literal_name(node.left)
+        if left is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            right = _literal_name(node.right)
+            return None if right is None else left + right
+        values = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+        args = [_literal_name(v) for v in values]
+        if any(a is None for a in args):
+            return None
+        try:
+            return left % tuple(args)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue):
+                if part.format_spec is not None or part.conversion not in (-1, None):
+                    return None
+                part = part.value
+            text = _literal_name(part)
+            if text is None:
+                return None
+            parts.append(text)
+        return "".join(parts)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not node.keywords:
+        owner = _literal_name(node.func.value)
+        if owner is None:
+            return None
+        if node.func.attr == "format":
+            args = [_literal_name(a) for a in node.args]
+            return None if any(a is None for a in args) else owner.format(*args)
+        if node.func.attr == "join" and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
+            items = [_literal_name(a) for a in node.args[0].elts]
+            return None if any(i is None for i in items) else owner.join(items)
+    return None
+
+
+def _leading_text(node: ast.expr | None) -> str:
+    """The constant text a built-up name starts with: ``"app.ee." + x`` and ``f"app.ee.{x}"`` give ``app.ee.``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _leading_text(node.left)
+        right = _literal_name(node.right)
+        return left + right if right is not None and _literal_name(node.left) is not None else left
+    if isinstance(node, ast.JoinedStr):
+        text = ""
+        for part in node.values:
+            if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+                break
+            text += part.value
+        return text
+    return ""
+
+
+def _built_name_targets(name: ast.expr | None) -> list[str]:
+    """A module name built at run time: closed when its constant start names an ee package (``"app.ee." + x``).
+    shortcut: a name with no constant start (a variable) cannot be judged here and passes; reviewers catch those."""
+    lead = _leading_text(name)
+    return [_python_module_path(lead.rstrip("."))] if lead == "app.ee" or lead.startswith("app.ee.") else []
+
+
+def _dunder_import_targets(node: ast.Call) -> list[str]:
+    """``__import__(name, globals, locals, fromlist, level)``: absolute unless ``level`` is set; a relative or built
+    name against an unknown package is read as closed."""
+    name = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+    level = node.args[4] if len(node.args) > 4 else next((k.value for k in node.keywords if k.arg == "level"), None)
+    module = _literal_name(name)
+    if module is None:
+        return _built_name_targets(name)
+    if level is not None and not (isinstance(level, ast.Constant) and level.value == 0):
+        return [posixpath.join(PYTHON_ROOT, "app", "ee")]
+    return [_python_module_path(module)]
 
 
 def _python_import_targets(path: str, node: ast.AST) -> list[str]:
@@ -152,7 +235,11 @@ def _python_import_targets(path: str, node: ast.AST) -> list[str]:
     if isinstance(node, ast.Call):
         func = node.func
         called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
-        return _import_module_targets(path, node) if called == "import_module" else []
+        if called == "import_module":
+            return _import_module_targets(path, node)
+        if called == "__import__":
+            return _dunder_import_targets(node)
+        return []
     return []
 
 
@@ -208,6 +295,73 @@ def _open_script_import(path: str, text: str) -> bool:
         for spec in targets
     )
 
+
+# A script import over the whole file: the specifier may sit on a later line, inside extra brackets, after a comment,
+# or be built from constant strings with ``+`` or a template whose substitutions are constants.
+_SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
+_SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
+
+
+def _script_constant(source: str, i: int) -> tuple[str, int] | None:
+    """A constant string expression at ``source[i:]``: quoted or template strings joined by ``+``, in any number of
+    brackets. Returns its value and where it ends, or None when any piece is not a constant."""
+    i = _SCRIPT_GAP.match(source, i).end()
+    opened = 0
+    while i < len(source) and source[i] == "(":
+        opened += 1
+        i = _SCRIPT_GAP.match(source, i + 1).end()
+    value = ""
+    while True:
+        if i >= len(source) or source[i] not in "'\"`":
+            return None
+        quote, i, piece = source[i], i + 1, ""
+        while i < len(source) and source[i] != quote:
+            if source[i] == "\\" and i + 1 < len(source):
+                piece, i = piece + source[i + 1], i + 2
+            elif quote == "`" and source.startswith("${", i):
+                inner = _script_constant(source, i + 2)
+                if inner is None:
+                    return None
+                text, i = inner
+                i = _SCRIPT_GAP.match(source, i).end()
+                if i >= len(source) or source[i] != "}":
+                    return None
+                piece, i = piece + text, i + 1
+            else:
+                piece, i = piece + source[i], i + 1
+        if i >= len(source):
+            return None
+        value, i = value + piece, _SCRIPT_GAP.match(source, i + 1).end()
+        if i < len(source) and source[i] == "+":
+            i = _SCRIPT_GAP.match(source, i + 1).end()
+            continue
+        break
+    while opened and i < len(source) and source[i] == ")":
+        opened, i = opened - 1, _SCRIPT_GAP.match(source, i + 1).end()
+    return value, i
+
+
+def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
+    """The (first, last) line of every script import in ``source`` that names a closed ee/ target: an ``@/ee/`` alias,
+    or a relative specifier that resolves under an ee/ directory no open root admits. None when there is no source."""
+    if source is None:
+        return None
+    spans = []
+    for match in _SCRIPT_IMPORT_KEYWORD.finditer(source):
+        found = _script_constant(source, match.end())
+        if found is None:
+            continue
+        spec, stop = found
+        if spec.startswith("@/"):
+            closed = spec.startswith("@/ee/")
+        elif spec.startswith(("./", "../")):
+            closed = _closed_ee_target(posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)))
+        else:
+            closed = False
+        if closed:
+            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, stop) + 1))
+    return spans
+
 PYTHON_SOURCES = (".py", ".pyi")
 SCRIPT_SOURCES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 PYTHON_IMPORTS = (
@@ -246,6 +400,9 @@ TRACKER_PATHS = (
 
 # Split so this file does not carry the marker it looks for.
 LICENCE_MARKER = "LicenseRef-" + "PipesHub-Proprietary"
+# What puts a file in an open ee/ root under the Enterprise License: its header, within the first lines.
+ENTERPRISE_HEADER = "Licensed under the PipesHub Enterprise License."
+HEADER_LINES = 8
 
 # Built from parts so this file does not carry the name it looks for.
 PRIVATE_REPOSITORY = re.compile(r"(?i)\bpipeshub-?ai" + r"-ee\b")
@@ -324,6 +481,20 @@ def check(
         parsed[path] = None if spans is None else {
             min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
         }
+    # Script files read whole too, so a specifier on the line after ``require(`` is still judged.
+    for path in (p for p in added_at if p.endswith(SCRIPT_SOURCES)):
+        spans = _closed_script_imports(path, read(path))
+        parsed[path] = None if spans is None else {
+            min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
+        }
+    for path in sorted(added_at):
+        if _open_ee_path(path) and posixpath.basename(path) != "LICENSE":
+            source = read(path)
+            if source is not None and ENTERPRISE_HEADER not in "\n".join(source.splitlines()[:HEADER_LINES]):
+                report.errors.append(
+                    f"{path}: a file in an ee/ directory needs the PipesHub Enterprise License header in its first"
+                    f" {HEADER_LINES} lines"
+                )
     for path in added_paths:
         if any(pattern.search(path) for pattern in EDITION_PATHS) and not _open_ee_path(path):
             report.errors.append(f"{path}: an edition-only path; it belongs in that edition's repository")
@@ -338,8 +509,10 @@ def check(
             python_import = line.number in closed
         else:  # unparsable: the line alone
             python_import = any(p.search(line.text) for p in PYTHON_IMPORTS) and not _open_python_import(line.text)
-        script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
-            any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
+        script_import = (
+            any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text))
+            or (any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text))
+            or (line.path.endswith(SCRIPT_SOURCES) and closed is not None and line.number in closed)
         )
         if line.path.endswith(PYTHON_SOURCES) and python_import:
             report.errors.append(f"{where}: imports an edition package; use an extension point instead")
