@@ -860,7 +860,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       // The harness's check ran and withheld it: the reader may not open its source, a settled answer. When
       // that check could not be made, every citation is withheld and the read says so (`checkFailed`).
       if (decided(m) && alreadyWithheld(c) && opts.checkFailed !== true) {
-        denied = true;
+        // One whose source nothing verifies (a live item with no indexed copy) leaves the answer unconfirmed.
+        if (
+          (c.citationData as { unverifiable?: unknown }).unverifiable === true
+        )
+          unknown = true;
+        else denied = true;
         continue;
       }
       // The harness's check shows every page; its address is still judged here, as on any other message.

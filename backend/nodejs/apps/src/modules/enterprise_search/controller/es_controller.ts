@@ -484,7 +484,10 @@ async function checkedForViewer(
     ),
   ]);
   if (access?.unavailable === true) ids.checkFailed = true;
-  return withArtifacts.messages(access?.messages(messages) ?? messages);
+  // A placeholder for a source the check could not verify says so: the reader check words that answer as unconfirmed.
+  return withArtifacts.messages(
+    access?.messages(messages, { markUnverifiable: true }) ?? messages,
+  );
 }
 
 /** Whether a session change writes fields beyond `own` (the access policy's placement fields or access version). */
