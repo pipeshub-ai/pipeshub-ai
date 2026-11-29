@@ -5175,7 +5175,8 @@ const takesIn = (
 /**
  * Whether the share of `ver` of `row` reaches everyone `audience` names: shared with everyone in its chat, all but whom
  * it was stopped for; shared with people, at the version shared, each of them by the membership they hold in `session`
- * now. A share with people reaches nobody added later, so never everyone in the chat.
+ * now, and its own asker, who made it and was given that version in the first place. A share with people reaches nobody
+ * added later, so never everyone in the chat.
  */
 const consentTakesIn = (
   row: ReaderRow,
@@ -5196,13 +5197,16 @@ const consentTakesIn = (
   )
     return false;
   const to = listOf<unknown>(row.consentTo);
-  return audience.userIds.every((userId) =>
-    to.some(
-      (entry) =>
-        isPlain(entry) &&
-        idOf(entry.userId) === userId &&
-        sameMembership(entry.memberSince, memberSinceOf(session, userId)),
-    ),
+  const asker = idOf(row.requestedBy);
+  return audience.userIds.every(
+    (userId) =>
+      userId === asker ||
+      to.some(
+        (entry) =>
+          isPlain(entry) &&
+          idOf(entry.userId) === userId &&
+          sameMembership(entry.memberSince, memberSinceOf(session, userId)),
+      ),
   );
 };
 
