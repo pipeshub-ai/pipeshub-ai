@@ -380,7 +380,7 @@ runs the full suite on a reviewed commit using *Run workflow* on
 
 ## Contributor License Agreement
 
-Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it.
+Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it. A contribution to an `ee/` directory is released under the PipesHub Enterprise License in that directory, not Apache 2.0.
 
 Signing takes a minute. The CLA Assistant bot comments on your pull request with a link; follow it, sign in with GitHub and select **I agree**. You only sign once.
 
