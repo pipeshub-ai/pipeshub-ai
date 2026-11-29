@@ -134,10 +134,7 @@ from app.services.messaging.config import (
     Topic,
     messaging_env,
 )
-from app.services.messaging.consumer_concurrency import (
-    RequeueWithoutAttempt,
-    SpoolFullRequeue,
-)
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -148,6 +145,7 @@ from app.services.messaging.kafka.handlers.entity import BaseEventService
 from app.services.messaging.precision_check import active_verdict
 from app.services.messaging.precision_flip import PrecisionFlip, precision_flip_in
 from app.services.messaging.provider_rate_limit import ProviderRateLimitRequeue
+from app.services.messaging.spool_requeue import SpoolFullRequeue
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache import repurge_window
 from app.services.paid_cache import run as paid_cache_run

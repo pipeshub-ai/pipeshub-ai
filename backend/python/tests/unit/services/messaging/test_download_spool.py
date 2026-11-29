@@ -11,10 +11,8 @@ from typing import TYPE_CHECKING
 import pytest
 from aiohttp import web
 
-from app.services.messaging.consumer_concurrency import (
-    RequeueWithoutAttempt,
-    SpoolFullRequeue,
-)
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.spool_requeue import SpoolFullRequeue
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError
 from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
