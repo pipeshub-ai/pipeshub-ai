@@ -57,14 +57,14 @@ def test_the_visibility_test_has_no_or_so_the_seek_stays_in_index_order() -> Non
 
 def test_a_status_filter_is_one_seek_per_status_of_the_status_index() -> None:
     text = _statement(["QUEUED", "FAILED"])
-    assert "USING INDEX r:Record(connectorId, indexingStatus, id)" in text
+    assert "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)" in text
     assert "UNWIND $status_filters AS st" in text and "r.indexingStatus = st" in text
     assert "r.indexingStatus IN" not in text
 
 
 def test_no_filter_reads_the_connector_index_and_the_subquery_is_scoped() -> None:
     text = _statement(None)
-    assert "USING INDEX r:Record(connectorId, id)" in text and "indexingStatus" not in text
+    assert "USING INDEX SEEK r:Record(connectorId, id)" in text and "indexingStatus" not in text
     assert "CALL () {" in text and "CALL {" not in text   # the unscoped `CALL {` is deprecated
     with_status = _statement(["QUEUED"])
     assert "CALL (st) {" in with_status and "WITH st" in with_status   # without the WITH the planner scans the whole index

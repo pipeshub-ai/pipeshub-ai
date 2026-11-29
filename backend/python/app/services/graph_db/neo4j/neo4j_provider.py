@@ -925,7 +925,8 @@ _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 # A connector's record listing reads its records in id order: by (connector, id), or (connector, status, id) for a status filter.
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
-_CONNECTOR_KEY_HINT = "USING INDEX r:Record(connectorId, id)"
+_CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
+_CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
 
 
 def _record_ids_by_type_page(hint: str) -> str:
@@ -5422,7 +5423,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         statuses = list(dict.fromkeys(status_filters or []))
         if statuses and status_attr == "indexingStatus":
             unwind, scope = "UNWIND $status_filters AS st", "(st) {\n          WITH st"
-            index, hint = _UNSUPPORTED_PAGE_INDEX, _UNSUPPORTED_PAGE_HINT
+            index, hint = _UNSUPPORTED_PAGE_INDEX, _CONNECTOR_STATUS_HINT
             status_pred = "AND r.indexingStatus = st"
             order = "r.connectorId, r.indexingStatus, r.id"
         else:
