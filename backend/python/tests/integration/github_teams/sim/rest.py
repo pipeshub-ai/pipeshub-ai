@@ -80,7 +80,7 @@ def repo_obj(r: Repo, component: str = "full-repository") -> dict[str, Any]:
     return spec.make(component, id=r.id, name=r.name, full_name=r.full_name, owner=owner_obj(r.owner),
                      private=r.visibility != "public", visibility=r.visibility,
                      html_url=f"https://github.com/{r.full_name}", default_branch=r.default_branch,
-                     archived=r.archived, has_issues=r.has_issues, fork=False, disabled=False)
+                     archived=r.archived, has_issues=r.has_issues, fork=False, disabled=False, size=r.size_kb)
 
 
 def label_obj(name: str) -> dict[str, Any]:

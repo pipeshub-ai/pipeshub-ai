@@ -242,6 +242,12 @@ class Repo:
     def full_name(self) -> str:
         return f"{self.owner.login}/{self.name}"
 
+    @property
+    def size_kb(self) -> int:
+        """The repository's size as GitHub reports it (``size``, in KB): here the bytes of the default branch's files, rounded up."""
+        head = self.head()
+        return -(-sum(len(b) for b in head.tree.values()) // 1024) if head else 0
+
     def next_number(self) -> int:
         self._number += 1
         return self._number
