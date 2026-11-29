@@ -115,6 +115,15 @@ _last_release = [0.0]
 _UNIT_STATE_FACTOR = 4
 
 
+def process_rss() -> int:
+    """Resident bytes of this process (psutil: Linux, macOS, Windows), 0 when unreadable."""
+    try:
+        import psutil
+        return int(psutil.Process().memory_info().rss)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _prefetch(table: Any, keys: Any) -> None:
     """Warm a spilled table for the keys a unit will read; a table held in memory has nothing to warm."""
     warm = getattr(table, "prefetch", None)
@@ -178,6 +187,8 @@ async def build_partitioned_edges(
     gc_counts: dict[str, int] = {}
 
     sql_seen = [0]
+    base_rss = process_rss()
+    state_factor = [float(_UNIT_STATE_FACTOR)]
 
     def phase(name: str, **fields: object) -> None:
         if scratch is not None:
@@ -291,6 +302,8 @@ async def build_partitioned_edges(
     repo_globals.apply(probe.imports)
     probe._collect_re_exports()
     shared.extend((probe.imports, probe._by_record_name, probe.re_exports))
+    if scratch is not None:
+        scratch.rebalance()      # the tables are filled: give each the cache share its data needs
 
     if touched_record_ids is not None and selection is None:
         # Taken once, from the previous build's edges, before any write; kept durably so a retry can take the union.
@@ -318,9 +331,14 @@ async def build_partitioned_edges(
         if budget is None:
             return default
         # A unit holds more than its facts: bindings, memos, edges and the resolution's working sets. Measured on real C++
-        # (Chromium, 100k blocks): the process grew about 4 times the unit's accounted facts bytes.
-        allowed = await budget.unit_bytes() // _UNIT_STATE_FACTOR
-        return budget.sizer.files_for(allowed, default)
+        # (Chromium, 100k blocks) the process grew about 4 times the unit's accounted facts bytes; ``state_factor`` starts
+        # there and follows what each unit really cost.
+        state = int(await budget.unit_bytes() * budget.unit_fraction)
+        if budget.hard_ceiling:
+            # What the reservation still allows: the cache and everything else have grown the process since the start.
+            room = base_rss + budget.reservation - process_rss() - int(0.05 * budget.reservation)
+            state = min(state, max(room, 0))
+        return budget.sizer.files_for(max(1, int(state / state_factor[0])), default)
 
     fact_bytes = [0.0]   # live bytes per pending fact, learned from a sample of each unit's facts
 
@@ -336,6 +354,13 @@ async def build_partitioned_edges(
     def file_bytes(record_id: str) -> int:
         return int(sum(len(index.rows[b].pending_edges) for b in index.blocks_by_record.get(record_id, ()))
                    * fact_bytes[0])
+
+    def learn_state_factor(rss_before: int, records: set[str]) -> None:
+        """What the unit cost against its accounted facts: shrinks the next unit when it cost more than allowed."""
+        facts = sum(file_bytes(r) for r in records)
+        grew = process_rss() - rss_before
+        if budget is not None and facts > 0 and grew > 0:
+            state_factor[0] = min(24.0, max(2.0, 0.5 * state_factor[0] + 0.5 * grew / facts))
 
     def observe(records: set[str]) -> None:
         if budget is not None:
@@ -386,6 +411,7 @@ async def build_partitioned_edges(
         start += size
         if not part:
             continue
+        rss_before = process_rss()
         keep = await facts_for(part)
         too_big = await oversized(part)
         if too_big:
@@ -410,6 +436,7 @@ async def build_partitioned_edges(
             return b.tag_callback_calls(edges, b.called_field_records(edges))
 
         edges = await _in_thread(resolve)
+        learn_state_factor(rss_before, part)
         if not dry_run:
             for chunk in eb._chunks(edges):
                 await fence()

@@ -31,6 +31,10 @@ __all__ = ["ScratchDiskUnavailable", "build_repo_edges"]
 _MEMORY_PER_BLOCK = 5_000
 _SCRATCH_PER_BLOCK = 2_600
 _DISK_HEADROOM = 1.25
+# Of the reservation: a quarter is the scratch cache and a fifth one unit's state; the rest is slack, because the cache
+# and the unit are charged in estimated live bytes and the real heap is larger (measured on a 30k-block world).
+_CACHE_FRACTION = 0.25
+_UNIT_FRACTION = 0.2
 
 
 class ScratchDiskUnavailable(RuntimeError):
@@ -59,6 +63,7 @@ async def build_repo_edges(
         collection=eb.CollectionNames.BLOCKS.value, filters={"orgId": org_id, "recordGroupId": record_group_id})
     budget = budget or BuildBudget()
     reservation = budget.admit(blocks * _MEMORY_PER_BLOCK)
+    budget.unit_fraction, budget.hard_ceiling = _UNIT_FRACTION, True
     folder = scratch_dir(directory)
     sweep_stale(folder)
     need = int(blocks * _SCRATCH_PER_BLOCK * _DISK_HEADROOM)
@@ -70,7 +75,7 @@ async def build_repo_edges(
     full_retry = selection is not None and "*" in selection
     prior = None if full_retry or selection is None else set(selection)
     costs = BuildCosts(state.full_duration_ms, state.incremental_duration_ms, state.incremental_records) if state else None
-    store = ScratchStore(folder, int(reservation * 0.45))
+    store = ScratchStore(folder, int(reservation * _CACHE_FRACTION))
     try:
         return await build_partitioned_edges(
             graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,

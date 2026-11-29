@@ -83,6 +83,7 @@ class ScratchStore:
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
         self.shares = 0.0
+        self.tables: list[SpillDict] = []
         self.closed = False
 
     @property
@@ -119,7 +120,20 @@ class ScratchStore:
         return share
 
     def cap_of(self, share: float) -> int:
-        return int(self.cache_bytes * share / max(self.shares, share, 1e-9))
+        return max(min(65_536, self.cache_bytes // 8), int(self.cache_bytes * share / max(self.shares, share, 1e-9)))
+
+    def rebalance(self) -> None:
+        """Give each table the share of the cache its data needs: the bytes it holds on disk times its learned live-to-
+        pickled ratio. Done once the tables are filled (after the scan), so the tables that are big (block rows) get
+        what they need instead of what a guess made before any data was seen."""
+        demand = {}
+        for table in self.tables:
+            table.flush()
+            demand[id(table)] = max(1.0, table.disk_bytes() * max(1.0, table._overhead.ratio))
+        total = sum(demand.values())
+        for table in self.tables:
+            table._share = demand[id(table)] / total
+        self.shares = 1.0 if total else self.shares
 
     def ordered(self, pairs) -> Iterator[str]:  # noqa: ANN001
         """Record ids in the order of their sort keys (``(key, record_id)`` pairs, taken once), read back in pages."""
@@ -236,6 +250,7 @@ class SpillDict(MutableMapping):
         self._s = store
         self._t = store.table()
         self._share = share
+        store.tables.append(self)
         self._overhead = _Overhead()
         self._cache: OrderedDict[str, tuple[Any, int]] = OrderedDict()
         self._used = 0
@@ -246,6 +261,10 @@ class SpillDict(MutableMapping):
         self._dirty: dict[str, Any] = {}   # key -> original key; value is in the cache until flushed
         # After that, keys recently found absent (ladders probe the same missing names again and again).
         self._absent: OrderedDict[str, None] = OrderedDict()
+
+    def disk_bytes(self) -> int:
+        with self._s.lock:
+            return int(self._s.db.execute(f"SELECT coalesce(sum(length(v)), 0) FROM {self._t}").fetchone()[0])
 
     @property
     def _cap(self) -> int:

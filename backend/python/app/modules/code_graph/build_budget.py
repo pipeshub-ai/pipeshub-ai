@@ -104,6 +104,10 @@ class BuildBudget:
     poll_seconds: float = 2.0
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     reservation: int = 0
+    # Share of the reservation the units may use for their own state (the rest is the cache and slack).
+    unit_fraction: float = 1.0
+    # The reservation is a ceiling on how far the process may grow from where the build began: units shrink to keep to it.
+    hard_ceiling: bool = False
     sizer: UnitSizer = field(default_factory=UnitSizer)
 
     def headroom(self) -> int:
