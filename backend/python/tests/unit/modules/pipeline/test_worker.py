@@ -1645,3 +1645,18 @@ async def test_a_budget_written_before_the_note_existed_reads_as_a_model_pause(f
     await store.put(key, PauseState(since_ms=5, sends=2))
     state = await store.get(key)
     assert state is not None and (state.sends, state.waited_for, state.kept_for("fp")) == (2, "", None)
+
+
+@pytest.mark.asyncio
+async def test_failed_sends_before_a_store_pause_are_counted(fleet: FleetRedis) -> None:
+    """A model request failed and a retry answered, then the save's lookup found the store down: the pause carries no
+    counts of its own (it is not about the model), so the run's trace is committed and the two failed sends count."""
+    h, job = _BudgetHarness(fleet), _job()
+    stage = _SpendingStage(failed=2, result=_store_pause())
+    _with_stage(h, stage)
+    h.seed(job)
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 2 and state.waited_for == _STORE
+    assert state.kept_for(h.expected_fingerprint(job)) == "kept-classification"

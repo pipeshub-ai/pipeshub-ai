@@ -346,8 +346,10 @@ class StageJobHandler:
                 )
                 return
             raise
-        if result.outcome is not StageOutcome.PAUSED:
-            # A PAUSED outcome is committed by its verdict; every other one commits what the run spent here.
+        if result.outcome is not StageOutcome.PAUSED or result.waited_for:
+            # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
+            # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the
+            # failed sends its model calls made before it (a request that failed, then one that answered) count here.
             await self._commit_sends(job, run_attempt, trace)
         await self._apply(
             job, stage, result, fingerprint, attempt=run_attempt, was_paused=state.status is ProgressStatus.PAUSED

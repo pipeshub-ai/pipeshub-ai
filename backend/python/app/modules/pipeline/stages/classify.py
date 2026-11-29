@@ -212,8 +212,9 @@ class ClassifyStage:
         except EntityLookupStoreUnavailableError as exc:
             # The vector or graph store is down or timing out, not the document: wait with the stage's growing delay
             # and spend no attempt. Retried at once, every job ran the same slow searches against the failing store again.
-            # The model call answered, so there is no failed send to count, and its classification is kept with the pause
-            # (``output``): the next wake only saves it (``resume_paused``) instead of paying for the model call again.
+            # The model call answered, so this outcome is not a send (failed requests before it are the worker's to commit
+            # from the run's trace), and its classification is kept with the pause (``output``): the next wake only saves
+            # it (``resume_paused``) instead of paying for the model call again.
             return StageResult(
                 outcome=StageOutcome.PAUSED, reason=f"Entity resolution deferred: {exc}", sent=False,
                 waited_for="vector or graph database", output=classified,
