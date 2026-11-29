@@ -10,7 +10,8 @@ import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harne
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import {
   AVAILABILITY_CACHE_MS,
-  oneAdmission,
+  guardedFeatureState,
+  oneSightingPass,
   SIGHTING_WRITE_INTERVAL_MS,
   WORKER_FEATURE_WINDOW_MS,
   WorkerFeatureAvailability,
@@ -23,6 +24,7 @@ import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution'
 import {
   GUARDED_WORKER_FEATURES,
   guardedWorkerFeatures,
+  LIVENESS_FEATURE,
   WorkerFeature,
 } from '../../../src/modules/agent-harness/domain/worker-compat';
 import {
@@ -165,7 +167,7 @@ describe('DUR2: which features live workers advertise', () => {
     const w = world();
     await w.availability.observe(['agent_code', 'run_surface', 'release_pin']);
     w.sightings.failReads = true;
-    await oneAdmission(async () => {
+    await oneSightingPass(async () => {
       expect(await w.availability.live('agent_code')).to.equal(false);
       // Each of these waited out the driver's server selection again: one admission's steps summed past its deadline.
       expect(await w.availability.live('run_surface')).to.equal(false);
@@ -179,10 +181,22 @@ describe('DUR2: which features live workers advertise', () => {
     const w = world();
     await w.availability.observe(['agent_code', 'run_surface']);
     w.sightings.failReads = true;
-    await oneAdmission(() => w.availability.live('agent_code'));
+    await oneSightingPass(() => w.availability.live('agent_code'));
     w.sightings.failReads = false;
-    expect(await oneAdmission(() => w.availability.live('run_surface'))).to.equal(true);
+    expect(await oneSightingPass(() => w.availability.live('run_surface'))).to.equal(true);
     expect(w.sightings.reads).to.equal(2);
+  });
+
+  it('IX-DD-2b: a failed read is not kept, so the next admission inside the cache window reads the feature again', async () => {
+    // Kept as not live beside a fresh liveness read, the feature read as absent and was withheld (Cursor, #6797).
+    const w = world();
+    await w.availability.observe(['agent_code', LIVENESS_FEATURE]);
+    w.sightings.failReads = true;
+    await oneSightingPass(() => guardedFeatureState(w.availability, 'agent_code'));
+    w.sightings.failReads = false;
+    const reads = w.sightings.reads;
+    expect(await oneSightingPass(() => guardedFeatureState(w.availability, 'agent_code'))).to.equal('live');
+    expect(w.sightings.reads).to.equal(reads + 1);
   });
 
   it('IX-DD-2b: an admission while the store is unreachable waits out one server selection, not one per feature', async () => {
@@ -198,7 +212,7 @@ describe('DUR2: which features live workers advertise', () => {
     };
     const availability = new WorkerFeatureAvailability({ sightings: unreachable, clock, logger: new Lines() });
     const started = now;
-    await oneAdmission(async () => {
+    await oneSightingPass(async () => {
       for (const feature of ['run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget'] as const) {
         expect(await availability.live(feature)).to.equal(false);
       }

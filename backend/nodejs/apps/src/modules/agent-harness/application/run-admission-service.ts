@@ -62,7 +62,7 @@ import {
   SessionExecutionScope,
 } from '../ports/chat-session-repository';
 import {
-  oneAdmission,
+  oneSightingPass,
   type WorkerFeatureAvailability,
 } from './worker-feature-availability';
 import { ResolvedRoute, RoutingDecider } from '../ports/routing-decider';
@@ -444,7 +444,7 @@ export class RunAdmissionService {
     const timing: AdmissionTiming = {};
     let outcome: SubmitOutcome;
     try {
-      outcome = await oneAdmission(() => this.decide(request, timing));
+      outcome = await oneSightingPass(() => this.decide(request, timing));
     } catch (error) {
       const refused = asRefusal(error);
       this.log.refused(fields, refused);
@@ -723,7 +723,7 @@ export class RunAdmissionService {
     });
     if (answered !== null) decided.answered = answered;
     try {
-      await oneAdmission(() => this.policy.run(decided));
+      await oneSightingPass(() => this.policy.run(decided));
     } catch (error) {
       throw error instanceof AdmissionRefusal ? error.error : error;
     }
