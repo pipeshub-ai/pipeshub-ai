@@ -42,6 +42,10 @@ def _values(*entries: str) -> dict:
     return {"values": {_KEY: {"operator": "in", "value": list(entries)}}}
 
 
+def _indexing(**switches: bool) -> dict:
+    return {"values": {k: {"operator": "is", "type": "boolean", "value": v} for k, v in switches.items()}}
+
+
 def _config(*entries: str, indexing: dict | None = None) -> dict:
     return {"auth": {"connectorScope": "personal"}, "filters": {"sync": _values(*entries), "indexing": indexing or {}}}
 
@@ -72,9 +76,19 @@ class TestOneRuleForTheNextSync:
         assert code_filters_need_full_sync(inc("o/r:src/"), inc("o/r:src/", "o/r:docs/"))
 
     def test_a_code_indexing_switch_does(self) -> None:
-        old = {"filters": {"sync": _values("a/"), "indexing": {"test_files": False}}}
-        new = {"filters": {"sync": _values("a/"), "indexing": {"test_files": True}}}
+        # The payload a save stores: ``filters.indexing.values.<key>`` holds the operator, the type and the value.
+        old = {"filters": {"sync": _values("a/"), "indexing": _indexing(test_files=False)}}
+        new = {"filters": {"sync": _values("a/"), "indexing": _indexing(test_files=True)}}
         assert code_filters_need_full_sync(old, new)
+        assert code_filters_need_full_sync(new, old)
+
+    def test_switching_code_files_off_does(self) -> None:
+        assert code_filters_need_full_sync(_config("a/", indexing=_indexing(code_files=True)), _config("a/", indexing=_indexing(code_files=False)))
+
+    def test_a_row_and_the_default_it_stands_for_are_the_same_setting(self) -> None:
+        # Code files are on, test files off, when a row is absent.
+        assert not code_filters_need_full_sync(_config("a/"), _config("a/", indexing=_indexing(code_files=True, test_files=False)))
+        assert not code_filters_need_full_sync(_config("a/", indexing=_indexing(test_files=True)), _config("a/", indexing=_indexing(test_files=True)))
 
 
 def _put(existing: dict, body: dict) -> tuple[AsyncMock, AsyncMock, MagicMock]:
@@ -92,7 +106,7 @@ class TestPutConfigSetsPendingFullSync:
         mock_get_inst.return_value = _instance(auth_type="NONE")
         _, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
         await update_connector_instance_config("conn1", request)
-        assert registry.update_connector_instance.call_args.kwargs["updates"][ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        assert registry.update_connector_instance.call_args_list[0].kwargs["updates"][ConnectorStateKeys.PENDING_FULL_SYNC] is True
 
     @pytest.mark.asyncio
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
@@ -108,6 +122,14 @@ class TestExcludeEntriesAreAdmittedAtSave:
     def test_a_new_entry_outside_the_grammar_is_named(self) -> None:
         problems = exclude_path_problems(_values("ok/", "a\\*b", "[é]")["values"], {})
         assert len(problems) == 1 and repr("a\\*b") in problems[0] and "[é]" in problems[0] and "ok/" not in problems[0]
+
+    def test_an_entry_sent_as_an_object_is_judged_and_compared_by_its_id(self) -> None:
+        sent = {_KEY: {"operator": "in", "value": [{"id": "!keep.txt", "label": "Keep"}, {"id": "ok/", "label": "ok"}]}}
+        assert "!keep.txt" in exclude_path_problems(sent, {})[0]
+        # The same entry as a plain string is judged the same, and one already saved (in either form) is not judged again.
+        assert exclude_path_problems({_KEY: {"value": ["!keep.txt"]}}, {})
+        assert exclude_path_problems(sent, {_KEY: {"value": ["!keep.txt", "ok/"]}}) == []
+        assert exclude_path_problems({_KEY: {"value": ["!keep.txt"]}}, sent) == []
 
     def test_an_entry_already_saved_keeps_working(self) -> None:
         saved = _values("a[[:digit:]]b")["values"]
@@ -135,7 +157,7 @@ class TestTheOtherWaysToSaveAFilter:
         config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
         with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
             await update_connector_instance_filters_sync_config("conn1", request, graph_provider=AsyncMock())
-        assert registry.update_connector_instance.call_args.kwargs["updates"][ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        assert registry.update_connector_instance.call_args_list[0].kwargs["updates"][ConnectorStateKeys.PENDING_FULL_SYNC] is True
 
     def test_the_first_save_of_sync_filters_needs_a_full_sync(self) -> None:
         assert code_filters_need_full_sync({}, {"filters": {"sync": _values("a/")}})
@@ -174,3 +196,44 @@ class TestTheOtherWaysToSaveAFilter:
             await create_connector_instance(request, graph_provider=AsyncMock())
         assert refused.value.status_code == 400 and "a[[:digit:]]b" in refused.value.detail
         registry.create_connector_instance_on_configuration.assert_not_awaited()
+
+
+class TestTheFullSyncOwedSurvivesAFailedWrite:
+    """The marker is written before the filters, so a refused save leaves the change visible to the retry (nothing is stored without its sync)."""
+
+    @pytest.mark.asyncio
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    async def test_put_config_refuses_the_save_when_the_marker_cannot_be_written(self, mock_get_inst: AsyncMock, _ts: object) -> None:
+        mock_get_inst.return_value = _instance(auth_type="NONE")
+        config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
+        registry.update_connector_instance = AsyncMock(return_value=None)
+        with pytest.raises(HTTPException) as refused:
+            await update_connector_instance_config("conn1", request)
+        assert refused.value.status_code == 500
+        config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    async def test_filters_sync_refuses_the_save_when_the_marker_cannot_be_written(self, mock_get_inst: AsyncMock, _ts: object) -> None:
+        mock_get_inst.return_value = _instance(auth_type="NONE")
+        config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
+        registry.update_connector_instance = AsyncMock(return_value=None)
+        with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x), pytest.raises(HTTPException) as refused:
+            await update_connector_instance_filters_sync_config("conn1", request, graph_provider=AsyncMock())
+        assert refused.value.status_code == 500
+        config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    async def test_the_marker_is_written_before_the_configuration(self, mock_get_inst: AsyncMock, _ts: object) -> None:
+        mock_get_inst.return_value = _instance(auth_type="NONE")
+        config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
+        order: list[str] = []
+        registry.update_connector_instance.side_effect = lambda **kw: order.append("registry") or {"_key": "conn1"}
+        config_service.set_config.side_effect = lambda *a, **kw: order.append("config") or True
+        await update_connector_instance_config("conn1", request)
+        assert order[0:2] == ["registry", "config"]
+        assert registry.update_connector_instance.call_args_list[0].kwargs["updates"] == {ConnectorStateKeys.PENDING_FULL_SYNC: True}

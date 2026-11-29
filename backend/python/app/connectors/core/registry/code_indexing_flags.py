@@ -30,13 +30,15 @@ def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool
     )
 
 
-_CODE_INDEXING_KEYS = (IndexingFilterKey.CODE_FILES.value, IndexingFilterKey.TEST_FILES.value)
-
-
 def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed which code files are indexed, as stored config dicts."""
-    old, new = old or {}, new or {}
-    return any(old.get(key) != new.get(key) for key in _CODE_INDEXING_KEYS)
+    """Whether a save changed which code files are indexed, as stored ``filters.indexing`` sections (``{"values": {...}}``).
+
+    Compared as the connector reads them (``code_indexing_flags``), so an absent row and its default are the same setting."""
+    def flags(section: dict | None) -> tuple[bool, bool]:
+        values = (section or {}).get("values")
+        return code_indexing_flags(FilterCollection.from_dict(values if isinstance(values, dict) else {}))
+
+    return flags(old) != flags(new)
 
 
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
@@ -96,7 +98,9 @@ def exclude_path_problems(sync_values: object, stored_sync_values: object = None
     def values(source: object) -> list[str]:
         entry = source.get(SyncFilterKey.EXCLUDE_PATHS.value) if isinstance(source, dict) else None
         raw = entry.get("value") if isinstance(entry, dict) else None
-        return [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+        # An entry may be sent as {"id": ..., "label": ...}; the filter reads its id, so that is what is compared and judged.
+        items = [v.get("id") if isinstance(v, dict) else v for v in (raw if isinstance(raw, list) else [raw])]
+        return [str(v).strip() for v in items if v is not None and str(v).strip()]
 
     stored = set(values(stored_sync_values))
     bad = [f"{v!r}: {why}" for v in values(sync_values) if v not in stored and (why := refusal(v)) is not None]

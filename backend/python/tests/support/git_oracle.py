@@ -23,10 +23,23 @@ NAMES = [
     "renderer", "a-b", "1", "a b", "a]b", "a[b", "a*b", "é", "漢", "漢字", "zéz", NFC, NFD,
     "\U0001f600", "café.cc",
 ]
-GIT_ENV = {
-    **os.environ, "GIT_AUTHOR_NAME": "o", "GIT_AUTHOR_EMAIL": "o@x", "GIT_COMMITTER_NAME": "o", "GIT_COMMITTER_EMAIL": "o@x",
-    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-}
+# Where git looks for the repository and its objects: from the caller's environment these would point git at the caller's repository, despite ``cwd``.
+_REPOSITORY_LOCATION = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+)
+
+
+def clean_env(base: dict[str, str]) -> dict[str, str]:
+    """``base`` without the variables that choose the repository, and with an author, no user config and no system config."""
+    kept = {k: v for k, v in base.items() if k not in _REPOSITORY_LOCATION}
+    return {
+        **kept, "GIT_AUTHOR_NAME": "o", "GIT_AUTHOR_EMAIL": "o@x", "GIT_COMMITTER_NAME": "o", "GIT_COMMITTER_EMAIL": "o@x",
+        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+
+GIT_ENV = clean_env(dict(os.environ))
 
 
 def random_files(rng: random.Random, count: int = 50, names: list[str] | None = None) -> list[str]:

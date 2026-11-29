@@ -67,6 +67,17 @@ async def test_an_uncompilable_entry_fails_the_repository_before_any_write() -> 
     assert "[z-a]/x" in str(c.logger.error.call_args)
 
 
+async def test_the_notice_the_owner_reads_names_the_entry_to_fix() -> None:
+    c = _connector(("secrets/", "[z-a]/x"))
+
+    assert await _sync(c).run(make_repo(default_branch="main")) is False
+
+    assert len(c.run_state.problems) == 1
+    assert "[z-a]/x" in c.run_state.problems[0] and "Exclude Paths" in c.run_state.problems[0]
+    await _sync(c).run(make_repo(default_branch="main"))  # the next repository fails the same way: one notice, not one per repository
+    assert len(c.run_state.problems) == 1
+
+
 async def test_without_the_bad_entry_the_same_repository_syncs() -> None:
     c = _connector(("secrets/",))
     sync = _sync(c)
