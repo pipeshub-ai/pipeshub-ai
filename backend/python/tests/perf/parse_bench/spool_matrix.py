@@ -63,7 +63,8 @@ def wait_for_quiet(deadline_s: float) -> bool:
 
 
 def _stem(args: argparse.Namespace, rep: int) -> str:
-    stem = f"{args.type}-{Path(args.file).stat().st_size // MIB}M-c{args.copies}"
+    # The exact size: two files that round to the same MiB are two points of the fit, not one file twice.
+    stem = f"{args.type}-{Path(args.file).stat().st_size}B-c{args.copies}"
     if args.memory_max != "8G":
         stem += f"-m{args.memory_max}"  # a memory-pressure cell: left out of the size fit
     return f"{stem}-r{rep}"
@@ -116,6 +117,8 @@ def run_one(args: argparse.Namespace, rep: int, out_dir: Path, python: str) -> d
     stem = _stem(args, rep)
     out_file = out_dir / f"{stem}.json"
     out_file.unlink(missing_ok=True)
+    idle_mark = Path(f"{out_file}.idle")
+    idle_mark.unlink(missing_ok=True)
     unit = f"s1cell-{os.getpid()}-{stem}".replace(".", "_")
     if not wait_for_quiet(args.wait):
         why = f"host above {BUSY_PCT:.0f} % for {args.wait:.0f} s"
@@ -137,8 +140,10 @@ def run_one(args: argparse.Namespace, rep: int, out_dir: Path, python: str) -> d
         except subprocess.TimeoutExpired:
             with contextlib.suppress(OSError):
                 events = (scope / "memory.events").read_text()
-            with contextlib.suppress(OSError):
-                outer_anon = max(outer_anon, spool_sampler.parse_stat_counters((scope / "memory.stat").read_text()).get("anon", 0))
+            # Only after the child has taken its idle reading: a start-up spike freed before it is not the file's.
+            if idle_mark.exists():
+                with contextlib.suppress(OSError):
+                    outer_anon = max(outer_anon, spool_sampler.parse_stat_counters((scope / "memory.stat").read_text()).get("anon", 0))
             if time.monotonic() - started > args.timeout:
                 problem = _kill_scope(unit, proc)
                 status = proc.returncode
@@ -158,13 +163,14 @@ def run_one(args: argparse.Namespace, rep: int, out_dir: Path, python: str) -> d
     if outer_anon:
         data["outer_cg_anon_peak_mib"] = round(outer_anon / MIB, 1)
     out_file.write_text(json.dumps(data, indent=1))
+    idle_mark.unlink(missing_ok=True)
     if problem or not _scope_gone(scope, SCOPE_GONE_S):
         raise RuntimeError(f"{unit}.scope may still run ({problem or 'still present'}): stopping before the next run")
     return note
 
 
 def anon_source(result: dict[str, Any]) -> str | None:
-    """Which anon figure a run has, best first. Every one is sampled, so each is a lower bound of the true peak:
+    """Which anon figure a run has, best first. Every one is sampled, so each *peak* is a lower bound of the true peak:
     ``outer_cg_anon`` is read from outside the measured process every 50 ms; ``cg_anon`` and ``pss_anon`` come from a
     thread in that process, which cannot run while a long C call holds the GIL (``pss_anon`` also outside a scope).
     The kernel's ``memory.peak`` is the upper bound (it counts page cache too); ``fit`` reports it beside."""
@@ -230,8 +236,10 @@ def fit(directory: Path) -> dict[str, Any]:
         sources.setdefault((data["type"], int(data.get("copies") or 1)), set()).add(anon_source(data) or "")
     out: dict[str, Any] = {
         "unit": "MiB anon per MiB of file",
-        # Sampled anon is a lower bound of the true peak; the kernel's memory.peak (page cache included) bounds it above.
-        "bounds": "anon figures are sampled lower bounds; kernel_peak_mib_by_size is the kernel's high-water mark",
+        # A sampled peak is a lower bound of the true peak, and memory.peak (page cache included) bounds it above. A slope
+        # fitted through lower-bound peaks is an estimate only: it can be too high or too low.
+        "bounds": ("anon peaks are sampled lower bounds; slopes fitted through them are estimates that can err either "
+                   "way; kernel_peak_mib_by_size is the kernel's high-water mark"),
         "fits": {}, "refused": refused,
     }
     for (kind, copies), by_rep in sorted(cells.items()):
@@ -247,7 +255,7 @@ def fit(directory: Path) -> dict[str, Any]:
             for x, y, z in pts:
                 per_size.setdefault(round(x, 1), []).append((y, z))
         out["fits"][f"{kind}/copies={copies}"] = {
-            # "pss_anon" in here means some runs were outside a scope: that slope under-reads; gate on "cg_anon" only.
+            # Best first: outer_cg_anon (outside the process), cg_anon, pss_anon. A mix means runs measured differently.
             "anon_source": sorted(sources[(kind, copies)]),
             "b_anon_peak": spool_sampler.median_range(bs),
             "b_anon_over_idle": spool_sampler.median_range(bs_over),

@@ -181,17 +181,22 @@ async def test_a_binary_log_is_refused_not_measured_whole(tmp_path: Path) -> Non
 class _FakeProc:
     """Stands in for the systemd-run process: exits with *code* after writing *writes* to the --out file, or never."""
 
-    def __init__(self, cmd: list[str], code: int | None, writes: str | None) -> None:
+    def __init__(self, cmd: list[str], code: int | None, writes: str | None, steps: list | None = None) -> None:
         self.returncode: int | None = None
         self._code = code
         self.killed = False
+        self._out = Path(cmd[cmd.index("--out") + 1])
+        self._steps = list(steps or [])  # one callable per wait before exit: what the child does meanwhile
         if writes is not None:
-            Path(cmd[cmd.index("--out") + 1]).write_text(writes)
+            self._out.write_text(writes)
 
     def wait(self, timeout: float | None = None) -> int:
         if self.killed:
             self.returncode = -9
             return -9
+        if self._steps:
+            self._steps.pop(0)(self._out)
+            raise subprocess.TimeoutExpired("systemd-run", timeout or 0)
         if self._code is None:
             raise subprocess.TimeoutExpired("systemd-run", timeout or 0)
         self.returncode = self._code
@@ -212,14 +217,14 @@ def _matrix_args(tmp_path: Path, **over: object) -> object:
 
 
 def _patch_matrix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, code: int | None, writes: str | None,
-                  quiet: bool = True) -> list[_FakeProc]:
+                  quiet: bool = True, steps: list | None = None) -> list[_FakeProc]:
     from tests.perf.parse_bench import spool_matrix
 
     made: list[_FakeProc] = []
     monkeypatch.setattr(spool_matrix, "wait_for_quiet", lambda _s: quiet)
     monkeypatch.setattr(spool_matrix, "CGROUP_APP_SLICE", tmp_path / "slice")
     monkeypatch.setattr(spool_matrix.subprocess, "Popen",
-                        lambda cmd, **_k: made.append(_FakeProc(cmd, code, writes)) or made[-1])
+                        lambda cmd, **_k: made.append(_FakeProc(cmd, code, writes, steps)) or made[-1])
     return made
 
 
@@ -322,3 +327,59 @@ def test_abandon_stats_count_unobserved_trials_without_averaging_them() -> None:
     assert "abandoned_work_s" not in abandon_probe.stats([{"caller_late_s": 0.1, "unobserved": True}])
     with pytest.raises(SystemExit):
         abandon_probe.main(["--n", "0", "--out", "/dev/null"])
+
+
+def test_the_outside_reading_starts_when_the_child_has_taken_its_idle_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start-up spike freed before idle is not the file's: it must not become the run's anon peak."""
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    args = _matrix_args(tmp_path)
+    stem = spool_matrix._stem(args, 0)
+    scope = tmp_path / "slice" / f"{f's1cell-{os.getpid()}-{stem}'.replace('.', '_')}.scope"
+    scope.mkdir(parents=True)
+
+    def anon(mib: int) -> object:
+        def step(out: Path) -> None:
+            (scope / "memory.stat").write_text(f"anon {mib * spool_sampler.MIB}\nfile 0\n")
+        return step
+
+    def idle_taken(out: Path) -> None:
+        anon(300)(out)                 # the start-up spike is freed before the child reads its idle
+        Path(f"{out}.idle").touch()
+
+    result = json.dumps({"type": "csv", "size_bytes": 1024, "copies": 1, "outcome": "ok", "memory": {}})
+
+    def finish(out: Path) -> None:
+        out.write_text(result)
+        scope.rmdir() if not any(scope.iterdir()) else None
+
+    steps = [anon(900), anon(900), idle_taken, anon(500), anon(400), finish]
+    _patch_matrix(monkeypatch, tmp_path, code=0, writes=None, steps=steps)
+    monkeypatch.setattr(spool_matrix, "_scope_gone", lambda *_a: True)
+    spool_matrix.run_one(args, 0, tmp_path, "python")
+    data = json.loads((tmp_path / f"{stem}.json").read_text())
+    assert data["outer_cg_anon_peak_mib"] == 500.0   # the 900 MiB start-up spike is left out
+    assert not Path(f"{tmp_path / stem}.json.idle").exists()
+
+
+def test_files_that_round_to_the_same_mib_are_two_cells(tmp_path: Path) -> None:
+    from tests.perf.parse_bench import spool_matrix
+
+    a, b = tmp_path / "a.csv", tmp_path / "b.csv"
+    a.write_bytes(b"x" * int(1.25 * spool_sampler.MIB))
+    b.write_bytes(b"x" * int(1.75 * spool_sampler.MIB))
+    assert spool_matrix._stem(_matrix_args(tmp_path, file=str(a)), 0) != spool_matrix._stem(_matrix_args(tmp_path, file=str(b)), 0)
+
+
+def test_a_pool_trial_that_fell_back_to_a_thread_is_not_counted_as_the_worker(tmp_path: Path) -> None:
+    from tests.perf.parse_bench import abandon_probe
+
+    hb = tmp_path / "hb"
+    hb.write_text(f"123.5 {os.getpid()}")
+    assert abandon_probe.heartbeat(str(hb)) == (123.5, os.getpid())
+    rows = [{"caller_late_s": 0.1, "abandoned_work_s": 0.03}, {"caller_late_s": 0.1, "in_thread": True}]
+    out = abandon_probe.stats(rows)
+    assert out["in_thread"] == 1 and out["abandoned_work_s"]["n"] == 1.0
+

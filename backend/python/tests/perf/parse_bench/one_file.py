@@ -325,6 +325,9 @@ async def run_cell(args: argparse.Namespace) -> dict[str, Any]:
     sampler = spool_sampler.MemorySampler(cgroup=cg, interval=0.1)
     sampler.keep_series = bool(args.series)
     idle = sampler.idle()
+    if args.out:
+        # Tells spool_matrix that start-up is over: its outside reading of the scope begins here, as this one does.
+        Path(f"{args.out}.idle").touch()
     if args.fadvise:
         fadvise_dontneed(path)
     sampler.start()

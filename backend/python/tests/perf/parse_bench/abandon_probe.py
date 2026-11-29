@@ -31,7 +31,7 @@ def spin_with_heartbeat(path: str, seconds: float) -> int:
     """Runs in a pool worker or a thread: busy for *seconds*, stamping *path* every 50 ms."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        Path(path).write_text(f"{time.time():.3f}")
+        Path(path).write_text(f"{time.time():.3f} {os.getpid()}")
         t = time.monotonic() + 0.05
         while time.monotonic() < t:
             pass
@@ -39,10 +39,16 @@ def spin_with_heartbeat(path: str, seconds: float) -> int:
 
 
 def last_heartbeat(path: str) -> float:
+    return heartbeat(path)[0]
+
+
+def heartbeat(path: str) -> tuple[float, int | None]:
+    """The last stamp and the pid that wrote it (0.0 and None before any)."""
     try:
-        return float(Path(path).read_text())
+        stamp, _, pid = Path(path).read_text().partition(" ")
+        return float(stamp), int(pid) if pid.strip().isdigit() else None
     except (OSError, ValueError):
-        return 0.0
+        return 0.0, None
 
 
 async def pool_trial(tmp: str, i: int) -> dict[str, float]:
@@ -60,7 +66,11 @@ async def pool_trial(tmp: str, i: int) -> dict[str, float]:
             raise RuntimeError(f"pool trial ended by {exc.cause}, not the deadline") from exc
     returned = time.time()
     await asyncio.sleep(0.6)
-    return {"caller_late_s": returned - t0 - DEADLINE_S, "abandoned_work_s": max(0.0, last_heartbeat(hb) - (t0 + DEADLINE_S))}
+    last, pid = heartbeat(hb)
+    if pid == os.getpid():
+        # The pool fell back to a thread in this process (no worker): not the pool worker's figure.
+        return {"caller_late_s": returned - t0 - DEADLINE_S, "in_thread": True}
+    return {"caller_late_s": returned - t0 - DEADLINE_S, "abandoned_work_s": max(0.0, last - (t0 + DEADLINE_S))}
 
 
 async def thread_trial(tmp: str, i: int) -> dict[str, float]:
@@ -125,7 +135,8 @@ async def http_trials(n: int) -> dict[str, list[dict[str, float]]]:
 
 def stats(rows: list[dict[str, float]]) -> dict[str, Any]:
     """Median and range per figure over the trials that measured it; unobserved trials are counted, not averaged."""
-    out: dict[str, Any] = {"trials": len(rows), "unobserved": sum(1 for r in rows if r.get("unobserved"))}
+    out: dict[str, Any] = {"trials": len(rows), "unobserved": sum(1 for r in rows if r.get("unobserved")),
+                           "in_thread": sum(1 for r in rows if r.get("in_thread"))}
     for key in ("caller_late_s", "abandoned_work_s"):
         values = [r[key] for r in rows if key in r]
         if values:

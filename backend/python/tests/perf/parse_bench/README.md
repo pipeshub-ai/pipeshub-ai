@@ -78,11 +78,12 @@ done
 python -m tests.perf.parse_bench.spool_matrix fit --dir /tmp/cells --out /tmp/fits.json
 ```
 
-Every anon figure is sampled, so it is a lower bound of the true peak. The best one,
+Every anon *peak* is sampled, so it is a lower bound of the true peak, and a slope fitted
+through such peaks is an estimate that can be too high or too low. The best reading,
 `outer_cg_anon`, is the scope's `memory.stat` anon read every 50 ms by `spool_matrix` from
 outside the measured process. The in-process readings (`cg_anon`, `pss_anon`) come from a
-thread that cannot run while a long C call holds the GIL, and `pss_anon` under-reads by up to
-1.6 GiB on a 190 MiB file. `fit` reports the kernel's `memory.peak` beside them as the upper
+thread that cannot run while a long C call holds the GIL (`pss_anon` read 1.6 GiB low on a
+190 MiB file). The outside reading starts once the measured process has taken its idle reading. `fit` reports the kernel's `memory.peak` beside them as the upper
 bound (it counts page cache too). A fit's `anon_source` names the figure its runs had.
 
 ## 3. The tier runs (owner, needs Docker)
