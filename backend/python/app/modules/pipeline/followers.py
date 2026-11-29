@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
-from app.core.org_context import for_org
+from app.core.org_context import for_org, org_of
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.modules.pipeline.coordinator import (
     EventPublisher,
@@ -47,7 +47,10 @@ from app.modules.pipeline.models import (
 )
 from app.modules.pipeline.publisher import PublisherNotBoundError
 from app.modules.pipeline.stage import StageStateStore
-from app.modules.pipeline.stages.classify import RESOLUTION_SNAPSHOT_KEY
+from app.modules.pipeline.stages.classify import (
+    RESOLUTION_SNAPSHOT_KEY,
+    resolution_is_absent,
+)
 from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
@@ -337,7 +340,7 @@ class FollowerEnrichment:
             document = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
             if (
                 document is None
-                or document.get("orgId") != row.get("orgId")
+                or org_of(document) != org_of(row)
                 or str(document.get("contentRev") or "") != rev
             ):
                 continue
@@ -377,6 +380,9 @@ class FollowerEnrichment:
         if stage == "classify":
             snapshot = _read_key(output, RESOLUTION_SNAPSHOT_KEY)
             if snapshot is None:
+                if resolution_is_absent(output):
+                    # The save resolved nothing (resolution off or shadow): there is no snapshot to wait for or to build.
+                    return await io.write_classification(job, copy_id, output, None)
                 return await self._classify_without_snapshot(io, job, copy_id, state)
             return await io.write_classification(job, copy_id, output, snapshot)
         snapshot = _read_key(output, MENTION_SNAPSHOT_KEY)
@@ -704,27 +710,32 @@ class FollowerSweep:
             for row in members:
                 _ = await self._enrichment.settle_or_defer(row, stage, revision, legacy=True)
             return
-        redriven = False
+        attempted = covered = False
         for row in members:
             copy_id = str(row.get("id") or row.get("_key") or "")
             result = await self._enrichment.settle_or_defer(row, stage, revision)
-            if result is SettleResult.REDRIVE and not redriven:
-                redriven = True
-                await self._redrive(org_id, stage, vrid, rev, members, state)
+            if result is SettleResult.REDRIVE and not attempted:
+                attempted = True
+                covered = await self._redrive(org_id, stage, vrid, rev, members, state)
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
-                # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here.
+                # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
+                # (every candidate's lease is busy), the copy stays owed and is read again one grace period later.
+                due = self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS if result is SettleResult.REDRIVE and not covered else None
                 _ = await self._graph.set_owed_due_time(
-                    copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
+                    copy_id, rev, stage, due, fence_due=True, expected_due_ms=_due_of(row, stage)
                 )
 
     async def _redrive(
         self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]], state: StageState | None
-    ) -> None:
+    ) -> bool:
+        """Whether a stage is now responsible for the copies: False where no representative could be picked (or the revision was never seen)."""
         if state is None and not await self._redriver.has_seen_revision(vrid, rev):
-            return
+            return False
         representative = await self._picker.pick(members, rev)
-        if representative is not None:
-            _ = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
+        if representative is None:
+            return False
+        _ = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
+        return True
 
 
 def _due_of(row: Mapping[str, Any], stage: str) -> int | None:

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import org_of
 from app.models.blocks import BlocksContainer
 from app.modules.artifacts.sidecars import ENTITIES, ArtifactSidecars
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -158,25 +159,30 @@ class GraphEntitiesIO(RecordStageIO):
         from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
 
         document = await self._document(record_id)
-        if document is None or document.get("orgId") != job.org_id:
+        if document is None or org_of(document) != job.org_id:
             return False
         writer = NamedEntityGraphWriter(self._graph, self._sink.graphdb.graph_data_store, self._logger)
 
         async def write() -> None:
             await writer.write_snapshot(job.org_id, record_id, snapshot)
-            await self._sink.sync_entities_for_duplicate(document)
+            await self._sync_points(document)
 
         return await self._for_bound_record(job, record_id, write)
+
+    async def _sync_points(self, document: dict[str, Any]) -> None:
+        """The copy's entity points. A point that was not written raises, so the copy keeps its owed marker (as the reconcile keeps its pending flag)."""
+        if not await self._sink.sync_entities_for_duplicate(document):
+            raise RuntimeError("entity points of the copy were not all written")
 
     async def copy_from_twin(self, job: StageJob, twin_id: str, copy_id: str) -> bool:
         """A revision kept before snapshots existed: the live twin's mentions onto the copy (0 resolver calls)."""
         document = await self._document(copy_id)
-        if document is None or document.get("orgId") != job.org_id:
+        if document is None or org_of(document) != job.org_id:
             return False
 
         async def write() -> None:
             await self._graph.copy_named_entity_mentions(twin_id, copy_id)
-            await self._sink.sync_entities_for_duplicate(document)
+            await self._sync_points(document)
 
         return await self._for_bound_record(job, copy_id, write)
 

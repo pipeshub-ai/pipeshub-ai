@@ -58,11 +58,22 @@ RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
 
 
 def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
-    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the
-    resolution snapshot when the save produced one. Old readers must see a superset of what they read today."""
-    if snapshot is None:
-        return metadata.model_dump_json()
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the resolution snapshot.
+    A save that resolved nothing (resolution off, or shadow) carries ``null`` under the key: the output says that no
+    resolution applies, which a copy settles from without a resolver, unlike an output of an earlier release that has
+    no key at all. Old readers must see a superset of what they read today."""
     return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def resolution_is_absent(output: str | None) -> bool:
+    """Whether a kept output says its save resolved nothing (the key is there and null), as opposed to a v1 output with no key."""
+    if not output:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and RESOLUTION_SNAPSHOT_KEY in data and data[RESOLUTION_SNAPSHOT_KEY] is None
 
 
 def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:

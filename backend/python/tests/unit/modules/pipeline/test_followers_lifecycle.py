@@ -145,3 +145,27 @@ async def test_fifty_owed_copies_on_a_stale_revision_cost_one_model_call() -> No
     assert len(settled) == 49 and "copy-001" not in settled
     assert "copy-001" not in {k for (k, _s) in world.outputs}, "no old output reaches a copy that moved on"
     assert _owing(world, "classify") == []
+
+
+@pytest.mark.asyncio
+async def test_a_copy_whose_only_candidate_lease_is_busy_stays_due_for_the_copy_sweep() -> None:
+    """The sweep starts no replacement stage when no representative can be picked (the only copy's lease is busy); it must not clear the copy's due
+    time then, or the copy is never visited again and nothing carries it."""
+    world = _world(1, ("classify",))
+
+    async def lease_free(_copy_id: str) -> bool:
+        return False
+
+    world.picker = RepresentativePicker(None, lease_free)
+    world.handler._picker = world.picker
+    world.sweep._picker = world.picker
+    await _stage_ends(world, "classify", ProgressStatus.SKIPPED, output=None, superseded=True)
+    await world.drain()
+    due_field = OWED_FIELDS["classify"][1]
+    row = world.graph.rows["copy-000"]
+    row[due_field] = world.clock.now_ms - 1      # the copy is due
+    world.clock.advance(DUPLICATE_RECONCILE_GRACE_MS * 2)
+    _ = await world.sweep.run_org(ORG)
+    assert not world.redriver.picks, "no stage was started"
+    assert world.graph.rows["copy-000"].get(due_field) is not None, "the copy stays due"
+    assert row.get("classifyOwed") is True

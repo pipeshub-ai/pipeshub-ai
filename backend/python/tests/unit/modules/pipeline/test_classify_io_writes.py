@@ -2,7 +2,7 @@
 and each writes only its own section of it, whichever finishes first."""
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -562,3 +562,33 @@ async def test_a_live_connector_is_written_as_before() -> None:
     assert await io.current_record_ids(_job()) == ["rec-1"]
     await io.save(_job(), ["rec-1"], SemanticMetadata(summary="s"))
     assert blob.saves == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["snapshot", "twin"])
+async def test_a_copy_whose_entity_points_were_not_all_written_stays_owed(path: str) -> None:
+    """``sync_entities_for_duplicate`` answers False after some points failed; the copy's write must raise, as the reconcile keeps its pending flag,
+    so the follower leaves the owed marker instead of settling the copy without its points."""
+    io = _entities_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}))
+    io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
+    io._graph.copy_named_entity_mentions = AsyncMock()  # type: ignore[attr-defined]
+    io._sink.sync_entities_for_duplicate = AsyncMock(return_value=False)  # type: ignore[attr-defined]
+    with patch("app.modules.named_entities.graph_writer.NamedEntityGraphWriter") as writer:
+        writer.return_value.write_snapshot = AsyncMock()
+        with pytest.raises(RuntimeError, match="entity points"):
+            if path == "snapshot":
+                _ = await io.write_for_copy(_job("entities"), "rec-1", {})
+            else:
+                _ = await io.copy_from_twin(_job("entities"), "twin-1", "rec-1")
+
+
+@pytest.mark.asyncio
+async def test_a_copy_is_written_from_the_raw_names_when_the_save_resolved_nothing() -> None:
+    """No snapshot (resolution off or shadow): the copy is written as that save wrote its own records, with no resolution, not refused."""
+    sink = _sink()
+    io = _classify_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}), sink=sink)
+    io._document = AsyncMock(return_value=_record_document("rev-a"))  # type: ignore[method-assign]
+    output = SemanticMetadata(summary="s").model_dump_json()
+    assert await io.write_for_copy(_job(), "rec-1", output, None) is True
+    written = sink.write_enrichment.await_args.args[0]
+    assert written.entity_resolution is None and written.record.semantic_metadata.summary == "s"

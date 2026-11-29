@@ -120,17 +120,26 @@ def run(mutant: Mutant) -> bool:
             print(f"{mutant.id}: PATCH DOES NOT APPLY to {mutant.file}")
             return False
         patched = patched.replace(old, new, 1)
+    command = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *mutant.tests]
+    # The selected tests must pass on the unmodified source: a stale node id, or a test that was already failing, is not a kill.
+    baseline = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    if baseline.returncode != 0:
+        print(f"{mutant.id}: INVALID, the named tests do not pass on the unmodified source (pytest exit {baseline.returncode})")
+        print((baseline.stdout + baseline.stderr)[-2000:])
+        return False
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(path, Path(tmp) / "backup")
         try:
             path.write_text(patched)
-            result = subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *mutant.tests],
-                cwd=ROOT, capture_output=True, text=True, check=False,
-            )
+            result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
         finally:
             shutil.copy(Path(tmp) / "backup", path)
-    killed = result.returncode != 0
+    # Exit 1 is "tests failed". 2 (interrupted or a usage or collection error), 3 (internal error), 4 (usage) and 5 (nothing collected) ran no assertion.
+    if result.returncode not in (0, 1):
+        print(f"{mutant.id}: INVALID, pytest did not run the tests (exit {result.returncode})")
+        print((result.stdout + result.stderr)[-2000:])
+        return False
+    killed = result.returncode == 1
     print(f"{mutant.id}: {'killed' if killed else 'SURVIVED'}  ({mutant.what})")
     return killed
 

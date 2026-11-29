@@ -12,6 +12,7 @@ from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
     classification_output,
     read_resolution_snapshot,
+    resolution_is_absent,
 )
 from tests.support.followers_world import REV, World
 
@@ -207,3 +208,18 @@ def test_the_entity_resolution_snapshot_round_trips_to_the_same_keys() -> None:
         a, b = resolution.get(collection, name), rebuilt.get(collection, name)
         assert (a.key, a.name, a.normalized) == (b.key, b.name, b.normalized)
         assert b.is_new is False and b.new_aliases == []
+
+
+@pytest.mark.asyncio
+async def test_an_output_that_resolved_nothing_settles_a_copy_with_no_twin_without_a_resolver() -> None:
+    """Resolution off or shadow: the save has no snapshot to keep, and says so. A copy with no live twin is written from that output, where an
+    output of an earlier release (no key) is resolved for once per revision."""
+    world = World(copies=1)
+    output = classification_output(SemanticMetadata(summary="s", categories=["c"], topics=["t"]), None)
+    assert resolution_is_absent(output) and not resolution_is_absent(V1)
+    assert read_resolution_snapshot(output) is None
+    world.seed_state(ProgressStatus.COMPLETED, output=output)
+    assert await _settle(world) is SettleResult.SETTLED
+    assert world.resolver_calls == 0
+    assert ("copy-000", "classify") in world.outputs
+    assert "classifyOwed" not in _row(world)

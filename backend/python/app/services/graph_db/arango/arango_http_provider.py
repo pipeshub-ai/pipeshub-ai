@@ -4158,10 +4158,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> bool:
         marker, due = self._owed_fields(stage)
         removed = {due: None} if keep_marker else {marker: None, due: None}
-        # FILTER + UPDATE in one statement; a concurrent writer of the same document fails with a
-        # write-write conflict, which is a lost race and so a no-op. The removal needs keepNull false.
+        # FILTER + UPDATE in one statement; a concurrent writer of the same document fails with a write-write conflict. That is retried: a
+        # conflict is not a fence mismatch (a copy left with its marker and no due time is never visited again), and one that outlasts the
+        # retries raises, so the caller defers the copy. The removal needs keepNull false.
         try:
-            rows = await self._owed_aql(
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key == @key AND doc.orgId == @org AND doc.indexingStatus == 'COMPLETED'
@@ -4170,10 +4171,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     RETURN 1
                 """,
                 {"key": record_id, "org": current_org_id(), "rev": rev, "fields": fields, "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due},
-            )
+            ), None)
         except ArangoQueryError as exc:
             if exc.error_num == ARANGO_CONFLICT:
-                return False
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
             raise
         return bool(rows)
 
@@ -4184,7 +4185,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> bool:
         marker, due = self._owed_fields(stage)
         try:
-            rows = await self._owed_aql(
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key == @key AND doc.orgId == @org
@@ -4194,10 +4195,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     RETURN 1
                 """,
                 {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
-            )
+            ), None)
         except ArangoQueryError as exc:
             if exc.error_num == ARANGO_CONFLICT:
-                return False
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
             raise
         return bool(rows)
 
@@ -4206,7 +4207,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         names = [name for pair in OWED_FIELDS.values() for name in pair]
         has_any = " OR ".join(f"doc.{name} != null" for name in names)
         try:
-            rows = await self._owed_aql(
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key == @key AND doc.orgId == @org AND ({has_any})
@@ -4216,10 +4217,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     RETURN 1
                 """,
                 {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys(names)},
-            )
+            ), None)
         except ArangoQueryError as exc:
             if exc.error_num == ARANGO_CONFLICT:
-                return False
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
             raise
         return bool(rows)
 

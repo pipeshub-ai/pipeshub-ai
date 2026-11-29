@@ -560,3 +560,34 @@ class TestATierOrPriorityThisReleaseDoesNotKnow:
         states = await GraphStageStateStore(graph).get_many("vr", "rev")
 
         assert set(states) == {"classify", "entities"}
+
+
+class TestArangoOwedCopyWritesRetryWriteConflicts:
+    """A write-write conflict is not a fence mismatch: a copy whose due time was not written is never visited again."""
+
+    @pytest.fixture(autouse=True)
+    def _no_backoff(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
+    CALLS = (
+        ("settle_owed_copy", ("copy-1", "rev-a", "classify", {}), {}),
+        ("set_owed_due_time", ("copy-1", "rev-a", "classify", 5), {}),
+        ("remove_orphan_owed_markers", ("copy-1", "rev-a"), {}),
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_is_retried_and_the_write_lands(self, method: str, args: tuple, kwargs: dict) -> None:
+        provider = _arango(side_effect=[_conflict(ARANGO_CONFLICT), _conflict(ARANGO_CONFLICT), [1]])
+        assert await getattr(provider, method)(*args, **kwargs) is True
+        assert provider.http_client.execute_aql.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_that_outlasts_the_retries_raises_for_the_caller_to_defer(self, method: str, args: tuple, kwargs: dict) -> None:
+        from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
+
+        provider = _arango(side_effect=_conflict(ARANGO_CONFLICT))
+        with pytest.raises(GraphLockUnavailableError):
+            await getattr(provider, method)(*args, **kwargs)

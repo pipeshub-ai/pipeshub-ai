@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
+from app.core.org_context import org_of
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.artifacts.sidecars import ArtifactSidecars, classification_envelope
 from app.modules.pipeline.leases import RecordLeases, RevisionSuperseded
@@ -203,17 +204,16 @@ class GraphClassifyIO(RecordStageIO):
     async def write_for_copy(
         self, job: StageJob, record_id: str, output: str, snapshot: dict[str, Any] | None,
     ) -> bool:
-        """The settle's write: ``output`` is the kept classification (v1 or v2), ``snapshot`` its resolution.
-        Never builds a resolution; a missing snapshot is the caller's to handle."""
+        """The settle's write: ``output`` is the kept classification (v1 or v2), ``snapshot`` its resolution. Never builds a resolution. No
+        snapshot means the save resolved nothing (the output says so, see ``resolution_is_absent``): the copy is written as that save wrote
+        its own records, from the raw names."""
         from app.modules.entity_resolution.models import EntityResolution
 
-        if snapshot is None:
-            raise ValueError("no resolution snapshot")
         document = await self._document(record_id)
         if document is None:
             return False
         metadata = SemanticMetadata.model_validate_json(output)
-        resolution = EntityResolution.from_snapshot(document.get("orgId") or job.org_id, snapshot)
+        resolution = EntityResolution.from_snapshot(org_of(document) or job.org_id, snapshot) if snapshot is not None else None
         return await self.extend_to(job, record_id, metadata, resolution)
 
     async def copy_from_twin(self, job: StageJob, twin_id: str, copy_id: str) -> bool:

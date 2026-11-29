@@ -66,6 +66,7 @@ READS = frozenset("""
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent
+    get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     get_record_group_organization get_record_organizations get_record_people
     list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
@@ -100,6 +101,7 @@ HARMLESS = frozenset("""
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
     upsert_person_by_email upsert_person_by_source_key upsert_sync_point
+    remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 
 STRUCTURAL = frozenset("""
