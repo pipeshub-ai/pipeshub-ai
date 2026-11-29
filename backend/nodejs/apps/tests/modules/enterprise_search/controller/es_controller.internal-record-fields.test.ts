@@ -39,6 +39,11 @@ const INTERNAL = {
   indexedParserVrid: 'vrid-copy',
   indexedParserSource: 'parsed',
   incarnationId: 'inc-1',
+  duplicateReconcileToken: 4,
+  classifyOwed: true,
+  entitiesOwed: true,
+  classifyOwedDueAt: 1_700_000_300_000,
+  entitiesOwedDueAt: 1_700_000_300_000,
   p_color: 'red',
 }
 const stored = () => ({ ...KEPT, ...INTERNAL })
