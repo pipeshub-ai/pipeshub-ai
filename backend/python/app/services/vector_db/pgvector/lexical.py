@@ -35,7 +35,7 @@ def lexical_sql(extra: str) -> str:
       FROM retrieval.search_sparse($2::smallint, $3::bigint[], $4::real[], $5::text[], $6::text[], $7::text[],
                                    $8::text[], $9::text[], $10::int) s
       JOIN retrieval.points p ON p.org_id = $1 AND p.point_sk = s.point_sk
-     ORDER BY s.score DESC, s.point_sk"""
+     ORDER BY s.score DESC, p.point_id"""
 
 
 _FLOAT32_MAX = 3.4028234663852886e38
