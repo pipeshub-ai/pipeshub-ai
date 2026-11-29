@@ -60,11 +60,11 @@ from app.connectors.core.base.content_cache.size_budget import (
 )
 from app.connectors.core.base.content_cache.source_choice import (
     BOOTSTRAP_GIT,
+    PER_UNIT_QUANTILE,
+    SLACK,
     AccountWindow,
     AmortisedOutstanding,
     DeltaRates,
-    PER_UNIT_QUANTILE,
-    SLACK,
     LedgerUnavailable,
     Limits,
     ObservedRates,
