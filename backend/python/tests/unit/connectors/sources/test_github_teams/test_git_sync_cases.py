@@ -134,6 +134,7 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
         stats = repos.git.stats
         assert stats.persisted == 8 * 120 and stats.rest == 0
     finally:
+        await rig.close()
         await rig.host.stop()
 
 

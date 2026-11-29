@@ -580,6 +580,9 @@ class _Server:
             with contextlib.suppress(OSError, RuntimeError):
                 stdin.close()
                 await stdin.wait_closed()
+        # stdout is still open on this side: close the transport itself now (by its destructor it would be closed after the loop)
+        with contextlib.suppress(Exception):
+            self.process._transport.close()  # type: ignore[attr-defined]
 
     async def read(self, sha: str, max_bytes: int | None = None) -> bytes | None:
         stdin, stdout = self.process.stdin, self.process.stdout

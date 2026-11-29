@@ -827,7 +827,8 @@ def test_the_data_deadline_grows_with_each_kill_but_never_past_the_slowest_hones
     first, total = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps")[:2]
     grown = [fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=f)[1] for f in (2, 4, 2**20)]
     assert grown[0] > total and grown == sorted(grown)
-    assert grown[-1] <= first + max(total - first, 2 * (2e6 / 1e6 + 12.5)) + 1e-9
+    f_last, total_last = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=2**20)[:2]
+    assert total_last - f_last <= max(total - first, 2 * (2e6 / 1e6 + 12.5)) + 1e-9
 
 
 def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_deadline() -> None:

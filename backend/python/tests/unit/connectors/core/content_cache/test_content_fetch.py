@@ -560,3 +560,27 @@ async def test_the_refetch_after_a_kill_uses_the_limits_the_kill_taught_not_the_
     parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET, limits=(0.5, 60.0))]
     assert [p.disposition for p in parts] == ["present"], parts
     assert asked == [4.0], "the refetch must derive its limits again after the kill"
+
+
+async def test_a_fetchs_own_git_group_is_attached_to_its_ledger_row(rig: Rig) -> None:
+    """R5-7: the memory ledger counts as 'already taken' only the resident memory of the git groups the fetch started: the
+    runner tells it which (``attach``), once per command."""
+
+    class Recording:
+        attached: list[tuple[str, int]] = []
+
+        def committed(self) -> int:
+            return 0
+
+        def admit(self, expected: int, *, available: int, reserve: int = 0) -> str | None:
+            return "t1"
+
+        def release(self, ticket: str) -> None: ...
+
+        def attach(self, ticket: str, group: int) -> None:
+            self.attached.append((ticket, group))
+
+    ledger = Recording()
+    ok = await rig.cache(ledger=ledger).fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    assert ok.failure is None
+    assert ledger.attached and all(t == "t1" and pid > 0 for t, pid in ledger.attached), ledger.attached

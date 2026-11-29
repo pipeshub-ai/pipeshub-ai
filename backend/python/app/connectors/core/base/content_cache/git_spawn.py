@@ -309,7 +309,7 @@ async def run_git(
     baseline = last_data
     # While no byte has come, the store is looked at often enough to stamp the first byte close to when it arrives (a fraction
     # of the limit, not the runner's tick): the stamp is what the first-byte history is learned from.
-    quick = min(tick_s, max(0.01, (first_byte_s or tick_s) / 20))
+    quick = min(tick_s, max(0.01, min(0.05, (first_byte_s or tick_s) / 20)))  # sampling resolution: 50 ms at most
     try:
         while True:
             done, _ = await asyncio.wait({waiter}, timeout=tick_s if first or progress_of is None else quick)
@@ -347,6 +347,8 @@ async def run_git(
         task.cancel()
     if stopped or stalled:
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
+    with contextlib.suppress(Exception):  # a killed command can leave a pipe open: close the transport here, not in its destructor
+        process._transport.close()  # type: ignore[attr-defined]
     # it ended between two looks, having received bytes: its end is the first byte's upper bound
     if (
         not first and progress_of is not None and not stopped and not stalled and process.returncode == 0

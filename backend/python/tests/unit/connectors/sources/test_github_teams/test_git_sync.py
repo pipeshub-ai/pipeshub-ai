@@ -776,3 +776,37 @@ async def test_a_killed_process_leaves_no_transport_open_and_a_dropped_server_cl
     stdin.close = lambda: (pipe_closes.append(1), real_close())[1]  # type: ignore[method-assign]
     await repos.git.content.restart_server(key)
     assert pipe_closes, "the server's stdin pipe was left open"
+    assert server.process._transport.is_closing(), "the server's transport was left to its destructor"  # type: ignore[attr-defined]
+
+
+async def test_a_repository_listed_for_the_first_time_is_priced_as_the_largest_the_account_has(rig: Rig) -> None:
+    """R5-6: nothing is known of a repository this process has not listed: its work is the largest the account has shown (the
+    median would price Chromium like a small repository and kill its listing at the first-byte limit)."""
+    repos, _ = rig.repos()
+    for total in (100, 150, 100_000):
+        repos.git.rates.observe("paths_total", float(total))
+    seen = repos.git.key_of(42)
+    repos.git._last_paths[seen] = 7
+    assert repos.git._units(seen) == 7
+    assert repos.git._units(repos.git.key_of(99)) == 100_000
+
+
+async def test_a_chunk_killed_at_its_deadline_teaches_its_rate_to_the_sync(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R5-2: the killed fetch's bytes over its run are a real rate. The observer reaches the sync's rates (and nothing else is
+    learned from a kill: no ease-back, no first byte)."""
+    from app.connectors.core.base.content_cache import content_fetch
+    from app.connectors.core.base.content_cache.git_spawn import RunResult
+
+    real = content_fetch.run_git
+
+    async def killed(args: Sequence[str], **kw: object) -> RunResult:
+        if "fetch" not in args:  # ``init`` and the reads are real; only the transport is killed
+            return await real(args, **kw)  # type: ignore[arg-type]
+        return RunResult(1, b"", "", False, True, 0, "deadline", 10_000_000, elapsed_s=60.0, first_progress_s=0.5)
+
+    monkeypatch.setattr(content_fetch, "run_git", killed)
+    repos, _ = rig.repos()
+    repos.git.rates.observe("blob_mean_bytes", 1000.0)  # 2,000 files of ~1 kB: expected about 2 MB, the kill had 10 MB
+    await repos._full_sync(rig.repo(), rig.head())
+    assert repos.git.rates.to_dict().get("run_bps"), "a chunk killed at its deadline taught nothing"
+    assert repos.git.rates.estimate("run_bps", 0) == pytest.approx(10_000_000 / 60.0)
