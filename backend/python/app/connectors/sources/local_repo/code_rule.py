@@ -44,10 +44,12 @@ def read_head(path: Path) -> bytes | None:
         os.close(fd)
 
 
-def _generated(head: Callable[[], bytes | None], *, header_only: bool) -> bool:
+def _generated(head: Callable[[], bytes | None], *, header_only: bool, unreadable: bool | None = None) -> bool:
     data = head()
     if data is None:
-        return not header_only  # an unreadable look-alike stays out; any other file fails visibly later
+        # An unreadable look-alike name stays out. A file the path rules admitted is not judged by a read that failed: it keeps its stored state and
+        # fails visibly later, instead of being recorded as generated until it changes.
+        return (not header_only) if unreadable is None else unreadable
     return (has_generator_header if header_only else is_generated_content)(data)
 
 
@@ -61,7 +63,7 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
     if ok:
         # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
         # Under dist/, build/ and the like a minified body is output too (it would end "not supported", uncounted); elsewhere a long line is source.
-        if _generated(head, header_only=not in_tracked_output_dir(rel)):
+        if _generated(head, header_only=not in_tracked_output_dir(rel), unreadable=False):
             return False, role, "generated"
         return True, role, None
     if is_sensitive_path(rel):
