@@ -123,9 +123,11 @@ class BlockRow:
 class MethodsByOwner:
     """owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
 
-    def __init__(self, table: Any = None) -> None:
+    def __init__(self, table: Any = None, current: Any = None) -> None:
         self._table = table
         self._plain: dict[str, list[tuple[str, str]]] = {}
+        # ``method_index``: where two methods of an owner share a name (overloads) it keeps the last one, and so must this.
+        self._current = current
 
     def add(self, owner: str, name: str, key: str) -> None:
         if self._table is not None:
@@ -135,8 +137,18 @@ class MethodsByOwner:
 
     def of(self, owner: str) -> list[tuple[str, str]]:
         if self._table is None:
-            return self._plain.get(owner, [])
-        return [tuple(item.split("\x1f", 1)) for item in self._table.get(owner, ())]  # type: ignore[misc]
+            items = self._plain.get(owner, [])
+        else:
+            items = [tuple(item.split("\x1f", 1)) for item in self._table.get(owner, ())]
+        if self._current is None:
+            return items
+        seen: set[tuple[str, str]] = set()
+        out = []
+        for name, key in items:
+            if (name, key) not in seen and self._current.get((owner, name)) == key:
+                seen.add((name, key))
+                out.append((name, key))
+        return out
 
 
 @dataclass
@@ -187,13 +199,17 @@ class SymbolIndex:
         index.blocks_by_record = store.multi(.1)
         index.by_name = store.multi(.12)
         index.method_index = store.dict(.06)
-        index.methods_by_owner = MethodsByOwner(store.multi(.04))
+        index.methods_by_owner = MethodsByOwner(store.multi(.04), index.method_index)
         index.explicit_impls = store.dict(.01)
         index.declared_types = store.multi(.01)
         index.defined_types = store.set(.04)
         index.callable_blocks = store.set(.06)
         index.type_blocks = store.set(.06)
         return index
+
+    def __post_init__(self) -> None:
+        if self.methods_by_owner._current is None:
+            self.methods_by_owner._current = self.method_index
 
     def candidates(self, name: str) -> list[str]:
         return self.by_name.get(name, [])

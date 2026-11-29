@@ -112,6 +112,13 @@ def readers_of(bindings: MemoryBindingStore, index: SymbolIndex, skipped: set[st
 _last_release = [0.0]
 
 
+def _prefetch(table: Any, keys: Any) -> None:
+    """Warm a spilled table for the keys a unit will read; a table held in memory has nothing to warm."""
+    warm = getattr(table, "prefetch", None)
+    if warm is not None:
+        warm(keys)
+
+
 def _release_memory(min_interval_s: float = 5.0) -> None:
     """Hand what a finished unit freed back to the OS: the allocator keeps freed arenas, and RSS would only ratchet up.
     At most every few seconds, so small units do not pay a full collection each."""
@@ -221,8 +228,8 @@ async def build_partitioned_edges(
 
     async def facts_for(records: set[str]) -> dict[str, object]:
         """Load the records' full facts into the index; returns the rows to put back afterwards."""
-        index.blocks_by_record.prefetch(records)
-        index.rows.prefetch([b for r in records for b in index.blocks_by_record.get(r, ())])
+        _prefetch(index.blocks_by_record, records)
+        _prefetch(index.rows, [b for r in records for b in index.blocks_by_record.get(r, ())])
         keep = {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
         unreadable.update(await eb._load_facts(
             facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
@@ -243,14 +250,14 @@ async def build_partitioned_edges(
             return
         own = [b for r in records for b in index.blocks_by_record.get(r, ())]
         names = {f.get("toName") for _, f in work if f.get("toName")}
-        index.by_name.prefetch(names)
+        _prefetch(index.by_name, names)
         candidates = [b for n in names for b in index.by_name.get(n, ())][:200_000]
         for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block,
                       index.callable_blocks, index.type_blocks):
-            table.prefetch(own + candidates)
+            _prefetch(table, own + candidates)
         by_record = {index.record_by_block.get(b) for b in candidates} - {None}
-        index.blocks_by_record.prefetch(by_record)
-        index.file_by_record.prefetch(by_record)
+        _prefetch(index.blocks_by_record, by_record)
+        _prefetch(index.file_by_record, by_record)
 
     def restore(keep: dict[str, object]) -> None:
         for block_id, row in keep.items():

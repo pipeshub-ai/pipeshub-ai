@@ -190,7 +190,17 @@ def gen_govote(rng):
     return f
 
 
-GENERATORS = {"govote": gen_govote, "py": gen_py, "ts": gen_ts, "go": gen_go, "rust": gen_rust, "java": gen_java, "cs": gen_cs,
+def gen_overloads(rng):
+    """C++ overloads: two methods of one class share a name, and the index keeps one of them per (owner, name)."""
+    f = {"lib/shape.hpp": "class Shape { public: virtual int area(int n); virtual int area(double d); int id(); };\n",
+         "lib/shape.cpp": '#include "shape.hpp"\nint Shape::area(int n) { return id() + n; }\nint Shape::area(double d) { return id(); }\nint Shape::id() { return 1; }\n',
+         "app/sq.cpp": ('#include "../lib/shape.hpp"\nclass Sq : public Shape { public: int area(int n); int area(double d); };\n'
+                        "int Sq::area(int n) { return id() * n; }\nint Sq::area(double d) { return id(); }\n"
+                        "int use(Sq* s) { return s->area(2) + s->area(1.5); }\n")}
+    return f
+
+
+GENERATORS = {"overloads": gen_overloads, "govote": gen_govote, "py": gen_py, "ts": gen_ts, "go": gen_go, "rust": gen_rust, "java": gen_java, "cs": gen_cs,
               "php": gen_php, "c": gen_c}
 
 
