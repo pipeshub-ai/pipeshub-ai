@@ -2649,6 +2649,10 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
     [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
     _ep_max=$(( _ep_port + 20 ))
     while port_in_use "$_ep_port" 2>/dev/null && ! port_owned_by_project "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
+    # Saving a port that is still taken would keep the bind failure on every later run.
+    if port_in_use "$_ep_port" 2>/dev/null && ! port_owned_by_project "$_ep_port"; then
+      die "No free port for the metrics exporter in ${_ep#*:}–${_ep_max}. Free one, set ${_ep_name}, or run with PIPESHUB_PG_METRICS=off."
+    fi
     if (( _ep_port != ${_ep#*:} )); then
       warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
       persist_env_var "$_ep_name" "$_ep_port"

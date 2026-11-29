@@ -648,6 +648,18 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
 port_block="$(awk '/^if \[\[ ",\$\{COMPOSE_PROFILES:-\}," == \*",postgres-metrics,"\* \]\]/{g=1} g{print} g&&/^fi$/{exit}' "$INNER_INSTALLER")"
 check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127"
+# Every port in the window held by another program: stop, and save none (a saved busy port would fail every later run).
+(
+  ENV_FILE="$TMP_ROOT/env_ports_full"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT
+  persist_env_var() { printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"; }
+  port_in_use() { true; }; port_owned_by_project() { false; }
+  out="$( (die() { printf 'DIE %s' "$*"; exit 3; }; eval "$port_block") 2>&1)"; status=$?
+  check_exact "a full exporter port window stops the install" "$status" "3"
+  check "the stop names the range and the opt-out" "$out" "9187–9207"
+  check_exact "a full exporter port window saves no port" "$(grep -c '^PG_EXPORTER_PORT=' "$ENV_FILE")" "0"
+)
 (
   ENV_FILE="$TMP_ROOT/env_ports"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
   eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
