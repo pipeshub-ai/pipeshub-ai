@@ -89,10 +89,12 @@ for ((i=0; i<${#args[@]}; i++)); do
   esac
 done
 [[ -n "${CURL_LOG:-}" ]] && echo "$url" >>"$CURL_LOG"
+# FAIL_URL: a URL containing it is missing on the server (curl -f exits 22).
+[[ -n "${FAIL_URL:-}" && "$url" == *"$FAIL_URL"* ]] && exit 22
 if [[ -n "$out" ]]; then
   case "$url" in
     *install.sh)       cp "$FAKE_INNER" "$out" ;;
-    *docker-compose.yml) echo "fake-compose" >"$out" ;;
+    *docker-compose.yml) printf '%s\n' "${FAKE_COMPOSE:-fake-compose}" >"$out" ;;
     *)                 echo "x" >"$out" ;;
   esac
   exit 0
@@ -133,14 +135,36 @@ echo "== Root wrapper: standalone mode downloads + execs =="
   check "standalone exports resolved release as install ref" "$out" "PIPESHUB_INSTALL_REF=v9.9.9"
   [[ -f "$PIPESHUB_DIR/docker-compose.yml" ]] && pass "compose file downloaded" || fail "compose file downloaded"
   [[ -f "$PIPESHUB_DIR/install.sh" ]] && pass "installer downloaded" || fail "installer downloaded"
-  [[ -f "$PIPESHUB_DIR/seccomp/qdrant-io-uring.json" ]] && pass "Qdrant's seccomp profile downloaded" \
-    || fail "Qdrant's seccomp profile downloaded"
   check "uses latest release tag in URL" "$(cat "$CURL_LOG")" "/v9.9.9/"
-  check "the profile comes from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/seccomp/qdrant-io-uring.json"
-  # Every file the base compose file reads from beside it at container creation is one the wrapper downloads.
-  for _rel in $(grep -oE '(seccomp=|- )\./[A-Za-z0-9_./-]+\.json' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's/^(seccomp=|- )\.\///' | sort -u); do
-    check "the wrapper downloads ./$_rel" "$(cat "$ROOT_INSTALLER")" "$_rel"
-  done
+  # A release from before Qdrant's seccomp profile: its compose file names none, so none is fetched.
+  [[ ! -e "$PIPESHUB_DIR/seccomp" ]] && pass "a release whose compose file names no profile downloads none" \
+    || fail "a release whose compose file names no profile downloads none"
+  check_exact "and asks for none" "$(grep -c seccomp "$CURL_LOG" || true)" "0"
+)
+
+echo "== Root wrapper: standalone mode downloads the files the release's compose file names =="
+(
+  work="$TMP_ROOT/standalone-seccomp"; mkdir -p "$work"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  bindir="$TMP_ROOT/bin-seccomp"; make_fake_curl "$bindir"
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
+  export CURL_LOG="$TMP_ROOT/curl_seccomp.log"; : >"$CURL_LOG"
+  export RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  # The compose file the wrapper downloads is this tree's, so what it names is what a release of it needs.
+  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export PIPESHUB_DIR="$work/pipeshub"
+  out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)"
+  check "a compose file that names Qdrant's seccomp profile still runs the installer" "$out" "INNER_RAN"
+  [[ -f "$PIPESHUB_DIR/seccomp/qdrant-io-uring.json" ]] && pass "and the profile is downloaded beside it" \
+    || fail "and the profile is downloaded beside it"
+  check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/seccomp/qdrant-io-uring.json"
+
+  export PIPESHUB_DIR="$work/missing"; : >"$CURL_LOG"
+  ec=0; out="$(FAIL_URL=qdrant-io-uring.json PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a profile the compose file names but the release lacks stops the install" \
+    || fail "a profile the compose file names but the release lacks stops the install"
+  check "naming the file" "$out" "Failed to download seccomp/qdrant-io-uring.json, which docker-compose.yml needs"
+  check_exact "before the installer runs" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
 echo "== Root wrapper: PIPESHUB_REF override wins =="
