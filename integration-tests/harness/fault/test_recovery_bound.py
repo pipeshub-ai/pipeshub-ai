@@ -258,7 +258,8 @@ def test_ops1_1_crash_at_claim_commit_is_recovered_within_the_bound(
         first = claims_of(claimed.run_id, claimed.session_id, base)
         assert [c["data"]["fence"] for c in first] == [1], first
         committed_at = _ts(first[0]) * 1000
-        orphan = ready["run"] if ready["run"]["fence"] == 1 else None
+        # A restart slower than the leases finds the attempt already swept: its lease cleared, the fence still 1.
+        orphan = ready["run"] if ready["run"]["fence"] == 1 and ready["run"]["leaseExpiresAt"] is not None else None
         logged = [r for r in node_records(fault_stack, claimed) if r.event == "run.claimed" and claimed.run_id in r.text]
         assert logged == [], [r.text for r in logged]
 
