@@ -37,6 +37,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Final
 
+from app.exceptions.non_retryable import NonRetryableError
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
@@ -68,9 +69,10 @@ class SpoolBudgetFull(SpoolFull):
     """The spool's byte budget (or its free-space reserve) leaves no room for this record."""
 
 
-class SpoolBodyTooLarge(Exception):
+class SpoolBodyTooLarge(NonRetryableError):
     """A body of unknown length grew past the whole spool budget. Not a wait (no room would ever be enough) and not
-    a memory fallback: the download fails, counted, like any other."""
+    a memory fallback. Terminal: a retry would download the same body to the same refusal, so the record fails
+    once with this reason (raise the budget, or serve the file with a Content-Length, and index it again)."""
 
 
 class SpoolUnavailable(Exception):

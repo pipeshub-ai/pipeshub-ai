@@ -321,7 +321,7 @@ async def test_a_known_length_above_the_whole_budget_falls_back_to_memory(serve,
     assert sp.spool_fallback_total() == 1 and spool.reserved_bytes == 0 and spool_files(spool) == []
 
 
-async def test_an_unknown_length_past_the_whole_budget_is_a_counted_failure_not_a_requeue(serve, spool) -> None:  # noqa: F811
+async def test_an_unknown_length_past_the_whole_budget_is_a_terminal_failure_not_a_requeue(serve, spool) -> None:  # noqa: F811
     hits: list[int] = []
     spool.budget = 200 * 1024
     serve.add("/chunked", sized_handler(500 * 1024, hits=hits, content_length=False))
