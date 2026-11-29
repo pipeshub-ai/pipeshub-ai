@@ -13403,16 +13403,16 @@ class TestGetKnowledgeHubContextPermissions:
         assert "permission_role" in q
 
     @pytest.mark.asyncio
-    async def test_empty_rows_returns_reader_default(self, connected_provider):
-        """Typed query runs; no RETURN row (e.g. missing doc) → default READER with false flags."""
+    async def test_empty_rows_returns_no_access(self, connected_provider):
+        """Typed query runs; no RETURN row (a missing doc, or one outside the request's org) → no role and false flags."""
         mock_aql = AsyncMock(return_value=[])
         connected_provider.http_client.execute_aql = mock_aql
         result = await connected_provider.get_knowledge_hub_context_permissions(
             "uk1", "org1", "rk", parent_type="record"
         )
-        assert result["role"] == "READER"
+        assert result["role"] is None
         assert result["canUpload"] is False
-        assert mock_aql.await_count == 1
+        assert mock_aql.await_count == 2        # the typed query, then the check that the node is of the request's org
 
 
 # ---------------------------------------------------------------------------

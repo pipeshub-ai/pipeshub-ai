@@ -204,6 +204,7 @@ from app.services.graph_db.common.full_sync_unlink import (
     unseen_node_keys,
 )
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.org_scope import request_org
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -20304,6 +20305,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET all_nodes = (
             FOR app IN apps
                 FILTER app._key IN @kh_app_ids
+                FILTER app.orgId == @org_id
                 FILTER app.type == "KB" OR NOT (app.hideConnector == true)
                 LET has_children = app.type == "KB" ? (LENGTH(
                     FOR edge IN belongsTo
@@ -20404,7 +20406,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FILTER STARTS_WITH(p._to, "{CollectionNames.GROUPS.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.ROLES.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
-                FILTER DOCUMENT(p._to) != null
+                LET kh_principal = DOCUMENT(p._to)
+                FILTER kh_principal != null
+                FILTER ((IS_SAME_COLLECTION("teams", kh_principal) AND ({org} != null AND kh_principal.orgId == {org})) OR ((IS_SAME_COLLECTION("groups", kh_principal) OR IS_SAME_COLLECTION("roles", kh_principal)) AND ({org} != null AND (kh_principal.orgId == {org} OR (NOT_NULL(kh_principal.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == kh_principal.connectorId RETURN kh_pa.orgId) == {org})))))
                 RETURN DISTINCT p._to
         )
         LET kh_via_org = (
@@ -24152,7 +24156,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     LET u = DOCUMENT("users", @user_key)
                     FILTER u != null
                     LET record = DOCUMENT("records", @node_key)
-                    FILTER record != null
+                    FILTER record != null AND record.orgId == @org_id
                     {record_aql}
                     {context_perm_return}
                     """
@@ -24161,7 +24165,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     LET u = DOCUMENT("users", @user_key)
                     FILTER u != null
                     LET rg = DOCUMENT("recordGroups", @node_key)
-                    FILTER rg != null
+                    FILTER rg != null AND rg.orgId == @org_id
                     {rg_aql}
                     {context_perm_return}
                     """
@@ -24170,7 +24174,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     LET u = DOCUMENT("users", @user_key)
                     FILTER u != null
                     LET app = DOCUMENT("apps", @node_key)
-                    FILTER app != null
+                    FILTER app != null AND app.orgId == @org_id
                     {app_aql}
                     {context_perm_return}
                     """
@@ -24178,6 +24182,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind_vars: dict[str, Any] = {
                     "user_key": user_key,
                     "node_key": node_key,
+                    "org_id": org_id,
                 }
 
                 results = await self.http_client.execute_aql(
@@ -24192,8 +24197,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return results[0]
             elapsed = time.perf_counter() - start
             self.logger.debug(f"get_knowledge_hub_context_permissions finished in {elapsed * 1000} ms (empty)")
+            # No row: a node with no path to it reads as READER with no capability (as it always has), a node that is not of
+            # the request's org, or does not exist, as no role at all.
+            in_org = bool(node_key) and bool(await self.http_client.execute_aql(
+                f'FOR c IN ["{CollectionNames.RECORDS.value}", "{CollectionNames.RECORD_GROUPS.value}", "{CollectionNames.APPS.value}"] '
+                'LET d = DOCUMENT(c, @key) FILTER d != null AND d.orgId == @org_id LIMIT 1 RETURN 1',
+                bind_vars={"key": node_key, "org_id": org_id}, txn_id=transaction))
             return {
-                "role": "READER",
+                "role": "READER" if in_org else None,
                 "canUpload": False,
                 "canCreateFolders": False,
                 "canEdit": False,
@@ -24206,7 +24217,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_knowledge_hub_context_permissions")
             return {
-                "role": "READER",
+                "role": None,
                 "canUpload": False,
                 "canCreateFolders": False,
                 "canEdit": False,
@@ -25418,6 +25429,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND team_member.type == "USER"
                         AND STARTS_WITH(team_member._to, "teams/")
                         AND DOCUMENT(team_member._to) != null
+                        LET org_member_doc = DOCUMENT(team_member._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
                         FOR team_grant IN permission
                             FILTER team_grant._from == team_member._to
                             AND team_grant._to == target_id
@@ -25584,6 +25598,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND team_member.type == "USER"
                         AND STARTS_WITH(team_member._to, "teams/")
                         AND DOCUMENT(team_member._to) != null
+                        LET org_member_doc = DOCUMENT(team_member._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
                         FOR team_grant IN permission
                             FILTER team_grant._from == team_member._to
                             AND team_grant._to == target_id
@@ -25686,18 +25703,24 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
                     FILTER DOCUMENT(perm._to) != null
+                    // Only a team of the app's own organization counts (read into a variable, see the record walk)
+                    LET org_team_doc = DOCUMENT(perm._to)
+                    FILTER org_team_doc.orgId != null AND org_team_doc.orgId == {node_var}.orgId
                     FOR rel IN userAppRelation
                         FILTER rel._from == perm._to AND rel._to == {node_var}._id
                         LIMIT 1
                         RETURN rel
             )
 
-            // Check direct PERMISSION edge (e.g. OWNER set on KB creation, or a share grant)
+            // Check direct PERMISSION edge (e.g. OWNER set on KB creation, or a share grant);
+            // if there are several, the highest role is the one read, as on the other engine
             LET direct_perm = FIRST(
                 FOR perm IN {CollectionNames.PERMISSION.value}
                     FILTER perm._from == {user_var}._id
                     FILTER perm.type == "USER"
                     FILTER perm._to == {node_var}._id
+                    SORT NOT_NULL({role_priority_map}[perm.role], 0) DESC
+                    LIMIT 1
                     RETURN perm
             )
 
@@ -25708,6 +25731,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     AND team_member.type == "USER"
                     AND STARTS_WITH(team_member._to, "{CollectionNames.TEAMS.value}/")
                     AND DOCUMENT(team_member._to) != null
+                    LET org_team_doc = DOCUMENT(team_member._to)
+                    FILTER org_team_doc.orgId != null AND org_team_doc.orgId == {node_var}.orgId
                     FOR team_grant IN {CollectionNames.PERMISSION.value}
                         FILTER team_grant._from == team_member._to
                         AND team_grant._to == {node_var}._id

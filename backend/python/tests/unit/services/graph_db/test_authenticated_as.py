@@ -168,7 +168,7 @@ class TestRoleBuildersCountTheLinkedAccount:
         """Without this the creator lists the connector but cannot open its app node."""
         neo4j_query = _neo4j()._get_permission_role_cypher("app", "app", "u")
         assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(:User)" in neo4j_query
-        assert "coalesce(own_app_rel, linked_app) AS user_app_rel" in neo4j_query
+        assert "(count(own_app_rel) > 0 OR count(linked_app) > 0) AS has_user_app_rel" in neo4j_query
 
         arango_query = _arango()._get_permission_role_aql("app", "app", "u")
         assert "linked._from == u._id AND linked.connectorId == app._key" in arango_query

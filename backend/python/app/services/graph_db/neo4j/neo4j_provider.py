@@ -163,6 +163,11 @@ from app.services.graph_db.common.full_sync_unlink import (
     unseen_node_keys,
 )
 from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
+from app.services.graph_db.common.org_scope import (
+    cypher_group_or_role_of_org,
+    cypher_principal_of_org,
+    request_org,
+)
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -20726,6 +20731,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         MATCH (u:User {{id: $user_key}})
         MATCH (app:App)
         WHERE app.id IN $kh_app_ids
+          AND app.orgId = $org_id
           AND (app.type = 'KB' OR NOT coalesce(app.hideConnector, false))
         {children_and_role}
         WITH app, u, has_children, permission_role, null AS parent
@@ -20798,6 +20804,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         keep = f"u, {carry}" if carry else "u"
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
+        WHERE {cypher_principal_of_org('principal', org)}
         WITH {keep}, collect(DISTINCT principal.id) AS viaMembership
         OPTIONAL MATCH (u)-[:BELONGS_TO]->(userOrg:Organization)
         WITH {keep}, viaMembership, collect(DISTINCT userOrg.id) AS viaOrg
@@ -26450,6 +26457,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     query = f"""
                 MATCH (u:User {{id: $user_key}})
                 MATCH (record:Record {{id: $parent_id}})
+                WHERE record.orgId = $org_id
                 {record_permission_call}
                 {context_perm_return}
                 """
@@ -26457,6 +26465,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     query = f"""
                 MATCH (u:User {{id: $user_key}})
                 MATCH (rg:RecordGroup {{id: $parent_id}})
+                WHERE rg.orgId = $org_id
                 {rg_permission_call}
                 {context_perm_return}
                 """
@@ -26464,6 +26473,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     query = f"""
                 MATCH (u:User {{id: $user_key}})
                 MATCH (app:App {{id: $parent_id}})
+                WHERE app.orgId = $org_id
                 {app_permission_call}
                 {context_perm_return}
                 """
@@ -26478,8 +26488,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             if results and results[0].get("result"):
                 return results[0]["result"]
+            # No row: a node with no path to it reads as READER with no capability (as it always has), a node that is not of
+            # the request's org, or does not exist, as no role at all.
+            in_org = bool(parent_id) and bool(await self.client.execute_query(
+                "MATCH (n) WHERE n.id = $id AND n.orgId = $org_id AND (n:Record OR n:RecordGroup OR n:App) RETURN 1 AS found LIMIT 1",
+                parameters={"id": parent_id, "org_id": org_id}, txn_id=transaction))
             return {
-                "role": "READER",
+                "role": "READER" if in_org else None,
                 "canUpload": False,
                 "canCreateFolders": False,
                 "canEdit": False,
@@ -26492,7 +26507,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_knowledge_hub_context_permissions")
             return {
-                "role": "READER",
+                "role": None,
                 "canUpload": False,
                 "canCreateFolders": False,
                 "canEdit": False,
@@ -27006,6 +27021,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
+                WHERE team.orgId = target.orgId
                 WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
@@ -27140,6 +27156,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
+                WHERE team.orgId = target.orgId
                 WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
@@ -27214,7 +27231,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH ({user_var})-[linked_app:AUTHENTICATED_AS {{connectorId: {node_var}.id}}]->(:User)
 
             // Check if user has path User->Team->App (user in team, team has USER_APP_RELATION to app)
+            // Only a team of the app's own organization counts
             OPTIONAL MATCH ({user_var})-[:PERMISSION {{type: 'USER'}}]->(team:Teams)-[team_app_rel:USER_APP_RELATION]->({node_var})
+            WHERE team.orgId = {node_var}.orgId
 
             // Check direct PERMISSION edge (e.g. OWNER set on KB creation)
             OPTIONAL MATCH ({user_var})-[direct_perm:PERMISSION {{type: 'USER'}}]->({node_var})
@@ -27225,12 +27244,25 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             // whatever (or nothing) the first OPTIONAL MATCH bound, silently breaking this
             // path whenever a team shares a KB via PERMISSION TEAM only (no USER_APP_RELATION).
             OPTIONAL MATCH ({user_var})-[team_member:PERMISSION {{type: 'USER'}}]->(kb_team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->({node_var})
+            WHERE kb_team.orgId = {node_var}.orgId
 
-            // Collect team KB roles and find highest priority
-            WITH {node_var}, {user_var}, coalesce(own_app_rel, linked_app) AS user_app_rel, team_app_rel, direct_perm,
+            // Collapse every path into one row per app. The OPTIONAL MATCHes above multiply (one
+            // row per team path, per link, per grant), and a path left as a grouping key would
+            // return the app once for each of them. Existence and roles are aggregated instead.
+            WITH {node_var}, {user_var},
+                (count(own_app_rel) > 0 OR count(linked_app) > 0) AS has_user_app_rel,
+                count(team_app_rel) > 0 AS has_team_app_rel,
+                count(direct_perm) > 0 AS has_direct_perm,
+                collect(DISTINCT CASE WHEN direct_perm.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER'
+                                      WHEN {node_var}.type <> 'KB' OR direct_perm.role IN {_KB_ROLES_CYPHER} THEN direct_perm.role
+                                      ELSE null END) AS direct_roles,
                 collect(DISTINCT {_TEAM_GRANT_ROLE_CYPHER}) AS team_kb_roles_list
 
-            WITH {node_var}, {user_var}, user_app_rel, team_app_rel, direct_perm,
+            WITH {node_var}, {user_var}, has_user_app_rel, has_team_app_rel, has_direct_perm,
+                // The highest of the direct grants (normally one)
+                reduce(best = null, r IN direct_roles |
+                    CASE WHEN best IS NULL OR coalesce({role_priority_map}[r], 0) > coalesce({role_priority_map}[best], 0)
+                         THEN r ELSE best END) AS direct_role,
                 CASE
                     WHEN 'OWNER' IN team_kb_roles_list THEN 'OWNER'
                     WHEN 'WRITER' IN team_kb_roles_list THEN 'WRITER'
@@ -27238,23 +27270,17 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     ELSE null
                 END AS team_kb_role
 
-            // Check if user is admin
-            WITH {node_var}, {user_var}, user_app_rel, team_app_rel, direct_perm, team_kb_role,
-                (coalesce({user_var}.role, '') = 'ADMIN' OR coalesce({user_var}.orgRole, '') = 'ADMIN') AS is_admin
-
-            // Get app scope and check if user is creator
+            // Check if user is admin; get app scope and check if user is creator
             // createdBy stores the graph user key, compare with user.id
-            WITH {node_var}, {user_var}, user_app_rel, team_app_rel, direct_perm, team_kb_role, is_admin,
-                CASE WHEN direct_perm.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER'
-                     WHEN {node_var}.type <> 'KB' OR direct_perm.role IN {_KB_ROLES_CYPHER} THEN direct_perm.role
-                     ELSE null END AS direct_role,
+            WITH {node_var}, {user_var}, has_user_app_rel, has_team_app_rel, has_direct_perm, direct_role, team_kb_role,
+                (coalesce({user_var}.role, '') = 'ADMIN' OR coalesce({user_var}.orgRole, '') = 'ADMIN') AS is_admin,
                 coalesce({node_var}.scope, 'personal') AS app_scope,
                 ({node_var}.createdBy = {user_var}.id OR {node_var}.createdBy = {user_var}.userId) AS is_creator
 
             // Determine role based on conditions (highest privilege wins)
             RETURN CASE
                 // No access path at all: no access
-                WHEN user_app_rel IS NULL AND team_app_rel IS NULL AND (direct_role IS NULL AND (direct_perm IS NULL OR {node_var}.type = 'KB')) AND team_kb_role IS NULL THEN null
+                WHEN NOT has_user_app_rel AND NOT has_team_app_rel AND (direct_role IS NULL AND (NOT has_direct_perm OR {node_var}.type = 'KB')) AND team_kb_role IS NULL THEN null
                 // An explicit role (direct grant or team share) wins; the higher of the two
                 WHEN direct_role IS NOT NULL AND team_kb_role IS NOT NULL
                     AND coalesce({role_priority_map}[team_kb_role], 0) > coalesce({role_priority_map}[direct_role], 0)
@@ -27263,7 +27289,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // Team KB share: the role the team's grant gives
                 WHEN team_kb_role IS NOT NULL THEN team_kb_role
                 // Access only via team->app: READER; admin gets EDITOR
-                WHEN user_app_rel IS NULL AND team_app_rel IS NOT NULL THEN (CASE WHEN is_admin THEN 'EDITOR' ELSE 'READER' END)
+                WHEN NOT has_user_app_rel AND has_team_app_rel THEN (CASE WHEN is_admin THEN 'EDITOR' ELSE 'READER' END)
                 // Admin users: EDITOR for team apps, OWNER for personal apps
                 WHEN is_admin AND app_scope = 'team' THEN 'EDITOR'
                 WHEN is_admin THEN 'OWNER'
