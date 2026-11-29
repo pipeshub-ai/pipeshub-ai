@@ -192,10 +192,10 @@ class TestNeo4jStageStates:
         provider = _neo4j([{"id": "rec-1"}])
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "COMPLETED"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True}
+        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True, "parkedWhileOff": None}      # a status write leaves the park
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "EMPTY"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False}
+        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False, "parkedWhileOff": None}
 
     @pytest.mark.asyncio
     async def test_an_unconnected_client_raises(self) -> None:

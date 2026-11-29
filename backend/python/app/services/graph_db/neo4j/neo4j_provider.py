@@ -2083,7 +2083,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
         except Exception as exc:
-            self.logger.info("Indexes still populating after %ss: %s", seconds, type(exc).__name__)
+            error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
+                                    op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
 
     async def _parked_flag_in_use(self) -> bool:
         """Whether the parked-while-off reads may filter on the flag. Only once the fleet runs code that sets it on every write, and after the
