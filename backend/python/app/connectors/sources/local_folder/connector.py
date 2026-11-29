@@ -377,8 +377,13 @@ class FolderConnector(BaseConnector):
         return scan.safe_open(self.root, rel, self.MAX_LINKS)
 
     def _open_for_reading(self, rel: str) -> int:
-        """The descriptor a content read gets; a connector that can check what it opens against a record of it overrides it."""
+        """The descriptor a content read gets."""
         return self._open_fd(rel)
+
+    def _stream_verifier(self, rel: str) -> Any:  # noqa: ANN401
+        """Something with ``update(bytes)`` and ``finish()`` that checks a content read as it goes (``finish`` raises when the bytes are not the right ones),
+        or None; a connector that holds a record of what a file must contain overrides it."""
+        return None
 
     async def _before_delete(self) -> None:
         """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
@@ -605,10 +610,12 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"Folder is not available: {exc}") from exc
         rel = record.external_record_id or ""
         fd = None
+        opened = rel
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
                 fd = self._open_for_reading(cand)
+                opened = cand
                 break
             except scan.PathRefused as exc:
                 last = exc
@@ -616,10 +623,19 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"File unavailable: {last}")
         name = rel.rsplit("/", 1)[-1]
 
+        verifier = self._stream_verifier(opened)
+
         async def body() -> AsyncGenerator[bytes, None]:
             with os.fdopen(fd, "rb") as f:
-                while chunk := await asyncio.to_thread(f.read, CHUNK):
+                chunk = await asyncio.to_thread(f.read, CHUNK)
+                while chunk:
+                    following = await asyncio.to_thread(f.read, CHUNK)
+                    if verifier is not None:
+                        verifier.update(chunk)
+                        if not following:
+                            verifier.finish()  # at the end of the file, before its last chunk goes out: a mismatch fails the read
                     yield chunk
+                    chunk = following
 
         return StreamingResponse(
             body(), media_type=record.mime_type or "application/octet-stream",

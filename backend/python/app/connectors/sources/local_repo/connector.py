@@ -7,6 +7,7 @@ can only ever select one of the owner's own mirrors, and the whole root is one r
 the repository group the code graph lists.
 """
 import asyncio  # noqa: I001
+import hashlib
 import os
 import time
 from pathlib import Path
@@ -163,25 +164,29 @@ class LocalRepoConnector(FolderConnector):
             raise scan.PathRefused("the stored bytes are not what their row says")
         return sha, binary
 
-    def _open_for_reading(self, rel: str) -> int:
-        """A content read in snapshot mode is checked against the row's sha before a byte is served (files up to 16 MiB; the bytes are read once to check them)."""
-        fd = self._open_fd(rel)
+    def _stream_verifier(self, rel: str) -> Any:  # noqa: ANN401
+        """In snapshot mode every content read, whatever its size, is hashed as it is served and checked against the row's sha at the end of the file,
+        before the last chunk goes out: a mismatch fails the read, and the object is taken away for the repair pass. Nothing is buffered."""
         if not self._reads_snapshots():
-            return fd
-        try:
-            row = self._row_of(rel)
-            if row is not None and row[1] <= self.VERIFY_BYTES:
-                digest = scan.sha256_fd(os.dup(fd))
-                os.lseek(fd, 0, os.SEEK_SET)
-                if digest != row[0]:
-                    self._repo().report_damaged_object(row[0])
-                    raise scan.PathRefused("the stored bytes are not what their row says")
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
+            return None
+        row = self._row_of(rel)
+        if row is None:
+            return None
+        repo, expected = self._repo(), row[0]
 
-    VERIFY_BYTES = 16 * 1024 * 1024
+        class Check:
+            def __init__(self) -> None:
+                self.h = hashlib.sha256()
+
+            def update(self, chunk: bytes) -> None:
+                self.h.update(chunk)
+
+            def finish(self) -> None:
+                if self.h.hexdigest() != expected:
+                    repo.report_damaged_object(expected)
+                    raise scan.PathRefused("the stored bytes are not what their row says")
+
+        return Check()
 
     def _open_fd(self, rel: str) -> int:
         """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""

@@ -255,9 +255,40 @@ async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch)
     obj = world._object(sha("x = 1\n"))
     obj.unlink()
     obj.write_text("x = 9\n")
-    with pytest.raises(Exception) as exc:  # noqa: PT011
-        await c.stream_record(graph.records["a.py"])
-    assert "not found" in str(exc.value).lower() or "unavailable" in str(exc.value).lower()
+    response = await c.stream_record(graph.records["a.py"])
+    served = []
+    with pytest.raises(scan.PathRefused):
+        async for chunk in response.body_iterator:  # the read fails at the end of the file, before the last chunk is handed over
+            served.append(chunk)
+    assert served == [] and not obj.exists()  # a file of one chunk: not a byte of the damaged object went out, and the object is taken away
+
+
+async def test_a_large_damaged_object_fails_its_read_at_the_end_whatever_its_size(world, monkeypatch):
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES", str(40 * 1024 * 1024))
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    big = ("0123456789abcdef" * 64 + "\n") * 1050 * 17  # about 17.5 MiB, over what a fixed limit would have verified
+    repo = store.Repo("org-1", "u1", KEY)
+    repo.store([{"path": "data.csv", "sha256": sha(big), "content": big}])
+    repo.commit()
+    c, graph = connector(extra_sync={"max_file_size_mb": 64})
+    await c.run_sync()
+    assert "data.csv" in graph.records and len(big) > 16 * 1024 * 1024
+    obj = repo._object(sha(big))
+    data = bytearray(obj.read_bytes())
+    data[len(data) // 2] ^= 0x01  # one flipped bit, same size
+    obj.write_bytes(bytes(data))
+    response = await c.stream_record(graph.records["data.csv"])
+    got = 0
+    with pytest.raises(scan.PathRefused):
+        async for chunk in response.body_iterator:
+            got += len(chunk)
+    assert 0 < got < len(big) and not obj.exists()  # earlier chunks went out; the read fails before the last one, and the object is taken away
+    intact = ("x" * 100 + "\n") * 3000
+    repo.store([{"path": "ok.csv", "sha256": sha(intact), "content": intact}])
+    repo.commit()
+    await c.run_sync()
+    ok = await c.stream_record(graph.records["ok.csv"])
+    assert b"".join([chunk async for chunk in ok.body_iterator]) == intact.encode()  # an intact file is served whole
 
 
 def test_an_object_that_is_a_fifo_does_not_block_the_open(world):
