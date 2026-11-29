@@ -15,7 +15,6 @@
  *  - The outbox is not followed (the dispatcher settles rows all day); `rollbackOnline` copies it once, at the end.
  */
 import { Log } from './bulk';
-import { clearMarkers } from './follow';
 import { MAPPINGS } from './mapping';
 import type { CollectionMapping } from './mapping/types';
 import {
@@ -35,8 +34,8 @@ import {
   freezeUnknown,
   handOver,
   notPostgresStore,
+  endMove,
   releasePostgres,
-  releaseAfterHandOver,
   resumeRelease,
   whileExclusive,
 } from './reverse';
@@ -359,27 +358,6 @@ export interface OnlineRollbackReport {
 }
 
 /**
- * An online rollback that handed the store back but could not finish its job. `saved`: its checkpoint landed, so a release list it
- * carried is in the job row. `unsaved` (from `releaseAfterHandOver`): the list was only in memory; when the checkpoint did not land
- * either, nothing holds it for a rollback run again: the job, still running, must be ended, and the rollback is not done while a
- * carrier still holds (`left`, the sentence names `reset --yes`); when every carrier let go only the job record is unfinished.
- */
-export function unfinishedJob(o: {
-  why: string;
-  open: boolean;
-  unsaved?: { note: string; left?: true };
-  saved: boolean;
-  after: string;
-  released: string;
-}): { ok: boolean; message: string } {
-  const lost = o.unsaved !== undefined && !o.saved;
-  return {
-    ok: !(lost && o.unsaved?.left === true),
-    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}`,
-  };
-}
-
-/**
  * Rollback after the application has written to PostgreSQL (migration design section 8): freeze PostgreSQL (the exclusive barrier
  * lock and `readonly` in one transaction), drain the change log, write the collections that are swept and the outbox once more,
  * verify in the reverse direction, then make MongoDB the store again at a new epoch. A failed step unfreezes PostgreSQL: it stays the store.
@@ -522,44 +500,11 @@ async function rollbackOnlineLocked(
       stage = 'before';
       throw new Error(h.why);
     }
-    // MongoDB is the store: the carriers let go of what only the move held (before the job ends, while its login still works); one that
-    // does not keeps the job open, for a rollback run again
-    const {
-      note: released,
-      open,
-      unsaved,
-    } = await releaseAfterHandOver(rt, {
-      js,
-      failAt: o.failAt,
-      phase: 'rolled_back',
-    });
-    // the move is over: end the job (the import login's exemption closes with it) and leave no markers behind
-    let saved = false;
-    try {
-      if (
-        o.failAt === 'finalize-checkpoint' &&
-        process.env.MIGRATE_TEST_HOOKS === '1'
-      )
-        throw new Error('injected failure after the store row');
-      js.progress.phase = 'rolled_back';
-      await js.checkpoint();
-      saved = true;
-      if (!open) await js.finish('done');
-      await clearMarkers(rt);
-    } catch (e) {
-      return {
-        stage: 'done',
-        freezeMs: Date.now() - t0,
-        ...unfinishedJob({
-          why: e instanceof Error ? e.message : String(e),
-          open,
-          unsaved,
-          saved,
-          after: h.note,
-          released,
-        }),
-      };
-    }
+    // MongoDB is the store: the carriers let go (before the job ends, while its login still works), then the job ends
+    const end = await endMove(rt, js, { failAt: o.failAt, after: h.note });
+    if (end.unfinished)
+      return { stage: 'done', freezeMs: Date.now() - t0, ...end.unfinished };
+    const released = end.note;
     return {
       ok: true,
       stage: 'done',
