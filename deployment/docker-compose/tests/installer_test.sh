@@ -1545,6 +1545,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited} ${CONTAINER_EXIT:-0} ${CONTAINER_RESTARTS:-0} ${CONTAINER_RESTARTING:-false}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
+      *"{{range .Config.Env}}"*) printf '%s\n' PATH=/usr/bin ${CONTAINER_ENV:-} ;;
     esac
     return 0
   }
@@ -1657,6 +1658,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=1; CONTAINER_CMD='["./qdrant"]'; run "" "")"
   check "a crashed newer Qdrant on an unmarked volume stops the install" "$out" "DIE No record of the Qdrant release that last opened qa_qdrant_storage, and this project's Qdrant container (1.20.2, exited 1) shows no run"
   check_exact "before anything is written or opened" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true)" "none 0"
+  # Recovery mode answers /readyz on dummy shards: set, or allowed (the entrypoint enters it after a kill at start-up).
+  for _env in QDRANT__STORAGE__RECOVERY_MODE=/qdrant/storage/recovery QDRANT_ALLOW_RECOVERY_MODE=true; do
+    out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_ENV="$_env"; CONTAINER_CMD='["./entrypoint.sh"]'; run "" "")"
+    check "a ready Qdrant in recovery mode (${_env%%=*}) does not name the release" "$out" "DIE No record of the Qdrant release"
+  done
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_ENV=QDRANT_ALLOW_RECOVERY_MODE=false; CONTAINER_CMD='["./entrypoint.sh"]'; run "" "")"
+  check_exact "recovery explicitly off leaves a ready Qdrant as evidence" "$(cat "$RECORD")" "1.19.2"
   # Cursor's case: a newer image that crash-looped on older storage, then docker compose stop (exit 0 or 143, restarts).
   for _code in 0 143; do
     out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=$_code; CONTAINER_RESTARTS=4; CONTAINER_CMD='["./qdrant"]'; run "" "")"
@@ -1679,6 +1687,9 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # The upgrade lock: one walk of a project's volume at a time, released however the walk ends.
   out="$(run 1.17.1 "")"
   check_exact "a walk takes the project's upgrade lock and releases it" "$(tr '\n' ' ' <"$LOCKLOG")" "create rm "
+  : >"$LOCKLOG"; rm -f "$RECORD" "$FINISHED"; echo 1.17.1 >"$RECORD"; echo 1.17.1 >"$FINISHED"; : >"$ENV_FILE"
+  held="$( (upgrade_qdrant_storage >/dev/null 2>&1; tr '\n' ' ' <"$LOCKLOG") )"
+  check_exact "and holds it until the installer exits, after Compose has started Qdrant" "$held" "create "
   out="$(LOCK_HELD=1; run "" "")"
   check "a lock another run holds stops the install" "$out" "DIE Another install.sh run is upgrading this project's Qdrant volume (lock qa-qdrant-upgrade-lock, created 2026-11-29T18:00:00Z)"
   check_exact "before it reads, writes or opens the volume" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true) $(tr '\n' ' ' <"$LOCKLOG")" "none 0 "

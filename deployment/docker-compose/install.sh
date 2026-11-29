@@ -3803,6 +3803,10 @@ qdrant_container_served() {
   local status code restarts restarting
   read -r status code restarts restarting <<<"$2"
   [[ "$status" == running && "$restarting" != true ]] || return 1
+  # Recovery mode answers /readyz on dummy shards without opening the collections. The image's entrypoint enters it on
+  # its own after a kill during start-up when QDRANT_ALLOW_RECOVERY_MODE is true, so either setting voids the evidence.
+  ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null \
+    | grep -qE '^(QDRANT__STORAGE__RECOVERY_MODE=.+|QDRANT_ALLOW_RECOVERY_MODE=true)$' || return 1
   # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
   # no API key.
   docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
@@ -3950,13 +3954,13 @@ run_qdrant_step() { # args: volume version [image]
 # (1.18.3 counted fewer points than 1.17.1 and 1.19.2 on the same storage) and the next release reports them
 # again, so a step's difference is shown and the walk goes on; a difference that is still there under the pinned
 # release stops the install.
-# The walk below under this project's Qdrant upgrade lock, released however it ends: a die, or a failure set -e ends
-# the installer on, exits through the trap. Called plainly, not in an || list, which would turn set -e off inside it.
+# The walk below under this project's Qdrant upgrade lock, held until the installer exits, after it has started Qdrant:
+# released at the walk's end, another run could pass its checks before this one's Compose starts Qdrant on the volume.
+# A die, a failure set -e ends the installer on, and a normal exit all release it through the trap (the installer's only
+# EXIT trap). Called plainly, not in an || list, which would turn set -e off inside it.
 upgrade_qdrant_storage() {
   trap release_qdrant_lock EXIT
   upgrade_qdrant_storage_locked
-  release_qdrant_lock
-  trap - EXIT
 }
 
 upgrade_qdrant_storage_locked() {
