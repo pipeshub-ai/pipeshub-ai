@@ -260,6 +260,8 @@ BUDGET_CAP_BYTES: Final = 8 * 1024 ** 3
 FREE_RESERVE_BYTES: Final = 2 * 1024 ** 3
 #: A handle that outgrows its reservation (no length known up front) reserves in steps of this size.
 GROW_STEP_BYTES: Final = 64 * 1024 * 1024
+#: A body of unknown length is moved to a file once it passes this, below the threshold.
+UNKNOWN_LENGTH_SPOOL_AT_BYTES: Final = 4 * 1024 * 1024
 #: How long a record that found the spool full waits before it is delivered again.
 REQUEUE_DELAY_S: Final = 30.0
 _RETRY_CREATE_AFTER_S: Final = 60.0
@@ -315,28 +317,55 @@ class SpoolHandle:
         self.size = 0
         self.released = False
         self._lock = threading.Lock()
+        # A write runs in a thread that a cancel does not stop. While one is in flight, release() leaves the fd and
+        # the reservation to it, so the fd is never closed under it (its number could be reused) and a reservation
+        # it grows after release() is still given back, exactly once.
+        self._writing = False
+        self._given_back = False
 
-    def write(self, data: bytes | memoryview) -> None:
+    def write(self, data: bytes | memoryview | bytearray) -> None:
         """Append *data*. Blocking: call it in a thread from the loop."""
-        if self.released or self._fd is None:
-            raise SpoolUnavailable("the spool file is closed")
-        need = self.size + len(data)
-        if need > self.reserved:
-            self._spool._grow(self, need)
+        with self._lock:
+            if self.released or self._fd is None:
+                raise SpoolUnavailable("the spool file is closed")
+            self._writing = True
+            fd = self._fd
         try:
-            view = memoryview(data)
-            while view:
-                n = os.write(self._fd, view)
-                view = view[n:]
-        except OSError as e:
-            if e.errno in DISK_FULL:
-                raise SpoolFull("the spool volume is full") from e
-            raise
-        self.size = need
+            need = self.size + len(data)
+            if need > self.reserved:
+                self._spool._grow(self, need)
+            try:
+                view = memoryview(data)
+                while view:
+                    n = os.write(fd, view)
+                    view = view[n:]
+            except OSError as e:
+                if e.errno in DISK_FULL:
+                    raise SpoolFull("the spool volume is full") from e
+                raise
+            self.size = need
+        finally:
+            with self._lock:
+                self._writing = False
+                finish = self.released
+            if finish:
+                self._close_and_give_back()
+
+    def _close_and_give_back(self) -> None:
+        with self._lock:
+            if self._writing or self._given_back:
+                return
+            self._given_back = True
+            fd, self._fd = self._fd, None
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self._spool._give_back(self.reserved)
+        self.reserved = 0
 
     def close_writer(self) -> None:
         with self._lock:
-            if self._fd is not None:
+            if self._fd is not None and not self._writing:
                 with contextlib.suppress(OSError):
                     os.close(self._fd)
                 self._fd = None
@@ -347,19 +376,16 @@ class SpoolHandle:
             return f.read()
 
     def release(self) -> None:
-        """Remove the file and give back the reservation. Synchronous: safe in a ``finally`` on cancellation."""
+        """Remove the file and give back the reservation. Synchronous and never waits: safe in a ``finally`` on
+        cancellation. A write still in flight (a cancelled thread) closes the fd and gives the reservation back
+        when it ends."""
         with self._lock:
             if self.released:
                 return
             self.released = True
-            if self._fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(self._fd)
-                self._fd = None
         with contextlib.suppress(OSError):
             os.unlink(self.path)
-        self._spool._give_back(self.reserved)
-        self.reserved = 0
+        self._close_and_give_back()
 
 
 class RecordSpool(RunDirs):
@@ -604,6 +630,10 @@ class BodySink:
 
     def __init__(self, *, size_hint: int | None = None, threshold: int | None = None) -> None:
         self.threshold = spool_threshold_bytes() if threshold is None else threshold
+        # With no length known the size cannot be told up front: the body is moved to a file once it passes this
+        # much (or the threshold, if lower), so memory stays a few MiB over idle whatever the body turns out to be.
+        self._unknown_mark = min(self.threshold, UNKNOWN_LENGTH_SPOOL_AT_BYTES)
+        self._length_known = False
         self._hint = size_hint
         self._mem: bytearray | None = bytearray()
         self.handle: SpoolHandle | None = None
@@ -626,6 +656,7 @@ class BodySink:
 
     def begin(self, content_length: int | None) -> None:
         size = content_length if content_length and content_length > 0 else self._hint
+        self._length_known = size is not None
         if size is not None and size >= self.threshold and not self._open(size):
             self._no_spool = True
 
@@ -636,11 +667,12 @@ class BodySink:
             return
         assert self._mem is not None
         self._mem.extend(chunk)
-        if len(self._mem) >= self.threshold and not self._no_spool:
+        mark = self.threshold if self._length_known else self._unknown_mark
+        if len(self._mem) >= mark and not self._no_spool:
             if not self._open(None):
                 self._no_spool = True
                 return
-            pending, self._mem = bytes(self._mem), bytearray()
+            pending, self._mem = self._mem, bytearray()  # handed over as is: no bytes() copy of the held part
             try:
                 await asyncio.to_thread(self.handle.write, pending)  # type: ignore[union-attr]
             finally:
