@@ -156,6 +156,16 @@ ensure_app_image() {
     || die "could not build $E2E_APP_IMAGE from $APP_DOCKERFILE"
 }
 
+# C15.04 with indexing: the air gap lets no model download, and an install's image carries the sparse model it
+# indexes with (Dockerfile, FastEmbedSparse Qdrant/BM25). The host fetches it once, before the stack is cut off.
+ensure_fastembed_cache() {
+  local cache="$STATE_DIR/fastembed"
+  mkdir -p "$cache"
+  FASTEMBED_CACHE_PATH="$cache" python3 -I -c \
+    "import sys; sys.path.append('$E2E_SITE_PACKAGES'); from fastembed import SparseTextEmbedding; SparseTextEmbedding('Qdrant/bm25')" \
+    >/dev/null 2>&1 || die "could not fetch the BM25 model into $cache (it needs a route out once)"
+}
+
 # The PostgreSQL lane's PgBouncer, built like the app image: from its file alone, only when its tag is missing.
 ensure_pgbouncer_image() {
   docker image inspect "$E2E_PGBOUNCER_IMAGE" >/dev/null 2>&1 && return 0
@@ -498,6 +508,7 @@ prepare() {
   echo "$PROJECT" >"$WORK/project"
   docker volume inspect "$BROKER_DATA_VOLUME" >/dev/null 2>&1 || touch "$WORK/made-data-volume"
   ensure_app_image
+  [[ "${E2E_AIRGAP:-}" == "1" ]] && ensure_fastembed_cache
   local images=(python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.15.5 "$SANDBOX_IMAGE" "$PW_IMAGE")
   # A laptop's stack runs no Playwright and pulls the public images it lacks; the lanes pull nothing.
   [[ "${E2E_DEV:-}" == "1" ]] && images=(python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.15.5 mongo:8.0.17 redis:7.4.12-bookworm "$SANDBOX_IMAGE")
@@ -689,6 +700,9 @@ E2E_PUBLIC_URL=${E2E_PUBLIC_URL:-}
 E2E_DOC_STORE=${E2E_DOC_STORE:-mongo}
 # E2E_AIRGAP=1 (docker-compose.airgap.yml): no network of the stack routes out.
 E2E_AIRGAP=${E2E_AIRGAP:-}
+# The sparse (BM25) model indexing loads, fetched once on this host while it still has a route out, as the app image
+# ships it (Dockerfile: FASTEMBED_CACHE_PATH); the air-gapped stack reads it from here (ensure_fastembed_cache).
+E2E_FASTEMBED_CACHE=$STATE_DIR/fastembed
 # E2E_FAKE_GIT=1 (docker-compose.fakegit.yml): the git host the repository journeys clone from, and its state folder.
 E2E_FAKE_GIT=${E2E_FAKE_GIT:-}
 E2E_FAKE_GIT_DIR=$WORK/fake-git
@@ -1545,7 +1559,10 @@ case "${1:-harness}" in
   pg|airgap)
     # WP114-FU-E2E (pg): the document store on PostgreSQL. C15.04 (airgap): no network of the stack routes out.
     if [[ "$1" == pg ]]; then export E2E_DOC_STORE=postgres; else export E2E_AIRGAP=1; fi
-    export E2E_DURABLE=1 E2E_ENGINE_RUNS=true E2E_LANE=harness
+    # Indexing as on the durable lane: run_flow_specs runs the same durable specs, and the answer contract's found and
+    # near-miss cases (AC-E4, AC-E5) wait for records the specs upload to be indexed (ANSWER-CONTRACT-FU-1). The
+    # embeddings come from the lane's scripted model (E2E_SEED_EMBEDDING), so the air gap needs no route out.
+    export E2E_DURABLE=1 E2E_ENGINE_RUNS=true E2E_LANE=harness E2E_INDEXING="${E2E_INDEXING:-1}"
     started=$SECONDS
     trap 'status=$?; if [[ -n "${WORK:-}" ]]; then [[ $status -ne 0 ]] && touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
     trap 'exit 143' TERM INT

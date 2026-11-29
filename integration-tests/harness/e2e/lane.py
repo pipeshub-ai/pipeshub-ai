@@ -459,6 +459,19 @@ def tear_down(stack_id: str, run: str) -> None:
     subprocess.run(["bash", str(_script(stack_id)), "down", run], env=env, check=False, capture_output=True, text=True)
 
 
+ENGINES_PY = REPO / "deployment/e2e/engines.py"
+
+
+def engine_image(kind: str) -> str:
+    """The image the release's allowlist runs ``kind`` on (``deployment/e2e/engines.py image``)."""
+    done = subprocess.run(["python3", str(ENGINES_PY), "image", kind], check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def image_present(image: str) -> bool:
+    return subprocess.run(["docker", "image", "inspect", image], check=False, capture_output=True).returncode == 0
+
+
 def kind_available() -> bool:
     """A Helm stack can come up here: kind, kubectl and helm on the PATH and the app image to load."""
     import shutil
