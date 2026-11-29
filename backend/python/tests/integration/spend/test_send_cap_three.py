@@ -11,7 +11,12 @@ import pytest
 
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.pipeline.models import Priority
-from app.modules.pipeline.worker import StageFailed, StageInBackoff, StagePaused
+from app.modules.pipeline.worker import (
+    StageFailed,
+    StageInBackoff,
+    StagePaused,
+    StageRetry,
+)
 from app.services.messaging.config import StreamMessage
 from tests.support.gateway_world import PROBE_DOC, GatewayWorld, patch_gateway_ceiling
 from tests.support.spend_world import SimClock as sim_clock_cls
@@ -206,9 +211,11 @@ async def _drain(handler, message) -> str | None:
         _ = [e async for e in handler(message)]
     except StagePaused:
         return "paused"
-    except Exception as exc:
-        return type(exc).__name__.lower().replace("stagefailed", "failed")
-    return None
+    except StageFailed:
+        return "failed"
+    except StageRetry:
+        return "retry"  # the claim was lost to a concurrent copy: the message is redelivered
+    return None  # any other exception is a worker fault: it propagates and fails the test
 
 
 async def test_reindex_failed_starts_a_fresh_budget_of_three(fleet, sim_clock) -> None:
@@ -361,7 +368,7 @@ async def test_the_probe_is_made_without_provider_specific_parameters(fleet, sim
 
 async def test_a_spent_budget_outlives_its_ttl_so_an_automatic_redrive_sends_nothing(fleet, sim_clock) -> None:
     """a FAILED-by-budget revision keeps its budget for good; a TTL that expired would give an automatic
-    re-dispatch a fresh 3. The budget has no TTL, and later writes (a refused delivery) do not put one back."""
+    re-dispatch a fresh 3. The budget keeps a sliding 90-day TTL, which a refused delivery refreshes and an ordinary write does not shorten."""
     world = GatewayWorld(fleet, sim_clock)
     world.provider.poison = {"p"}
     world.provider.poison_kind = "503"
