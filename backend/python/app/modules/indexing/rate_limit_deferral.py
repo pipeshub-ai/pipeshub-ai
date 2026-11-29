@@ -150,6 +150,21 @@ def provider_rate_limit_wait(exc: BaseException) -> float | None:
     return None
 
 
+def provider_refusal_wait(exc: BaseException) -> float | None:
+    """Seconds until a model provider may serve again when ``exc`` (or a cause) is a call it refused before any request left
+    (``LLMUnavailableError`` with ``sent=False``: the circuit is open, or the call was not let out); None otherwise.
+
+    Nothing was sent, so the record is not at fault and no attempt of it was used: it waits for the provider instead of failing.
+    A failure after a request went out (``sent=True``) stays an ordinary counted one: the document may have caused it."""
+    from app.utils.llm import LLMUnavailableError
+
+    for cause in _causes(exc):
+        if isinstance(cause, LLMUnavailableError) and cause.sent is False and getattr(cause, "rate_limited", False) is not True:
+            wait = cause.retry_after
+            return max(0.0, float(wait)) if isinstance(wait, (int, float)) and math.isfinite(float(wait)) else 0.0
+    return None
+
+
 def plan_deferral(
     record: Mapping[str, object],
     retry_after_seconds: float,
