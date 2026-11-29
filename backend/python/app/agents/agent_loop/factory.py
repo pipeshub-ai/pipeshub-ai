@@ -167,8 +167,11 @@ from app.agents.agent_loop.loops.plan_execute import (
     register_planning_tools,
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+from app.agents.agent_loop.model_call_interceptor import (
+    model_fingerprint,
+    with_model_call_interceptor,
+)
 from app.agents.agent_loop.openapi_tool_loader import OpenAPIToolProvider
-from app.agents.agent_loop.model_call_interceptor import model_fingerprint, with_model_call_interceptor
 from app.agents.agent_loop.output_cap_transport import (
     max_turn_output_chars,
     with_output_cap,

@@ -3,13 +3,30 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
-from app.agent_loop_lib.core.messages import AssistantMessage, TextPart, ToolCall, UserMessage
-from app.agent_loop_lib.core.responses import ModelResponse, StopReason, StructuredResponse, TokenUsage
-from app.agent_loop_lib.core.streaming import StreamCompleteEvent, TextDeltaEvent, ToolCallDeltaEvent
+from app.agent_loop_lib.core.messages import (
+    AssistantMessage,
+    TextPart,
+    ThinkingPart,
+    ToolCall,
+    UserMessage,
+)
+from app.agent_loop_lib.core.responses import (
+    ModelResponse,
+    StopReason,
+    StructuredResponse,
+    TokenUsage,
+)
+from app.agent_loop_lib.core.streaming import (
+    StreamCompleteEvent,
+    TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ToolCallDeltaEvent,
+)
 from app.agent_loop_lib.core.tool_schema import ToolSchema
 from app.agents.agent_loop.model_call_interceptor import (
     NO_INTERCEPTOR,
@@ -22,13 +39,18 @@ from app.agents.agent_loop.model_call_interceptor import (
     canonical_json,
     current_model_call_interceptor,
     model_fingerprint,
+    report_run_end,
     text_response,
     using_model_call_interceptor,
     with_model_call_interceptor,
 )
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from app.agent_loop_lib.core.streaming import StreamEvent
 
 
 class _Provider:
@@ -41,18 +63,18 @@ class _Provider:
     def __init__(self) -> None:
         self.asked = 0
 
-    async def stream(self, messages, tools=None, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN201
+    async def stream(self, messages, tools=None, *a, **k) -> AsyncIterator[StreamEvent]:
         self.asked += 1
         yield TextDeltaEvent(delta="fresh")
         yield StreamCompleteEvent(response=ModelResponse(
             message=AssistantMessage(content=[TextPart(text="fresh")]), usage=TokenUsage(input_tokens=7, output_tokens=2),
         ))
 
-    async def complete(self, messages, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN201
+    async def complete(self, messages, *a, **k) -> ModelResponse:
         self.asked += 1
         return text_response("fresh")
 
-    async def complete_structured(self, messages, schema, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN201
+    async def complete_structured(self, messages, schema, *a, **k) -> StructuredResponse:
         self.asked += 1
         return StructuredResponse(data={"ok": True})
 
@@ -61,19 +83,19 @@ def _msgs(text: str = "q") -> list:
     return [UserMessage(content=text)]
 
 
-async def _events(transport, messages=None):  # noqa: ANN001, ANN202
+async def _events(transport, messages=None) -> list[StreamEvent]:
     return [e async for e in transport.stream(messages or _msgs())]
 
 
 class _Spy:
-    def __init__(self, answer=None) -> None:  # noqa: ANN001
+    def __init__(self, answer=None) -> None:
         self.answer, self.calls, self.seen, self.ended = answer, [], [], []
 
-    async def intercept(self, call):  # noqa: ANN001, ANN201
+    async def intercept(self, call) -> ModelResponse | StructuredResponse | None:
         self.calls.append(call)
         return self.answer
 
-    async def observe(self, call, response) -> None:  # noqa: ANN001
+    async def observe(self, call, response) -> None:
         self.seen.append((call, response))
 
     async def on_run_end(self, facts: RunFacts) -> None:
@@ -103,10 +125,10 @@ class TestNoInterceptorIsNoChange:
 
     async def test_a_failing_interceptor_does_not_cost_the_call(self) -> None:
         class Broken(_Spy):
-            async def intercept(self, call):  # noqa: ANN001, ANN201
+            async def intercept(self, call) -> ModelResponse | StructuredResponse | None:
                 raise RuntimeError("boom")
 
-            async def observe(self, call, response) -> None:  # noqa: ANN001
+            async def observe(self, call, response) -> None:
                 raise RuntimeError("boom")
 
         provider = _Provider()
@@ -200,7 +222,7 @@ class TestServing:
 
 # the canonical form of a call
 class TestCanonicalForm:
-    def _call(self, **kw):  # noqa: ANN003, ANN202
+    def _call(self, **kw) -> ModelCall:
         return ModelCall(kind="stream", messages=kw.pop("messages", _msgs()), fingerprint="fp", **kw)
 
     def test_sorts_object_keys_only(self) -> None:
@@ -269,3 +291,93 @@ class TestRecordReplay:
         out = await InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp").complete_structured(_msgs(), {"t": 1})
         assert provider.asked == 0
         assert out.data == {"ok": True}
+
+
+# review round 1: replay stays closed, repeated calls, reasoning, logs, the digest scheme
+class TestReplayStaysClosed:
+    async def _recorded(self, path: Path) -> None:
+        await _events(InterceptingTransport(_Provider(), RecordReplayInterceptor(path, mode="record"), "fp"))
+
+    @pytest.mark.parametrize("damage", ["no_response", "not_a_response"])
+    async def test_an_unreadable_recording_is_refused_and_never_reaches_a_provider(self, tmp_path: Path, damage: str) -> None:
+        path = tmp_path / "rec.json"
+        await self._recorded(path)
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        for occurrences in entries.values():
+            for entry in occurrences:
+                if damage == "no_response":
+                    del entry["response"]
+                else:
+                    entry["response"] = {"message": "not a message"}
+        path.write_text(json.dumps(entries), encoding="utf-8")
+        provider = _Provider()
+        with pytest.raises(InterceptorRefusal):
+            await _events(InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp"))
+        assert provider.asked == 0
+
+    async def test_repeated_identical_calls_replay_in_the_order_they_were_recorded(self, tmp_path: Path) -> None:
+        class Changing(_Provider):
+            async def complete(self, messages, *a, **k) -> ModelResponse:
+                self.asked += 1
+                return text_response(f"answer {self.asked}")
+
+        path = tmp_path / "rec.json"
+        recording = InterceptingTransport(Changing(), RecordReplayInterceptor(path, mode="record"), "fp")
+        assert [(await recording.complete(_msgs())).message.content[0].text for _ in range(2)] == ["answer 1", "answer 2"]
+        provider = _Provider()
+        replay = InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp")
+        assert [(await replay.complete(_msgs())).message.content[0].text for _ in range(2)] == ["answer 1", "answer 2"]
+        with pytest.raises(InterceptorRefusal):
+            await replay.complete(_msgs())                     # a third identical call was never recorded
+        assert provider.asked == 0
+
+
+class TestReplayedReasoning:
+    async def test_thinking_parts_replay_as_thinking_deltas_before_the_text(self) -> None:
+        answer = ModelResponse(message=AssistantMessage(content=[ThinkingPart(thinking="why"), TextPart(text="what")]))
+        events = await _events(InterceptingTransport(_Provider(), _Spy(answer), "fp"))
+        assert [type(e) for e in events] == [ThinkingDeltaEvent, TextDeltaEvent, StreamCompleteEvent]
+        assert events[0].delta == "why"
+
+
+class TestFailureLines:
+    async def test_a_failing_interceptor_logs_no_error_text(self, caplog: pytest.LogCaptureFixture) -> None:
+        class Broken(_Spy):
+            async def intercept(self, call: ModelCall) -> None:
+                raise ValueError("recorded response text")
+
+            async def observe(self, call: ModelCall, response: object) -> None:
+                raise ValueError("recorded response text")
+
+            async def on_run_end(self, facts: RunFacts) -> None:
+                raise ValueError("recorded response text")
+
+        broken = Broken()
+        await _events(InterceptingTransport(_Provider(), broken, "fp"))
+        with using_model_call_interceptor(broken):
+            await report_run_end(SimpleNamespace(success=True, cancelled=False, needs_input=False, turns=[]), parked=False)
+        failures = [r for r in caplog.records if r.getMessage().startswith("model_call_interceptor.")]
+        assert len(failures) == 3
+        for record in failures:
+            assert "recorded response text" not in "".join(
+                str(v) for v in (record.getMessage(), record.exc_text, record.exc_info, record.__dict__.get("error_message")))
+
+
+class TestDigestScheme:
+    def test_the_call_digest_is_the_canonical_digest_of_the_call(self) -> None:
+        call = ModelCall(kind="stream", messages=_msgs(), fingerprint="fp")
+        assert call_digest(call) == canonical_sha256(json.loads(canonical_json(call)))
+
+    def test_a_model_setting_that_is_not_json_still_fingerprints_stably(self) -> None:
+        class Opaque:
+            def __repr__(self) -> str:
+                return "Opaque()"
+
+        class Llm:
+            temperature = float("nan")
+            model_kwargs = {"client": Opaque(), "ids": (1, 2), 3: "int key"}
+
+        before = model_fingerprint(Llm(), arm="direct")
+        assert model_fingerprint(Llm(), arm="direct") == before
+        Llm.model_kwargs = {"client": Opaque(), "ids": (1, 3), 3: "int key"}
+        assert model_fingerprint(Llm(), arm="direct") != before

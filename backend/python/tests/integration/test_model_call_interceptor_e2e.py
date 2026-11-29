@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from app.agent_loop_lib.core.responses import ModelResponse
 from app.agents.agent_loop.model_call_interceptor import (
+    ModelCall,
     RecordReplayInterceptor,
     RunFacts,
     canonical_json,
@@ -29,7 +29,7 @@ BODY: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def _no_sandbox(monkeypatch: pytest.MonkeyPatch, bound_as_auth: None) -> None:  # noqa: ARG001
+def _no_sandbox(monkeypatch: pytest.MonkeyPatch, bound_as_auth: None) -> None:  # noqa: F811 - the shared fixture
     monkeypatch.delenv("SANDBOX_MODE", raising=False)
 
 
@@ -40,10 +40,10 @@ class _Tap:
         self.calls: list = []
         self.ended: list[RunFacts] = []
 
-    async def intercept(self, call):  # noqa: ANN001, ANN201
+    async def intercept(self, call: ModelCall) -> None:
         self.calls.append(call)
 
-    async def observe(self, call, response) -> None:  # noqa: ANN001
+    async def observe(self, call, response) -> None:
         return None
 
     async def on_run_end(self, facts: RunFacts) -> None:
@@ -103,7 +103,7 @@ class TestTurnThroughTheSeam:
         assert events.answer.startswith("[echo]")
         assert len([c for c in tap.calls if c.kind == "stream"]) == 1
 
-    async def test_a_recorded_turn_replays_with_no_model(self, tmp_path) -> None:  # noqa: ANN001
+    async def test_a_recorded_turn_replays_with_no_model(self, tmp_path) -> None:
         path = tmp_path / "turn.json"
         model = EchoChatModel(tag="recorded")
         with using_model_call_interceptor(RecordReplayInterceptor(path, mode="record")):
@@ -121,7 +121,7 @@ class TestTurnThroughTheSeam:
         # The run-end facts carry the answer the person was shown, not the model's raw output.
         assert replay.ended[0].answer == replayed.answer
 
-    async def test_a_replay_that_drifted_from_its_recording_fails_the_turn_and_asks_no_model(self, tmp_path) -> None:  # noqa: ANN001
+    async def test_a_replay_that_drifted_from_its_recording_fails_the_turn_and_asks_no_model(self, tmp_path) -> None:
         path = tmp_path / "turn.json"
         with using_model_call_interceptor(RecordReplayInterceptor(path, mode="record")):
             await run_turn(EchoChatModel(), DOCS, BODY)
@@ -133,7 +133,7 @@ class TestTurnThroughTheSeam:
         assert "[echo]" not in str(drifted.events.get("RUN_FINISHED")), "no answer came from a model"
         assert not replay.ended or not replay.ended[0].success
 
-    async def test_a_replayed_call_is_a_usage_row_with_no_tokens(self, tmp_path, caplog) -> None:  # noqa: ANN001
+    async def test_a_replayed_call_is_a_usage_row_with_no_tokens(self, tmp_path, caplog) -> None:
         path = tmp_path / "turn.json"
         with using_model_call_interceptor(RecordReplayInterceptor(path, mode="record")):
             await run_turn(EchoChatModel(), DOCS, BODY)
@@ -144,7 +144,7 @@ class TestTurnThroughTheSeam:
         fields = " ".join(f"{k}={v}" for k, v in vars(end).items())
         assert "llm_calls=0" in fields and "tokens_in=0" in fields, "a replayed call is a row, not a provider call"
 
-    async def test_replay_reports_no_model_usage(self, tmp_path, caplog) -> None:  # noqa: ANN001
+    async def test_replay_reports_no_model_usage(self, tmp_path, caplog) -> None:
         path = tmp_path / "turn.json"
         with using_model_call_interceptor(RecordReplayInterceptor(path, mode="record")):
             await run_turn(EchoChatModel(), DOCS, BODY)

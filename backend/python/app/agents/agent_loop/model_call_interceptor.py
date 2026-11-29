@@ -18,21 +18,27 @@ blocks, the per-call arguments, and a fingerprint of how the model is configured
 The first use is `RecordReplayInterceptor`: record every call of a run to a file once, then replay the run with no
 provider, which makes a chat turn a deterministic test.
 
-`canonical_json` is how a call becomes bytes: object keys sorted, nothing else. Lists keep their order and text is
-never normalised, because order and every character reach the model.
+`canonical_json` is how a call becomes bytes: the repository's one canonical JSON form (RFC 8785,
+`harness_core.contracts.canonical_json`), so object keys are sorted and numbers have one spelling. Lists keep their order
+and text is never normalised, because order and every character reach the model.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import logging
+import math
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-from app.agent_loop_lib.core.messages import AssistantMessage, TextPart, ToolCall
+from app.agent_loop_lib.core.messages import (
+    AssistantMessage,
+    TextPart,
+    ThinkingPart,
+    ToolCall,
+)
 from app.agent_loop_lib.core.responses import (
     ModelResponse,
     StopReason,
@@ -42,9 +48,13 @@ from app.agent_loop_lib.core.responses import (
 from app.agent_loop_lib.core.streaming import (
     StreamCompleteEvent,
     TextDeltaEvent,
+    ThinkingDeltaEvent,
     ToolCallDeltaEvent,
 )
 from app.agent_loop_lib.transport.base import LLMTransport
+from app.utils import error_class
+from harness_core.contracts.canonical_json import canonical_json as _canonical_bytes
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -121,10 +131,13 @@ class ModelCall:
                         yield part
 
 
+def _canonical_payload(call: ModelCall) -> dict[str, Any]:
+    return {k: v for k, v in call.payload().items() if k not in DROPPED_FIELDS}
+
+
 def canonical_json(call: ModelCall) -> str:
-    """The call as bytes the way the model sees it: sorted object keys, fixed separators, no other change."""
-    payload = {k: v for k, v in call.payload().items() if k not in DROPPED_FIELDS}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """The call as the model sees it, in the canonical JSON form (RFC 8785): sorted object keys, no other change."""
+    return _canonical_bytes(_canonical_payload(call)).decode("utf-8")
 
 
 def _output_limit(limit: int | None) -> dict[str, int]:
@@ -133,7 +146,26 @@ def _output_limit(limit: int | None) -> dict[str, int]:
 
 
 def call_digest(call: ModelCall) -> str:
-    return hashlib.sha256(canonical_json(call).encode("utf-8")).hexdigest()
+    return canonical_sha256(_canonical_payload(call))
+
+
+_MAX_SAFE_INT = 2**53
+
+
+def _jsonable(value: object) -> object:
+    """`value` as a JSON value for a fingerprint: a value JSON has no form for (an object, NaN, a key that is not text) is
+    its `repr`, so any model configuration fingerprints, and the same configuration the same way."""
+    if value is None or isinstance(value, bool | str):
+        return value
+    if isinstance(value, int):
+        return value if -_MAX_SAFE_INT <= value <= _MAX_SAFE_INT else repr(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else repr(value)
+    if isinstance(value, dict):
+        return {k if isinstance(k, str) else repr(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_jsonable(v) for v in value]
+    return repr(value)
 
 
 def model_fingerprint(llm: object, *, arm: str, model_name: str = "", output_cap: int | None = None) -> str:
@@ -147,7 +179,7 @@ def model_fingerprint(llm: object, *, arm: str, model_name: str = "", output_cap
     seen["_arm"] = arm
     seen["_model_name"] = model_name
     seen["_output_cap"] = output_cap
-    return hashlib.sha256(json.dumps(seen, sort_keys=True, default=repr).encode("utf-8")).hexdigest()[:32]
+    return canonical_sha256(_jsonable(seen))[:32]
 
 
 @dataclass(frozen=True)
@@ -174,7 +206,8 @@ class ModelCallInterceptor(Protocol):
         ...
 
     async def on_run_end(self, facts: RunFacts) -> None:
-        """The run ended and its answer was finalized."""
+        """The run ended and its answer was finalized. A run that ends without one (the client went away, or the
+        finalizer raised) is not reported: there is no outcome to give, and the bridge's cleanup must not wait on it."""
         ...
 
 
@@ -214,15 +247,25 @@ def using_model_call_interceptor(interceptor: ModelCallInterceptor) -> Iterator[
 
 def replay_events(response: ModelResponse) -> list[StreamEvent]:
     """The events a provider stream that produced `response` would have yielded, ending in one normal completion."""
+    # Reasoning first, as providers stream it: the loop turns these into its reasoning events, which are persisted.
     events: list[StreamEvent] = [
-        TextDeltaEvent(delta=part.text) for part in response.message.content if isinstance(part, TextPart) and part.text
+        ThinkingDeltaEvent(delta=part.thinking)
+        for part in response.message.content if isinstance(part, ThinkingPart) and part.thinking
     ]
+    events.extend(
+        TextDeltaEvent(delta=part.text) for part in response.message.content if isinstance(part, TextPart) and part.text
+    )
     for index, call in enumerate(response.message.tool_calls or ()):
         events.append(ToolCallDeltaEvent(
             index=index, id=call.id, name=call.name, arguments_delta=json.dumps(call.arguments, ensure_ascii=False),
         ))
     events.append(StreamCompleteEvent(response=response))
     return events
+
+
+def _log_failure(event: str, exc: Exception) -> None:
+    # Without the error text: a validation error quotes its input, which here is a recorded or live model response.
+    error_class.log_failure(logger, event, exc, level=logging.WARNING, include_error_text=False)
 
 
 def zero_usage(response: ModelResponse) -> ModelResponse:
@@ -244,8 +287,8 @@ async def report_run_end(result: Any, *, parked: bool, answer: str = "") -> None
             tool_calls=tuple(call.name for turn in result.turns for call in turn.tool_calls),
             answer=answer,
         ))
-    except Exception:
-        logger.warning("model call interceptor failed in on_run_end", exc_info=True)
+    except Exception as exc:
+        _log_failure("model_call_interceptor.on_run_end_failed", exc)
 
 
 class InterceptingTransport(LLMTransport):
@@ -280,9 +323,9 @@ class InterceptingTransport(LLMTransport):
             return await self._interceptor.intercept(call)
         except InterceptorRefusal:
             raise
-        except Exception:
+        except Exception as exc:
             # An interceptor that fails is no interceptor for this call: the provider is asked as usual.
-            logger.warning("model call interceptor failed in intercept", exc_info=True)
+            _log_failure("model_call_interceptor.intercept_failed", exc)
             return None
 
     def _served(self, response: ModelResponse | StructuredResponse) -> None:
@@ -298,8 +341,8 @@ class InterceptingTransport(LLMTransport):
     async def _seen(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
         try:
             await self._interceptor.observe(call, response)
-        except Exception:
-            logger.warning("model call interceptor failed in observe", exc_info=True)
+        except Exception as exc:
+            _log_failure("model_call_interceptor.observe_failed", exc)
 
     async def complete(
         self,
@@ -401,14 +444,18 @@ def with_model_call_interceptor(
 class RecordReplayInterceptor:
     """Deterministic chat tests: `record` writes each call and its response, `replay` answers a call from that file.
 
-    A call is matched by its canonical digest. A call with no recording raises `InterceptorRefusal` in `replay` (a test that drifted from
-    its recording must fail, not reach a provider) and is passed on in `record`. Test-only: `record` rewrites its file on every call. Responses keep their usage in the
-    recording and are replayed with none: a replayed call costs nothing."""
+    A call is matched by its canonical digest; the file keeps every response of a digest in the order they came, and
+    `replay` gives them back in that order, one per call. In `replay` a call with no recording left, or one the file
+    cannot answer (a missing or unreadable response), raises `InterceptorRefusal`: a test that drifted from its
+    recording must fail, not reach a provider. In `record` every call is passed on. Test-only: `record` rewrites its
+    file on every call. Responses keep their usage in the recording and are replayed with none: a replayed call costs
+    nothing."""
 
     def __init__(self, path: Path, *, mode: Literal["record", "replay"]) -> None:
         self._path = path
         self._mode = mode
-        self._entries: dict[str, dict[str, Any]] = {}
+        self._entries: dict[str, list[dict[str, Any]]] = {}
+        self._replayed: dict[str, int] = {}
         self.ended: list[RunFacts] = []
         if mode == "replay":
             self._entries = json.loads(path.read_text(encoding="utf-8"))
@@ -416,18 +463,26 @@ class RecordReplayInterceptor:
     async def intercept(self, call: ModelCall) -> ModelResponse | StructuredResponse | None:
         if self._mode == "record":
             return None
-        entry = self._entries.get(call_digest(call))
-        if entry is None:
+        digest = call_digest(call)
+        seen = self._replayed.get(digest, 0)
+        occurrences = self._entries.get(digest) or []
+        if seen >= len(occurrences):
             # A refusal, not a miss: a test that drifted from its recording fails and never reaches a provider.
-            raise InterceptorRefusal(f"no recording for {call.kind} call {call_digest(call)[:12]}")
-        if call.kind == "structured":
-            return StructuredResponse.model_validate(entry["response"]).model_copy(update={"usage": TokenUsage()})
-        return zero_usage(ModelResponse.model_validate(entry["response"]))
+            raise InterceptorRefusal(f"no recording left for {call.kind} call {digest[:12]}")
+        self._replayed[digest] = seen + 1
+        try:
+            recorded = occurrences[seen]["response"]
+            if call.kind == "structured":
+                return StructuredResponse.model_validate(recorded).model_copy(update={"usage": TokenUsage()})
+            return zero_usage(ModelResponse.model_validate(recorded))
+        except (KeyError, TypeError, ValueError) as exc:
+            # Refused, not failed: any other interceptor error lets the provider answer, which a replay must never do.
+            raise InterceptorRefusal(f"unreadable recording for {call.kind} call {digest[:12]}") from exc
 
     async def observe(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
         if self._mode != "record":
             return
-        self._entries[call_digest(call)] = {"kind": call.kind, "response": response.model_dump(mode="json")}
+        self._entries.setdefault(call_digest(call), []).append({"kind": call.kind, "response": response.model_dump(mode="json")})
         self._path.write_text(json.dumps(self._entries, sort_keys=True, ensure_ascii=False, indent=1), encoding="utf-8")
 
     async def on_run_end(self, facts: RunFacts) -> None:

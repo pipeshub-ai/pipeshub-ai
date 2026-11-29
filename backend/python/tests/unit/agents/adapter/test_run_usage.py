@@ -213,7 +213,10 @@ class TestServedRows:
 
     def test_a_served_row_is_listed_with_its_tokens_and_not_counted_as_a_call(self) -> None:
         from app.agent_loop_lib.core.responses import TokenUsage
-        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+        from app.agents.agent_loop.protocol.run_usage import (
+            RunUsagePayload,
+            UsageLedger,
+        )
 
         ledger = UsageLedger()
         ledger.add("replayed:served", TokenUsage(), served=True)
@@ -223,7 +226,10 @@ class TestServedRows:
 
     def test_real_calls_beside_it_are_still_counted(self) -> None:
         from app.agent_loop_lib.core.responses import TokenUsage
-        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+        from app.agents.agent_loop.protocol.run_usage import (
+            RunUsagePayload,
+            UsageLedger,
+        )
 
         ledger = UsageLedger()
         ledger.add("main", TokenUsage(input_tokens=5, output_tokens=2))
@@ -234,7 +240,10 @@ class TestServedRows:
 
     def test_a_name_is_never_what_makes_a_row_served(self) -> None:
         from app.agent_loop_lib.core.responses import TokenUsage
-        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+        from app.agents.agent_loop.protocol.run_usage import (
+            RunUsagePayload,
+            UsageLedger,
+        )
 
         ledger = UsageLedger()
         for name in ("served", "sub_agent:served", "x:served", "single_shot:served"):

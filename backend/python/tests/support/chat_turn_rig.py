@@ -17,18 +17,21 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from fastapi.responses import StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-import pytest
 from pydantic import Field
 from starlette.requests import Request
 
-from fastapi.responses import StreamingResponse
-
 from app.api.routes.chatbot import askAIStream
 from tests.integration.test_agent_turn_limit_e2e import _graph_provider, _route_kwargs
-from tests.integration.test_chat_stream_agent_loop_e2e import _drain, _events_by_name, _mock_retrieval_service
+from tests.integration.test_chat_stream_agent_loop_e2e import (
+    _drain,
+    _events_by_name,
+    _mock_retrieval_service,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -37,7 +40,7 @@ try:  # an edition whose route does not read the bound org has no such helper
     from tests.support.bound_org import bound_like_auth
 except ImportError:  # pragma: no cover
     @contextmanager
-    def bound_like_auth(user: object) -> Iterator[None]:  # noqa: ARG001
+    def bound_like_auth(user: object) -> Iterator[None]:
         yield
 
 ORG = "org-1"
