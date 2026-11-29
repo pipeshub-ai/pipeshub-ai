@@ -639,8 +639,7 @@
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats.",
-    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
+    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used: Allow once on its write's card, since an MCP write nobody set a rule for asks, MCP #4003); fake MCP changes a tool schema; member chats."
    ],
    "expect_user": [
     "Tool unavailable with a typed reason, then usable, then disabled with an admin notice."
@@ -671,8 +670,7 @@
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off.",
-    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
+    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again."
    ],
    "expect_user": [
     "Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error."
@@ -1230,8 +1228,7 @@
     "flow_guard": "off"
    },
    "steps": [
-    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats.",
-    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
+    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats (Allow once on the write's card: an MCP write nobody set a rule for asks, MCP #4003); a non-member chats."
    ],
    "expect_user": [
     "Member's run uses the tool; non-member sees it unavailable with not_visible and a next action."

@@ -89,13 +89,15 @@ function gateway(connectorUrl: string) {
 }
 
 /** An upstream that answers `status` after `headerDelayMs` and records when each request closed. */
-function upstream(status: number, headerDelayMs = 0, size = SIZE) {
+/** `held`: the answers wait for it instead of `headerDelayMs`, so a test can keep them back until it releases them. */
+function upstream(status: number, headerDelayMs = 0, size = SIZE, held?: Promise<void>) {
   const st = { requests: 0, closedAt: [] as number[], answeredAt: [] as number[], sent: 0, finished: 0 }
   const up = listen((req, res) => {
     st.requests += 1
     req.on('close', () => undefined)
     res.on('close', () => st.closedAt.push(Date.now()))
-    setTimeout(() => {
+    const answer = held ?? new Promise<void>((resolve) => setTimeout(resolve, headerDelayMs))
+    void answer.then(() => {
       if (res.destroyed) return
       st.answeredAt.push(Date.now())
       if (status === 304) {
@@ -123,7 +125,7 @@ function upstream(status: number, headerDelayMs = 0, size = SIZE) {
         })
       }
       pump()
-    }, headerDelayMs)
+    })
   })
   return { st, up }
 }
@@ -251,9 +253,13 @@ describe('the record stream proxy when the client leaves', function () {
 
   it('100 clients leave before the answer at once: every upstream request closes before it is answered', async () => {
     // The clients leave once the upstream holds all 100 requests, not after a fixed delay: on a loaded runner the
-    // gateway had not forwarded one yet when they left at 300 ms, and the test read 0 requests. The upstream answers
-    // 5 s after each request, well after they leave.
-    const { st, up } = upstream(200, 5000, 1024 * 1024)
+    // gateway had not forwarded one yet when they left at 300 ms, and the test read 0 requests. The upstream keeps its
+    // answers back until every request it holds has closed, so no timer can answer one before its client left.
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { st, up } = upstream(200, 0, 1024 * 1024, held)
     const u = await up
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
     try {
@@ -262,6 +268,8 @@ describe('the record stream proxy when the client leaves', function () {
       )
       const t0 = Date.now()
       while (st.closedAt.length < st.requests && Date.now() - t0 < 1500) await tick(20)
+      release()
+      await tick(50)
       console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
       expect(st.requests).to.equal(100)
       expect(st.closedAt.length).to.equal(100)

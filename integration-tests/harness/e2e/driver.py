@@ -34,6 +34,8 @@ CONTENT = frozenset({"TEXT_MESSAGE_CONTENT", "TOOL_CALL_START"})
 # The web app names itself on every request (frontend/lib/api/streaming.ts): today's loop asks a person to approve a
 # call only for it, and refuses the call as unattended for any other client (tool_approvals.watched).
 WEB_CLIENT = {"client-name": "pipeshub-ai"}
+# A card the driver leaves for Node to settle (a regenerate after a Deny, ADR-GRANT-01 D9).
+LEAVE = "leave"
 # A webhook's credential headers (schedule-routes.ts TRIGGER_*_HEADER).
 TOKEN_HEADER = "x-pipeshub-trigger-token"
 SIGNATURE_HEADER, TIMESTAMP_HEADER = "x-pipeshub-signature", "x-pipeshub-timestamp"
@@ -137,7 +139,9 @@ class Driver:
         message = self._last_answer_id(first)
         if not denies:
             self._reset_fakes()
-        return self._regenerate(first, message)
+        # After a Deny the regenerated turn's card is Node's to answer (it declines it itself): answered by the driver
+        # too, it would race that decline and read as the user's own denial.
+        return self._regenerate(first, message, decision=LEAVE if denies else None)
 
     def _request_id(self, suffix: str) -> str:
         return f"qa6-{self.plan.row.id.lower()}-{suffix}-{secrets.token_hex(4)}"
@@ -157,9 +161,10 @@ class Driver:
         self._follow(record, stream)
         return record
 
-    def _regenerate(self, first: TurnRecord, message_id: str) -> TurnRecord:
+    def _regenerate(self, first: TurnRecord, message_id: str, *, decision: str | None = None) -> TurnRecord:
         record = TurnRecord(self._request_id("regenerate"), first.script, session_id=first.session_id,
-                            previous_run_id=first.run_id, agent_key=self.agent_key, role_model=self.role_model)
+                            previous_run_id=first.run_id, agent_key=self.agent_key, role_model=self.role_model,
+                            decision=decision)
         body: Json = {"filters": {}, "chatMode": self.plan.turn.chat_mode, **self.model}
         if self.plan.turn.harness is not None:
             body["harness"] = self.plan.turn.harness
@@ -222,6 +227,8 @@ class Driver:
         # A sub-agent's card is shown on its parent's stream and answered on the sub-agent's own run.
         run_id = str(value.get("childRunId") or record.run_id)
         decision = record.decision or self.plan.turn.decision
+        if decision == LEAVE:
+            return
         if decision == "expire":
             self._expire(record)
             record.decisions.append("expire")

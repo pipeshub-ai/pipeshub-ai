@@ -624,3 +624,24 @@ def test_r31journey_fu7_the_default_chats_agent_mode_asks_for_the_harness_and_it
     assert {m: plan.MODES[m] for m in ("universal", "project")} == {
         "universal": ("assistant", "agent", False), "project": ("assistant", "internal_search", True),
     }
+
+
+def test_a_card_the_driver_leaves_is_never_answered() -> None:
+    """After a first-turn Deny, Node declines the regenerated turn's call itself (ADR-GRANT-01 D9): a driver answer
+    would race that decline and read as the user's own (Cursor, #6808)."""
+    import driver as e2e_driver
+
+    posted: list[tuple[str, str]] = []
+    drv = object.__new__(e2e_driver.Driver)
+    drv.plan = SimpleNamespace(turn=SimpleNamespace(decision="deny"))
+    drv.stack = SimpleNamespace(api=SimpleNamespace(ok=lambda method, path, body: posted.append((method, path))))
+    drv.paths = SimpleNamespace(run=lambda session, run: f"/s/{session}/runs/{run}")
+    card = SimpleNamespace(data={"value": {"interactionId": "ix-1"}})
+    left = e2e_driver.TurnRecord("r1", None, session_id="s1", decision=e2e_driver.LEAVE)
+    left.run_id = "run-1"
+    drv._decide(left, card)
+    assert posted == [] and left.decisions == []
+    answered = e2e_driver.TurnRecord("r2", None, session_id="s1")
+    answered.run_id = "run-1"
+    drv._decide(answered, card)
+    assert [m for m, _ in posted] == ["POST"] and answered.decisions == ["denied"]

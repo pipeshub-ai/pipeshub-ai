@@ -434,8 +434,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Risks (00 §2):** #1, #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
 - **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats.
-  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
+  1. MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used: Allow once on its write's card, since an MCP write nobody set a rule for asks, MCP #4003); fake MCP changes a tool schema; member chats.
 - **User sees:** Tool unavailable with a typed reason, then usable, then disabled with an admin notice.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); pinned manifest digest equals the approved digest (CPS PN-3).
 - **Effects:** —.
@@ -447,8 +446,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Risks (00 §2):** #9. **Lane:** Es-nightly (scripted). **Depends on:** none.
 - **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off.
-  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
+  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again.
 - **User sees:** Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers).
 - **Effects:** egress.tunnel_opened/closed audited.
@@ -680,8 +678,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Risks (00 §2):** #1. **Lane:** Es-nightly (scripted). **Depends on:** CPD-11.
 - **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats.
-  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
+  1. Admin installs an MCP server for a team, approves, grants to an agent; a team member chats (Allow once on the write's card: an MCP write nobody set a rule for asks, MCP #4003); a non-member chats.
 - **User sees:** Member's run uses the tool; non-member sees it unavailable with not_visible and a next action.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); ResolvedRunConfig pinned with descriptor digests.
 - **Effects:** —.
