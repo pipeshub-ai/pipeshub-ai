@@ -1439,6 +1439,35 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
     }
   })
 
+  it("when the harness's citation check ran and refused a citation, the hidden answer says why: no access, not unconfirmed", async () => {
+    stubAccess([])
+    const citations: any = {
+      checksRecords: () => true,
+      // Decided: nothing of the record is readable to the reader (a source it names nothing about is refused).
+      decide: () => Promise.resolve(CitationAccess.from(new Map())),
+    }
+    const rows = [
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: `cites ${SECRET}`, citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] },
+      { messageType: 'user_query', content: 'next' },
+      { messageType: 'bot_response', content: `follows ${SECRET}` },
+    ]
+    stubConversation(rows, [{ userId: VIEWER }])
+    const r = res()
+    const next = sinon.stub()
+    await behindGuard(realGuards(), 'read', getConversationById(appConfig, undefined, { citations }) as Handler, 'chat')(
+      req(VIEWER, { params: { conversationId: SESSION } }) as never,
+      r as never,
+      next as never,
+    )
+    sinon.assert.notCalled(next)
+    const answers = r.json.firstCall.args[0].conversation.messages.filter((m: any) => m.messageType === 'bot_response')
+    expect(answers[0].answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+    // The answer after it was built on it: hidden as such, never as "couldn't confirm".
+    expect(answers[1].answerHidden.reason).to.not.equal('access_check_unavailable')
+    expect(JSON.stringify(answers)).to.not.contain(SECRET)
+  })
+
   it("a failed access check hides another user's answer even when it names no record", async () => {
     stubAccess(null)
     stubConversation([
@@ -1510,7 +1539,8 @@ describe("the owner reads a collaborator's turn the chat's own turn code wrote a
     }
 
     const [ours, harness] = replies
-    expect(harness.answerHidden, 'a harness turn').to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    // The check ran and refused it: the reason is that, never "couldn't confirm".
+    expect(harness.answerHidden, 'a harness turn').to.deep.equal({ redacted: true, reason: 'no_access' })
     expect(ours.answerHidden).to.deep.equal(harness.answerHidden)
     expect(JSON.stringify(ours)).to.not.contain(SECRET)
   })

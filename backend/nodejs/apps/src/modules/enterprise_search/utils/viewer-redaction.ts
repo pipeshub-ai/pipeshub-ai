@@ -799,11 +799,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     let unknown = false;
     // Rows can reach this view already shaped for the reader (the detail names a question's sources first), with
     // what they can't open replaced by a marker: the source is still there, and still unreadable to them.
-    const denied =
+    let denied =
       (m.referenceData ?? []).some(isMarker) ||
       filterLists(m.appliedFilters).some(([, l]) => l.some(isMarker));
     for (const c of m.citations ?? []) {
       if (c === null) continue;
+      // The harness's check ran and withheld it: the reader may not open its source, a settled answer. When
+      // that check could not be made, every citation is withheld and the read says so (`checkFailed`).
+      if (decided(m) && alreadyWithheld(c) && opts.checkFailed !== true) {
+        denied = true;
+        continue;
+      }
       // The harness's check shows every page; its address is still judged here, as on any other message.
       if (decided(m) && !alreadyWithheld(c) && !isPage(metaOf(c))) continue;
       // The owner's own live reads are theirs, as C-6 leaves them; another reader's are unconfirmed without the harness's check.
