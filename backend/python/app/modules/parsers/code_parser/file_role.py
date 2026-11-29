@@ -225,10 +225,11 @@ _GENERATED_HEADER = re.compile(
     rb"|\bDO NOT EDIT\b[^\n]*(?i:\bgenerated\b)"
     # A bundler's or compiler's own output, which a repository commits as `dist/index.js` (a JavaScript GitHub Action's ncc bundle) or
     # `build/bundle.js`. Each alternative is something only the tool writes, never a name a hand-written file uses on its own:
-    # webpack's bootstrap comment and its `/******/ ` runtime lines (a `/******/` comment box alone does not count);
+    # webpack's bootstrap comment and its `/******/ ` runtime lines, which carry code after the marker (a `/******/` comment box, with or without trailing
+    # blanks, does not count);
     # the hoisted `exports.x = void 0;` line tsc and Babel put right after the `__esModule` marker (a hand-written shim that sets an export
     # to a value does not match); tsc's helper preamble; esbuild/tsup's `__defProp` helpers; Parcel's `$parcel$` runtime.
-    rb"|\bwebpackBootstrap\b|^/\*{6}/[ \t]"
+    rb"|\bwebpackBootstrap\b|^/\*{6}/[ \t]+(?:\(|(?:var|let|const|function)\b|['\"]use strict)"
     rb"|^(?:['\"]use strict['\"];?\s*)?Object\.defineProperty\(exports,\s*['\"]__esModule['\"],\s*\{\s*value:\s*(?:true|!0)\s*\}\);?"
     rb"\s*exports\.\w+(?:\s*=\s*exports\.\w+)*\s*=\s*void 0;"
     rb"|\bvar __createBinding = \(this && this\.__createBinding\)"

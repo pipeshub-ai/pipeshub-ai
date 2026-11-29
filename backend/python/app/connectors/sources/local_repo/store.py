@@ -1193,8 +1193,13 @@ class Repo:
         generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
         from the database (``commit_status``)."""
         out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
-        if self._db() is None or self._commit_pending():
-            return out  # a commit is waiting for its build: the janitor leaves the repository to it and comes back
+        if self._db() is None:
+            return out
+        if self._commit_pending():
+            # A commit is waiting for its build, which the janitor leaves alone and comes back to. A build that died with its process is started
+            # again here (a restart is when the janitor runs), not left until some client reads the status.
+            self.commit_status()
+            return out
         with self._lock:
             fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
             try:
@@ -1203,7 +1208,7 @@ class Repo:
                         shutil.rmtree(stale, ignore_errors=True)
                         out["builds"] += 1
                 current = self.current_tree()
-                if current is not None:
+                if current is not None and fd is not None:  # a running build may have published a generation and not yet switched to it: not ours to retire
                     before = {p.name for p in self.generations.iterdir()}
                     self._retire_old_generations(current.name)
                     out["generations"] = len(before - {p.name for p in self.generations.iterdir()})
@@ -1613,7 +1618,19 @@ class Repo:
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
                         continue
-                    for i in range(1, len(path.split("/"))):  # a file where a directory is now needed goes away
+                    sha = hashlib.sha256(data).hexdigest()
+                    try:
+                        blocks = self._put_object(sha, data, written)
+                    except StoreError as exc:
+                        rejected.append({"path": path, "reason": exc.reason})
+                        continue
+                    except OSError as exc:
+                        if exc.errno != errno.ENOSPC:
+                            raise
+                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
+                        continue
+                    # A file where a directory is now needed goes away, but only now that the new file is stored: a refused upload removes nothing.
+                    for i in range(1, len(path.split("/"))):
                         anc = "/".join(path.split("/")[:i])
                         gone = ManifestDB.row(conn, anc)
                         if gone is not None:
@@ -1626,17 +1643,6 @@ class Repo:
                             user_total -= gone[1]
                             held -= _held(gone[1], gone[2])
                             room += _held(gone[1], gone[2])
-                    sha = hashlib.sha256(data).hexdigest()
-                    try:
-                        blocks = self._put_object(sha, data, written)
-                    except StoreError as exc:
-                        rejected.append({"path": path, "reason": exc.reason})
-                        continue
-                    except OSError as exc:
-                        if exc.errno != errno.ENOSPC:
-                            raise
-                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
-                        continue
                     ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
                     if old is not None and old[3] == STAGED and old[0] != sha:
                         conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named
