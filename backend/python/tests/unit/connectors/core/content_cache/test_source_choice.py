@@ -890,6 +890,7 @@ def test_one_outlier_among_the_per_unit_samples_does_not_price_every_later_repos
     """R6-2: the per-entry first-byte wait is read at a high quantile, not the maximum: a single noisy first byte on a small
     repository (a loaded host) among twenty ordinary ones does not set the wait of a very large one."""
     rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.2, elapsed_s=1.0, units=1_000, bytes_received=50_000))
     observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=5.0, elapsed_s=6.0, units=10, bytes_received=500))
     for n in range(20):
         observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.2 + 0.001 * n, elapsed_s=1.0, units=1_000, bytes_received=50_000))
