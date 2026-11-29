@@ -45,7 +45,8 @@ local function create(key, since, ledger, scope)
 end
 """
 
-# KEYS: budget, runs  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run
+# KEYS: budget, runs, fence  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run, state key
+# A run whose attempt a forced reset has fenced off (its state was reset after it was claimed) commits nothing.
 # (``attempt`` orders the writers of a budget; ``run`` is the id of the reservation to release: unique per run, so runs of
 # two records that share a budget never share a field.)
 # Commits one run's counts and releases its reservation. A missing budget starts at ``since_ms`` / ``ledger_at_since``
@@ -55,6 +56,8 @@ end
 _COMMIT = _CREATE + """
 local key, runs = KEYS[1], KEYS[2]
 redis.call('HDEL', runs, ARGV[11])
+local fence = redis.call('HGET', KEYS[3], ARGV[12])
+if fence and tonumber(ARGV[1]) <= tonumber(fence) then return {} end
 local spent = tonumber(ARGV[2]) + tonumber(ARGV[3]) + tonumber(ARGV[4])
 if redis.call('EXISTS', key) == 0 then
   if ARGV[10] ~= '1' and spent == 0 then return {} end
@@ -82,6 +85,10 @@ return redis.call('HGETALL', key)
 _RESERVE = _CREATE + """
 local key, runs = KEYS[1], KEYS[2]
 local attempt, cap, now, stale = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+-- The backoff is checked here, with the grant: another record of the same content may have stored a later due time since the
+-- caller read the budget. A negative reply is the milliseconds still to wait; nothing is reserved.
+local due = tonumber(redis.call('HGET', key, 'due_ms') or '0') or 0
+if due > now then return -(due - now) end
 local held = 0
 local entries = redis.call('HGETALL', runs)
 for i = 1, #entries, 2 do
@@ -106,21 +113,22 @@ redis.call('EXPIRE', runs, tonumber(ARGV[5]))
 return grant
 """
 
-# KEYS: budget, runs  ARGV: attempt, run id. Deletes the budget unless an attempt after ``attempt`` has written it, and releases
-# the run's reservation either way (a live twin's reservation stays).
-_CLEAR = """
-redis.call('HDEL', KEYS[2], ARGV[2])
-local written = tonumber(redis.call('HGET', KEYS[1], 'attempt') or '0') or 0
-if written > tonumber(ARGV[1]) then return 0 end
-return redis.call('DEL', KEYS[1])
+# KEYS: runs  ARGV: run id. A run that settled COMPLETED or SKIPPED gives up its own reservation and nothing else. The budget
+# is the content's, shared by every copy: one copy finishing says nothing about the others' sends, and a spent budget is
+# started over only by a user's reindex or by the redrive of a provider hold (``_RESET``, ``_NEW_EPOCH``).
+_RELEASE = """
+return redis.call('HDEL', KEYS[1], ARGV[1])
 """
 
-# KEYS: budget, runs  ARGV: attempt, the state's run-id prefix (``<state key>@``). A forced redrive's fresh start: deletes the budget and the reservations of the state's runs
+# KEYS: budget, runs, fence  ARGV: attempt, the state's run-id prefix, ttl (``<state key>@``). A forced redrive's fresh start: deletes the budget and the reservations of the state's runs
 # up to ``attempt`` (the state's attempt when it was claimed; a claim needs no live run, so those runs are over). A run
 # claimed after it, with a higher attempt, keeps its reservation and keeps counting against the cap.
 _RESET = """
 local limit = tonumber(ARGV[1])
 local prefix = ARGV[2]
+-- Runs of this state up to ``limit`` are over: a late commit or finalize of one (a reclaimed run) must not touch the fresh budget.
+redis.call('HSET', KEYS[3], string.sub(prefix, 1, -2), limit)
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[3]))
 local entries = redis.call('HKEYS', KEYS[2])
 for _, field in ipairs(entries) do
   if string.sub(field, 1, #prefix) == prefix then
@@ -166,12 +174,15 @@ if ARGV[1] ~= '' then redis.call('HSET', KEYS[1], 'reset_episode', ARGV[1]) end
 return 1
 """
 
-# KEYS: hash  ARGV: ttl, hold episode, the state key of the record that spent it. The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
+# KEYS: hash, fence  ARGV: ttl, hold episode, the state key of the record that spent it, the run's attempt (a run a forced
+# reset has fenced off finalizes nothing). The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
 # budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
 # (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset, a completion or a skip deletes the hash.
 # Returns 0 with no budget.
 _FINALIZE = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local fence = redis.call('HGET', KEYS[2], ARGV[3])
+if fence and tonumber(ARGV[4]) <= tonumber(fence) then return 0 end
 -- The episode is recorded once, when the budget is first spent; a later refusal only refreshes the TTL.
 if redis.call('HGET', KEYS[1], 'final') ~= '1' then redis.call('HSET', KEYS[1], 'final', '1', 'final_episode', ARGV[2], 'final_state', ARGV[3]) end
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
@@ -196,6 +207,14 @@ class ResetResult(IntEnum):
     ALREADY = 2
     # The job has used its recovery epochs: its counts stand.
     NO_EPOCH_LEFT = 3
+
+
+class BackoffNotElapsed(Exception):
+    """The budget's stored due time has not come: no run may reserve a send yet."""
+
+    def __init__(self, wait_s: float) -> None:
+        super().__init__(f"the next send is due in {wait_s:.1f}s")
+        self.wait_s = wait_s
 
 
 class PauseStoreUnavailable(Exception):
@@ -269,11 +288,15 @@ class PauseStore:
     async def reserve(
         self, state_key: str, *, attempt: int, cap: int, now_ms: int, stale_ms: int, per_run: int, run: str | None = None
     ) -> int:
-        """Reserve for run ``attempt`` the failed sends the cap has left, at most ``per_run`` (``_RESERVE``); returns them."""
-        return int(await self._eval(
+        """Reserve for run ``attempt`` the failed sends the cap has left, at most ``per_run`` (``_RESERVE``); returns them.
+        Raises ``BackoffNotElapsed`` (nothing reserved) while the budget's stored due time is still ahead."""
+        granted = int(await self._eval(
             _RESERVE, [self._key(state_key), self._runs_key(state_key)], run or str(attempt), cap, now_ms, stale_ms,
             PAUSE_TTL_SECONDS, per_run,
         ))
+        if granted < 0:
+            raise BackoffNotElapsed(-granted / 1000.0)
+        return granted
 
     async def apply(
         self,
@@ -289,14 +312,15 @@ class PauseStore:
         scope_ledger: int = 0,
         create: bool = True,
         run: str | None = None,
+        fence: str = "",
     ) -> PauseState | None:
         """Commit one run's counts atomically and release its reservation (``_COMMIT``). With ``create`` (a PAUSED
         outcome) a missing budget starts at ``since_ms``; otherwise one is created only when the run spent anything.
         Returns the budget after, or None when there is none."""
         key = self._key(state_key)
         raw = await self._eval(
-            _COMMIT, [key, self._runs_key(state_key)], attempt, sends, charged, trials, since_ms, ledger_at_since, scope,
-            scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0", run or str(attempt),
+            _COMMIT, [key, self._runs_key(state_key), self._fence_key(state_key)], attempt, sends, charged, trials, since_ms, ledger_at_since, scope,
+            scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0", run or str(attempt), fence,
         )
         state = self._state(raw, key)
         if state is None and create:
@@ -324,22 +348,31 @@ class PauseStore:
 
         await self._do(write())
 
-    async def reset(self, state_key: str, *, attempt: int, run_prefix: str = "") -> None:
-        """A forced redrive's fresh start (``_RESET``): the budget and the reservations of the runs up to ``attempt``."""
-        await self._eval(_RESET, [self._key(state_key), self._runs_key(state_key)], attempt, run_prefix)
+    def _fence_key(self, state_key: str) -> str:
+        return self._handle().key(f"messaging:pause:{{{state_key}}}:fence")
 
-    async def clear(self, state_key: str, *, attempt: int, run: str | None = None) -> bool:
-        """Delete the budget of a run that settled as ``attempt``, unless a later attempt has written it since."""
-        return bool(await self._eval(_CLEAR, [self._key(state_key), self._runs_key(state_key)], attempt, run or str(attempt)))
+    async def reset(self, state_key: str, *, attempt: int, run_prefix: str = "") -> None:
+        """A forced redrive's fresh start (``_RESET``): the budget and the reservations of the runs up to ``attempt``, which
+        are fenced off from committing or finalizing afterwards."""
+        await self._eval(
+            _RESET, [self._key(state_key), self._runs_key(state_key), self._fence_key(state_key)], attempt, run_prefix,
+            PAUSE_TTL_SECONDS,
+        )
+
+    async def release_run(self, state_key: str, *, run: str) -> None:
+        """A run that settled COMPLETED or SKIPPED gives up its own reservation (``_RELEASE``); the budget stays."""
+        await self._eval(_RELEASE, [self._runs_key(state_key)], run)
 
     async def new_epoch(self, state_key: str, episode: str = "", *, max_epochs: int = 0, record: str = "") -> ResetResult:
         """Give a parked job a recovery epoch, once per hold ``episode`` (``_NEW_EPOCH``)."""
         return ResetResult(int(await self._eval(_NEW_EPOCH, [self._key(state_key)], episode, max_epochs, PAUSE_TTL_SECONDS, record)))
 
-    async def finalize(self, state_key: str, episode: str = "", spender: str = "") -> None:
+    async def finalize(self, state_key: str, episode: str = "", spender: str = "", attempt: int = 1 << 62) -> None:
         """Keep a spent budget for ``SPENT_TTL_SECONDS`` from now (``_FINALIZE``). ``episode`` is the provider hold in force
         when it was spent ('' when the key was not held): only that hold's redrive may revive it."""
-        await self._eval(_FINALIZE, [self._key(state_key)], SPENT_TTL_SECONDS, episode, spender)
+        await self._eval(
+            _FINALIZE, [self._key(state_key), self._fence_key(state_key)], SPENT_TTL_SECONDS, episode, spender, attempt
+        )
 
     async def set_due(self, state_key: str, due_ms: int) -> None:
         """No send of this job before ``due_ms`` (``_SET_DUE``)."""

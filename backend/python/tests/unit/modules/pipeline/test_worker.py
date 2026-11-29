@@ -796,28 +796,31 @@ async def test_redis_down_defers_paused_jobs(fleet: FleetRedis, monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_completion_and_skip_delete_the_budget_and_failure_keeps_it(fleet: FleetRedis) -> None:
-    for result, kept in [
-        (StageResult(outcome=StageOutcome.COMPLETED), False),
-        (StageResult(outcome=StageOutcome.SKIPPED, reason="nothing"), False),
-        (StageResult(outcome=StageOutcome.FAILED, reason="bad"), True),
-    ]:
+async def test_completion_and_skip_keep_the_contents_budget(fleet: FleetRedis) -> None:
+    """A completion, a skip and a failure all leave the content's budget (and its sends) in place."""
+    for result in (
+        StageResult(outcome=StageOutcome.COMPLETED),
+        StageResult(outcome=StageOutcome.SKIPPED, reason="nothing"),
+        StageResult(outcome=StageOutcome.FAILED, reason="bad"),
+    ):
         h, job = _BudgetHarness(fleet), _job(virtual_record_id=f"vr-{result.outcome.value}")
         h.seed(job)
         await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=1, sends=2))
         h.stage.result = result
         with contextlib.suppress(StageFailed):
             await h.deliver(job)
-        assert (await h.pause_state(job) is not None) is kept, result.outcome
+        kept = await h.pause_state(job)
+        assert kept is not None and kept.sends >= 2, result.outcome
 
 
 @pytest.mark.asyncio
-async def test_an_unchanged_completion_deletes_the_budget(fleet: FleetRedis) -> None:
+async def test_an_unchanged_completion_leaves_the_budget(fleet: FleetRedis) -> None:
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
     await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=2, sends=3))
     await h.deliver(job)
-    assert h.stage.runs == 0 and await h.pause_state(job) is None
+    kept = await h.pause_state(job)
+    assert h.stage.runs == 0 and kept is not None and kept.sends == 3, "the content's budget is not this copy's to delete"
 
 
 @pytest.mark.asyncio
@@ -926,16 +929,18 @@ async def test_concurrent_pauses_of_one_job_lose_no_send(fleet: FleetRedis) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_finished_run_leaves_the_budget_a_later_attempt_wrote(fleet: FleetRedis) -> None:
-    """Run 1 completes while run 2 (a redrive that claimed the revision meanwhile) has already paused: run 1's clean-up
-    must not hand run 2 a fresh allowance."""
+async def test_a_finished_run_gives_up_only_its_own_reservation(fleet: FleetRedis) -> None:
+    """The budget is the content's, shared by every copy: a run that completes (any attempt number, as copies' attempts are not
+    comparable) releases its own reservation and leaves the sends other copies made. Before, the completion of one copy deleted
+    the budget the others had spent."""
     h, job = _BudgetHarness(fleet), _job()
+    other = _job(virtual_record_id="vr-copy", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    assert other.budget_key == job.budget_key
     await h.judge.judge(job, _charged_pause(chargeable=False, requests=3), attempt=2)
-    await h.judge.clear(job, attempt=1)
+    assert await h.judge.reserve(other, attempt=2, stale_ms=60_000) == 0, "the copy's run holds a reservation"
+    await h.judge.release(other, attempt=2)  # the copy completes at the same attempt number
     kept = await h.pause_state(job)
-    assert kept is not None and kept.sends == 3
-    await h.judge.clear(job, attempt=2)
-    assert await h.pause_state(job) is None
+    assert kept is not None and kept.sends == 3, "the sends of the other copy are still counted"
 
 
 @pytest.mark.asyncio
@@ -1702,3 +1707,54 @@ async def test_identical_content_in_another_org_or_changed_content_has_its_own_b
         with pytest.raises(StagePaused):
             await h.deliver(other)
     assert h.stage.runs == 5
+
+
+@pytest.mark.asyncio
+async def test_a_reset_budget_is_not_final_for_the_job_it_revives(fleet: FleetRedis) -> None:
+    """A spent budget a hold redrive revives (``RESET``) runs again: the state the job is judged on does not keep ``final``
+    (else the next check failed the job at once, without a send)."""
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
+    scope = f"{_PK}:{_CLS}"
+    h.seed(job, ProgressStatus.QUEUED)
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
+    await h.store.finalize(job.budget_key, "hold-1", job.state_key)
+    await h.store.add_redrives(scope, [job.state_key], episode="hold-1")
+    assert await h.judge.spent(job, await h.pause_state(job)) is None, "the redrive of its own hold revives it"
+    state = await h.pause_state(job)
+    assert state is not None and (state.final, state.sends, state.epochs) == (False, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_reclaimed_run_cannot_finalize_or_commit_into_a_reset_budget(fleet: FleetRedis) -> None:
+    """A forced reset fences off the state's runs up to the attempt it was claimed at: a reclaimed run that wakes later and
+    reaches its verdict commits nothing and finalizes nothing."""
+    h, job = _BudgetHarness(fleet), _job()
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3))
+    await h.store.reset(job.budget_key, attempt=2, run_prefix=f"{job.state_key}@")
+    assert await h.pause_state(job) is None
+    assert await h.judge.judge(job, _charged_pause(chargeable=False, requests=1), attempt=2) is None, "fenced: no verdict"
+    assert await h.pause_state(job) is None, "a stale run created no budget"
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=1))
+    await h.judge.finalize(job, attempt=2)
+    state = await h.pause_state(job)
+    assert state is not None and not state.final, "a stale run did not finalize the fresh budget"
+    await h.judge.finalize(job, attempt=3)
+    state = await h.pause_state(job)
+    assert state is not None and state.final, "a run after the reset does"
+    await h.judge.judge(job, _charged_pause(chargeable=False, requests=1), attempt=3)  # a later attempt still writes
+
+
+@pytest.mark.asyncio
+async def test_a_run_reserves_only_once_the_stored_due_time_has_passed(fleet: FleetRedis) -> None:
+    """The due time is checked in the reservation itself: another record of the same content stored a later one after this
+    run read the budget, so the reservation is refused and nothing is reserved."""
+    from app.modules.pipeline.pause_store import BackoffNotElapsed
+
+    h, job = _BudgetHarness(fleet), _job()
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=1))
+    await h.store.set_due(job.budget_key, h.clock() + 5_000)
+    with pytest.raises(BackoffNotElapsed) as early:
+        await h.judge.reserve(job, attempt=1, stale_ms=60_000)
+    assert 4.9 <= early.value.wait_s <= 5.0
+    h.clock.advance(5_001)
+    assert await h.judge.reserve(job, attempt=1, stale_ms=60_000) == 1

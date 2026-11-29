@@ -433,6 +433,8 @@ class Coordinator:
 
         A forced claim (a user's redrive) gives the revision a fresh pause budget; an automatic one keeps it,
         so a revision whose budget is spent cannot start over by being dispatched again."""
+        # The claim clears the stage's reason; a failed reset puts the earlier one back.
+        previous = await self._states.get(job.state_key) if job.force and self._pause_store is not None else None
         claimed = await self._claim_state(job, only_from)
         if claimed is None:
             return None
@@ -443,7 +445,10 @@ class Coordinator:
             except Exception:
                 self._logger.exception("Could not reset the pause budget of %s; releasing the claim", job.state_key)
                 try:
-                    await self._states.cas(job.state_key, expected=ProgressStatus.QUEUED, new=claimed_from)
+                    await self._states.cas(
+                        job.state_key, expected=ProgressStatus.QUEUED, new=claimed_from,
+                        patch=StageStatePatch(reason=previous.reason) if previous is not None else None,
+                    )
                 except Exception:  # The sweeper covers an unreleased claim.
                     self._logger.exception("Could not release the claim on stage job %s", job.job_id)
                 raise StageBudgetResetError(job.job_id) from None

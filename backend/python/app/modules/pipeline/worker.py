@@ -40,7 +40,7 @@ from app.modules.pipeline.pause_budget import (
     shared_refusal_reason,
 )
 from app.modules.pipeline.pause_judge import PauseJudge
-from app.modules.pipeline.pause_store import PauseStoreUnavailable
+from app.modules.pipeline.pause_store import BackoffNotElapsed, PauseStoreUnavailable
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import (
     Deadline,
@@ -399,7 +399,8 @@ class StageJobHandler:
                 raise StageInBackoff(f"stage job {job.job_id} waits for its backoff", delay_s=wait, log_level=logging.DEBUG)
             refusal = None if job.force else await self._pause.spent(job, prior)
             if refusal is not None:
-                await self._pause.finalize(job)
+                # The attempt it would claim: a reset that fenced the state's older runs must not fence this refusal.
+                await self._pause.finalize(job, attempt=state.attempt + 1)
         except PauseStoreUnavailable as exc:
             if job.force:
                 return None, None
@@ -507,7 +508,7 @@ class StageJobHandler:
             if judgement is not None and judgement.decision.verdict.is_fail:
                 # The budget is spent: a poison document, a lone job at the send cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
-                await self._pause.finalize(job, judgement.scope)
+                await self._pause.finalize(job, judgement.scope, attempt=attempt)
                 await self._fail(job, stage, reason, attempt=attempt)
                 return
             verdict = judgement.decision.verdict if judgement is not None else None
@@ -573,6 +574,14 @@ class StageJobHandler:
             return None
         try:
             return await self._pause.reserve(job, attempt=attempt, stale_ms=int(2 * stage.budget_s * 1000))
+        except BackoffNotElapsed as early:
+            # Another record of the same content stored a later due time since this run read the budget: hand the job back
+            # without a send, the claim settled QUEUED.
+            await self._settle(job, ProgressStatus.QUEUED, attempt=attempt, reason="waiting for its backoff")
+            self._count(job.stage, "paused")
+            raise StageInBackoff(
+                f"stage job {job.job_id} waits for its backoff", delay_s=early.wait_s, log_level=logging.DEBUG
+            ) from None
         except PauseStoreUnavailable as exc:
             if job.force:
                 return None
@@ -594,7 +603,7 @@ class StageJobHandler:
     async def _clear_pause(self, job: StageJob, attempt: int) -> None:
         """A COMPLETED or SKIPPED revision starts its pause budget over, unless a later attempt has written it since."""
         if self._pause is not None:
-            await self._pause.clear(job, attempt=attempt)
+            await self._pause.release(job, attempt=attempt)
 
     async def _redrive_capped(self, scope: str, state_keys: Sequence[str], episode: str = "") -> None:
         """Jobs the charged cap failed in the window of a key hold: the key was the problem, not the document. Each is

@@ -61,8 +61,9 @@ async def test_a_finalized_budget_keeps_its_long_ttl_and_later_writes_do_not_sho
     await client.expire(key, 100)
     await store.finalize(KEY)  # a refused re-dispatch refreshes the horizon
     assert await client.ttl(key) > PAUSE_TTL_SECONDS
-    assert await store.clear(KEY, attempt=9)
-    assert await store.get(KEY) is None, "a completion still deletes it"
+    await store.release_run(KEY, run="9")
+    state = await store.get(KEY)
+    assert state is not None and state.final, "a completion gives up its reservation only; the spent budget stays"
 
 
 async def test_a_spent_budget_cannot_be_revived_by_an_epoch(fleet) -> None:

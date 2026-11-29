@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from app.modules.pipeline.models import Priority, StageJob, StageOutcome, StageResult
 from app.modules.pipeline.pause_budget import PauseLimits, Verdict
 from app.modules.pipeline.pause_judge import PauseJudge
-from app.modules.pipeline.pause_store import PauseStore
+from app.modules.pipeline.pause_store import PauseStore, ResetResult
 from app.services.llm_gateway.fleet_breaker import (
     FleetBreaker,
     provider_pk,
@@ -260,7 +260,7 @@ class World:
         )
         if ok:
             job.done, job.at = "OK", self.now
-            await self.judge.clear(self.stage_jobs[index], attempt=job.sends)
+            await self.judge.release(self.stage_jobs[index], attempt=job.sends)
             return
         if trial:
             job.trials += 1
@@ -289,7 +289,9 @@ class World:
             for other_key in judgement.redrive:
                 other = next((j for i, j in self.jobs.items() if self.stage_jobs[i].state_key == other_key), None)
                 if other is not None and other.done == "FAILED3":
-                    await self.judge.new_epoch(self.stage_jobs[other.index])
+                    reset = await self.judge.new_epoch(self.stage_jobs[other.index])
+                    if reset is ResetResult.NO_EPOCH_LEFT:
+                        continue  # still spent: the budget keeps it FAILED
                     other.done = None
                     self.at(self.now, "wake", other.index)
             self._schedule_tick()

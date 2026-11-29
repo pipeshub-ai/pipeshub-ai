@@ -458,6 +458,7 @@ async def test_a_failed_forced_reset_fails_the_reindex_and_releases_the_claim(fl
         await world.coordinators[0].redrive(world.jobs["p"].view, "classify", priority=Priority.BULK, force=True)
     state = await world.states.get(world.jobs["p"].state_key)
     assert state is not None and state.status is ProgressStatus.FAILED, "the claim was released, not left QUEUED"
+    assert state.reason and "3 times" in state.reason, "the earlier failure explanation is back, not cleared by the claim"
     monkeypatch.undo()
     assert await world.coordinators[0].redrive(world.jobs["p"].view, "classify", priority=Priority.BULK, force=True), "a retry works"
 
