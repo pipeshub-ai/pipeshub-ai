@@ -81,6 +81,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1156.0",
     "@azure/storage-blob": "^12.34.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@node-saml/node-saml": "^5.2.0",
     "@node-saml/passport-saml": "^5.1.1",
     "@pipeshub-ai/mcp": "4.11.0",
     "@qdrant/js-client-rest": "^1.20.0",
