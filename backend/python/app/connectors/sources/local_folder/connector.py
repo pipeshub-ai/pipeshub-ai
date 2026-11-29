@@ -380,10 +380,15 @@ class FolderConnector(BaseConnector):
         """The descriptor a content read gets."""
         return self._open_fd(rel)
 
-    def _stream_verifier(self, rel: str) -> Any:  # noqa: ANN401
-        """Something with ``update(bytes)`` and ``finish()`` that checks a content read as it goes (``finish`` raises when the bytes are not the right ones),
-        or None; a connector that holds a record of what a file must contain overrides it."""
-        return None
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+        """For a content read just opened as ``fd``: something with ``update(bytes)`` and ``finish()`` that checks the read as it goes (``finish`` raises when
+        the bytes are not the right ones), or None, and headers that let the receiver check it too (a length and a digest). A connector that holds a
+        record of what a file must contain overrides it."""
+        return None, {}
+
+    def _force_reindex(self, rel: str) -> bool:
+        """Whether this file's record is sent again even though nothing about the file changed (its stored bytes were made again, say)."""
+        return False
 
     async def _before_delete(self) -> None:
         """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
@@ -458,7 +463,8 @@ class FolderConnector(BaseConnector):
                 continue
             old = prev.get(e.rel)
             # Unchanged: the same stamp and size, or (where the row's sha is known) the same sha; a known different sha is a change whatever the stamp says.
-            if old and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
+            forced = self._force_reindex(e.rel)  # a file the connector knows must be sent again whatever the stamp, the size or the sha say
+            if old and not forced and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
                 manifest[e.rel] = old
                 continue
             try:
@@ -477,7 +483,7 @@ class FolderConnector(BaseConnector):
                 manifest[e.rel] = (e.mtime_ns, e.size, "")  # known skip
                 continue
             manifest[e.rel] = (e.mtime_ns, e.size, sha)
-            if old and old[2] == sha:
+            if old and old[2] == sha and not forced:
                 continue  # touched, content identical
             pending.append((e, sha))
 
@@ -623,23 +629,27 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"File unavailable: {last}")
         name = rel.rsplit("/", 1)[-1]
 
-        verifier = self._stream_verifier(opened)
+        verifier, extra_headers = self._stream_info(fd)
+
+        def read_next(f: Any) -> bytes:  # noqa: ANN401
+            chunk = f.read(CHUNK)
+            if chunk and verifier is not None:
+                verifier.update(chunk)  # hashed in the reading thread, off the event loop
+            return chunk
 
         async def body() -> AsyncGenerator[bytes, None]:
             with os.fdopen(fd, "rb") as f:
-                chunk = await asyncio.to_thread(f.read, CHUNK)
+                chunk = await asyncio.to_thread(read_next, f)
                 while chunk:
-                    following = await asyncio.to_thread(f.read, CHUNK)
-                    if verifier is not None:
-                        verifier.update(chunk)
-                        if not following:
-                            verifier.finish()  # at the end of the file, before its last chunk goes out: a mismatch fails the read
+                    following = await asyncio.to_thread(read_next, f)
+                    if verifier is not None and not following:
+                        verifier.finish()  # at the end of the file, before its last chunk goes out: a mismatch fails the read
                     yield chunk
                     chunk = following
 
         return StreamingResponse(
             body(), media_type=record.mime_type or "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"'},
+            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"', **extra_headers},
         )
 
     # -------------------------------------------------------- lifecycle

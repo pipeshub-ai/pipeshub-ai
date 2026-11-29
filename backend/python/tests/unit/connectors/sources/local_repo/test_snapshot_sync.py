@@ -244,7 +244,7 @@ async def test_a_damaged_object_of_the_right_size_is_never_indexed_as_the_rows_b
     world.repair_objects()  # the repair pass makes it again from the tree file, after checking its sha
     assert obj.read_text() == "x = 1\n"
     await c.run_sync()
-    assert graph.records["a.py"].external_revision_id == sha("x = 1\n")
+    assert graph.records["a.py"].external_revision_id.startswith(sha("x = 1\n"))  # a repaired file's record is sent with a revision that is new
 
 
 async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch):
@@ -369,3 +369,70 @@ async def test_a_snapshot_full_sync_keeps_the_links_of_a_committed_file_it_could
         unlinked = await full_sync_unlinks(c, graph)
     assert "gone.py" in graph.deleted and "gone.py" not in graph.records
     assert unlinked & {"lib", "lib/util.py"} == set()  # committed and still stored: unreadable this run is not gone
+
+
+async def test_a_repair_that_cannot_be_done_keeps_the_path_and_its_record_and_asks_the_client_for_the_bytes(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n", "b.py": "y = 2\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    obj = world._object(sha("x = 1\n"))
+    (world.current_tree() / "a.py").write_text("x = 9\n")  # damaged in place: the tree file shares the object's inode, so there is no intact source
+    world.report_damaged_object(sha("x = 1\n"))  # what a read that found the object damaged does
+    world.repair_objects()
+    assert sorted(p for p, *_ in world.snapshot_entries(world.generation())) == ["a.py", "b.py"]  # still in the generation
+    await c.run_sync()
+    assert "a.py" in graph.records and "a.py" not in graph.deleted  # its record is kept, not retired
+    d = world.diff([{"path": "a.py", "sha256": sha("x = 1\n"), "size": 6}], False, [])
+    assert d.upload == ["a.py"]  # and the client is asked for it again
+    push(world, **{"a.py": "x = 1\n"})
+    assert world.snapshot_row(world.generation(), "a.py")[0] == sha("x = 1\n") and world._object(sha("x = 1\n")).read_text() == "x = 1\n"
+
+
+async def test_a_repaired_object_makes_the_next_sync_send_its_record_again(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    first = graph.records["a.py"].external_revision_id
+    world._object(sha("x = 1\n")).unlink()
+    assert world.repair_objects() == 1
+    await c.run_sync()
+    assert graph.records["a.py"].external_revision_id != first and world.resend_paths() == set()  # sent again with a new revision, then forgotten
+    count = len(graph.new_calls)
+    await c.run_sync()
+    assert len(graph.new_calls) == count  # and not again
+
+
+async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkeypatch):
+    import asyncio
+    import threading
+
+    push(world, **{"a.csv": "a,b\n" * 200000})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector(extra_sync={"max_file_size_mb": 64})
+    await c.run_sync()
+    seen = set()
+    real_update = hashlib_update = None
+    loop_thread = threading.get_ident()
+    import hashlib
+
+    real = hashlib.sha256
+
+    class Spy:
+        def __init__(self):
+            self.h = real()
+
+        def update(self, b):
+            seen.add(threading.get_ident())
+            self.h.update(b)
+
+        def hexdigest(self):
+            return self.h.hexdigest()
+
+    monkeypatch.setattr("app.connectors.sources.local_repo.connector.hashlib", type("H", (), {"sha256": staticmethod(Spy)}))
+    response = await c.stream_record(graph.records["a.csv"])
+    async for _ in response.body_iterator:
+        pass
+    assert seen and loop_thread not in seen and asyncio.get_running_loop()
+    assert response.headers["X-Content-SHA256"] == sha("a,b\n" * 200000) and response.headers["Content-Length"] == str(len("a,b\n" * 200000))

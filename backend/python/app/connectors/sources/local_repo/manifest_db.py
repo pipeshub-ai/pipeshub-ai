@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS history (path TEXT NOT NULL, sha TEXT NOT NULL, size 
 CREATE TABLE IF NOT EXISTS pins (id INTEGER PRIMARY KEY AUTOINCREMENT, g INTEGER NOT NULL, lease_until REAL NOT NULL, owner TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS sync_cursor (connector_id TEXT PRIMARY KEY, g_synced INTEGER NOT NULL, fingerprint TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS gc_candidates (sha TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS resend (path TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS damaged (path TEXT PRIMARY KEY, sha TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_born ON files (born);
 CREATE INDEX IF NOT EXISTS files_sha_all ON files (sha);
 CREATE INDEX IF NOT EXISTS history_died ON history (died);
@@ -147,6 +149,11 @@ class ManifestDB:
         r = conn.execute("SELECT sha, size, blocks, mtime_ns, born FROM files WHERE path = ? AND state = ?", (path, COMMITTED)).fetchone()
         if r is not None:
             conn.execute("INSERT OR IGNORE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)", (path, *r))
+
+    @staticmethod
+    def is_damaged(conn: sqlite3.Connection, path: str) -> bool:
+        """Whether the bytes of this path's committed row could not be made again here (the client is asked for them)."""
+        return conn.execute("SELECT 1 FROM damaged WHERE path = ?", (path,)).fetchone() is not None
 
     @staticmethod
     def has_below(conn: sqlite3.Connection, folder: str) -> bool:

@@ -28,6 +28,7 @@ from app.connectors.sources.local_folder.connector import _ext_allowed
 from app.connectors.sources.local_repo import code_rule, snapshot_walk, store
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
 
@@ -144,16 +145,14 @@ class LocalRepoConnector(FolderConnector):
             with os.fdopen(fd, "rb") as f:
                 return f.read().decode("utf-8", "replace")
 
+        self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
         rows = repo.snapshot_entries(g)
         out = [e for e in snapshot_walk.entries(rows, read_gitignore, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
                if _ext_allowed(e.rel, sync_filters)]
         return out
 
-    def _row_of(self, rel: str) -> tuple[str, int, int] | None:
-        lease = getattr(self, "_lease", None)
-        repo = self._repo()
-        g = lease["g"] if lease is not None else repo.generation()
-        return repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))  # noqa: SLF001 - ids are in safe_name form
+    def _force_reindex(self, rel: str) -> bool:
+        return rel in getattr(self, "_resend", {})
 
     def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
         sha, binary = super()._inspect(entry)
@@ -164,15 +163,15 @@ class LocalRepoConnector(FolderConnector):
             raise scan.PathRefused("the stored bytes are not what their row says")
         return sha, binary
 
-    def _stream_verifier(self, rel: str) -> Any:  # noqa: ANN401
-        """In snapshot mode every content read, whatever its size, is hashed as it is served and checked against the row's sha at the end of the file,
-        before the last chunk goes out: a mismatch fails the read, and the object is taken away for the repair pass. Nothing is buffered."""
-        if not self._reads_snapshots():
-            return None
-        row = self._row_of(rel)
-        if row is None:
-            return None
-        repo, expected = self._repo(), row[0]
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+        """In snapshot mode every content read, whatever its size, carries its length and the row's sha-256 in headers, so the receiver can refuse a short
+        or wrong body whatever happens to the stream in between, and is hashed as it is served and checked at the end of the file, before the last chunk
+        goes out. The sha and size are the ones captured when the object was opened (a commit that lands meanwhile changes neither). Nothing is buffered."""
+        opened = self._opened.pop(fd, None) if hasattr(self, "_opened") else None
+        if opened is None:
+            return None, {}
+        expected, size = opened
+        repo = self._repo()
 
         class Check:
             def __init__(self) -> None:
@@ -183,15 +182,23 @@ class LocalRepoConnector(FolderConnector):
 
             def finish(self) -> None:
                 if self.h.hexdigest() != expected:
-                    repo.report_damaged_object(expected)
+                    repo.report_damaged_object(expected)  # the object whose bytes were read, and no other
                     raise scan.PathRefused("the stored bytes are not what their row says")
 
-        return Check()
+        return Check(), {"Content-Length": str(size), "X-Content-SHA256": expected}
 
-    def _open_fd(self, rel: str) -> int:
-        """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""
+    def _open_for_reading(self, rel: str) -> int:
+        """A content read: the descriptor, and (in snapshot mode) the sha and size of the row it was opened for, remembered for ``_stream_info``."""
         if not self._reads_snapshots():
-            return super()._open_fd(rel)
+            return super()._open_for_reading(rel)
+        fd, row = self._open_row(rel)
+        if not hasattr(self, "_opened"):
+            self._opened: dict[int, tuple[str, int]] = {}
+        self._opened[fd] = (row[0], row[1])
+        return fd
+
+    def _open_row(self, rel: str) -> tuple[int, tuple[str, int, int]]:
+        """Open the object of the row at the sync's generation (outside a sync, at the current one): the descriptor and the row it was opened for."""
         lease = getattr(self, "_lease", None)
         repo = self._repo()
         try:
@@ -199,9 +206,15 @@ class LocalRepoConnector(FolderConnector):
             row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))  # noqa: SLF001 - ids are in safe_name form
             if row is None:
                 raise scan.PathRefused("no such file at this generation")
-            return repo.open_object(row[0], row[1])
+            return repo.open_object(row[0], row[1]), row
         except store.StoreError as exc:
             raise scan.PathRefused(f"cannot open: {exc.reason}") from exc
+
+    def _open_fd(self, rel: str) -> int:
+        """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""
+        if not self._reads_snapshots():
+            return super()._open_fd(rel)
+        return self._open_row(rel)[0]
 
     async def _load_config(self) -> None:
         await super()._load_config()
@@ -259,6 +272,10 @@ class LocalRepoConnector(FolderConnector):
             os.close(fd)
 
     async def _sync_finished(self, live: dict[str, int], walked: set[str] | None = None) -> None:
+        sent = getattr(self, "_resend", None)
+        if sent:  # sent again this run: forgotten
+            await asyncio.to_thread(self._repo().clear_resend, set(sent.values()))
+            self._resend = {}
         # What `status` shows: the files left out altogether, by reason.
         repo = store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
         excluded = {rel: why for rel, why in {**repo.meta().get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
@@ -284,6 +301,10 @@ class LocalRepoConnector(FolderConnector):
 
     def _file_record(self, entry: scan.Entry, sha: str, manual_only: bool):  # noqa: ANN202, FBT001
         rec = super()._file_record(entry, sha, manual_only)
+        if rec is not None and self._force_reindex(entry.rel):
+            # The record's revision is the file's sha, and a record whose revision did not change keeps its indexing status, so a record that is sent
+            # again because its stored bytes were made again carries a revision that differs, and is queued for indexing like any changed file.
+            rec.external_revision_id = f"{sha}+{get_epoch_timestamp_in_ms()}"
         if isinstance(rec, FileRecord):
             self._read_text_as_text(rec)
         # An image (SVG included) is described by a vision model; with none set up (a fresh standalone) its record would fail and with it the
