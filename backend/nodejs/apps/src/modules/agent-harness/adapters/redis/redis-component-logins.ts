@@ -96,6 +96,10 @@ export function componentAclCommand(
  * the configuration-change channel, and nothing else: every configuration secret is NOPERM, so a foothold in the
  * proxy cannot dump the KV store even before it would have to decrypt it. Applied idempotently on every publish.
  *
+ * A user exists only while it is recorded (`componentLoginRecordKey`): it is recorded before it is created and
+ * unrecorded only after it is deleted, so a failed or interrupted step, on this replica or another, leaves at worst a
+ * recorded user that no longer exists, which a later publish unrecords.
+ *
  * A store that refuses `ACL SETUSER` (R38IDENT-FU-12) is accepted when the component's own login already works
  * there: its operator created the user. Otherwise `ComponentLoginMissing` says what the operator must do.
  */
@@ -149,13 +153,14 @@ export class RedisComponentLogins implements ComponentStoreLogins {
   }
 
   /**
-   * Records the key's user, then creates it and records it again in one transaction, as retirement deletes and
-   * unrecords one: another replica's retirement can then fall only before or after both, so a user exists only while
-   * it is recorded. A user change is an ACL command, which a script may not run, hence MULTI. Redis does not roll back
-   * the other commands of a transaction when one fails as it runs, so the record is written on its own first: a record
-   * Redis cannot write (WRONGTYPE) fails the apply before any user exists, and a record write that fails inside the
-   * transaction fails it with the user already recorded. Returns what refused the user, or null. A user Redis refuses
-   * while queueing aborts the transaction; a recorded user that does not exist is harmless: retiring it deletes nothing.
+   * Records the key's user, then creates it in one transaction that rewrites the record entry: retirement unrecords a
+   * user only once it is gone and the record is unchanged since it looked (`unrecordIfGone`), and an `SADD` of a member
+   * already there leaves the key untouched for WATCH, hence `SREM` then `SADD`. A user change is an ACL command, which a
+   * script may not run, hence MULTI. Redis does not roll back the other commands of a transaction when one fails as it
+   * runs, so the record is written on its own first: a record Redis cannot write (WRONGTYPE) fails the apply before any
+   * user exists, and one that fails inside the transaction is written again before the apply fails, since a retirement
+   * may have unrecorded the user in between. Returns what refused the user, or null. A user Redis refuses while
+   * queueing aborts the transaction; a recorded user that does not exist is harmless: retiring it deletes nothing.
    */
   private async applyUser(
     component: SandboxPlaneComponent,
@@ -172,12 +177,19 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     await this.client().call('SADD', record, username);
     let results: Array<[Error | null, unknown]>;
     try {
-      results = await this.transaction([command, ['SADD', record, username]]);
+      results = await this.transaction([
+        command,
+        ['SREM', record, username],
+        ['SADD', record, username],
+      ]);
     } catch (refused) {
       return refused instanceof Error ? refused : new Error(String(refused));
     }
-    const recordFailed = results[1]?.[0] ?? null;
-    if (recordFailed !== null) throw recordFailed;
+    const recordFailed = results[1]?.[0] ?? results[2]?.[0] ?? null;
+    if (recordFailed !== null) {
+      await this.client().call('SADD', record, username);
+      throw recordFailed;
+    }
     return results[0]?.[0] ?? null;
   }
 
@@ -198,7 +210,8 @@ export class RedisComponentLogins implements ComponentStoreLogins {
    * key's while a rotation runs), but only when `stillCurrent` confirms, after the record was read, that the document
    * is sealed under this process's key. A replica that writes the document does so before it records its user, so a
    * replica still on an older key that finds the newer user in the record finds the newer document too, and deletes
-   * nothing. Each user is deleted and unrecorded in one transaction (see `applyUser`).
+   * nothing. A user is deleted first and unrecorded only once it is gone (`unrecordIfGone`), never in one step: a
+   * failed or interrupted retirement leaves it recorded, and the next publish finishes it.
    */
   private async retireOtherUsers(
     component: SandboxPlaneComponent,
@@ -217,23 +230,19 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       `^pipeshub-${COMPONENT_NAMES[component]}-[0-9a-f]{12}$`,
     );
     let retired = 0;
-    for (const member of others) {
-      if (!shape.test(member)) {
-        await this.client().call('SREM', record, member);
-        continue;
+    let watching: WatchingConnection | null = null;
+    try {
+      for (const member of others) {
+        if (!shape.test(member)) {
+          await this.client().call('SREM', record, member);
+          continue;
+        }
+        await this.client().call('ACL', 'DELUSER', member);
+        watching ??= this.watchingConnection();
+        if (await unrecordIfGone(watching, record, member)) retired += 1;
       }
-      const results = await this.transaction([
-        ['ACL', 'DELUSER', member],
-        ['SREM', record, member],
-      ]);
-      const refused = results[0]?.[0] ?? null;
-      if (refused !== null) {
-        // The user may still exist, so it stays recorded for the next publish to retire. An ACL denial aborts the
-        // transaction while queueing; one as it runs needs the ACL rules changed between MULTI and EXEC.
-        await this.client().call('SADD', record, member);
-        throw refused;
-      }
-      retired += 1;
+    } finally {
+      watching?.client.disconnect();
     }
     if (retired > 0) {
       this.logger.info('agent_harness.component_login_retired', {
@@ -241,6 +250,23 @@ export class RedisComponentLogins implements ComponentStoreLogins {
         retired,
       });
     }
+  }
+
+  /**
+   * A connection of its own for WATCH, which the shared client cannot hold: any EXEC or UNWATCH on it clears every
+   * watch. Commands in flight when it drops are failed, not resent (`maxRetriesPerRequest: 0`), and `lost` says it
+   * dropped, so a transaction never runs on a reconnected socket that no longer watches.
+   */
+  private watchingConnection(): WatchingConnection {
+    const client = this.provider.createClient({
+      connectTimeoutMs: 5_000,
+      maxRetriesPerRequest: 0,
+    });
+    const watching = { client, lost: false };
+    client.on('close', () => {
+      watching.lost = true;
+    });
+    return watching;
   }
 
   /** The component's own login, on a connection of its own: the shared client's identity never changes. */
@@ -257,6 +283,35 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       client.disconnect();
     }
   }
+}
+
+interface WatchingConnection {
+  readonly client: RedisClient;
+  lost: boolean;
+}
+
+/**
+ * Unrecords `member` only if it no longer exists and no replica re-applied it since this looked: every apply rewrites
+ * the record entry in the transaction that creates the user, so one that lands after the WATCH aborts the EXEC. A user
+ * that still exists, a re-apply and a dropped connection all leave it recorded. True when it was unrecorded.
+ */
+async function unrecordIfGone(
+  watching: WatchingConnection,
+  record: string,
+  member: string,
+): Promise<boolean> {
+  const { client } = watching;
+  await client.call('WATCH', record);
+  if ((await client.call('ACL', 'GETUSER', member)) !== null) {
+    await client.call('UNWATCH');
+    return false;
+  }
+  if (watching.lost || client.status !== 'ready') return false;
+  const results = await client.multi().call('SREM', record, member).exec();
+  if (results === null) return false;
+  const failed = results[0]?.[0] ?? null;
+  if (failed !== null) throw failed;
+  return true;
 }
 
 /** The user's key, channel and command rules (without the password), for the lane test and the ADR's table. */

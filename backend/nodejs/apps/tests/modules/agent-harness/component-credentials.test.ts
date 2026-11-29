@@ -250,68 +250,113 @@ const ROTATED_BROKER_KEY = crypto.createHash('sha256').update('broker key, rotat
 
 /**
  * A Redis that keeps ACL users and sets, as far as the component logins use it. MULTI/EXEC applies its commands with
- * nothing in between, as Redis does; `afterDelete` runs once a user is deleted, before the caller's next command.
+ * nothing in between, as Redis does, and a connection's WATCH aborts its EXEC once a watched key changed (an SADD that
+ * adds or an SREM that removes, as in Redis). `afterDelete` runs once a user is deleted, before the caller's next
+ * command; each `after` entry runs once, after the first command it matches. `down` fails every command, as a process
+ * that stopped would send none.
  */
 function aclRedis(namespace = '') {
   const users = new Set<string>();
   const sets = new Map<string, Set<string>>();
+  const versions = new Map<string, number>();
   const calls: string[][] = [];
   const hooks: {
     afterDelete: (() => Promise<void>) | null;
+    after: Array<{ when: (args: string[]) => boolean; run: () => Promise<void> | void }>;
     refuseDelete: boolean;
     recordWrongType: boolean;
     recordFailsInTransaction: boolean;
-  } = { afterDelete: null, refuseDelete: false, recordWrongType: false, recordFailsInTransaction: false };
+    down: boolean;
+  } = { afterDelete: null, after: [], refuseDelete: false, recordWrongType: false, recordFailsInTransaction: false, down: false };
   const wrongType = () => new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
   const set = (key: string) => {
     if (!sets.has(key)) sets.set(key, new Set());
     return sets.get(key)!;
   };
+  const touch = (key: string) => versions.set(key, (versions.get(key) ?? 0) + 1);
   const run = (args: string[], inTransaction = false): unknown => {
+    if (hooks.down) throw new Error('Connection is closed.');
     calls.push(args);
     const [command, ...rest] = args;
-    if (command === 'SADD' && (hooks.recordWrongType || (inTransaction && hooks.recordFailsInTransaction))) throw wrongType();
+    const recordWrite = command === 'SADD' || command === 'SREM';
+    if (command === 'SADD' && hooks.recordWrongType) throw wrongType();
+    if (recordWrite && inTransaction && hooks.recordFailsInTransaction) throw wrongType();
     if (command === 'ACL' && rest[0] === 'SETUSER') { users.add(rest[1]!); return 'OK'; }
+    if (command === 'ACL' && rest[0] === 'GETUSER') return users.has(rest[1]!) ? ['flags', ['on']] : null;
     if (command === 'ACL' && rest[0] === 'DELUSER') {
       if (hooks.refuseDelete) throw new Error('NOPERM');
       return users.delete(rest[1]!) ? 1 : 0;
     }
-    if (command === 'SADD') { for (const member of rest.slice(1)) set(rest[0]!).add(member); return 1; }
+    if (command === 'SADD') {
+      let added = 0;
+      for (const member of rest.slice(1)) if (!set(rest[0]!).has(member)) { set(rest[0]!).add(member); added += 1; }
+      if (added > 0) touch(rest[0]!);
+      return added;
+    }
     if (command === 'SMEMBERS') return [...set(rest[0]!)];
-    if (command === 'SREM') return set(rest[0]!).delete(rest[1]!) ? 1 : 0;
+    if (command === 'SREM') {
+      const removed = set(rest[0]!).delete(rest[1]!);
+      if (removed) touch(rest[0]!);
+      return removed ? 1 : 0;
+    }
     throw new Error(`unexpected ${command}`);
   };
-  const afterDelete = async (args: string[][]) => {
+  const afterEach = async (args: string[][]) => {
     const hook = hooks.afterDelete;
     if (hook !== null && args.some((a) => a[0] === 'ACL' && a[1] === 'DELUSER')) {
       hooks.afterDelete = null;
       await hook();
     }
+    for (const entry of [...hooks.after]) {
+      if (!args.some(entry.when)) continue;
+      hooks.after.splice(hooks.after.indexOf(entry), 1);
+      await entry.run();
+    }
   };
-  const call = async (...args: string[]): Promise<unknown> => {
-    const reply = run(args);
-    await afterDelete([args]);
-    return reply;
-  };
-  const multi = () => {
-    const queued: string[][] = [];
-    const chain = {
-      call: (...args: string[]) => { queued.push(args); return chain; },
-      exec: async () => {
-        const results = queued.map((args): [Error | null, unknown] => {
-          try {
-            return [null, run(args, true)];
-          } catch (error) {
-            return [error as Error, null];
-          }
-        });
-        await afterDelete(queued);
-        return results;
-      },
+  const connection = () => {
+    let watched: Map<string, number> | null = null;
+    const call = async (...args: string[]): Promise<unknown> => {
+      if (args[0] === 'WATCH' || args[0] === 'UNWATCH') {
+        if (hooks.down) throw new Error('Connection is closed.');
+        calls.push(args);
+        watched = args[0] === 'WATCH' ? new Map(args.slice(1).map((key) => [key, versions.get(key) ?? 0])) : null;
+        return 'OK';
+      }
+      const reply = run(args);
+      await afterEach([args]);
+      return reply;
     };
-    return chain;
+    const multi = () => {
+      const queued: string[][] = [];
+      const chain = {
+        call: (...args: string[]) => { queued.push(args); return chain; },
+        exec: async () => {
+          if (hooks.down) throw new Error('Connection is closed.');
+          const watches = watched;
+          watched = null;
+          if (watches !== null && [...watches].some(([key, version]) => (versions.get(key) ?? 0) !== version)) return null;
+          const results = queued.map((args): [Error | null, unknown] => {
+            try {
+              return [null, run(args, true)];
+            } catch (error) {
+              return [error as Error, null];
+            }
+          });
+          await afterEach(queued);
+          return results;
+        },
+      };
+      return chain;
+    };
+    return { call, multi };
   };
-  return { provider: { keyNamespace: namespace, getClient: () => ({ call, multi }) }, users, sets, calls, hooks };
+  const opened: Array<{ disconnected: boolean }> = [];
+  const createClient = () => {
+    const state = { disconnected: false };
+    opened.push(state);
+    return { ...connection(), status: 'ready', on: () => undefined, disconnect: () => { state.disconnected = true; } };
+  };
+  return { provider: { keyNamespace: namespace, getClient: (() => { const shared = connection(); return () => shared; })(), createClient }, users, sets, calls, hooks, opened };
 }
 
 describe('Key rotation: a component key moves through a ring, as SECRET_KEY does', () => {
@@ -529,6 +574,76 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
     expect((failed as Error).message).to.match(/^WRONGTYPE/);
     expect(redis.users.size, 'Redis ran SETUSER: EXEC does not roll it back').to.equal(1);
     for (const user of redis.users) expect(redis.sets.get(record)!.has(user), `${user} is recorded`).to.equal(true);
+  });
+
+  // PR #6782 review: the interleavings and partial failures that left an enabled user out of the record for good.
+  const midRotation = () => {
+    const redis = aclRedis();
+    const record = componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:');
+    redis.users.add(userA).add(userB);
+    redis.sets.set(record, new Set([userA, userB]));
+    const done = new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:');
+    const midRoll = new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:', undefined, () => BROKER_KEY);
+    const recorded = (user: string) => redis.sets.get(record)!.has(user);
+    return { redis, record, done, midRoll, recorded };
+  };
+
+  it("a retirement between a replica's record and its create, whose own record write then fails, leaves the user recorded", async () => {
+    const { redis, record, done, midRoll, recorded } = midRotation();
+    redis.hooks.after.push({
+      when: (args) => args[0] === 'SADD' && args[1] === record && args[2] === userA,
+      run: async () => {
+        await done.apply('sandboxBroker', async () => true);
+        redis.hooks.recordFailsInTransaction = true;
+      },
+    });
+    const failed = await midRoll.apply('sandboxBroker', async () => true).catch((error: unknown) => error);
+    expect(redis.hooks.after, 'the interleaving ran').to.deep.equal([]);
+    expect((failed as Error).message).to.match(/^WRONGTYPE/);
+    expect(redis.users.has(userA), 'Redis ran SETUSER').to.equal(true);
+    expect(recorded(userA), 'the user is recorded again before the apply fails').to.equal(true);
+
+    redis.hooks.recordFailsInTransaction = false;
+    await done.apply('sandboxBroker', async () => true);
+    expect(redis.users.has(userA), 'so a publish without the previous key still retires it').to.equal(false);
+    expect(recorded(userA)).to.equal(false);
+  });
+
+  it('a user Redis would not delete stays recorded even when the replica stops before its next command', async () => {
+    const { redis, done, recorded } = midRotation();
+    redis.hooks.refuseDelete = true;
+    redis.hooks.afterDelete = async () => { redis.hooks.down = true; };
+    const failed = await done.apply('sandboxBroker', async () => true).catch((error: unknown) => error);
+    redis.hooks.down = false;
+    expect(redis.users.has(userA)).to.equal(true);
+    expect(recorded(userA), 'no command unrecords a user before its delete succeeded').to.equal(true);
+    expect((failed as Error).message).to.equal('NOPERM');
+  });
+
+  it('a retirement that stops between the delete and the unrecord leaves the user recorded, and the next publish finishes', async () => {
+    const { redis, done, recorded } = midRotation();
+    redis.hooks.afterDelete = async () => { redis.hooks.down = true; };
+    const failed = await done.apply('sandboxBroker', async () => true).catch((error: unknown) => error);
+    expect((failed as Error).message).to.equal('Connection is closed.');
+    redis.hooks.down = false;
+    expect([redis.users.has(userA), recorded(userA)], 'gone, still recorded').to.deep.equal([false, true]);
+    await done.apply('sandboxBroker', async () => true);
+    expect(recorded(userA)).to.equal(false);
+    expect(redis.sets.get(componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:'))!.has(userB)).to.equal(true);
+    expect(redis.opened.every((connection) => connection.disconnected), 'each watching connection is closed').to.equal(true);
+  });
+
+  it("a replica that re-applies the user after the retirement saw it gone aborts the retirement's unrecord", async () => {
+    const { redis, done, midRoll, recorded } = midRotation();
+    redis.hooks.after.push({
+      when: (args) => args[0] === 'ACL' && args[1] === 'GETUSER' && args[2] === userA,
+      run: () => midRoll.apply('sandboxBroker', async () => true),
+    });
+    await done.apply('sandboxBroker', async () => true);
+    expect(redis.hooks.after, 'the interleaving ran').to.deep.equal([]);
+    expect([redis.users.has(userA), recorded(userA)], 'enabled and recorded').to.deep.equal([true, true]);
+    await done.apply('sandboxBroker', async () => true);
+    expect([redis.users.has(userA), recorded(userA)], 'retired once nothing re-applies it').to.deep.equal([false, false]);
   });
 
   it("never deletes a name in the record that is not this component's user shape", async () => {
