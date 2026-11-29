@@ -695,6 +695,37 @@ describe('licence: trial and purchase through the procurement site', () => {
       ]);
     });
 
+    it('adds a checkout once when a write commits but reports failure', async () => {
+      for (const seats of [11, 12, 13, 14]) {
+        await beginCheckout(store, async () => null, store.update, {
+          email: 'buyer@example.com',
+          seats,
+        });
+      }
+      // The first compare-and-set lands but says it did not, as a store whose reply is lost does.
+      let lied = false;
+      const lossy = encryptedUpdate(
+        {
+          get: async <T>(key: string) => (store.data.get(key) ?? null) as T,
+          compareAndSet: async <T>(key: string, expected: T | null, next: T) => {
+            if ((store.data.get(key) ?? null) !== expected) return false;
+            store.data.set(key, next as string);
+            if (lied) return true;
+            lied = true;
+            return false;
+          },
+        },
+        ivEncryption,
+      );
+      await beginCheckout(store, async () => null, lossy, {
+        email: 'buyer@example.com',
+        seats: 15,
+      });
+      expect(tokens(await store.read(CHECKOUT_KEY))).to.deep.equal(
+        [15, 14, 13, 12, 11].map(tokenFor),
+      );
+    });
+
     it('answers 502 when the stored list keeps moving', async () => {
       const moving = encryptedUpdate(
         {

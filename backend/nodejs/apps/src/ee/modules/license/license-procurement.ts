@@ -379,8 +379,12 @@ export async function startCheckout(
   // Checked before anything is kept: a refused answer leaves no claim token.
   if (!isStripeCheckout(checkoutUrl) || !isId(claimToken)) throw unusable();
   const startedAt = new Date().toISOString();
+  // A retry after a write that committed but reported failure must not add this token twice.
   await changeCheckouts(update, (checkouts) =>
-    [{ claimToken, startedAt }, ...checkouts].slice(0, MAX_CHECKOUTS),
+    [
+      { claimToken, startedAt },
+      ...checkouts.filter((c) => c.claimToken !== claimToken),
+    ].slice(0, MAX_CHECKOUTS),
   );
   return { checkoutUrl };
 }
