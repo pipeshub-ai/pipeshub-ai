@@ -10,7 +10,9 @@ not held: the next diff asks for them again).
 from __future__ import annotations
 
 import contextlib
+import logging
 import sqlite3
+import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -99,10 +101,17 @@ class ManifestDB:
         """Once per database: count the rows that already exist (made before ``refs`` did) and set ``physical_bytes`` from them."""
         if conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
             return
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError:
-            return
+        conn.execute("PRAGMA busy_timeout = 50")  # fail fast, so the loop below decides how long to wait
+        for attempt in range(100):  # another process may be writing: wait for it, and say so if it does not let go
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError:
+                if attempt == 99:
+                    logging.getLogger(__name__).warning("local repo: could not count the objects of %s (the database stayed busy); it is counted on a later open", conn.execute("PRAGMA database_list").fetchone()[2])
+                    conn.execute("PRAGMA busy_timeout = 60000")
+                    return
+                time.sleep(0.05)
         try:
             if not conn.execute("SELECT 1 FROM meta WHERE k = 'refs_built'").fetchone():
                 conn.execute("DELETE FROM refs")
@@ -111,10 +120,13 @@ class ManifestDB:
                              "FROM (SELECT sha, size, blocks FROM files UNION ALL SELECT sha, size, blocks FROM history) u GROUP BY sha")
                 conn.execute("UPDATE meta SET v = CAST((SELECT COALESCE(SUM(blocks), 0) FROM refs) AS TEXT) WHERE k = 'physical_bytes'")
                 conn.execute("INSERT INTO meta (k, v) VALUES ('refs_built', '1')")
+                conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('refs_seq', COALESCE((SELECT v FROM meta WHERE k = 'change_seq'), '0'))")
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        finally:
+            conn.execute("PRAGMA busy_timeout = 60000")
 
     @contextlib.contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
@@ -185,6 +197,7 @@ class ManifestDB:
         seq = int(cls.get_meta(conn, "change_seq", "0") or 0) + 1
         cls.set_meta(conn, "change_seq", seq)
         cls.set_meta(conn, "e1_seq", seq)
+        cls.set_meta(conn, "refs_seq", seq)  # a release that counts distinct objects wrote this; one that does not leaves it behind
 
     @staticmethod
     def recount(conn: sqlite3.Connection) -> tuple[int, int]:

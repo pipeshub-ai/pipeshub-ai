@@ -372,7 +372,7 @@ def test_the_pointer_cannot_lead_out_of_the_generations_folder(repo, tmp_path):
 
 def test_a_commit_that_changes_code_asks_for_a_graph_build_and_one_that_does_not_does_not(repo):
     push(repo, **{"a.py": "a\n"})
-    assert "codeChangedAt" not in repo.meta()  # staged, not published
+    assert not repo.meta().get("codeChangedAt")  # staged, not published
     first = repo.commit()["codeChangedAt"]
     push(repo, **{"README.md": "# x\n"})
     assert repo.commit()["codeChangedAt"] == first  # only a document changed

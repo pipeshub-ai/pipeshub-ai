@@ -121,8 +121,12 @@ def test_a_kill_inside_the_rederivation_leaves_it_to_be_done_again(base):
 
 def test_a_kill_between_unlinking_an_object_and_forgetting_its_candidate_leaves_a_candidate_the_next_pass_drops(base):
     repo = seeded(base)
-    repo.store([e("a.py", "def f():\n    return 3\n")])  # the staged version of a.py: the row of the first staged bytes below is replaced
-    repo.store([e("a.py", "def f():\n    return 4\n")])  # the 3-bytes object is now named by no row: a candidate
+    repo.store([e("a.py", "def f():\n    return 4\n")])
+    stale = repo._object(sha("def f():\n    return 3\n"))  # bytes a replaced upload left, named by no row, queued for removal
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("def f():\n    return 3\n")
+    with repo._db().tx() as conn:
+        conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (sha("def f():\n    return 3\n"),))
     orphan = repo._object(sha("def f():\n    return 3\n"))
     assert orphan.is_file()
     rc = child(base, """

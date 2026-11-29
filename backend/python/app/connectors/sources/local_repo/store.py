@@ -465,6 +465,15 @@ class Repo:
             seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
             epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
             e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+        with db.read() as conn:
+            counted = ManifestDB.get_meta(conn, "refs_built") is not None
+            refs_seq = int(ManifestDB.get_meta(conn, "refs_seq", "0") or 0)
+        if counted and seq > refs_seq:
+            # A release that does not count distinct objects wrote here since: its figure for the counter (per row, over what the triggers keep) is
+            # wrong, and its removals subtracted twice. ``refs`` itself is right (the triggers ran under it too), so the counter is set from it.
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])
+                ManifestDB.set_meta(conn, "refs_seq", seq)
         if version is None:
             self._adopt(db, stored)
         elif int(version) > SCHEMA_VERSION:
@@ -529,6 +538,7 @@ class Repo:
         conn.execute("DELETE FROM sync_cursor")  # a cursor's generation no longer names what it read
         count, total = ManifestDB.recount(conn)
         ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])  # the earlier release wrote its own figure over the one the triggers keep
+        ManifestDB.set_meta(conn, "refs_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
         ManifestDB.set_meta(conn, "file_count", count)
         ManifestDB.set_meta(conn, "total_bytes", total)
         for key, name in (("committedAt", "c_committed_at"), ("codeChangedAt", "c_code_changed_at")):
@@ -1392,7 +1402,11 @@ class Repo:
                     done = False
                     break  # a build runs: its objects are not for the sweep
                 try:
-                    for obj in (self.objects / name).iterdir():
+                    try:
+                        listing = list((self.objects / name).iterdir())
+                    except FileNotFoundError:
+                        listing = []  # another process's sweep removed the empty folder between the listing of folders and this lock
+                    for obj in listing:
                         with db.read() as conn:
                             used = ManifestDB.sha_in_use(conn, obj.name)
                         if not used:
@@ -1670,6 +1684,7 @@ class Repo:
             db = self._db(create=True)
             self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
+            self._process_candidates(db)  # bytes no row names any more are gone from the disk before this batch is admitted against it
             admitted = self.budget()
             with _store_lock(base):  # admission: promise this batch part of the free bytes, so a batch of another repository cannot spend the same
                 promised = admitted.available - admitted.reserve - budget.reserved_by_others(base, name)
@@ -1763,6 +1778,7 @@ class Repo:
                     ManifestDB.bump_seq(conn)
                 self._make_durable(written)  # the bytes are on disk before the rows that name them are committed
                 res.held = int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)  # the summary takes it after the rows commit, in a short store-wide section
+            self._process_candidates(db)  # the bytes this batch replaced go now, not at some later pass
         return stored, rejected
 
     def file_limit(self, path: str) -> int:
