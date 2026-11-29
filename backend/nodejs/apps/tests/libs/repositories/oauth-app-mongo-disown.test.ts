@@ -18,6 +18,7 @@ function matches(row: Row, filter: Record<string, any>): boolean {
     if (key === '$or') return (want as Record<string, any>[]).some((f) => matches(row, f));
     if (want === null) return row[key] === undefined || row[key] === null;
     if (want && typeof want === 'object' && '$in' in want) return want.$in.some((v: unknown) => same(row[key], v));
+    if (want && typeof want === 'object' && '$nin' in want) return !want.$nin.some((v: unknown) => same(row[key], v));
     return same(row[key], want);
   });
 }
@@ -52,7 +53,7 @@ describe('MongoOAuthAppRepository.disownInstanceApps', () => {
 
   afterEach(() => sinon.restore());
 
-  it('repairs a dynamic client on the next run when moving it failed', async () => {
+  it('repairs an instance app on the next run when moving it failed', async () => {
     const repo = new MongoOAuthAppRepository();
     moveFails = true;
     await repo.disownInstanceApps(org, shared).catch(() => undefined);
@@ -65,10 +66,30 @@ describe('MongoOAuthAppRepository.disownInstanceApps', () => {
     expect(String(dynamic!.orgId)).to.equal(shared);
     expect(dynamic).to.include({ ownerFormat: APP_OWNER_FORMAT });
     expect(String(dynamic!.createdBy)).to.equal(NO_APP_CREATOR);
-    expect(String(device!.orgId)).to.equal(org);
+    // The device app is an instance client too: it moves with the dynamic ones.
+    expect(String(device!.orgId)).to.equal(shared);
     expect(device).to.include({ ownerFormat: APP_OWNER_FORMAT });
     expect(String(device!.createdBy)).to.equal(NO_APP_CREATOR);
     expect(await repo.disownInstanceApps(org, shared)).to.equal(0);
+  });
+
+  it('moves a device app an earlier release already marked, once', async () => {
+    const device = rows[1]!;
+    Object.assign(device, { createdBy: new Types.ObjectId(NO_APP_CREATOR), ownerFormat: APP_OWNER_FORMAT });
+    const repo = new MongoOAuthAppRepository();
+
+    expect(await repo.disownInstanceApps(org, shared)).to.equal(2);
+    expect(String(device.orgId)).to.equal(shared);
+    expect(await repo.disownInstanceApps(org, shared)).to.equal(0);
+  });
+
+  it('leaves the device app where it is when its store is the same organisation', async () => {
+    const device = rows[1]!;
+    Object.assign(device, { ownerFormat: APP_OWNER_FORMAT });
+    const repo = new MongoOAuthAppRepository();
+
+    expect(await repo.disownInstanceApps(org, org)).to.equal(1);
+    expect(String(device.orgId)).to.equal(org);
   });
 
   it('counts each app once', async () => {

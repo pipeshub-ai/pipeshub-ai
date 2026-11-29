@@ -84,6 +84,42 @@ describe('FirstPartyDeviceAppService', () => {
     expect(bound).to.equal('org-1')
   })
 
+  // Whoever asks first, the app is the instance's: stored where instance clients are, never derived from the caller.
+  it('stores the app in the organisation the instance client store names, and reads it back there (PostgreSQL)', async () => {
+    process.env.DOC_STORE = 'postgres'
+    setIdentityPort({
+      oldestOrgId: async () => {
+        throw new Error('the instance client store names the organisation')
+      },
+    } as any)
+    const seen: Array<string | undefined> = []
+    let stored: Record<string, unknown> | undefined
+    setOAuthAppRepository({
+      findByClientId: async () => {
+        seen.push(getCurrentOrgId())
+        return stored ? { _id: 'a', ...stored } : null
+      },
+      create: async (input: Record<string, unknown>) => {
+        seen.push(getCurrentOrgId())
+        stored = input
+        return input
+      },
+    } as any)
+    service = new FirstPartyDeviceAppService(
+      newLogger(),
+      mockEncryptionService,
+      { getAllowedScopeNamesForRole: sinon.stub().returns([...AgentMcpScopes]) } as any,
+      { mcpScopes: [...AgentMcpScopes] } as any,
+      async () => 'org-1',
+    )
+
+    expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+    expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+    expect(stored?.orgId).to.equal('org-1')
+    // created once; the second call finds it under the same organisation
+    expect(seen).to.deep.equal(['org-1', 'org-1', 'org-1'])
+  })
+
   it('should return the existing client_id without creating another app', async () => {
     sinon.stub(OAuthApp, 'findOne').resolves({
       clientId: FIRST_PARTY_DEVICE_CLIENT_ID,

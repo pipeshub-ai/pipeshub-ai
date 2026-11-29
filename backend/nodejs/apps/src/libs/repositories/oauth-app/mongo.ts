@@ -234,27 +234,34 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       ownerFormat: null,
       $or: [{ isDynamic: true }, { clientId: FIRST_PARTY_DEVICE_CLIENT_ID }],
     })
-      .select('_id isDynamic')
-      .lean<{ _id: Types.ObjectId; isDynamic?: boolean }[]>();
-    const disowned = {
-      createdBy: oid(NO_APP_CREATOR),
-      ownerFormat: APP_OWNER_FORMAT,
-    };
+      .select('_id')
+      .lean<{ _id: Types.ObjectId }[]>();
     // The marker goes in the same write as every change it certifies: a write that fails leaves the
     // app unmarked, so the next run repairs it.
-    const dynamic = apps.filter((a) => a.isDynamic === true).map((a) => a._id);
-    const device = apps.filter((a) => a.isDynamic !== true).map((a) => a._id);
-    if (dynamic.length > 0) {
+    if (apps.length > 0) {
       await OAuthApp.updateMany(
-        { _id: { $in: dynamic } },
-        { $set: { ...disowned, orgId: oid(dynamicClientOrgId) } },
+        { _id: { $in: apps.map((a) => a._id) } },
+        {
+          $set: {
+            createdBy: oid(NO_APP_CREATOR),
+            ownerFormat: APP_OWNER_FORMAT,
+            orgId: oid(dynamicClientOrgId),
+          },
+        },
       );
     }
-    if (device.length > 0) {
-      await OAuthApp.updateMany({ _id: { $in: device } }, { $set: disowned });
-    }
+    if (dynamicClientOrgId === orgId) return apps.length;
+    // A device app an earlier release already marked still sits in `orgId`; it moves without counting twice.
+    const { modifiedCount } = await OAuthApp.updateMany(
+      {
+        orgId: oid(orgId),
+        clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
+        _id: { $nin: apps.map((a) => a._id) },
+      },
+      { $set: { orgId: oid(dynamicClientOrgId) } },
+    );
     // Each app once, as PostgreSQL's one UPDATE counts.
-    return apps.length;
+    return apps.length + modifiedCount;
   }
 
   async setDynamicGrant(
