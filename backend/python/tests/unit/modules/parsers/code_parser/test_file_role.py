@@ -227,6 +227,7 @@ _HANDWRITTEN = {
     "webpack loader source": b"/** @type {import('webpack').LoaderDefinition} */\nmodule.exports = function (source) {\n  return `__webpack_require__(${JSON.stringify(source)})`;\n};\n",
     "webpack's own source": b"'use strict';\nexports.require = \"__webpack_require__\";\nexports.moduleCache = '__webpack_module_cache__';\n",
     "c comment box": b"/******/\n/* hand-written */\nint main(void) { return 0; }\n",
+    "string literal naming the marker": b'assert detect(b"// webpackBootstrap")\n',
     "c banner": b"/*******/\nint x;\n",
     "c comment box with trailing blank": b"/******/ \nint main(void) { return 0; }\n",
     "c comment box with trailing tab": b"/******/\t\nint main(void) { return 0; }\n",
