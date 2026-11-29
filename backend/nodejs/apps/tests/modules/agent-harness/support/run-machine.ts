@@ -12,7 +12,6 @@ import { InMemoryRunWakeup } from '../../../../src/modules/agent-harness/adapter
 import { InteractionService } from '../../../../src/modules/agent-harness/application/interaction-service';
 import { HarnessConflictError } from '../../../../src/modules/agent-harness/domain/errors';
 import {
-  personWaitDeadline,
   waitForPersonMs,
   canWorkerTransition,
   CommitBatch,
@@ -22,7 +21,6 @@ import {
   TERMINAL_RUN_STATUSES,
   WORKER_OWNED_RUN_STATUSES,
 } from '../../../../src/modules/agent-harness/domain/execution';
-import { personWaitWindowMs } from '../../../../src/modules/agent-harness/domain/run-policy-fields';
 import { RESUMABLE_RUN_STATUSES } from '../../../../src/modules/agent-harness/domain/interactions';
 import { STEERABLE_RUN_STATUSES } from '../../../../src/modules/agent-harness/domain/steering';
 import { describeViolations, journalHistoryViolations } from '../../../support/harness/journal-history';
@@ -684,14 +682,11 @@ export class RunModel {
     };
     switch (step) {
       case 'suspend_approval': {
-        // FIX-P1-F3: a person's wait holds the working time and keeps the run answerable for the window.
-        const held = personWaitDeadline(
-          { absoluteDeadlineAt: run.deadline },
-          this.now,
-          personWaitWindowMs({}, waitForPersonMs()),
-        );
-        run.deadline = held.absoluteDeadlineAt;
-        run.workLeft = held.workLeftMs ?? null;
+        // FIX-P1-F3, stated here rather than read from the store's helper so a regression in it cannot agree with
+        // itself: the run keeps the working time it has left and stays answerable for the deployment's wait window
+        // (never less than its working deadline gave it).
+        run.workLeft = Math.max(0, run.deadline - this.now);
+        run.deadline = Math.max(run.deadline, this.now + waitForPersonMs());
         leave('waiting_approval');
         run.attempts = 0;
         return;
