@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from app.services.permissions.scope_fields import (
@@ -20,6 +22,9 @@ from app.services.vector_db.redis.utils import (
     hash_doc_to_payload,
     vector_point_to_hash_fields,
 )
+
+if TYPE_CHECKING:
+    from app.services.vector_db.opensearch.opensearch import OpenSearchService
 
 FIELDS = ScopeFields(Stamp.OVERRIDE, ("a", "b"), ("b",))
 
@@ -59,7 +64,10 @@ def test_the_scope_indexes_are_separate_so_they_can_be_gated() -> None:
 async def test_the_registry_creates_the_scope_indexes_only_while_scope_fields_are_written(monkeypatch, on: bool) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
-    from app.services.vector_db.collection_registry import CollectionRegistry
+    from app.services.vector_db.collection_registry import (
+        CollectionRegistry,
+        _IndexRetryBackoff,
+    )
 
     if on:
         monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
@@ -67,14 +75,16 @@ async def test_the_registry_creates_the_scope_indexes_only_while_scope_fields_ar
         monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
     svc = MagicMock()
     svc.create_index = AsyncMock()
+    svc.existing_payload_indexes = AsyncMock(return_value=None)
     reg = CollectionRegistry.__new__(CollectionRegistry)
     reg._vector_db_service, reg._logger, reg._fence_missing = svc, MagicMock(), set()
+    reg._indexed, reg._index_retry = {}, _IndexRetryBackoff()
     await CollectionRegistry._ensure_payload_indexes(reg, "c")
     made = {c.kwargs["field_name"] for c in svc.create_index.await_args_list}
     assert ("pathIds" in made) is on and "connectorIds" in made and "grantTokens" not in made
 
 
-def _opensearch(mapping: dict):  # noqa: ANN202
+def _opensearch(mapping: dict) -> OpenSearchService:
     from unittest.mock import AsyncMock, MagicMock
 
     from app.services.vector_db.opensearch.opensearch import OpenSearchService

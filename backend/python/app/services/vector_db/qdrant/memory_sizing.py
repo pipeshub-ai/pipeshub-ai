@@ -10,6 +10,13 @@ memory, each new query reads them back from disk, and concurrent queries queue
 on that disk. The full-precision vectors are not in this working set: a query
 reads only the few it rescores.
 
+Qdrant 1.19+ memory tiers move a structure in or out of that set. ``pinned``
+and ``cached`` count toward it (full-precision vectors included, when cached).
+``cold`` does not: the operator chose to read it from disk on demand, and for the
+originals that leaves only the rescoring reads, which were never counted. A
+structure without a tier keeps the figure above whatever its legacy ``on_disk``
+flag says, because every query walks it either way.
+
 The per-point figures below were measured on a 5.08M-point collection (1536
 dimensions, int8 scalar quantization, HNSW m=16, five keyword payload indexes).
 The estimate lands within about 5% of the file sizes on disk, on the low side,
@@ -47,6 +54,10 @@ MIN_INDEX_BYTES_TO_WARN = 1 * GIB
 
 _FLOAT32_BYTES = 4
 _BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
+_TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
+_DEFAULT_TURBO_BITS = "bits4"
+_COLD = "cold"
+_HOT_TIERS = ("pinned", "cached")
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)(i?)(b?)\s*$", re.IGNORECASE)
 _UNIT_POWER = {"": 0, "k": 1, "m": 2, "g": 3, "t": 4, "p": 5}
 
@@ -56,6 +67,8 @@ STATUS_UNKNOWN = "unknown"
 
 SOURCE_CONFIGURED = "configured"
 SOURCE_HOST = "host"
+# Qdrant 1.20 reports its cgroup limit as ram_size (checked on 1.20.2), so that figure is the container limit.
+SOURCE_CONTAINER = "container"
 
 
 def parse_memory_size(value: Optional[str]) -> Optional[int]:
@@ -76,24 +89,54 @@ def parse_memory_size(value: Optional[str]) -> Optional[int]:
     return size if size > 0 else None
 
 
-def _quantized_bytes_per_point(dimension: int, quantization: Mapping[str, Any] | None) -> tuple[str, int, bool]:
-    """Return (kind, bytes per point, always_ram) for one dense vector."""
+def _memory(structure: Any) -> str | None:  # noqa: ANN401
+    if not isinstance(structure, Mapping):
+        return None
+    tier = structure.get("memory")
+    return str(tier).lower() if tier else None
+
+
+def payload_index_cold(params: Any) -> bool:  # noqa: ANN401 - raw JSON or the client's typed model
+    """A payload index held on disk: ``memory: cold``, or the legacy ``on_disk: true`` without a tier."""
+    def read(key: str) -> object:
+        return params.get(key) if isinstance(params, Mapping) else getattr(params, key, None)
+
+    tier = read("memory")
+    tier = getattr(tier, "value", tier)
+    if tier:
+        return str(tier).lower() == _COLD
+    return bool(read("on_disk"))
+
+
+def _pinned(cfg: Mapping[str, Any]) -> bool:
+    tier = _memory(cfg)
+    return tier == "pinned" if tier else bool(cfg.get("always_ram"))
+
+
+def _quantized_bytes_per_point(
+    dimension: int, quantization: Mapping[str, Any] | None
+) -> tuple[str, int, bool, str | None]:
+    """Return (kind, bytes per point, pinned in RAM, memory tier) for one dense vector."""
     if not quantization:
         # Without quantization the full vectors are what HNSW search reads.
-        return "none", dimension * _FLOAT32_BYTES, False
+        return "none", dimension * _FLOAT32_BYTES, False, None
     if "scalar" in quantization:
         cfg = quantization.get("scalar") or {}
-        return "scalar", dimension + SCALAR_CORRECTION_BYTES_PER_POINT, bool(cfg.get("always_ram"))
+        return "scalar", dimension + SCALAR_CORRECTION_BYTES_PER_POINT, _pinned(cfg), _memory(cfg)
     if "product" in quantization:
         cfg = quantization.get("product") or {}
         ratio_text = str(cfg.get("compression") or "x4").lower().lstrip("x")
         ratio = int(ratio_text) if ratio_text.isdigit() and int(ratio_text) > 0 else 4
-        return "product", math.ceil(dimension * _FLOAT32_BYTES / ratio), bool(cfg.get("always_ram"))
+        return "product", math.ceil(dimension * _FLOAT32_BYTES / ratio), _pinned(cfg), _memory(cfg)
     if "binary" in quantization:
         cfg = quantization.get("binary") or {}
         bits = _BINARY_BITS.get(str(cfg.get("encoding") or "one_bit"), 1.0)
-        return "binary", math.ceil(dimension * bits / 8), bool(cfg.get("always_ram"))
-    return "none", dimension * _FLOAT32_BYTES, False
+        return "binary", math.ceil(dimension * bits / 8), _pinned(cfg), _memory(cfg)
+    if "turbo" in quantization:
+        cfg = quantization.get("turbo") or {}
+        bits = _TURBO_BITS.get(str(cfg.get("bits") or _DEFAULT_TURBO_BITS), 4.0)
+        return "turbo", math.ceil(dimension * bits / 8), _pinned(cfg), _memory(cfg)
+    return "none", dimension * _FLOAT32_BYTES, False, None
 
 
 def _dense_vectors(params: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -116,27 +159,45 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
     collection_quantization = config.get("quantization_config")
     collection_m = (config.get("hnsw_config") or {}).get("m", 16)
 
+    collection_hnsw_tier = _memory(config.get("hnsw_config"))
+
     quantized = 0
+    originals = 0
     hnsw = 0
     kinds: list[str] = []
     always_ram = False
     for vector in _dense_vectors(params):
         dimension = int(vector.get("size") or 0)
-        kind, per_point, pinned = _quantized_bytes_per_point(
+        kind, per_point, pinned, tier = _quantized_bytes_per_point(
             dimension, vector.get("quantization_config") or collection_quantization
         )
         kinds.append(kind)
         always_ram = always_ram or pinned
-        quantized += points * per_point
+        originals_tier = _memory(vector)
+        if kind == "none":
+            # The originals are what search reads, so their own tier decides.
+            tier = originals_tier
+        elif originals_tier in _HOT_TIERS:
+            originals += points * dimension * _FLOAT32_BYTES
+        if tier != _COLD:
+            quantized += points * per_point
         m = (vector.get("hnsw_config") or {}).get("m", collection_m)
-        hnsw += int(points * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
+        hnsw_tier = _memory(vector.get("hnsw_config")) or collection_hnsw_tier
+        if hnsw_tier != _COLD:
+            hnsw += int(points * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
 
     sparse_vectors = params.get("sparse_vectors") or {}
-    sparse = points * SPARSE_INDEX_BYTES_PER_POINT * len(sparse_vectors)
+    hot_sparse = [
+        v for v in sparse_vectors.values()
+        if _memory((v or {}).get("index") if isinstance(v, Mapping) else None) != _COLD
+    ]
+    sparse = points * SPARSE_INDEX_BYTES_PER_POINT * len(hot_sparse)
 
     payload_schema = info.get("payload_schema") or {}
     field_points = sum(
-        int((schema or {}).get("points") or 0) for schema in payload_schema.values()
+        int((schema or {}).get("points") or 0)
+        for schema in payload_schema.values()
+        if not payload_index_cold((schema or {}).get("params"))
     )
     payload = field_points * PAYLOAD_INDEX_BYTES_PER_FIELD_POINT
 
@@ -149,6 +210,7 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
         hnsw_bytes=hnsw,
         sparse_index_bytes=sparse,
         payload_index_bytes=payload,
+        original_vectors_bytes=originals,
     )
 
 
@@ -172,14 +234,17 @@ def assess_memory(
     configured_limit_bytes: Optional[int],
     host_ram_bytes: Optional[int],
     nodes: int = 1,
+    reported_is_container_limit: bool = False,
 ) -> VectorDBMemoryReport:
     """Compare the per-node working set of every collection with Qdrant's memory.
 
     ``configured_limit_bytes`` is Qdrant's container limit as the deployment
     states it (QDRANT_MEMORY_LIMIT). ``host_ram_bytes`` is the machine's RAM as
-    Qdrant reports it, which ignores container limits, so on its own it can only
-    prove a shortfall, never that memory is enough: with only the host figure
-    the status is ``insufficient`` or ``unknown``, never ``ok``.
+    Qdrant reports it. Before 1.20 that figure ignores container limits, so on its
+    own it can only prove a shortfall, never that memory is enough: with only the
+    host figure the status is ``insufficient`` or ``unknown``, never ``ok``. From
+    1.20 Qdrant reports its container limit there (``reported_is_container_limit``),
+    which is as good as a configured limit.
     """
     footprints = [collection_footprint(name, info) for name, info in collections.items()]
     index_bytes = int(
@@ -198,7 +263,7 @@ def assess_memory(
         if host_ram_bytes and host_ram_bytes < configured_limit_bytes:
             available, source = host_ram_bytes, SOURCE_HOST
     elif host_ram_bytes:
-        available, source = host_ram_bytes, SOURCE_HOST
+        available, source = host_ram_bytes, SOURCE_CONTAINER if reported_is_container_limit else SOURCE_HOST
 
     if available is None:
         status = STATUS_UNKNOWN

@@ -12,6 +12,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     GIB,
     MIN_INDEX_BYTES_TO_WARN,
     SOURCE_CONFIGURED,
+    SOURCE_CONTAINER,
     SOURCE_HOST,
     STATUS_INSUFFICIENT,
     STATUS_OK,
@@ -225,6 +226,37 @@ class TestAssessMemory:
         assert at.status == STATUS_OK
         assert below.status == STATUS_INSUFFICIENT
 
+    def test_a_container_limit_reported_by_qdrant_can_say_ok(self) -> None:
+        # Qdrant 1.20.2 under a 12 GiB cgroup reports ram_size 12 GiB on a 31 GiB host.
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=None,
+            host_ram_bytes=12 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.status == STATUS_OK
+        assert report.available_source == SOURCE_CONTAINER
+
+    def test_a_container_limit_reported_by_qdrant_proves_a_shortfall(self) -> None:
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=None,
+            host_ram_bytes=6 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.status == STATUS_INSUFFICIENT
+        assert report.available_source == SOURCE_CONTAINER
+
+    def test_a_configured_limit_still_wins_over_a_larger_container_figure(self) -> None:
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=6 * GIB,
+            host_ram_bytes=12 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.available_bytes == 6 * GIB
+        assert report.available_source == SOURCE_CONFIGURED
+
     def test_host_ram_alone_can_prove_a_shortfall(self) -> None:
         report = assess_memory(
             {"records": LARGE_COLLECTION}, configured_limit_bytes=None, host_ram_bytes=8 * GIB
@@ -409,3 +441,14 @@ class TestQdrantServiceMemoryReport:
             setattr(Minimal, name, lambda *_a, **_k: None)
         Minimal.__abstractmethods__ = frozenset()
         assert await Minimal().memory_report() is None
+
+
+class TestPayloadIndexTiers:
+    def test_cold_and_legacy_on_disk_indexes_leave_the_hot_set(self) -> None:
+        hot = collection_footprint("r", LARGE_COLLECTION).payload_index_bytes
+        info = copy.deepcopy(LARGE_COLLECTION)
+        info["payload_schema"]["metadata.virtualRecordId"]["params"] = {"type": "keyword", "memory": "cold"}
+        info["payload_schema"]["connectorIds"]["params"] = {"type": "keyword", "on_disk": True}
+        cooled = collection_footprint("r", info).payload_index_bytes
+        assert cooled < hot
+        assert cooled == pytest.approx(hot * (5082506 + 5082556 + 150000) / (5082506 + 3 * 5082556 + 150000), rel=1e-6)

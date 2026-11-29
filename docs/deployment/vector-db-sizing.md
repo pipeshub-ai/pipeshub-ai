@@ -149,6 +149,35 @@ Where the figures come from:
 There is no warning while the index itself is under 1 GiB, whatever the limit,
 so small installs never see one.
 
+## The warning in the indexing log
+
+The indexing service runs the same report when it starts and then every hour,
+and writes it to its log as `vector_db.memory_report` (status, `needed_bytes`,
+`index_bytes`, `available_bytes`, `available_source`, `points`). When the
+estimate first exceeds the memory Qdrant has, it writes one WARNING,
+`vector_db.memory_insufficient`, naming the setting to raise
+(`limit_env=QDRANT_MEMORY_LIMIT`, `helm_value=qdrant.resources.limits.memory`)
+and this page. It does not repeat the warning every hour: the next one comes
+only after the index has fitted again (`vector_db.memory_recovered`, INFO) and
+then outgrown the memory once more. With no `QDRANT_MEMORY_LIMIT` and an index of
+1 GiB or more, it writes `vector_db.memory_limit_unknown` once, at INFO.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `VECTOR_DB_MEMORY_CHECK_INTERVAL_S` | `3600` | Seconds between reports. `0` turns the check off; values under 60 are raised to 60. |
+
+A report that says memory is short also drives the layout autotuner, which moves the collection one step toward fitting: see [vector-storage-autotune.md](./vector-storage-autotune.md).
+
+With several indexing worker processes, only the one holding cell 0 reports;
+each indexing pod reports on its own. On a vector store without a memory report
+(OpenSearch, Redis, pgvector) the check does nothing after its first tick.
+
+With telemetry on, the same figures are gauges:
+`pipeshub_vector_db_memory_needed_bytes`, `pipeshub_vector_db_memory_index_bytes`,
+`pipeshub_vector_db_memory_available_bytes` (labelled with its `source`),
+`pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
+(1 while short), each labelled with the `store`.
+
 ## Disk and io_uring
 
 Memory decides speed while the working set fits. Whatever does not fit, and
@@ -207,6 +236,26 @@ docker compose exec qdrant sh -c 'for f in /proc/[0-9]*/fd/*; do
 No output means Qdrant reads through mmap: the image is older than 1.19, the
 setting is `disabled`, or the seccomp profile refuses io_uring.
 
+## Measuring search recall
+
+A memory or disk change is only safe if search still finds what exact search
+finds. `app/scripts/vector_recall.py` samples stored points as queries and
+compares each search setting's top k with exact search's, read-only and one
+request at a time:
+
+```bash
+docker compose exec pipeshub-ai python -m app.scripts.vector_recall \
+  --collection records --samples 20 --k 10 \
+  --config default --config ef=128 --config ef=256,oversampling=2
+```
+
+It reads Qdrant's address and key from the container's `QDRANT_HOST`,
+`QDRANT_PORT` and `QDRANT_API_KEY`. Exact search reads every vector the filter
+admits once per query, which on a large collection is a full scan from disk
+that also evicts the page cache, so the command refuses a scan above 2 GiB per
+query unless given `--allow-large-scan`. Run it off-peak, with few samples, a
+`--filter`, or `--truth quantized`.
+
 ## Keeping the quantized vectors in RAM (`always_ram`)
 
 Qdrant can hold the quantized vectors in its own process memory instead of the
@@ -219,7 +268,16 @@ Turning it on with Qdrant's update-collection API makes Qdrant rebuild the
 quantized data of every segment in the background: heavy disk I/O, and
 temporarily more disk space while old and new segments coexist. If
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` is set, PipesHub resets the setting to
-`false` on its next storage reconcile.
+`false` on its next storage reconcile, keeping the quantization's type and
+parameters. A copy placed with a Qdrant 1.19+ memory tier (`memory: pinned`)
+is left alone unless `VECTOR_MEMORY_QUANTIZED` asks for another tier (see
+[storage layout](qdrant-search-tuning.md#storage-layout-of-new-collections)).
+
+With memory tiers the estimate follows them: a structure in `pinned` or
+`cached` counts, full-precision vectors included when they are `cached`, and a
+structure in `cold` does not, since it is read from disk by choice. A
+structure without a tier counts as before. Binary and TurboQuant copies are
+counted at their bits per dimension.
 
 Raising the memory limit to the figure above gives the same speed without the
 out-of-memory risk, so prefer that.

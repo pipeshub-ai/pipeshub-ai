@@ -1,4 +1,4 @@
-"""How a record's blocks become points under EMBED_POINT_POLICY A (default), B and C."""
+"""How a record's blocks become points under EMBED_POINT_POLICY A (default), B, C and W."""
 
 from collections.abc import Iterator
 from types import SimpleNamespace as NS
@@ -633,3 +633,141 @@ async def test_a_record_whose_text_cannot_be_cut_to_fit_fails_to_index() -> None
     with pytest.raises(IndexingError):
         await store.vs.index_documents(container, "o", "rec", "vr")
     assert not store.points
+
+
+# Policy W: at most EMBED_SENTENCE_POINTS_PER_BLOCK sentence points a block.
+
+FRAGMENTS = " ".join(f"Item {i}." for i in range(120))
+
+
+def test_w_packs_the_sentences_of_a_block_with_many_into_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    docs = _points("W", monkeypatch, text=FRAGMENTS)
+    windows, block = docs[:-1], docs[-1]
+    assert block.page_content == FRAGMENTS and block.metadata["isBlock"] is True
+    assert all(d.metadata["isBlock"] is False and d.metadata["blockId"] == "b" for d in windows)
+    assert len(windows) <= 10
+    # every sentence lands whole in exactly one window, in order, and the windows are about equal
+    assert " ".join(d.page_content for d in windows) == FRAGMENTS
+    sizes = [len(d.page_content) for d in windows]
+    assert max(sizes) <= 2 * min(sizes)
+
+
+def test_w_keeps_a_point_per_sentence_within_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "20")
+    assert [(d.page_content, d.metadata) for d in _points("W", monkeypatch)] == [
+        (d.page_content, d.metadata) for d in _points("A", monkeypatch)
+    ]
+
+
+@pytest.mark.parametrize("budget", [1, 2, 3, 7, 50, 119, 120])
+def test_w_never_exceeds_the_budget_and_loses_no_text(budget: int) -> None:
+    sentences = [f"s{i}" + "x" * (i % 13) + "." for i in range(120)]
+    windows = vs._sentence_windows(sentences, budget)
+    assert len(windows) <= budget
+    assert " ".join(windows) == " ".join(sentences)
+
+
+def test_w_writes_no_window_when_the_budget_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One window is the whole block again; the block point already holds it.
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "1")
+    assert [d.page_content for d in _points("W", monkeypatch)] == [LONG]
+
+
+def test_w_leaves_short_blocks_and_their_payload_as_a_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    short = "One sentence here. And another one."
+    assert [(d.page_content, d.metadata) for d in _points("W", monkeypatch, text=short)] == [
+        (d.page_content, d.metadata) for d in _points("A", monkeypatch, text=short)
+    ]
+
+
+def test_w_window_ids_are_distinct_and_stable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    ids = [vs.deterministic_point_id(d.metadata, d.page_content) for d in _points("W", monkeypatch, text=FRAGMENTS)]
+    assert len(set(ids)) == len(ids)
+    assert ids == [vs.deterministic_point_id(d.metadata, d.page_content)
+                   for d in _points("W", monkeypatch, text=FRAGMENTS)]
+
+
+def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    assert _points("W", monkeypatch, text=FRAGMENTS, window=vs._Window(16)) == _points("W", monkeypatch, text=FRAGMENTS)
+    assert vs._row_group_meta(1) == {}
+
+
+@pytest.mark.asyncio
+async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 512
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [1 for _ in texts]
+
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    assert await vs._model_window(Local()) is None
+
+
+def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment that never sets W keeps its key, so an interrupted run resumes across this change."""
+    store = _make_vectorstore_p1()
+    for policy in ("A", "B", "C"):
+        monkeypatch.setenv("EMBED_POINT_POLICY", policy)
+        monkeypatch.delenv("EMBED_SENTENCE_POINTS_PER_BLOCK", raising=False)
+        before = store._embed_key()
+        monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "9")
+        assert store._embed_key() == before
+
+
+def test_embed_key_changes_with_the_policy_and_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Points of another policy or budget are never resumed as this run's own."""
+    store = _make_vectorstore_p1()
+    monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+    a = store._embed_key()
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "32")
+    w32 = store._embed_key()
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "64")
+    assert len({a, w32, store._embed_key()}) == 3
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "lots"])
+def test_a_bad_budget_falls_back_to_a_usable_one(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", raw)
+    assert vs._sentence_points_per_block() >= 1
+
+
+def _text_blocks(texts: list[str]) -> BlocksContainer:
+    return BlocksContainer(blocks=[
+        Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, id=f"t{i}", data=t) for i, t in enumerate(texts)
+    ])
+
+
+def _texts_by_block(store: _Store) -> dict[str, list[str]]:
+    held: dict[str, list[str]] = {}
+    for p in store.points.values():
+        held.setdefault(p.payload["metadata"]["blockId"], []).append(p.payload["page_content"])
+    return held
+
+
+@pytest.mark.asyncio
+async def test_switching_a_to_w_replaces_an_edited_blocks_sentence_points_and_keeps_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update after the switch writes W points for the blocks it re-embeds and leaves no A sentence point
+    of those blocks behind; untouched blocks keep their A points until the record is indexed again."""
+    monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    store = _Store()
+    await _apply(store, _text_blocks([FRAGMENTS, FRAGMENTS + " Other."]), None, set())
+    before = _texts_by_block(store)
+    assert len(before["t0"]) == 121
+
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    edited = FRAGMENTS + " Edited."
+    await _apply(store, _text_blocks([edited, FRAGMENTS + " Other."]), {"t0"}, set())
+    after = _texts_by_block(store)
+    expected = [d.page_content for d in _points("W", monkeypatch, text=edited)]
+    assert len(expected) <= 11
+    assert sorted(after["t0"]) == sorted(expected)
+    assert sorted(after["t1"]) == sorted(before["t1"])

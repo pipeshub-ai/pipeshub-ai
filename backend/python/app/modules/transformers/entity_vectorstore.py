@@ -83,7 +83,6 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.models import (
-    CollectionConfig,
     FilterExpression,
     ScrollWindowExceededError,
     SearchResult,
@@ -104,6 +103,7 @@ from app.services.vector_db.sparse_embeddings import (
     SparseEmbedder,
     get_default_sparse_embedder,
 )
+from app.services.vector_db.storage_layout import new_collection_config
 from app.telemetry.modules import entity_index_metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
@@ -893,9 +893,8 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(
                 collection_name=name,
-                config=CollectionConfig(
-                    embedding_size=self._embedding_size,
-                    enable_sparse=self._capabilities.supports_sparse_vectors,
+                config=new_collection_config(
+                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
                 ),
             )
         except Exception:

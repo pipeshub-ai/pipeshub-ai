@@ -1,5 +1,6 @@
 """Tests for VRID-level connectorIds / recordGroupIds on vector points."""
 
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,6 +26,9 @@ from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+
+if TYPE_CHECKING:
+    from app.modules.transformers.vectorstore import VectorStore
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -1547,3 +1551,76 @@ class TestOtherOrgsHoldPoints:
         vdb.scroll = AsyncMock(return_value=ScrollResult(points=[VectorPoint(id="p", payload={})], next_offset=None))
         assert await _other_orgs_hold_points(vdb, ["records"], "vr-1", "org-a") is True
         assert vdb.scroll.await_args.kwargs["scroll_filter"] == {"must": {"virtualRecordId": "vr-1"}, "must_not": {"orgId": "org-a"}}
+
+
+class TestPostIndexResyncFailure:
+    """A resync that cannot run asks the per-connector backfill to walk the record's connector again; a store outage is one
+    WARNING per record with no traceback, anything else stays an ERROR."""
+
+    def _vectorstore(self, vdb: MagicMock) -> "tuple[VectorStore, AsyncMock]":
+        import logging
+
+        from app.modules.transformers.vectorstore import VectorStore
+        from app.services.vector_db.models import VectorDBCapabilities
+
+        gp = AsyncMock()
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
+        gp.get_document = AsyncMock(return_value={"connectorId": "c1"})
+        gp.get_edges_from_node = AsyncMock(return_value=[])
+        gp.update_node = AsyncMock()
+        vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
+        vdb.get_service_name = MagicMock(return_value="mock")
+        vdb.transient_search_error = MagicMock(return_value=None)
+        vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        return VectorStore(
+            logger=logging.getLogger("test.resync"),
+            config_service=AsyncMock(),
+            graph_provider=gp,
+            collection_registry=_make_collection_registry(),
+            vector_db_service=vdb,
+        ), gp
+
+    @pytest.mark.asyncio
+    async def test_a_store_outage_is_one_warning_without_a_traceback_and_asks_for_a_repair(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        lines = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert [(r.levelno, r.getMessage()) for r in lines] == [(logging.WARNING, "membership.resync_deferred")]
+        assert lines[0].exc_info is None and not getattr(lines[0], "exc_text", None)
+        assert lines[0].virtual_record_id == "vr-1" and lines[0].record_id == "rec-1"
+        gp.update_node.assert_awaited_once_with("c1", "apps", {"vectorMembershipBackfilled": False})
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_stays_an_error_and_also_asks_for_a_repair(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        assert any(r.levelno == logging.ERROR and r.getMessage() == "membership.resync_failed" for r in caplog.records)
+        gp.update_node.assert_awaited_once_with("c1", "apps", {"vectorMembershipBackfilled": False})
+
+    @pytest.mark.asyncio
+    async def test_a_repair_that_cannot_be_asked_for_is_logged_and_does_not_fail_the_index(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb)
+        gp.update_node = AsyncMock(side_effect=ConnectionError("graph down"))
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        assert any(r.getMessage() == "membership.repair_request_failed" for r in caplog.records)

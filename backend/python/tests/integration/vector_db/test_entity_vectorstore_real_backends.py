@@ -27,7 +27,7 @@ the rest:
 
   docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \\
     up -d --wait redis-vector-it opensearch-vector-it
-  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.15
+  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.20
   cd backend/python && QDRANT_HOST=localhost REDIS_VECTOR_HOST=localhost OPENSEARCH_HOST=localhost \\
     pytest tests/integration/vector_db/test_entity_vectorstore_real_backends.py -m integration
 

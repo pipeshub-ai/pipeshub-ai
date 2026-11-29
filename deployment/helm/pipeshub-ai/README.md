@@ -452,6 +452,15 @@ pin Qdrant to prepared nodes with `qdrant.nodeSelector` if not every node has it
 io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); the profile does not change that.
 `docs/deployment/vector-db-sizing.md` ("Disk and io_uring") shows how to check that Qdrant uses it.
 
+### Vector storage settings
+
+`vectorDb.*` sets the layout, autotune and traffic variables Compose passes to the app (`VECTOR_STORAGE_PRESET`,
+`VECTOR_QUANTIZATION`, `VECTOR_MEMORY_*`, `VECTOR_STORAGE_AUTOTUNE*`, `VECTOR_*_CONCURRENCY`,
+`QDRANT_OVERSAMPLING` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
+code's default applies, so an upgrade changes nothing until you set one. Size `qdrant.resources.limits.memory`
+from `docs/deployment/vector-db-sizing.md`; the chart passes it to the app as `QDRANT_MEMORY_LIMIT`, which the
+memory report and the layout autotuner (`docs/deployment/vector-storage-autotune.md`) compare the index with.
+
 ## Secret Management Modes
 
 - `inline` (default): chart creates Kubernetes Secret from values
