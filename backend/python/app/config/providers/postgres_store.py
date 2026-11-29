@@ -12,6 +12,8 @@ import uuid
 from collections.abc import Callable, Collection
 from typing import Any, Generic, TypeVar
 
+import asyncpg
+
 from app import edition
 from app.config.key_value_store import KeyValueStore, decode_for_compare
 from app.core.db import notify
@@ -59,6 +61,10 @@ ORDER BY key"""
 _PURGE = """/* pipeshub:kv.purge */
 DELETE FROM platform.kv_entries WHERE expires_at <= now()
 AND key IN (SELECT key FROM platform.kv_entries WHERE expires_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED)"""
+
+
+class _RolledBack(Exception):
+    """Ends the unit of :meth:`PostgresKeyValueStore.may_write` so its write is never committed."""
 
 
 def _prefix_end(prefix: str) -> str | None:
@@ -203,6 +209,18 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
         if live:
             await self._notify_watchers(key, None)
         return bool(live)
+
+    async def may_write(self, key: str) -> bool:
+        """Whether this login's row policies let it write ``key``: asked by a write of it that is always rolled back."""
+        db = await self._rt.db()
+        try:
+            async with db.runtime_uow(write=True, org=edition.kv_key_binds_org(key)) as tx:
+                await tx.fetchval(_UPSERT, key, b"", None)
+                raise _RolledBack
+        except _RolledBack:
+            return True
+        except asyncpg.InsufficientPrivilegeError:
+            return False
 
     async def _keys(self, prefix: str) -> list[str]:
         try:

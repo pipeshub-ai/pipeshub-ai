@@ -35,6 +35,9 @@ class FakePg:
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.rows if k.startswith(directory)]
 
+    async def may_write(self, key) -> bool:
+        return True
+
 
 def _src(redis, namespace="") -> RedisDistributedKeyValueStore:
     store = RedisDistributedKeyValueStore(bytes, bytes, host="x", port=1, key_prefix="pipeshub:kv:")
@@ -194,6 +197,46 @@ async def test_a_configuration_key_only_postgres_holds_is_a_conflict_and_runtime
     assert out["different_after"] == 0
 
 
+async def test_a_key_the_login_may_not_write_refuses_the_run_before_any_write(redis) -> None:
+    class RowPolicies(FakePg):  # as PostgreSQL refuses a login outside its key prefixes
+        async def may_write(self, key) -> bool:
+            return key != "/services/b"
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            if not await self.may_write(key):
+                raise ConnectionError("Failed to create key: new row violates row-level security policy")
+            return await super().create_key(key, value, overwrite, ttl)
+
+    dst = RowPolicies()
+    out = await copy_kv(_src(redis), dst)
+    assert out["not_writable"] == ["/services/b"]
+    assert dst.rows == {}
+
+
+async def test_a_scanned_key_gone_at_the_first_read_is_checked_too(redis) -> None:
+    src = _src(redis)
+    listed = await src.get_all_keys()
+
+    async def with_a_gone_key() -> list[str]:
+        return [*listed, "/services/back"]  # listed by the scan, absent at the first read
+
+    class WrittenAgainOutsideTheLoginsPrefixes(FakePg):
+        async def may_write(self, key) -> bool:
+            return key != "/services/back"
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            await redis.set("pipeshub:kv:/services/back", b"enc-back")  # a service writes it again mid-copy
+            if not await self.may_write(key):
+                raise ConnectionError("Failed to create key: new row violates row-level security policy")
+            return await super().create_key(key, value, overwrite, ttl)
+
+    src.get_all_keys = with_a_gone_key
+    dst = WrittenAgainOutsideTheLoginsPrefixes()
+    out = await copy_kv(src, dst)
+    assert out["not_writable"] == ["/services/back"]
+    assert dst.rows == {}
+
+
 class OrgRecordingPg(FakePg):
     """Records the org bound for each call, by key."""
 
@@ -232,3 +275,20 @@ async def test_by_default_no_entry_is_copied_for_an_org(redis) -> None:
     dst = OrgRecordingPg()
     await copy_kv(_src(redis), dst)
     assert set().union(*dst.orgs.values()) == {None}
+
+
+async def test_the_keys_only_postgres_holds_come_from_the_editions_listing(redis, monkeypatch) -> None:
+    dst = FakePg({"/services/removed": b"stale", "scope/services/stale": b"stale"})
+    assert await edition.kv_list_keys(dst, "/") == ["/services/removed"]  # the default: the store's own listing
+    out = await copy_kv(_src(redis), dst, overwrite=True)
+    assert "scope/services/stale" in dst.rows and out["different_after"] == 0  # not listed, so not compared
+
+    async def listing(store, directory) -> list[str]:  # a build that lists keys per scope
+        return [*await store.list_keys_in_directory(directory), *await store.list_keys_in_directory("scope/")]
+
+    monkeypatch.setattr(edition, "kv_list_keys", listing)
+    dst.rows["/services/removed"] = b"stale"
+    out = await copy_kv(_src(redis), dst)
+    assert out["conflicts"] == ["/services/removed", "scope/services/stale"]
+    out = await copy_kv(_src(redis), dst, overwrite=True)
+    assert "scope/services/stale" not in dst.rows and out["different_after"] == 0
