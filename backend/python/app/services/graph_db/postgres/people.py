@@ -21,6 +21,8 @@ from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from app.core.db import Tx
 
 _ER = CollectionNames.ENTITY_RELATIONS.value
@@ -51,8 +53,12 @@ class PeopleMixin(IdentityMixin):
         """The person of this org with this source key (``"<connector id>:<source user id>"``); as ``get_person_by_email``, a document field with no index."""
         if not self._mine(org_id):
             return None
-        d = await self._one("/* pipeshub:graph.get_person_by_source_key */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
-                            current_org_id(), source_key, transaction=transaction)
+        org = current_org_id()
+        if isinstance(source_key, str) and 0 < len(source_key) <= 400:      # the vetted read of graph_0006
+            d = await self._one("/* pipeshub:graph.person_by_source_key */ SELECT node_id, doc FROM graph.person_by_source_key($1)", source_key, transaction=transaction)
+        else:
+            d = await self._one("/* pipeshub:graph.get_person_by_source_key */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
+                                org, source_key, transaction=transaction)
         return Person.from_arango_person(_arango(d, "person")) if d else None
 
     @_soft(None, flag=True)
@@ -68,8 +74,11 @@ class PeopleMixin(IdentityMixin):
         async with self._atomic(transaction) as tid:
             await self._id_rows("/* pipeshub:graph.upsert_person_source_lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [f"person_source:{org}:{person.source_key}"],
                                 tid, write=True)
-            rows = await self._id_rows("/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
-                                       [org, person.source_key], tid)
+            if len(person.source_key) <= 400:      # the vetted read of graph_0006
+                rows = await self._id_rows("/* pipeshub:graph.person_by_source_key */ SELECT node_id AS id FROM graph.person_by_source_key($1)", [person.source_key], tid)
+            else:
+                rows = await self._id_rows("/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
+                                           [org, person.source_key], tid)
             if rows:
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
@@ -127,25 +136,37 @@ class PeopleMixin(IdentityMixin):
 
         try:
             return await self._q(go, transaction, write=True)
-        except Exception as e:
-            self.logger.error("Migrate person to user failed for user %s in org %s: %s", user_key, org_id, e)
+        except Exception:
             raise
 
     # ---- a principal by email -------------------------------------------------------------------------------------------------------
     @_soft(None)
-    async def get_entity_id_by_email(self, email: str, transaction: str | None = None) -> str | None:
+    async def get_entity_id_by_email(self, email: str, transaction: str | None = None, *, org_id: str) -> str | None:
         """The id of the user, else the group, else the person of the org with this email (case-insensitive). A failed read answers None."""
+        if not self._named_org(org_id):
+            return None
+        found = await self._principals_by_email(_BY_EMAIL_COLLS, [email], transaction)
+        if found is not None:      # the vetted read of graph_0006: the user, else the group, else the person; the lowest id (byte order, as COLLATE "C") of a kind
+            return min(found, key=lambda r: (_BY_EMAIL_COLLS.index(r["coll"]), r["node_id"]))["node_id"] if found else None
         rows = await self._id_rows("""/* pipeshub:graph.get_entity_id_by_email */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = ANY($2::text[]) AND lower(doc->>'email') = lower($3)
             ORDER BY array_position($2::text[], coll), id COLLATE "C" LIMIT 1""", [current_org_id(), _BY_EMAIL_COLLS, email], transaction)
         return rows[0]["id"] if rows else None
 
     @_soft(dict)
-    async def bulk_get_entity_ids_by_email(self, emails: list[str], transaction: str | None = None) -> dict[str, tuple[str, str, str]]:
+    async def bulk_get_entity_ids_by_email(self, emails: list[str], transaction: str | None = None, *, org_id: str) -> dict[str, tuple[str, str, str]]:
         """``{stored email: (id, collection, permission type)}`` of the users, groups and persons of the org whose email is one of ``emails`` (case-insensitive),
         keyed by the address as stored, as on Neo4j; an address held by more than one is the user's, else the group's. A failed read answers ``{}``."""
         wanted = sorted({e for e in emails if e})
-        if not wanted:
+        if not self._named_org(org_id) or not wanted:
             return {}
+        found = await self._principals_by_email(_BY_EMAIL_COLLS, wanted, transaction)      # the vetted read of graph_0006
+        if found is not None and all(isinstance(_doc(r["doc"]).get("email"), str) for r in found):
+            best: dict[str, tuple[int, str]] = {}      # per stored address the least (kind, id): ids in byte order, as COLLATE "C"
+            for r in found:
+                at, e = (_BY_EMAIL_COLLS.index(r["coll"]), r["node_id"]), _doc(r["doc"])["email"]
+                if e not in best or at < best[e]:
+                    best[e] = at
+            return {e: (k, _BY_EMAIL_COLLS[i], dict(_BY_EMAIL)[_BY_EMAIL_COLLS[i]]) for e, (i, k) in best.items()}
         rows = await self._id_rows("""/* pipeshub:graph.bulk_get_entity_ids_by_email */ SELECT DISTINCT ON (doc->>'email') doc->>'email' AS email, id, coll FROM graph.nodes
             WHERE org_id = $1 AND coll = ANY($2::text[]) AND lower(doc->>'email') IN (SELECT lower(x) FROM unnest($3::text[]) x)
             ORDER BY doc->>'email', array_position($2::text[], coll), id COLLATE "C" """, [current_org_id(), _BY_EMAIL_COLLS, wanted], transaction)
@@ -188,9 +209,9 @@ class PeopleMixin(IdentityMixin):
         return list(rows.values())
 
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
-                                              transaction: str | None = None) -> None:
+                                              transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
-        no edges clears them. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
+        no edges clears them, except those of ``keep_edge_types``. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
@@ -205,9 +226,9 @@ class PeopleMixin(IdentityMixin):
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc
             RETURNING from_coll, from_id, to_coll, to_id, ekey),
             gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = $3
-                AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6
+                AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6 AND NOT (coalesce(d.doc->>'edgeType', '') = ANY($7::text[]))
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
-            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin),
+            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
                       transaction, write=True)
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:

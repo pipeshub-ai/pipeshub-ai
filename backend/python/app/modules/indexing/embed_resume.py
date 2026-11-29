@@ -16,7 +16,11 @@ graph provider (a nested object is merged on one provider and replaced on the ot
 * ``embedDigest`` a digest of the sorted ids of the points the record needs;
 * ``embedTotal`` how many points that is;
 * ``embedDeliveryId`` the identity of the event being retried;
-* ``embedStartedMs`` when the chain of attempts began.
+* ``embedStartedMs`` when the chain of attempts began;
+* ``embedSeconds`` wall seconds of embedding spent by the attempts of this chain that were cut after
+  making progress, and ``embedUncounted`` how many there were. They are the clock that ends a chain
+  which keeps making progress, so they live on the node, not in a message or a process;
+* ``embedDone`` how many points exist, for display only. Nothing reads it to decide.
 
 A retry resumes only when it is a redelivery of the event that wrote the marker (the delivery id
 matches), the bytes are the same revision, the node still names the vrid, and the digest was
@@ -41,6 +45,9 @@ EMBED_DIGEST = "embedDigest"
 EMBED_TOTAL = "embedTotal"
 EMBED_DELIVERY_ID = "embedDeliveryId"
 EMBED_STARTED_MS = "embedStartedMs"
+EMBED_SECONDS = "embedSeconds"
+EMBED_UNCOUNTED = "embedUncounted"
+EMBED_DONE = "embedDone"
 
 EMBED_FIELDS: tuple[str, ...] = (
     EMBED_VRID,
@@ -50,16 +57,23 @@ EMBED_FIELDS: tuple[str, ...] = (
     EMBED_TOTAL,
     EMBED_DELIVERY_ID,
     EMBED_STARTED_MS,
+    EMBED_SECONDS,
+    EMBED_UNCOUNTED,
+    EMBED_DONE,
 )
 
 #: Payload keys of a point written by an attempt that carries a marker (under ``metadata``).
 POINT_REV = "contentRev"
 POINT_KEY = "embedKey"
+#: Which weights made a point: ``fp32`` or ``int8-w`` for a text point, ``image`` for an image point, ``stamp`` for a collection stamp.
+POINT_PRECISION = "embedPrecision"
 
 #: Payload key of the event payload where each consumer puts the identity of the delivery.
 DELIVERY_ID_KEY = "_delivery_id"
 #: Set by stale recovery on the event it republishes: the delivery id of the interrupted run.
 RESUME_DELIVERY_ID_KEY = "_resume_delivery_id"
+#: Set beside it from the verified envelope's event id; absent when the message had no envelope.
+EVENT_ID_KEY = "_event_id"
 
 
 def cleared_fields() -> dict[str, None]:
@@ -92,15 +106,23 @@ def digest_of(point_ids: Iterable[str]) -> str:
     return h.hexdigest()[:32]
 
 
-def stamp_delivery_id(payload: dict[str, Any], stable_message_id: str) -> None:
+def stamp_delivery_id(payload: dict[str, Any], stable_message_id: str, org_ctx: object | None = None) -> None:
     """Put the identity of this delivery in the event payload, before the handler reads it.
 
     ``stable_message_id`` is what the consumer already uses to follow one event across its own
     re-queues. A republish by stale recovery continues an interrupted run, so it names that run's
     delivery id in ``_resume_delivery_id`` and that wins.
+
+    ``org_ctx`` is the message's verified context: when it came from an envelope it carries the producer's
+    event id, which goes in ``_event_id`` beside the delivery id. A key the sender put there itself is never
+    kept, so only a verified envelope can name an event id.
     """
     resumed = payload.get(RESUME_DELIVERY_ID_KEY)
     payload[DELIVERY_ID_KEY] = str(resumed) if resumed else str(stable_message_id)
+    payload.pop(EVENT_ID_KEY, None)
+    event_id = getattr(org_ctx, "event_id", None)
+    if isinstance(event_id, str) and event_id:
+        payload[EVENT_ID_KEY] = event_id
 
 
 def may_resume(

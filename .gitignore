@@ -135,6 +135,8 @@ celerybeat.pid
 deployment/docker-compose/.env
 deployment/docker-compose/certs/
 deployment/docker-compose/docker-compose.ca.yml
+deployment/docker-compose/backups/
+deployment/docker-compose/pgbackrest.env
 env/
 venv/
 ENV/
@@ -239,3 +241,6 @@ node_modules
 !/.claude/rules/
 !/.claude/skills/
 !/.claude/agents/
+
+# ADR-SEC-01 D7: a release build signs the ACP profiles; the tree never holds the signature.
+backend/python/harness_engines/acp_agents.json.sig

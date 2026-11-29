@@ -7,12 +7,15 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from jsonschema import Draft7Validator
 
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.schema import node_validator
 from app.schema.node_validator import SchemaValidationError
+from app.utils.logger import log_record_fields
 
 
 def _rejection() -> SchemaValidationError:
@@ -45,8 +48,40 @@ def test_a_schema_rejection_must_propagate_and_is_logged_at_error_and_counted(ca
         assert proc._must_propagate(_rejection(), MagicMock(explicit=False)) is True
 
     counted.assert_called_once_with("records")
-    assert [r.levelno for r in caplog.records] == [logging.ERROR]
-    assert "records" in caplog.text and "unknown key" in caplog.text
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "records" in record.getMessage() and "unknown key" not in record.getMessage()
+    # Raised by a provider, not by jsonschema: no rule to point at, and nothing breaks.
+    assert (log_record_fields(record)["schema_path"], log_record_fields(record)["validator"]) == (None, None)
+
+
+@pytest.mark.parametrize(("field", "value", "rule", "validator"), [
+    ("name", "Ada Seeded-Lovelace", {"type": "integer"}, "type"),
+    ("email", "ada.seeded@example.com", {"type": "string", "pattern": "^nobody$"}, "pattern"),
+])
+def test_a_quarantined_record_logs_where_and_which_rule_never_the_value(
+    caplog: pytest.LogCaptureFixture, field: str, value: str, rule: dict, validator: str,
+) -> None:
+    error = next(Draft7Validator({"type": "object", "properties": {field: rule}}).iter_errors({field: value}))
+    with pytest.raises(SchemaValidationError) as raised:
+        node_validator._raise("users", error)
+    assert value in raised.value.original_error.message  # control: the validator quotes the value
+    proc = _processor(MagicMock(explicit=False))
+    proc.logger = logging.getLogger("schema-rejection-test")
+    record = MagicMock()
+    record.id = "rec-1"
+    with (
+        caplog.at_level(logging.ERROR, logger="schema-rejection-test"),
+        patch("app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"),
+    ):
+        proc._quarantine_record(record, raised.value)
+
+    report, quarantine = caplog.records
+    fields = log_record_fields(report)
+    assert (fields["schema_path"], fields["validator"]) == (f"$.{field}", validator)
+    assert "users" in report.getMessage() and "rec-1" in quarantine.getMessage()
+    for r in caplog.records:
+        assert value not in r.getMessage() + str(log_record_fields(r)), r.getMessage()
 
 
 def test_an_ordinary_error_outside_an_explicit_transaction_is_still_swallowed() -> None:
@@ -83,7 +118,7 @@ def _records(n: int) -> list[tuple[MagicMock, list]]:
 
 
 def _slice_processor(
-    bad: set[str], other_error: tuple[str, Exception] | None = None
+    bad: set[str], other_error: tuple[str, Exception] | None = None, skipped: frozenset[str] = frozenset(),
 ) -> tuple[DataSourceEntitiesProcessor, list[dict]]:
     """A processor whose _process_record rejects the records in ``bad``; returns it with its call logs."""
     proc = _processor(MagicMock(explicit=True))
@@ -109,6 +144,8 @@ def _slice_processor(
             raise SchemaValidationError("records", f"bad {record.id}")
         if other_error and record.id == other_error[0]:
             raise other_error[1]
+        if record.id in skipped:  # left unwritten without raising, as a record in the trash is
+            return None, []
         return record, []
 
     proc._process_record = process
@@ -126,8 +163,10 @@ async def test_one_bad_record_in_a_slice_of_100_is_quarantined_and_the_other_99_
     with patch(
         "app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"
     ) as counted:
-        await proc.on_new_records(items)
+        saved = await proc.on_new_records(items)
 
+    # The saved records, without the quarantined one: a caller keeps what that one would have replaced.
+    assert [r.id for r in saved] == [r.id for r, _ in items if r.id != "rec-37"]
     assert _published(proc) == [r.id for r, _ in items if r.id != "rec-37"]  # order kept, bad one not published
     committed = [w for c in ctxs if c["committed"] for w in c["written"]]
     assert sorted(committed) == sorted(r.id for r, _ in items if r.id != "rec-37")
@@ -136,6 +175,16 @@ async def test_one_bad_record_in_a_slice_of_100_is_quarantined_and_the_other_99_
     errors = [c.args for c in proc.logger.error.call_args_list]
     assert len(errors) == 2  # the rejection report and the quarantine line, nothing per handler
     assert any("rec-37" in str(a) for args in errors for a in args)
+
+
+@pytest.mark.parametrize("bad", [set(), {"rec-1"}], ids=["whole_slice", "redone_per_record"])
+async def test_a_record_left_unwritten_is_not_among_the_saved_ones(bad: set[str]) -> None:
+    proc, _ = _slice_processor(bad, skipped=frozenset({"rec-3"}))
+    items = _records(5)
+
+    saved = await proc.on_new_records(items)
+
+    assert [r.id for r in saved] == [r.id for r, _ in items if r.id not in bad | {"rec-3"}]
 
 
 async def test_a_slice_with_only_bad_records_commits_nothing_and_does_not_raise() -> None:
@@ -151,7 +200,7 @@ async def test_slices_are_redone_one_record_each_only_for_the_slice_that_failed(
     proc, ctxs = _slice_processor({"rec-5"})
     items = _records(250)  # slices 0-99, 100-199, 200-249
 
-    await proc.on_new_records(items)
+    assert await proc.on_new_records(items) == [r for r, _ in items if r.id != "rec-5"]
 
     # slice 1 (one tx of 100), slice 2 redone per record (1 failed whole + 100 singles), slice 3 whole
     assert [len(c["written"]) for c in ctxs[:2]] == [6, 1]  # the failed whole-slice tx stops at the bad record

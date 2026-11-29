@@ -10,11 +10,13 @@ Reads the Redis settings the services use (REDIS_HOST, REDIS_PORT, REDIS_PASSWOR
 REDIS_KV_PREFIX, REDIS_KEY_NAMESPACE) and writes through the PostgreSQL settings (PG_CORE_URL, ...).
 Only keys under the KV prefix and namespace are copied; leases, locks, caches and queues are runtime
 state and are left alone. Values are copied as stored (already encrypted); they are never decoded or
-printed. A key's remaining TTL becomes its expiry; a key already expired is not copied.
+printed. An entry that belongs to an org (``app.edition.kv_key_org``) is read and written for that org. A key's remaining TTL becomes its expiry; a key already expired is not copied.
 
 A key PostgreSQL already holds with a different value, or a configuration key it holds that Redis does
 not, stops the run before any write (exit 1, key names listed) unless ``--overwrite`` is given (which
-replaces or removes them). Every live key is written with the value and TTL Redis
+replaces or removes them). So does a key the login may not write (``not_writable``): with key-value
+access by prefix enforced, only the Node API's login may write every configuration key, so run it as that
+login (``PG_CORE_URL=<node login> PG_RUNTIME_SERVICE=node``). Every live key is written with the value and TTL Redis
 holds at that moment (equal values too, so PostgreSQL's expiry matches Redis's), so a re-run after a
 successful copy changes nothing. Stop the services first for a clean cutover: after the copy every
 copied key is compared with Redis again and re-copied if a service changed it meanwhile, but a key
@@ -32,11 +34,48 @@ import json
 import os
 import sys
 from collections import Counter
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.config.providers.postgres_store import PostgresKeyValueStore
     from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+
+
+class _PerKeyOrg:
+    """The destination store, each entry read and written for the org ``edition.kv_key_org`` names (none: the whole install)."""
+
+    def __init__(self, dst: PostgresKeyValueStore[bytes]) -> None:
+        self._dst = dst
+
+    @staticmethod
+    def _bound(key: str) -> AbstractContextManager[object]:
+        from app import edition
+        from app.core import org_context
+
+        org = edition.kv_key_org(key)
+        return org_context.for_org(org, job="kv_redis_to_postgres") if org else nullcontext()
+
+    async def get_key(self, key: str) -> bytes | None:
+        with self._bound(key):
+            return await self._dst.get_key(key)
+
+    async def create_key(self, key: str, value: bytes, *, overwrite: bool, ttl: float | None) -> bool:
+        with self._bound(key):
+            return await self._dst.create_key(key, value, overwrite=overwrite, ttl=ttl)
+
+    async def delete_key(self, key: str) -> bool:
+        with self._bound(key):
+            return await self._dst.delete_key(key)
+
+    async def may_write(self, key: str) -> bool:
+        with self._bound(key):
+            return await self._dst.may_write(key)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        from app import edition
+
+        return await edition.kv_list_keys(self._dst, directory)
 
 
 def _prefix_of(key: str) -> str:
@@ -62,6 +101,7 @@ async def copy_kv(
 ) -> dict[str, Any]:
     """Redis is only read. Writes made while it runs are caught by the verify pass below (keys it
     copied are compared again and re-copied); a key changed after that, or a new one, needs a re-run."""
+    dst = _PerKeyOrg(dst)
     keys = sorted(await src.get_all_keys())
     summary: dict[str, Any] = {"dry_run": dry_run, "source_keys": len(keys), "by_prefix": dict(Counter(map(_prefix_of, keys)))}
     if dry_run:
@@ -76,6 +116,9 @@ async def copy_kv(
     summary |= {"skipped_expired": len(keys) - len(live), "conflicts": conflicts}
     if conflicts and not overwrite:  # refuse before any write
         return summary
+    # every scanned key, gone ones too: a service may write one again during the copy, and the verify pass then writes it
+    if not_writable := [k for k in [*keys, *only_in_postgres] if not await dst.may_write(k)]:  # a refusal halfway: a partial copy
+        return summary | {"not_writable": not_writable}
     removed = 0
     for k in [*gone, *only_in_postgres]:  # only reached with --overwrite: Redis no longer has the key
         if k in only_in_postgres or existing[k] is not None:
@@ -135,6 +178,10 @@ async def _run(args: argparse.Namespace) -> int:
         await src.close()
         await dst.close()
     sys.stdout.write(json.dumps(summary) + "\n")
+    if summary.get("not_writable"):
+        sys.stderr.write(f"kv_redis_to_postgres: nothing was written: this login may not write {len(summary['not_writable'])} of the "
+                         "keys (not_writable). Run it as the Node API's login: PG_CORE_URL=<node login> PG_RUNTIME_SERVICE=node\n")
+        return 1
     return 1 if summary.get("different_after") or summary.get("conflicts") and not args.overwrite else 0
 
 

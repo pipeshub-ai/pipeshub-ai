@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { ScopeValidatorService } from './scope.validator.service';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import { OAuthTokenService } from './oauth_token.service';
 import {
   getOAuthAppRepository,
@@ -12,7 +13,7 @@ import {
   type OAuthAppDto,
   type OAuthAppPatch,
 } from '../../../libs/repositories/oauth-app';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
   isKnowledgeLimitWithin,
   sameKnowledgeLimit,
@@ -51,19 +52,47 @@ export const DYNAMIC_REFRESH_TOKEN_LIFETIME = 2592000;
 export const APP_WORKSPACE_MISMATCH_MESSAGE =
   'This application belongs to a different workspace. Switch to that workspace and try again.';
 
-/**
- * An app issues tokens only for the workspace that created it. DCR apps and
- * the first-party device app are registered once per instance, so every
- * workspace may use them.
- */
+/** DCR apps and the first-party device app are registered once per instance, not by a workspace or a person. */
+export function isInstanceApp(app: OAuthAppDto): boolean {
+  return (
+    app.isDynamic === true || app.clientId === FIRST_PARTY_DEVICE_CLIENT_ID
+  );
+}
+
+/** An app issues tokens only for the workspace that created it; every workspace may use an instance app. */
 export function isAppUsableInOrg(app: OAuthAppDto, orgId: string): boolean {
-  if (app.isDynamic === true || app.clientId === FIRST_PARTY_DEVICE_CLIENT_ID) {
-    return true;
-  }
-  return app.orgId === orgId;
+  return isInstanceApp(app) || app.orgId === orgId;
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** Schemes that run script or read local files. Never honoured, even when already stored. */
+const SCRIPT_CAPABLE_REDIRECT_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'file:',
+  'vbscript:',
+  'blob:',
+  'about:',
+  'filesystem:',
+]);
+
+/** Refused for new registrations: the script-capable schemes and network schemes that are never an app's callback. */
+const BLOCKED_REDIRECT_SCHEMES = new Set([
+  ...SCRIPT_CAPABLE_REDIRECT_SCHEMES,
+  'ftp:',
+  'ws:',
+  'wss:',
+]);
+
+/** True for a script-capable scheme, and for a URI that does not parse: its scheme cannot be checked. */
+function isScriptCapableRedirectUri(uri: string): boolean {
+  try {
+    return SCRIPT_CAPABLE_REDIRECT_SCHEMES.has(new URL(uri).protocol);
+  } catch {
+    return true;
+  }
+}
 
 /**
  * RFC 8252 §7.3: a native app listens on a port it picks at run time, so a loopback redirect URI
@@ -213,9 +242,9 @@ export class OAuthAppService {
     });
 
     this.logger.info('OAuth app created', {
-      appId: app._id,
-      clientId,
-      orgId,
+      app_id: app._id,
+      client_id: clientId,
+      org_id: orgId,
       name: data.name,
     });
 
@@ -365,10 +394,10 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app token identity changed', {
-      appId,
-      orgId,
-      changedBy: userId,
-      serviceAccountId,
+      app_id: appId,
+      org_id: orgId,
+      user_id: userId,
+      service_account_id: serviceAccountId,
     });
     return this.toAppResponse(updated);
   }
@@ -428,9 +457,9 @@ export class OAuthAppService {
     });
 
     this.logger.info('Dynamically registered OAuth client', {
-      clientId,
-      orgId: params.orgId,
-      isConfidential: params.isConfidential,
+      client_id: clientId,
+      org_id: params.orgId,
+      is_confidential: params.isConfidential,
     });
 
     return {
@@ -446,8 +475,9 @@ export class OAuthAppService {
     appId: string,
     orgId: string,
     userId: string,
+    isAdmin = false,
   ): Promise<OAuthAppResponse> {
-    const app = await getOAuthAppRepository().findOwned(orgId, userId, appId);
+    const app = await this.findManageable(orgId, userId, isAdmin, appId);
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -476,25 +506,44 @@ export class OAuthAppService {
   }
 
   /**
-   * List OAuth apps for organization
+   * The caller's own apps, or for an administrator every app of the org, each
+   * with who created it. `createdBy` narrows either to one person's.
    */
   async listApps(
     orgId: string,
     userId: string,
     query: ListAppsQuery,
+    isAdmin = false,
   ): Promise<PaginatedResponse<OAuthAppResponse>> {
     const page = query.page || 1;
     const limit = query.limit || 20;
     const skip = (page - 1) * limit;
+    const filter = { status: query.status, search: query.search, skip, limit };
 
-    const { rows: apps, total } = await getOAuthAppRepository().listOwned(
-      orgId,
-      userId,
-      { status: query.status, search: query.search, skip, limit },
-    );
+    const repo = getOAuthAppRepository();
+    const { rows: apps, total } = isAdmin
+      ? await repo.listInOrg(orgId, { ...filter, createdBy: query.createdBy })
+      : query.createdBy !== undefined && query.createdBy !== userId
+        ? { rows: [], total: 0 }
+        : await repo.listOwned(orgId, userId, filter);
+
+    const creators = new Map<string, { fullName?: string; email?: string }>();
+    if (isAdmin && apps.length > 0) {
+      const ids = [...new Set(apps.map((app) => idOf(app.createdBy)))];
+      for (const u of await getUserRepository().listNamesByIds(orgId, ids)) {
+        creators.set(idOf(u._id), u);
+      }
+    }
 
     return {
-      data: apps.map((app) => this.toAppResponse(app)),
+      data: apps.map((app) => {
+        const creator = creators.get(idOf(app.createdBy));
+        return {
+          ...this.toAppResponse(app),
+          ...(creator?.fullName && { createdByName: creator.fullName }),
+          ...(creator?.email && { createdByEmail: creator.email }),
+        };
+      }),
       pagination: {
         page,
         limit,
@@ -521,6 +570,15 @@ export class OAuthAppService {
       throw new NotFoundError('OAuth app not found');
     }
 
+    // An app saved before config:write was retired may send it back; it is dropped
+    // rather than refused, so the app can still be edited.
+    if (data.allowedScopes) {
+      data = {
+        ...data,
+        allowedScopes: withoutRetiredScopes(data.allowedScopes),
+      };
+    }
+
     // Validate scopes if provided
     if (data.allowedScopes) {
       this.scopeValidatorService.validateRequestedScopes(
@@ -531,7 +589,7 @@ export class OAuthAppService {
 
     // Validate redirect URIs if provided
     if (data.redirectUris) {
-      this.validateRedirectUris(data.redirectUris);
+      this.validateRedirectUris(data.redirectUris, app.redirectUris);
     }
 
     // Validate grant types if provided
@@ -550,6 +608,18 @@ export class OAuthAppService {
       const gainingClientCredentials =
         data.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS) &&
         !app.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS);
+
+      // An instance app is no person's and acts as nobody: whoever edits it
+      // and whatever it is bound to, it never gets client_credentials. The
+      // owned lookup already leaves instance apps out; this keeps the rule here.
+      if (
+        data.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS) &&
+        isInstanceApp(app)
+      ) {
+        throw new BadRequestError(
+          'A dynamically registered client or the device login app cannot use client_credentials.',
+        );
+      }
 
       // Gaining the grant is the same decision as making it at creation, and
       // this route has no admin check of its own, so without this the gate on
@@ -587,8 +657,15 @@ export class OAuthAppService {
     if (data.allowedGrantTypes !== undefined) {
       patch.allowedGrantTypes = data.allowedGrantTypes;
     }
-    if (data.allowedScopes !== undefined)
+    if (data.allowedScopes !== undefined) {
       patch.allowedScopes = data.allowedScopes;
+    } else if (
+      withoutRetiredScopes(app.allowedScopes).length !==
+      app.allowedScopes.length
+    ) {
+      const kept = withoutRetiredScopes(app.allowedScopes);
+      if (kept.length > 0) patch.allowedScopes = kept;
+    }
     if (data.homepageUrl !== undefined) {
       patch.homepageUrl = data.homepageUrl ?? undefined;
     }
@@ -648,7 +725,8 @@ export class OAuthAppService {
     // Tokens carry their scopes in the claim, and neither Node nor the Python
     // services compare that claim with the app on each request. Removing a
     // scope therefore only takes effect for tokens issued after the change.
-    const removedScopes = previousScopes.filter(
+    // Dropping a retired scope does not revoke tokens: they lose it when used.
+    const removedScopes = withoutRetiredScopes(previousScopes).filter(
       (scope) => !updated.allowedScopes.includes(scope),
     );
     if (removedScopes.length > 0 || limitNarrowed) {
@@ -672,16 +750,16 @@ export class OAuthAppService {
         throw error;
       }
       this.logger.info('OAuth app access changed; tokens revoked', {
-        appId: updated._id,
-        orgId,
-        removedScopes,
-        limitNarrowed,
+        app_id: updated._id,
+        org_id: orgId,
+        removed_scopes: removedScopes,
+        limit_narrowed: limitNarrowed,
       });
     }
 
     this.logger.info('OAuth app updated', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -690,20 +768,20 @@ export class OAuthAppService {
   /**
    * Delete OAuth app (soft delete)
    */
-  async deleteApp(appId: string, orgId: string, userId: string): Promise<void> {
+  async deleteApp(
+    appId: string,
+    orgId: string,
+    userId: string,
+    isAdmin = false,
+  ): Promise<void> {
     const repo = getOAuthAppRepository();
-    const found = await repo.findOwned(orgId, userId, appId);
+    const found = await this.findManageable(orgId, userId, isAdmin, appId);
     if (!found) {
       throw new NotFoundError('OAuth app not found');
     }
     // Deleted only once its tokens are gone: a deleted app cannot be found again to retry.
-    await this.setStatusAndRevokeTokens(
-      orgId,
-      userId,
-      found,
-      OAuthAppStatus.REVOKED,
-    );
-    const app = await repo.updateOwned(orgId, userId, appId, {
+    await this.setStatusAndRevokeTokens(orgId, found, OAuthAppStatus.REVOKED);
+    const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
     });
@@ -712,9 +790,9 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app deleted', {
-      appId: app._id,
-      orgId,
-      userId,
+      app_id: app._id,
+      org_id: orgId,
+      user_id: userId,
     });
   }
 
@@ -741,8 +819,8 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app secret regenerated', {
-      appId: app._id,
-      orgId,
+      app_id: app._id,
+      org_id: orgId,
     });
 
     return {
@@ -758,9 +836,9 @@ export class OAuthAppService {
     appId: string,
     orgId: string,
     userId: string,
+    isAdmin = false,
   ): Promise<OAuthAppResponse> {
-    const repo = getOAuthAppRepository();
-    const app = await repo.findOwned(orgId, userId, appId);
+    const app = await this.findManageable(orgId, userId, isAdmin, appId);
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -772,14 +850,13 @@ export class OAuthAppService {
 
     const updated = await this.setStatusAndRevokeTokens(
       orgId,
-      userId,
       app,
       OAuthAppStatus.SUSPENDED,
     );
 
     this.logger.info('OAuth app suspended', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -792,20 +869,23 @@ export class OAuthAppService {
    */
   private async setStatusAndRevokeTokens(
     orgId: string,
-    userId: string,
     app: OAuthAppDto,
     status: OAuthAppStatus,
   ): Promise<OAuthAppDto> {
     const repo = getOAuthAppRepository();
     const previous = app.status;
-    const updated = await repo.updateOwned(orgId, userId, app._id, { status });
+    const updated = await repo.updateOwned(orgId, app.createdBy, app._id, {
+      status,
+    });
     if (!updated) {
       throw new NotFoundError('OAuth app not found');
     }
     try {
       await this.oauthTokenService.revokeAllTokensForApp(updated.clientId);
     } catch (error) {
-      await repo.updateOwned(orgId, userId, app._id, { status: previous });
+      await repo.updateOwned(orgId, app.createdBy, app._id, {
+        status: previous,
+      });
       throw error;
     }
     return updated;
@@ -818,9 +898,10 @@ export class OAuthAppService {
     appId: string,
     orgId: string,
     userId: string,
+    isAdmin = false,
   ): Promise<OAuthAppResponse> {
     const repo = getOAuthAppRepository();
-    const app = await repo.findOwned(orgId, userId, appId);
+    const app = await this.findManageable(orgId, userId, isAdmin, appId);
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
@@ -834,7 +915,7 @@ export class OAuthAppService {
       throw new BadRequestError('OAuth app is already active');
     }
 
-    const updated = await repo.updateOwned(orgId, userId, appId, {
+    const updated = await repo.updateOwned(orgId, app.createdBy, appId, {
       status: OAuthAppStatus.ACTIVE,
     });
     if (!updated) {
@@ -842,8 +923,8 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app activated', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -857,6 +938,10 @@ export class OAuthAppService {
     clientId: string,
     clientSecret: string,
   ): Promise<OAuthAppDto> {
+    // A missing secret is the client's mistake; hashing it would throw a TypeError, which reads as ours.
+    if (typeof clientSecret !== 'string' || clientSecret === '') {
+      throw new InvalidClientError('client_secret is required');
+    }
     const app = await this.getAppByClientId(clientId);
 
     const storedSecret = this.encryptionService.decrypt(
@@ -882,6 +967,12 @@ export class OAuthAppService {
    * Validate redirect URI for an app
    */
   validateRedirectUriForApp(app: OAuthAppDto, redirectUri: string): void {
+    // An app may keep what it already has registered, so only refuse what must never run.
+    if (isScriptCapableRedirectUri(redirectUri)) {
+      throw new InvalidRedirectUriError('redirect_uri scheme is not allowed', {
+        providedUri: redirectUri,
+      });
+    }
     if (
       !app.redirectUris.includes(redirectUri) &&
       !app.redirectUris.some((r) => loopbackMatchesAnyPort(r, redirectUri))
@@ -897,27 +988,41 @@ export class OAuthAppService {
    * Check if grant type is allowed for app
    */
   isGrantTypeAllowed(app: OAuthAppDto, grantType: string): boolean {
-    return app.allowedGrantTypes.includes(grantType as OAuthGrantType);
+    // An instance app that holds client_credentials from before is still refused it.
+    const grant = grantType as OAuthGrantType;
+    if (grant === OAuthGrantType.CLIENT_CREDENTIALS && isInstanceApp(app)) {
+      return false;
+    }
+    return app.allowedGrantTypes.includes(grant);
   }
 
   private generateClientSecret(): string {
     return crypto.randomBytes(CLIENT_SECRET_LENGTH).toString('hex');
   }
 
-  private validateRedirectUris(uris: string[]): void {
+  private validateRedirectUris(
+    uris: string[],
+    storedUris: string[] = [],
+  ): void {
     for (const uri of uris) {
       if (ALLOWED_CUSTOM_REDIRECT_URIS.includes(uri)) {
+        continue;
+      }
+      // Tightened rules apply to new values; an update must not lose a URI the app already has.
+      if (storedUris.includes(uri) && !isScriptCapableRedirectUri(uri)) {
         continue;
       }
       try {
         const parsed = new URL(uri);
         if (
           parsed.protocol !== 'https:' &&
-          parsed.hostname !== 'localhost' &&
-          parsed.hostname !== '127.0.0.1'
+          !(
+            LOOPBACK_HOSTS.has(parsed.hostname) &&
+            !BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol)
+          )
         ) {
           throw new InvalidRedirectUriError(
-            `Redirect URI must use HTTPS (except localhost): ${uri}`,
+            `Redirect URI must use HTTPS (HTTP or an app scheme only on loopback): ${uri}`,
           );
         }
         // Disallow fragments
@@ -940,19 +1045,6 @@ export class OAuthAppService {
    * and the like, where the code would be handed to something that is not the client.
    */
   validateDcrRedirectUris(uris: string[]): void {
-    // Browser and network schemes that are never an app's callback, though they can look like one.
-    const blocked = new Set([
-      'javascript:',
-      'data:',
-      'file:',
-      'vbscript:',
-      'blob:',
-      'about:',
-      'filesystem:',
-      'ftp:',
-      'ws:',
-      'wss:',
-    ]);
     for (const uri of uris) {
       let parsed: URL;
       try {
@@ -968,7 +1060,7 @@ export class OAuthAppService {
       const appScheme =
         parsed.protocol !== 'https:' && parsed.protocol !== 'http:';
       if (
-        blocked.has(parsed.protocol) ||
+        BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol) ||
         (appScheme &&
           !parsed.protocol.includes('.') &&
           !uri.startsWith(`${parsed.protocol}//`))
@@ -1004,6 +1096,29 @@ export class OAuthAppService {
     }
   }
 
+  /**
+   * The app if the caller may see and stop it: one they created, or for an
+   * administrator any app of the org. Writes after it name `app.createdBy` as
+   * the owner, so an administrator's write still targets that exact app.
+   *
+   * Only for reading, suspending, activating and deleting. Changing what an app
+   * is (redirect URIs, scopes, knowledge limit, secret, token identity) stays
+   * with its creator: an administrator who could change those on someone
+   * else's app could capture the codes of everyone consenting to it, or mint
+   * tokens that act as its creator.
+   */
+  private findManageable(
+    orgId: string,
+    userId: string,
+    isAdmin: boolean,
+    appId: string,
+  ): Promise<OAuthAppDto | null> {
+    const repo = getOAuthAppRepository();
+    return isAdmin
+      ? repo.findInOrg(orgId, appId)
+      : repo.findOwned(orgId, userId, appId);
+  }
+
   private toAppResponse(app: OAuthAppDto): OAuthAppResponse {
     return {
       id: app._id,
@@ -1013,7 +1128,7 @@ export class OAuthAppService {
       description: app.description,
       redirectUris: app.redirectUris,
       allowedGrantTypes: app.allowedGrantTypes,
-      allowedScopes: app.allowedScopes,
+      allowedScopes: withoutRetiredScopes(app.allowedScopes),
       status: app.status,
       logoUrl: app.logoUrl,
       homepageUrl: app.homepageUrl,
@@ -1024,6 +1139,7 @@ export class OAuthAppService {
       refreshTokenLifetime: app.refreshTokenLifetime,
       knowledgeLimit: toKnowledgeLimit(app.knowledgeLimit),
       tokenIdentityUserId: app.tokenIdentityUserId?.toString(),
+      createdBy: idOf(app.createdBy),
       createdAt: app.createdAt,
       updatedAt: app.updatedAt,
     };

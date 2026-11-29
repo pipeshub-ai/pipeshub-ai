@@ -6,6 +6,7 @@ import { OAuthDeviceCode } from '../../../modules/oauth_provider/schema/oauth.de
 import { OAuthAgentRegistration } from '../../../modules/oauth_provider/schema/oauth.agent_registration.schema';
 import { mapMongoError } from '../mongo';
 import { toPlain } from '../plain';
+import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth.types';
 import {
   AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
@@ -77,6 +78,13 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       tokenHash: { $eq: tokenHash },
     });
     return stored ? toPlain<RefreshTokenDto>(stored) : null;
+  }
+
+  async findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null> {
+    const stored = await OAuthAccessToken.findOne({
+      tokenHash: { $eq: tokenHash },
+    });
+    return stored ? toPlain<AccessTokenDto>(stored) : null;
   }
 
   async rotateRefresh(id: string): Promise<boolean> {
@@ -275,6 +283,39 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       },
     );
     return result.modifiedCount > 0;
+  }
+
+  async setAccessKnowledgeLimit(
+    id: string,
+    clientId: string,
+    userId: string,
+    limit: KnowledgeLimit | null,
+  ): Promise<AccessTokenDto | null> {
+    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId)) {
+      return null;
+    }
+    const updated = await OAuthAccessToken.findOneAndUpdate(
+      {
+        _id: { $eq: oid(id) },
+        clientId: { $eq: clientId },
+        userId: { $eq: oid(userId) },
+        isRevoked: { $eq: false },
+        expiresAt: { $gt: new Date() },
+      },
+      limit
+        ? {
+            $set: {
+              knowledgeLimit: {
+                apps: [...limit.apps],
+                recordGroups: [...limit.recordGroups],
+                records: [...limit.records],
+              },
+            },
+          }
+        : { $unset: { knowledgeLimit: 1 } },
+      { returnDocument: 'after' },
+    );
+    return updated ? toPlain<AccessTokenDto>(updated) : null;
   }
 
   async revokeAccessByIdForClient(
@@ -610,7 +651,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     const row = await OAuthAgentRegistration.findOneAndUpdate(
       { _id: oid(id), status: AgentRegistrationStatus.CLAIMED },
       { $set: { status: AgentRegistrationStatus.CONSUMED, purgeAt } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return row ? toPlain<AgentRegistrationDto>(row) : null;
   }
