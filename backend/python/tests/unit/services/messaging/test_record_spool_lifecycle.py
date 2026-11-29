@@ -206,7 +206,10 @@ async def test_the_connector_stream_download_is_released_like_the_signed_url_one
 
 
 async def test_a_full_spool_on_the_connector_stream_is_queue_time(spool) -> None:  # noqa: F811
-    from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+    from app.services.messaging.consumer_concurrency import (
+        RequeueWithoutAttempt,
+        SpoolFullRequeue,
+    )
 
     handler, payload, _handles, patches = build(spool, hang)
     connector_stream(handler, payload, patches, sp.SpoolBudgetFull("spent"))
@@ -216,6 +219,7 @@ async def test_a_full_spool_on_the_connector_stream_is_queue_time(spool) -> None
         with pytest.raises(RequeueWithoutAttempt) as raised:
             async for _ in handler.process_event("newRecord", payload):
                 pass
+    assert type(raised.value) is SpoolFullRequeue  # the wait that the delivery backstop does not count
     assert raised.value.delay_s == sp.REQUEUE_DELAY_S and spool_files(spool) == []
 
 

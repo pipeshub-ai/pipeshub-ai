@@ -88,13 +88,25 @@ def test_live_file_never_trimmed(root) -> None:
 def test_no_lockless_run(root, monkeypatch) -> None:
     import fcntl
 
-    def refuse(*_a, **_k) -> None:
-        raise OSError(errno.ENOSPC, "no space")
-
-    monkeypatch.setattr(fcntl, "flock", refuse)
+    monkeypatch.setattr(fcntl, "flock", lambda *_a, **_k: (_ for _ in ()).throw(OSError(errno.EACCES, "no")))
     with pytest.raises(sp.SpoolUnavailable):
         sp.RecordSpool(root)
     # Nothing was left behind, least of all a run directory with no lock that a sibling would sweep.
+    assert [e for e in os.listdir(root) if e.startswith((sp.RUN_PREFIX, sp.NEW_PREFIX))] == []
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+def test_a_full_volume_when_the_run_is_made_is_spool_full_not_unavailable(root, monkeypatch, code) -> None:
+    """No room for the run's lock file is a wait, not a reason to keep bodies in memory.
+    Kills: mapping every lock error to SpoolUnavailable (the record then fell back to memory on a full disk)."""
+    import fcntl
+
+    def refuse(*_a, **_k) -> None:
+        raise OSError(code, "no space")
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    with pytest.raises(sp.SpoolFull):
+        sp.RecordSpool(root)
     assert [e for e in os.listdir(root) if e.startswith((sp.RUN_PREFIX, sp.NEW_PREFIX))] == []
 
 
@@ -242,8 +254,12 @@ def test_a_body_that_outgrows_its_reservation_reserves_more_or_is_refused(root, 
     handle = spool.open_handle(10)
     handle.write(b"x" * 25)  # grew by whole steps, within the budget
     assert handle.reserved >= 25 and spool.reserved_bytes == handle.reserved
+    with pytest.raises(sp.SpoolBodyTooLarge, match="larger than the spool budget"):
+        handle.write(b"x" * 25)  # 50 bytes in all: more than the whole budget, so no wait could ever fit it
+    other = spool.open_handle(5)  # but room that is only taken by a neighbour is a wait
     with pytest.raises(sp.SpoolBudgetFull):
-        handle.write(b"x" * 25)
+        handle.write(b"x" * 2)
+    other.release()
     handle.release()
     assert spool.reserved_bytes == 0
     spool.close()
@@ -318,3 +334,124 @@ def test_a_spool_that_cannot_start_never_shows_exception_text_in_health(tmp_path
     finally:
         sp.reset_counters()
 
+
+
+GIB = 1024 ** 3
+
+
+def test_the_free_space_check_counts_reservations_granted_but_not_yet_written(root, monkeypatch) -> None:
+    """3 GiB free, an 8 GiB budget: two 768 MiB grants cannot both pass, as both would draw on the same free space.
+    Kills: comparing raw free space with the floor."""
+    spool = sp.RecordSpool(root, budget_bytes=8 * GIB)
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB)
+    first = spool.open_handle(768 * 1024 ** 2)
+    with pytest.raises(sp.SpoolBudgetFull, match="free-space reserve"):
+        spool.open_handle(768 * 1024 ** 2)
+    first.release()
+    spool.open_handle(768 * 1024 ** 2).release()  # given back: the room is there again
+    spool.close()
+
+
+def test_written_bytes_are_not_counted_twice_against_the_free_space(root, monkeypatch) -> None:
+    """Bytes a handle wrote are already out of the free space: only reserved-minus-written is still to come.
+    Kills: subtracting the whole reservation (a spool half written would refuse what fits)."""
+    monkeypatch.setattr(sp, "FREE_RESERVE_BYTES", 100)
+    spool = sp.RecordSpool(root, budget_bytes=1000)
+    free = {"n": 400}
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: free["n"])
+    first = spool.open_handle(200)      # 400 - 0 - 200 = 200 >= 100
+    first.write(b"x" * 150)
+    free["n"] -= 150                    # the volume now shows what was written
+    second = spool.open_handle(100)     # 250 - (200 - 150) - 100 = 100 >= 100; counted twice it would be -50
+    with pytest.raises(sp.SpoolBudgetFull):
+        spool.open_handle(1)            # 250 - 150 - 1 < 100: the second's grant still counts
+    first.release()
+    second.release()
+    assert spool.reserved_bytes == 0 and spool._written == 0
+    spool.close()
+
+
+def test_a_known_length_above_the_whole_budget_is_unavailable_not_a_wait(root) -> None:
+    """Kills: SpoolBudgetFull for a record no wait could ever fit (it would be handed back forever)."""
+    spool = sp.RecordSpool(root, budget_bytes=100)
+    with pytest.raises(sp.SpoolUnavailable, match="larger than the spool budget"):
+        spool.open_handle(101)
+    assert spool.reserved_bytes == 0
+    spool.close()
+
+
+def test_capacity_failure_when_the_spool_is_made_stays_spool_full_through_the_cooldown(tmp_path, monkeypatch) -> None:
+    """Kills: get_record_spool() answering None for ENOSPC (the body then stayed in memory)."""
+    def full(_root: str) -> None:
+        raise OSError(errno.ENOSPC, "no space", "/SENTINEL/path")
+
+    monkeypatch.setattr(sp, "_create_record_spool", full)
+    sp.set_record_spool(None)
+    sp.reset_counters()
+    try:
+        with pytest.raises(sp.SpoolFull):
+            sp.get_record_spool()
+        with pytest.raises(sp.SpoolFull):  # the retry cooldown answers the same
+            sp.get_record_spool()
+        assert "SENTINEL" not in str(sp.spool_status())
+    finally:
+        sp.reset_counters()
+
+
+def test_other_failures_when_the_spool_is_made_keep_the_memory_fallback(monkeypatch) -> None:
+    for exc in (PermissionError(errno.EACCES, "denied"), sp.SpoolUnavailable("file system nfs4 cannot be trusted")):
+        monkeypatch.setattr(sp, "_create_record_spool", lambda _r, exc=exc: (_ for _ in ()).throw(exc))
+        sp.set_record_spool(None)
+        sp.reset_counters()
+        try:
+            assert sp.get_record_spool() is None
+            assert sp.get_record_spool() is None  # the cooldown too
+        finally:
+            sp.reset_counters()
+
+
+async def test_the_spool_is_made_and_its_file_opened_off_the_event_loop(tmp_path, monkeypatch) -> None:
+    """Creation runs the lock self-test in a child process and the first sweep: none of it may run on the loop.
+    Kills: calling get_record_spool() or open_handle() synchronously from begin/_open."""
+    import threading
+
+    monkeypatch.setenv("INDEXING_SPOOL_DIR", str(tmp_path / "spool"))
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 10**13)
+    seen: dict[str, int] = {}
+    real_create, real_open = sp._create_record_spool, sp.RecordSpool.open_handle
+
+    def create(root: str) -> sp.RecordSpool:
+        seen["create"] = threading.get_ident()
+        return real_create(root)
+
+    def open_handle(self: sp.RecordSpool, size: int | None) -> sp.SpoolHandle:
+        seen["open"] = threading.get_ident()
+        return real_open(self, size)
+
+    monkeypatch.setattr(sp, "_create_record_spool", create)
+    monkeypatch.setattr(sp.RecordSpool, "open_handle", open_handle)
+    sp.close_record_spool()
+    sp.reset_counters()
+    sink = sp.BodySink(threshold=10)
+    try:
+        await sink.begin(100)
+        assert sink.handle is not None
+        assert seen["create"] != threading.get_ident() and seen["open"] != threading.get_ident()
+    finally:
+        sink.discard()
+        spool = sp.get_record_spool()
+        if spool is not None:
+            spool.stop_sweeper()
+        sp.close_record_spool()
+        sp.reset_counters()
+
+
+def test_a_body_that_outgrows_its_reservation_in_a_small_budget_takes_what_is_left_not_a_whole_step(root) -> None:
+    """The step is 64 MiB; a budget of 1000 bytes has room for the body. Kills: asking for the whole step (a refusal
+    of room that was there, and the body of unknown length requeued for ever)."""
+    spool = sp.RecordSpool(root, budget_bytes=1000)
+    handle = spool.open_handle(10)
+    handle.write(b"x" * 100)
+    assert handle.reserved <= 1000 and handle.size == 100
+    handle.release()
+    spool.close()
