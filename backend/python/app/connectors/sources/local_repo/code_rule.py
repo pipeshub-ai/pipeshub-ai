@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
 HEAD_BYTES = 64 * 1024
 
+# Bump when ``decide`` or the record rules in the connector change what a file becomes: the sync then re-decides every file of an existing
+# repository once, since it keeps a file whose mtime and size match without asking the rule again.
+SELECTION_VERSION = 2
+
 
 def read_head(path: Path) -> bytes | None:
     """The first bytes of ``path``, or None when it cannot be read."""
