@@ -39,10 +39,18 @@ class Engine(BaseModel):
         ),
     ] = None
     available: StrictBool
+    version: Annotated[
+        StrictStr | None,
+        Field(
+            description="Present only when the engine is not installed (ENGINE_UNAVAILABLE because the server has no image for it): the release version its image must be built at, so the page can say which (Claude Code is built from the admin's own claude binary at that version). Absent otherwise, and from a Node older than ENGINE-RUNS-OFF.",
+            max_length=64,
+            min_length=1,
+        ),
+    ] = None
     reason: Annotated[
         Reason | None,
         Field(
-            description="Why the engine cannot be used now: a catalogue code without its wire prefix (ENGINE_UNAVAILABLE, ENGINE_ISOLATION_UNAVAILABLE when the server lacks the sandbox runtime the engine's floor needs, or the vendor rule's for the org's configured models, such as OFFERING_NOT_PERMITTED or ROUTE_NOT_CONFIGURED). Absent when it can."
+            description="Why the engine cannot be used now: a catalogue code without its wire prefix (ENGINE_UNAVAILABLE, ENGINE_SANDBOX_MISSING when the broker reports no engine sandbox here, ENGINE_RUNS_OFF when no live worker runs engines, ENGINE_ISOLATION_UNAVAILABLE when the server lacks the sandbox runtime the engine's floor needs, or the vendor rule's for the org's configured models, such as OFFERING_NOT_PERMITTED or ROUTE_NOT_CONFIGURED). Absent when it can."
         ),
     ] = None
 

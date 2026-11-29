@@ -160,6 +160,7 @@
       "engineUnavailable": "此代理的程式設計引擎目前無法在此部署上執行。請聯絡你的管理員。",
       "engineProfileUntrusted": "此代理的程式設計引擎未針對此部署簽署，因此無法在此執行。請聯絡你的管理員。",
       "engineSandboxMissing": "程式設計引擎需要沙箱附加元件，此部署未安裝。請聯絡你的管理員。",
+      "engineRunsOff": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "configUnavailable": "暫時無法載入你所屬組織的設定，因此沒有啟動任何操作。請稍後重新傳送訊息。",
       "placement": "此代理程式無法為你的組織在此伺服器上執行。請聯絡管理員。",
       "accountMissing": "此代理的模型帳戶在這裡尚未設定。請讓你的管理員在 AI 模型中為此引擎設定一個模型，然後再傳送。",
@@ -7738,6 +7739,7 @@
       "engine_unavailable": "此部署中未安裝該程式設計引擎。",
       "engine_profile_untrusted": "此引擎的設定檔未針對此部署簽署。",
       "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝。",
+      "engine_runs_off": "此伺服器上的程式設計引擎已關閉。",
       "engine_profile_widening": "你的組織不允許這樣做。"
     },
     "agent": {
@@ -7776,12 +7778,16 @@
         "engine_unavailable": "此部署中未安裝",
         "engine_profile_untrusted": "設定檔未針對此部署簽署",
         "engine_sandbox_missing": "程式設計引擎需要沙箱附加元件，此部署未安裝",
+        "engine_runs_off": "此伺服器上的程式設計引擎已關閉",
         "offering_not_permitted": "此安裝類型下，使用你組織的模型時無法使用",
         "engine_profile_widening": "你的組織已不再允許",
         "engine_isolation_unavailable": "此伺服器需要 gVisor 沙箱執行環境",
         "engine_group_required": "您的組織中只有部分群組可以使用"
       },
       "notInstalledHow": "此伺服器未安裝 {{engine}}，因此暫時無法選擇。這不是一項設定：執行您 PipesHub 伺服器的人員使用 {{command}} 安裝後，即可在此處選擇。",
+      "notInstalledClaudeCode": "{{engine}} 未安裝在此伺服器上，因此暫時無法選擇。需要 Claude Code {{version}}，以你自己的 claude 執行檔建置——請參閱 {{command}}。",
+      "runsOffAdmin": "此伺服器上的程式設計引擎已關閉。設定 HARNESS_ENGINE_RUNS=true（.env）並重新啟動。",
+      "runsOffMember": "此伺服器尚未設定程式設計引擎。請聯絡你的管理員。",
       "isolation": {
         "required": "程式碼引擎需要此伺服器上的 gVisor 沙箱執行環境 —",
         "guide": "安裝指南",
