@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": null
+        "installSh": "true with --enable-engines, false with --disable-engines (with PIPESHUB_ENGINES); otherwise not written, so the default holds"
       },
       "parser": "env_flag"
     },
