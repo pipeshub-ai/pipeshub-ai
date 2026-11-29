@@ -38,6 +38,9 @@ FNS = vetted.load_all([CORE, RETRIEVAL, PLATFORM, IDENTITY, FIXTURE])
 FNS.update(vetted.load_all([GRAPH, KG]))
 ALL = [f for f in FNS.values() if f.schema not in ("graph", "kg")]
 IDS = [f.qualified for f in ALL]
+# the catalog agreement check also reads the manifests of the build's own extra locations, which a database it migrated holds
+# (none in a core build); the generated suite above stays on the core and fixture functions
+FNS.update(vetted.load_all(vetted.manifest_files()))
 DB_NAME = "t_vetted"
 
 SCHEMA_SQL = f"""
