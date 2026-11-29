@@ -298,3 +298,23 @@ def test_the_budget_default_is_a_quarter_of_free_space_capped_at_8_gib(monkeypat
         assert sp.default_budget_bytes(str(tmp_path)) == expected
     monkeypatch.setenv("INDEXING_SPOOL_BUDGET_BYTES", "12345")
     assert sp.default_budget_bytes(str(tmp_path)) == 12345
+
+
+def test_a_spool_that_cannot_start_never_shows_exception_text_in_health(tmp_path, monkeypatch) -> None:
+    """/health is read by people and tools; an OSError's text names paths. Only its type and errno go out."""
+    from app.utils import spool as sp
+
+    def refuse(_root: str) -> None:
+        raise PermissionError(13, "Permission denied", "/SENTINEL/secret/path")
+
+    monkeypatch.setattr(sp, "_try_create", refuse)
+    sp.set_record_spool(None)
+    sp.reset_counters()
+    try:
+        assert sp.get_record_spool() is None
+        status = sp.spool_status()
+        assert status["enabled"] is False and "SENTINEL" not in str(status)
+        assert status["reason"] == "PermissionError (errno 13)"
+    finally:
+        sp.reset_counters()
+
