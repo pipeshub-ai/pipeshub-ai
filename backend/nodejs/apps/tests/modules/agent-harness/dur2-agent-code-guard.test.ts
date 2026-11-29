@@ -10,6 +10,7 @@ import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harne
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import {
   AVAILABILITY_CACHE_MS,
+  oneAdmission,
   SIGHTING_WRITE_INTERVAL_MS,
   WORKER_FEATURE_WINDOW_MS,
   WorkerFeatureAvailability,
@@ -160,6 +161,51 @@ describe('DUR2: which features live workers advertise', () => {
     expect(w.logger.named('worker.sighting_unreadable')).to.have.length(1);
   });
 
+  it('IX-DD-2b: in one admission a store that could not be read is not asked again for another feature', async () => {
+    const w = world();
+    await w.availability.observe(['agent_code', 'run_surface', 'release_pin']);
+    w.sightings.failReads = true;
+    await oneAdmission(async () => {
+      expect(await w.availability.live('agent_code')).to.equal(false);
+      // Each of these waited out the driver's server selection again: one admission's steps summed past its deadline.
+      expect(await w.availability.live('run_surface')).to.equal(false);
+      expect(await w.availability.live('release_pin')).to.equal(false);
+    });
+    expect(w.sightings.reads).to.equal(1);
+    expect(w.logger.named('worker.sighting_unreadable')).to.have.length(1);
+  });
+
+  it('IX-DD-2b: the next admission reads the store again, so the first turn after it returns sees the live worker', async () => {
+    const w = world();
+    await w.availability.observe(['agent_code', 'run_surface']);
+    w.sightings.failReads = true;
+    await oneAdmission(() => w.availability.live('agent_code'));
+    w.sightings.failReads = false;
+    expect(await oneAdmission(() => w.availability.live('run_surface'))).to.equal(true);
+    expect(w.sightings.reads).to.equal(2);
+  });
+
+  it('IX-DD-2b: an admission while the store is unreachable waits out one server selection, not one per feature', async () => {
+    let now = 1_000;
+    const clock = { now: () => now };
+    const SELECTION_MS = 5_000;
+    const unreachable: WorkerFeatureSightings = {
+      saw: async () => undefined,
+      sighting: async () => {
+        now += SELECTION_MS;
+        throw new Error('server selection timed out');
+      },
+    };
+    const availability = new WorkerFeatureAvailability({ sightings: unreachable, clock, logger: new Lines() });
+    const started = now;
+    await oneAdmission(async () => {
+      for (const feature of ['run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget'] as const) {
+        expect(await availability.live(feature)).to.equal(false);
+      }
+    });
+    expect(now - started).to.equal(SELECTION_MS);
+  });
+
   describe('admission (DUR2-W1, W2)', () => {
     const PROVED = capabilitySnapshot(
       { ...LEAST_CAPABILITIES, 'journal.durable': true, 'sandbox.isolation': 'container' },
@@ -200,6 +246,16 @@ describe('DUR2: which features live workers advertise', () => {
       expect((await admit(w)).requires?.features).to.not.include('agent_code');
       expect(w.metrics.withheldFeatures.filter((f) => f === 'agent_code')).to.have.length(1);
       expect(w.logger.named('run.agent_code_withheld')[0]).to.include({ reason: 'no_live_worker', orgId: 'org-1' });
+    });
+
+    it('IX-DD-2b: a submit with the sightings unreadable asks the store once, however many features its steps read', async () => {
+      const w = world();
+      w.sightings.failReads = true;
+      await admit(w);
+      expect(w.sightings.reads).to.equal(1);
+      w.sightings.failReads = false;
+      await admit(w);
+      expect(w.sightings.reads).to.be.greaterThan(1);
     });
   });
 });
