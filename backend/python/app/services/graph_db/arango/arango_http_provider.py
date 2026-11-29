@@ -4312,7 +4312,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         await asyncio.shield(self._abort_quietly(txn))
                 await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
 
-        except Exception:
+        except UniqueConstraintViolation:
+            raise
+        except Exception as e:
+            if violates_unique_constraint(str(e)):
+                # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
+                raise UniqueConstraintViolation(str(e)) from e
             raise
 
     async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
