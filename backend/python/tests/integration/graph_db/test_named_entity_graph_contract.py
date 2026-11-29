@@ -419,7 +419,7 @@ async def test_a_mention_copy_whose_source_moves_while_it_writes_takes_its_menti
     real = graph_ops.NamedEntityGraph._execute
     moved: list[int] = []
 
-    async def racing(self, statement: str, binds: dict, transaction: str | None = None):
+    async def racing(self: object, statement: str, binds: dict, transaction: str | None = None) -> object:
         rows = await real(self, statement, binds, transaction)
         if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_FENCED_CYPHER) and not moved:
             moved.append(1)
