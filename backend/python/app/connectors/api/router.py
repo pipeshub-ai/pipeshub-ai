@@ -1443,6 +1443,29 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
 
+async def _owe_full_sync(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+) -> None:
+    """Record that the next sync must be a full one, before the filters that make it so are saved.
+
+    Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    """
+    owed = await connector_registry.update_connector_instance(
+        connector_id=connector_id,
+        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        user_id=user_id,
+        org_id=org_id,
+        is_admin=is_admin,
+    )
+    if not owed:
+        logger.error(f"Failed to record the full sync owed to connector {connector_id}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail=action_failed("save this connector's settings"),
+        )
+
+
 async def _validate_sync_filter_selections(
     connector_registry: ConnectorRegistry,
     connector_type: str,
@@ -6289,6 +6312,8 @@ async def update_connector_instance_filters_sync_config(
         # route that saves filters).
         needs_full_resync = code_filters_need_full_sync(existing_config, new_config)
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
+        if needs_full_resync:
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
         await config_service.set_config(config_path, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
@@ -6306,9 +6331,6 @@ async def update_connector_instance_filters_sync_config(
             "updatedBy": user_id
         }
 
-        # Set pendingFullSync flag when sync filters change to ensure next sync is a full sync
-        if needs_full_resync:
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
@@ -6707,6 +6729,9 @@ async def update_connector_instance_config(
             new_config[OAuthConfigKeys.CREDENTIALS] = None
             new_config["oauth"] = None
 
+        # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
+        if isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config):
+            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
         config_saved = await config_service.set_config(config_path, new_config)
         if not config_saved:
@@ -6744,9 +6769,6 @@ async def update_connector_instance_config(
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedBy": user_id
             }
-        # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        if isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config):
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,

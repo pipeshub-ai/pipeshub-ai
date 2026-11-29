@@ -10,7 +10,6 @@ import os
 import random
 import secrets
 import subprocess
-import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,6 +20,7 @@ from app.modules.parsers.code_parser.path_match import (
     spec_viable,
 )
 from tests.support.git_oracle import (
+    GIT_ENV,
     NFC,
     NFD,
     commit_all,
@@ -62,7 +62,7 @@ def test_the_oracle_command_runs(tmp_path: Path) -> None:
     write_tree(root, ["chrome/a.cc"])
     sha = commit_all(root)
     assert include_selection(root, sha, "chrome/", tmp_path / "idx") == {"chrome/a.cc"}
-    refused = subprocess.run(["git", "ls-tree", "-r", sha, "--", ":(top,glob)chrome"], cwd=root, capture_output=True, check=False)
+    refused = subprocess.run(["git", "ls-tree", "-r", sha, "--", ":(top,glob)chrome"], cwd=root, capture_output=True, env=GIT_ENV, check=False)
     assert refused.returncode != 0
 
 

@@ -285,6 +285,12 @@ class ReposSync:
                 "Code of %s not synced, existing records kept: Exclude path %s cannot be read. Fix or remove it.",
                 repo.full_name, "; ".join(f"{pattern!r} ({why})" for pattern, why in invalid),
             )
+            # What the owner reads: the same entry fails every repository, so the notice names it (once; ``note`` drops a repeat).
+            self.c.run_state.note(
+                "Not synced, because an Exclude Paths entry cannot be read: "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in invalid)
+                + ". Fix or remove it; the records already synced are kept."
+            )
         return not invalid
 
     def _keeps_file(self, path: str) -> bool:
