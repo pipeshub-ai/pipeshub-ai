@@ -10,6 +10,7 @@ import { expect } from 'chai';
 import mongoose from 'mongoose';
 import { searchHistory } from '../../src/modules/enterprise_search/controller/es_controller';
 import EnterpriseSemanticSearch from '../../src/modules/enterprise_search/schema/search.schema';
+import { ChatSession } from '../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import * as U from '../../src/modules/enterprise_search/utils/utils';
 import { DocumentModel } from '../../src/modules/storage/schema/document.schema';
@@ -82,6 +83,8 @@ describe('Org scoping against a real MongoDB', function () {
 
   it('messages of another org are invisible and untouchable', async () => {
     const sid = oid();
+    // Org B's chat: removing a row stamps a change on its session.
+    await ChatSession.collection.insertOne({ _id: sid, orgId: B, userId: uB, createdAt: new Date(), updatedAt: new Date() });
     const r = await ChatSessionMessage.collection.insertOne({ sessionId: sid, orgId: B, seq: 1, messageType: 'user_query', content: 'secret', createdAt: new Date(), updatedAt: new Date() });
     const m = r.insertedId;
     expect(await U.getMessages(sid, { orgId: A })).to.have.length(0);
