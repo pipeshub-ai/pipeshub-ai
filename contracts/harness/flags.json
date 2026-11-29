@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": "written with PIPESHUB_ENGINES, only on the paths that ask for engines or turn them off. A new request (the wizard's yes, PIPESHUB_ENGINES=on, a fresh install or --upgrade with --enable-engines) is not in .env before the launch (--print-env-only or a declined launch writes nothing); at the launch it is false while the images and the broker are checked, true once the images are built and the sandbox broker is healthy (at once when the move to the broker already saw it healthy), and false if the sandbox is not the broker, the images fail or the broker never gets healthy. --enable-engines on an install already set up writes true only after the images and a healthy broker, and on a failure exits changing nothing. --reconfigure of an install that runs engines rewrites true. false with --disable-engines, or when the wizard says no or cannot run them on an install that ran them. A re-run or --upgrade that asks for neither keeps the value .env has; with none, the default (false) holds"
+        "installSh": "written with PIPESHUB_ENGINES, and only by the paths that ask for coding engines or turn them off (the wizard's engines answer, PIPESHUB_ENGINES=on, --enable-engines, --disable-engines): a new request writes true only after the engine images are built and the sandbox broker is healthy, and false (or nothing yet) when they cannot run; a --reconfigure of an install running them keeps true; a run that asks for neither keeps the value .env has, and with none the default (false) holds. Each path's writes are pinned by deployment/docker-compose/tests/engines_installer_test.sh"
       },
       "parser": "env_flag"
     },
