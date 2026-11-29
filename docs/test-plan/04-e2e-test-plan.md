@@ -446,7 +446,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Risks (00 §2):** #9. **Lane:** Es-nightly (scripted). **Depends on:** none.
 - **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
-  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again.
+  1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again, with Allow once on its own card (Allow once covers one call), so it reaches the egress proxy.
 - **User sees:** Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers).
 - **Effects:** egress.tunnel_opened/closed audited.
