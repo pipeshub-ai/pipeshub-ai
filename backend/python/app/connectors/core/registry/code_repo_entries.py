@@ -220,6 +220,19 @@ def stored_entry_problem(sync_filters: FilterCollection | None, repo_id: int, fu
     return None
 
 
+def entries_awaiting_lookup(sync_values: object) -> list[str]:
+    """The pin and include entries in ``sync_values``: each names a repository that is looked up (its id, its refs) when the entry is saved.
+
+    A new connector is not signed in, so nothing can be looked up: its entries would be stored as typed, with a typed ``#<id>`` taken as the
+    repository's and never checked again."""
+    found: list[str] = []
+    for key in (SyncFilterKey.PINNED_REVISIONS, SyncFilterKey.INCLUDE_PATHS):
+        entry = sync_values.get(key.value) if isinstance(sync_values, dict) else None
+        raw = entry.get("value") if isinstance(entry, dict) else None
+        found += [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+    return found
+
+
 def entry_problems(sync_values: object, stored_sync_values: object = None) -> list[str]:
     """Why a save's pin and include entries cannot be stored: every bad entry named at once, plus duplicate pins.
 

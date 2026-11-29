@@ -187,6 +187,11 @@ class ReposSync:
         if entry is None:
             return self.branch_for(repo)
         if is_sha40(entry.revision):
+            # GitHub serves any commit of the fork network by id, so the id alone is no proof it belongs to this repository: only one a run proved
+            # (the stored containment proof) is read. Without it (a refused pin, or the proof deleted by a full sync's prep) the caller fails closed.
+            proof = await self._read_point(repo.id, "pin-check")
+            if not proof or proof.get("sha") != entry.revision:
+                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
             return entry.revision
         key = (repo.id, entry.revision)
         if key not in self._tag_commits:

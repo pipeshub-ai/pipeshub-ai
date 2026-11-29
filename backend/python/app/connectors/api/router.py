@@ -99,7 +99,7 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_filters_need_full_sync,
     exclude_path_problems,
 )
-from app.connectors.core.registry.code_repo_entries import entry_problems
+from app.connectors.core.registry.code_repo_entries import entries_awaiting_lookup, entry_problems
 from app.connectors.services.reindex_events import build_reindex_event
 from app.edition_config import (
     allowed_connector_list_scopes,
@@ -5411,6 +5411,13 @@ async def create_connector_instance(
             create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(_saved_sync_values(config), {})
             if create_problems:
                 raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
+            if entries_awaiting_lookup(_saved_sync_values(config)):
+                # The repositories are looked up on save, which needs a signed-in connector; a new one has none, and an entry stored as typed
+                # (with an id the client wrote) would never be checked again.
+                raise HTTPException(
+                    status_code=HttpStatusCode.BAD_REQUEST.value,
+                    detail="Create the connector and sign in before adding pinned revisions or include paths: the repositories are looked up when they are saved.",
+                )
 
         # ============================================================
         # 8. Create Connector Instance in Database

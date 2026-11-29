@@ -270,11 +270,20 @@ class TestRefOutsideARun:
     """After a filter save the checkpoints are gone until each repository's next full sync; links, the timestamp backfill
     and streams must still name the pinned commit, never the moving branch."""
 
-    async def test_a_sha_pin_is_its_own_ref_without_any_call(self) -> None:
+    async def test_a_sha_pin_a_run_proved_is_its_own_ref_without_any_call(self) -> None:
         c = _connector(_git(), _filters(pins=[f"acme/widgets@{A}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"sha": A, "ref": "refs/heads/main", "tip": B})
         sync = ReposSync(c)
         assert await sync.ref_of(make_repo()) == A
         c.data_source.get_branch.assert_not_awaited()
+
+    @pytest.mark.parametrize("proof", [None, {}, {"sha": B}])
+    async def test_a_sha_pin_nothing_proved_fails_closed_instead_of_reading_at_an_unproved_commit(self, proof: dict | None) -> None:
+        # GitHub serves a fork-only or force-pushed commit by id: the backfill and content reads must not use it without the containment proof.
+        c = _connector(_git(), _filters(pins=[f"acme/widgets@{A}"]))
+        c.record_sync_point.read_sync_point = AsyncMock(return_value=proof)
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
 
     async def test_a_tag_pin_is_resolved_once_and_cached(self) -> None:
         git = _git()

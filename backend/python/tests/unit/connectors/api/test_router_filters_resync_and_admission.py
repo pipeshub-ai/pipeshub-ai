@@ -197,6 +197,31 @@ class TestTheOtherWaysToSaveAFilter:
         assert refused.value.status_code == 400 and "a[[:digit:]]b" in refused.value.detail
         registry.create_connector_instance_on_configuration.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", [SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value])
+    async def test_creating_a_connector_with_a_typed_pin_or_include_entry_is_refused_because_nothing_can_look_it_up(self, key: str) -> None:
+        """A new connector is not signed in: an entry would be stored as typed, with an id the client wrote, and never checked again."""
+        registry = AsyncMock()
+        registry.get_connector_metadata = AsyncMock(return_value={
+            "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH_ADMIN_CONSENT"],
+        })
+        registry._normalize_connector_name = MagicMock(return_value="onedrive")
+        registry._get_beta_connector_names = MagicMock(return_value=set())
+        registry.create_connector_instance_on_configuration = AsyncMock(return_value={"_key": "c1"})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("test"))
+        entry = "other/name#4242@" + "a" * 40 if key == SyncFilterKey.PINNED_REVISIONS.value else "other/name#4242:src/"
+        request, _ = check_request({
+            "connectorType": "OneDrive", "instanceName": "OneDrive", "scope": "team", "authType": "OAUTH_ADMIN_CONSENT",
+            "config": {"filters": {"sync": {"values": {key: {"operator": "in", "value": [entry]}}}}},
+        })
+        request.app.container = container
+        request.app.state.connector_registry = registry
+        with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
+            await create_connector_instance(request, graph_provider=AsyncMock())
+        assert refused.value.status_code == 400 and "sign in" in refused.value.detail.lower()
+        registry.create_connector_instance_on_configuration.assert_not_awaited()
+
 
 class TestTheFullSyncOwedSurvivesAFailedWrite:
     """The marker is written before the filters, so a refused save leaves the change visible to the retry (nothing is stored without its sync)."""
