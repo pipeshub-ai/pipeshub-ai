@@ -1521,16 +1521,17 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # The project's qdrant container, when CONTAINER_IMAGE is set: its image, status and command (CONTAINER_CMD, the
   # guarded Compose command by default). PROBE_RUNNING: an earlier run's probe that will not stop.
   GUARDED='["bash","-c","set -eu\n...","qdrant-storage-guard","./qdrant"]'
-  LOCKLOG="$TMP_ROOT/qdrant.lock.log"; LOCKTOKEN="$TMP_ROOT/qdrant.lock.token"
+  LOCKLOG="$TMP_ROOT/qdrant.lock.log"; LOCKTOKEN="$TMP_ROOT/qdrant.lock.token"; LOCKFILE="$TMP_ROOT/qdrant.lock.held"
+  READS="$TMP_ROOT/qdrant.reads"  # volume reads of the run tagged RUN_TAG (default A)
   docker() {
     case "$*" in
       # The upgrade lock: LOCK_HELD, another run holds it; LOCK_OTHER, the lock found at release is not this run's.
       "create --name qa-qdrant-upgrade-lock "*)
-        [[ -z "${LOCK_HELD:-}" ]] || return 1
-        echo create >>"$LOCKLOG"; sed -E 's/.*com\.pipeshub\.qdrant-upgrade-lock=([^ ]+).*/\1/' <<<"$*" >"$LOCKTOKEN" ;;
-      *"{{.Created}}"*) [[ -z "${LOCK_HELD:-}" ]] || echo "2026-11-29T18:00:00Z" ;;
+        [[ -z "${LOCK_HELD:-}" && ! -e "$LOCKFILE" ]] || return 1
+        : >"$LOCKFILE"; echo create >>"$LOCKLOG"; sed -E 's/.*com\.pipeshub\.qdrant-upgrade-lock=([^ ]+).*/\1/' <<<"$*" >"$LOCKTOKEN" ;;
+      *"{{.Created}}"*) [[ -z "${LOCK_HELD:-}" && ! -e "$LOCKFILE" ]] || echo "2026-11-29T18:00:00Z" ;;
       *"com.pipeshub.qdrant-upgrade-lock\"}}"*) if [[ -n "${LOCK_OTHER:-}" ]]; then echo other; else cat "$LOCKTOKEN"; fi ;;
-      "rm -f qa-qdrant-upgrade-lock") echo rm >>"$LOCKLOG" ;;
+      "rm -f qa-qdrant-upgrade-lock") rm -f "$LOCKFILE"; echo rm >>"$LOCKLOG" ;;
       # CONTAINER_READY: the project's container answers /readyz with 200 from inside.
       "exec c0ffee "*) [[ -z "${CONTAINER_READY:-}" ]] || echo "HTTP/1.0 200 OK" ;;
       *" config --images qdrant"*) echo "${PINNED:-qdrant/qdrant:v1.20.2}" ;;
@@ -1545,11 +1546,11 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited} ${CONTAINER_EXIT:-0} ${CONTAINER_RESTARTS:-0} ${CONTAINER_RESTARTING:-false}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
-      *"{{range .Config.Env}}"*) printf '%s\n' PATH=/usr/bin ${CONTAINER_ENV:-} ;;
+      *"{{range .Config.Env}}"*) [[ -z "${CONTAINER_ENV_FAILS:-}" ]] || return 1; printf '%s\n' PATH=/usr/bin ${CONTAINER_ENV:-} ;;
     esac
     return 0
   }
-  qdrant_volume_read() { cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
+  qdrant_volume_read() { echo "$(basename "$3")" >>"$READS.${RUN_TAG:-A}"; cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
   qdrant_volume_write() { [[ "$2" == x ]] || echo "write $(basename "$3") $4" >>"$ORDER"; printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
   qdrant_volume_remove() { [[ -z "${FAIL_REMOVE:-}" ]] && rm -f "$QVOL/$(basename "$3")"; }
   # A step records its release before it opens the volume, and that it finished once it has (FAIL_STEP never does).
@@ -1565,7 +1566,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
-  run() { : >"$OPENED"; : >"$ORDER"; : >"$LOCKLOG"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
+  run() { : >"$OPENED"; : >"$ORDER"; : >"$LOCKLOG"; rm -f "$LOCKFILE"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
           [[ -z "${OVERRIDE:-}" ]] || echo "PIPESHUB_QDRANT_STORAGE_VERSION=$OVERRIDE" >>"$ENV_FILE"
           if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
           local finished="${3-$1}"
@@ -1663,6 +1664,8 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
     out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_ENV="$_env"; CONTAINER_CMD='["./entrypoint.sh"]'; run "" "")"
     check "a ready Qdrant in recovery mode (${_env%%=*}) does not name the release" "$out" "DIE No record of the Qdrant release"
   done
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_ENV_FAILS=1; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  check "a ready Qdrant whose environment cannot be read does not name the release" "$out" "DIE No record of the Qdrant release"
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_ENV=QDRANT_ALLOW_RECOVERY_MODE=false; CONTAINER_CMD='["./entrypoint.sh"]'; run "" "")"
   check_exact "recovery explicitly off leaves a ready Qdrant as evidence" "$(cat "$RECORD")" "1.19.2"
   # Cursor's case: a newer image that crash-looped on older storage, then docker compose stop (exit 0 or 143, restarts).
@@ -1690,6 +1693,20 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   : >"$LOCKLOG"; rm -f "$RECORD" "$FINISHED"; echo 1.17.1 >"$RECORD"; echo 1.17.1 >"$FINISHED"; : >"$ENV_FILE"
   held="$( (upgrade_qdrant_storage >/dev/null 2>&1; tr '\n' ' ' <"$LOCKLOG") )"
   check_exact "and holds it until the installer exits, after Compose has started Qdrant" "$held" "create "
+
+  # Two installers: run A finishes its walk and has not yet started Qdrant (it still holds the lock) when run B starts.
+  # B is its own process, as a second install.sh is: it shares the Docker lock, not A's variables.
+  : >"$LOCKLOG"; : >"$ORDER"; rm -f "$LOCKFILE" "$READS.B" "$FINISHED"; echo 1.15.5 >"$RECORD"; : >"$ENV_FILE"
+  interleaved="$( (
+    upgrade_qdrant_storage >/dev/null 2>&1
+    before="$(wc -l <"$ORDER" | tr -d ' ')"
+    b_out="$( (QDRANT_LOCK_TOKEN=""; RUN_TAG=B; upgrade_qdrant_storage) 2>&1)"
+    printf '%s|%s|%s|%s|%s\n' "$b_out" "$( [[ -e "$READS.B" ]] && wc -l <"$READS.B" | tr -d ' ' || echo 0)" \
+      "$(( $(wc -l <"$ORDER" | tr -d ' ') - before ))" "$( [[ -e "$LOCKFILE" ]] && echo held || echo free)" "$(cat "$RECORD")"
+  ) )"
+  check "run B, started while run A holds the lock, stops" "${interleaved%%|*}" "DIE Another install.sh run is upgrading this project's Qdrant volume"
+  check_exact "without reading the volume, writing or opening it, and A keeps its lock" "${interleaved#*|}" "0|0|held|1.20.2"
+  check_exact "A's lock is released when A exits" "$([[ -e "$LOCKFILE" ]] && echo held || echo free)" "free"
   out="$(LOCK_HELD=1; run "" "")"
   check "a lock another run holds stops the install" "$out" "DIE Another install.sh run is upgrading this project's Qdrant volume (lock qa-qdrant-upgrade-lock, created 2026-11-29T18:00:00Z)"
   check_exact "before it reads, writes or opens the volume" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true) $(tr '\n' ' ' <"$LOCKLOG")" "none 0 "
