@@ -7,7 +7,11 @@ from __future__ import annotations
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
-from app.modules.agents.privacy.sources_read import MAX_SOURCES_READ, sources_read, sources_read_of_state
+from app.modules.agents.privacy.sources_read import (
+    MAX_SOURCES_READ,
+    sources_read,
+    sources_read_of_state,
+)
 from tests.unit.agents.adapter.conftest import make_context
 
 _PRIVATE = "rec-private-plan"

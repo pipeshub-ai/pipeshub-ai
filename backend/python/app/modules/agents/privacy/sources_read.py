@@ -92,7 +92,7 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
             tool_records=_list(state.get("tool_records")),
             known_record_ids=known if isinstance(known, (set, frozenset, list, tuple)) else None,
         )
-    except Exception:  # noqa: BLE001 - describing what was read never fails the answer
+    except Exception:
         return {"recordIds": [], "complete": False}
 
 
