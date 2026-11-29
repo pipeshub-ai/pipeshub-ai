@@ -13,12 +13,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.exceptions.indexing_exceptions import VectorStoreError
+from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.models import CollectionConfig, VectorCollectionInfo
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import RecordContext
 from tests.unit.services.vector_db.test_collection_registry import _make_config_service
-from app.services.vector_db.collection_manifest import CollectionManifestStore
 
 CALLERS = 32
 

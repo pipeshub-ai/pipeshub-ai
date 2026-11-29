@@ -77,6 +77,7 @@ from app.modules.indexing.embed_resume import (
     EmbedAttempt,
     current_attempt,
     digest_of,
+    is_fresh_vrid,
 )
 from app.modules.indexing.record_progress import carried_counters, current_progress
 from app.modules.indexing.stray_sweep import (
@@ -3233,7 +3234,9 @@ class VectorStore(Transformer):
         progress = current_progress()
 
         if not resuming:
-            await self.require_matching_precision_before_delete(collection_name, org_id)
+            fresh = is_fresh_vrid(virtual_record_id)
+            if not fresh:
+                await self.require_matching_precision_before_delete(collection_name, org_id)
             await self._write_embed_marker(record_id, {
                 EMBED_VRID: virtual_record_id,
                 EMBED_REV: attempt.rev,
@@ -3246,8 +3249,11 @@ class VectorStore(Transformer):
                 EMBED_UNCOUNTED: carried_uncounted or 0,
                 EMBED_DONE: 0,
             })
-            with stage("vector.delete"):
-                await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+            if not fresh:
+                with stage("vector.delete"):
+                    await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+            else:
+                note(vector_delete="skipped_first_index")
             todo = documents
             present = set()
         else:
@@ -3375,9 +3381,12 @@ class VectorStore(Transformer):
             return
 
         # Delete existing embeddings first (full replace, non-reconciliation path)
-        await self.require_matching_precision_before_delete(collection_name, org_id)
-        with stage("vector.delete"):
-            await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
+        if is_fresh_vrid(virtual_record_id):
+            note(vector_delete="skipped_first_index")
+        else:
+            await self.require_matching_precision_before_delete(collection_name, org_id)
+            with stage("vector.delete"):
+                await self.delete_embeddings(virtual_record_id, collection_name, org_id=org_id)
 
         self.logger.debug(
             f"Processing {len(langchain_docs)} text + {len(image_chunks)} image chunks"

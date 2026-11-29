@@ -61,6 +61,7 @@ from app.modules.indexing.embed_resume import (
     cleared_fields,
     end_attempt,
     marker_of,
+    mark_fresh_vrid,
     may_resume,
 )
 from app.modules.indexing.page_limit import (
@@ -2682,8 +2683,23 @@ class EventProcessor:
                     abandoned_virtual_record_id = virtual_record_id
                     virtual_record_id = str(uuid4())
 
+            vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
                 virtual_record_id = str(uuid4())
+            # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
+            # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
+            first_index_vrid = (
+                vrid_minted_here
+                and not doc.get("virtualRecordId")
+                and not embed_marker
+                and checkpoint is None
+                and not store_only
+                and not rebuild_shared_vrid
+                and not dedup_decision.virtual_record_id
+                and not swap_old_vrid
+                and not prev_virtual_record_id
+                and not abandoned_virtual_record_id
+            )
 
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
@@ -2770,6 +2786,7 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
+            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
             stored_vrid = record.get("virtualRecordId")
             if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
                 # Read only if a table asks.

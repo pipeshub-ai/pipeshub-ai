@@ -181,3 +181,22 @@ def begin_attempt(attempt: EmbedAttempt) -> None:
 def end_attempt() -> None:
     # Set back rather than reset by token: an async generator closed from another context cannot reset.
     _attempt.set(None)
+    _fresh_vrid.set(None)
+
+
+#: The virtual record id this attempt minted for a record that had none and no marker: nothing can hold points under it.
+_fresh_vrid: ContextVar[str | None] = ContextVar("embed_fresh_vrid", default=None)
+
+
+def mark_fresh_vrid(vrid: str | None) -> None:
+    """Say that ``vrid`` was minted by this attempt for a record's first index, so no point exists under it.
+
+    The full replace of a record's points (delete by virtual record id, then write) starts with a delete that can
+    only match points written earlier; a vrid minted just now has none, and the delete is a round trip (with the
+    precision check in front of it) spent on nothing. Only a vrid the attempt itself minted may be named: a vrid
+    read from the record, from the event, or from a marker may have points (an interrupted attempt, a duplicate)."""
+    _fresh_vrid.set(vrid or None)
+
+
+def is_fresh_vrid(vrid: str | None) -> bool:
+    return bool(vrid) and _fresh_vrid.get() == vrid
