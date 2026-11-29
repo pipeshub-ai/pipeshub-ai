@@ -168,6 +168,7 @@ from app.agents.agent_loop.loops.plan_execute import (
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
 from app.agents.agent_loop.openapi_tool_loader import OpenAPIToolProvider
+from app.agents.agent_loop.model_call_interceptor import model_fingerprint, with_model_call_interceptor
 from app.agents.agent_loop.output_cap_transport import (
     max_turn_output_chars,
     with_output_cap,
@@ -535,13 +536,16 @@ class PipesHubAgentFactory:
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
         transport_registry = TransportRegistry()
+        # Outside usage reporting: a call an interceptor answers reaches no provider, and is reported to the usage sink
+        # as its own row (the interceptor's label, the usage its response carries). With none installed
+        # `with_model_call_interceptor` returns the factory it is given.
         transport_registry.register(
             "langchain",
-            with_usage_reporting(traced_transport_factory(
+            with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -583,11 +587,11 @@ class PipesHubAgentFactory:
 
         transport_registry.register(
             DIRECT_TRANSPORT,
-            with_usage_reporting(traced_transport_factory(
+            with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses

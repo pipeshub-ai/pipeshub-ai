@@ -206,3 +206,38 @@ class TestGrepGenerationUsage:
         assert grep_generation_usage_reporter({"usage_ledger": None}) is None
         assert grep_generation_usage_reporter({}) is None
         assert grep_generation_usage_reporter(None) is None
+
+
+class TestServedRows:
+    """A call an interceptor answered is a row (its tokens, `served=True`) but no provider call."""
+
+    def test_a_served_row_is_listed_with_its_tokens_and_not_counted_as_a_call(self) -> None:
+        from app.agent_loop_lib.core.responses import TokenUsage
+        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+
+        ledger = UsageLedger()
+        ledger.add("replayed:served", TokenUsage(), served=True)
+        payload = RunUsagePayload.from_ledger(ledger, model=None)
+        assert (payload.llmCalls, payload.auxiliaryLlmCalls, ledger.call_count) == (0, 0, 0)
+        assert payload.callSources == ["replayed:served"] and payload.calls == [[0, 0, 0, 0]]
+
+    def test_real_calls_beside_it_are_still_counted(self) -> None:
+        from app.agent_loop_lib.core.responses import TokenUsage
+        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+
+        ledger = UsageLedger()
+        ledger.add("main", TokenUsage(input_tokens=5, output_tokens=2))
+        ledger.add("x:served", TokenUsage(), served=True)
+        ledger.add("planner", TokenUsage(input_tokens=1))
+        payload = RunUsagePayload.from_ledger(ledger, model=None)
+        assert (payload.llmCalls, payload.auxiliaryLlmCalls, payload.inputTokens) == (2, 1, 6)
+
+    def test_a_name_is_never_what_makes_a_row_served(self) -> None:
+        from app.agent_loop_lib.core.responses import TokenUsage
+        from app.agents.agent_loop.protocol.run_usage import RunUsagePayload, UsageLedger
+
+        ledger = UsageLedger()
+        for name in ("served", "sub_agent:served", "x:served", "single_shot:served"):
+            ledger.add(name, TokenUsage(input_tokens=1))  # a sub-agent or helper that happens to be called `served`
+        payload = RunUsagePayload.from_ledger(ledger, model=None)
+        assert payload.llmCalls == 4 and payload.auxiliaryLlmCalls == 4 and ledger.served == set()

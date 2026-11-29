@@ -1,0 +1,450 @@
+"""`ModelCallInterceptor`: a place to observe, or answer, the model calls of one request.
+
+Every model call a request makes (the main loop, sub-agents, the intent and goal calls, compaction) goes through the
+request's transport registry. `with_model_call_interceptor` wraps each transport the registry builds, outside usage
+reporting, so a call that an interceptor answers is not counted as a model call. With no interceptor installed
+(`NO_INTERCEPTOR`, the default) the transport is returned unchanged: nothing is wrapped and nothing is read.
+
+What an interceptor gets is the call as the provider's transport would see it: the messages, the tools, the system
+blocks, the per-call arguments, and a fingerprint of how the model is configured (decoding parameters live on the
+`llm` object, not in the call). It may:
+
+* answer a `stream` or `complete` call itself (`intercept` returns a `ModelResponse`); a stream is then replayed as
+  text, tool-call and completion events that end normally with no usage, so the answer streamer, the finalizer and
+  the citation code treat it as any other reply;
+* watch a call that was made (`observe`);
+* be told how the run ended (`on_run_end`), after the answer was finalized.
+
+The first use is `RecordReplayInterceptor`: record every call of a run to a file once, then replay the run with no
+provider, which makes a chat turn a deterministic test.
+
+`canonical_json` is how a call becomes bytes: object keys sorted, nothing else. Lists keep their order and text is
+never normalised, because order and every character reach the model.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+
+from app.agent_loop_lib.core.messages import AssistantMessage, TextPart, ToolCall
+from app.agent_loop_lib.core.responses import (
+    ModelResponse,
+    StopReason,
+    StructuredResponse,
+    TokenUsage,
+)
+from app.agent_loop_lib.core.streaming import (
+    StreamCompleteEvent,
+    TextDeltaEvent,
+    ToolCallDeltaEvent,
+)
+from app.agent_loop_lib.transport.base import LLMTransport
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterator
+    from pathlib import Path
+
+    from app.agent_loop_lib.core.messages import Message
+    from app.agent_loop_lib.core.streaming import StreamEvent
+    from app.agent_loop_lib.core.tool_schema import ToolChoice, ToolSchema
+
+logger = logging.getLogger(__name__)
+
+CallKind = Literal["stream", "complete", "structured"]
+
+# Fields of a call that the model never reads and a canonical form may leave out. None today: the call is taken at the
+# transport boundary, after every per-request hook, so what is here is what the provider adapter is given.
+DROPPED_FIELDS: frozenset[str] = frozenset()
+
+# Model attributes that decide what a provider is asked for. Credentials are never among them.
+_FINGERPRINT_ATTRS = (
+    "model_name", "model", "deployment_name", "azure_deployment", "openai_api_base", "base_url", "azure_endpoint",
+    "temperature", "max_tokens", "max_completion_tokens", "top_p", "top_k", "frequency_penalty", "presence_penalty",
+    "seed", "stop", "reasoning_effort", "reasoning", "thinking", "model_kwargs", "extra_body", "streaming",
+)
+
+
+class InterceptorRefusal(Exception):
+    """Raised by an interceptor to refuse a call outright: it reaches the caller, and the provider is not asked.
+
+    Any other error from an interceptor is treated as "no answer" and the provider is asked as usual."""
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    """One model call, as the transport was asked for it."""
+
+    kind: CallKind
+    messages: list[Message]
+    tools: list[ToolSchema] | None = None
+    system: str | None = None
+    system_blocks: list[str] | None = None
+    model: str | None = None
+    thinking_budget: int | None = None
+    effort: str | None = None
+    tool_choice: str | None = None
+    max_output_tokens: int | None = None
+    output_schema: dict[str, Any] | None = None
+    fingerprint: str = ""
+    # The name the transport reports for its model: for an interceptor's own records, never part of the canonical bytes.
+    model_name: str = ""
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "fingerprint": self.fingerprint,
+            "messages": [m.model_dump(mode="json") for m in self.messages],
+            "tools": None if self.tools is None else [t.model_dump(mode="json") for t in self.tools],
+            "system": self.system,
+            "system_blocks": self.system_blocks,
+            "model": self.model,
+            "thinking_budget": self.thinking_budget,
+            "effort": self.effort,
+            "tool_choice": self.tool_choice,
+            "max_output_tokens": self.max_output_tokens,
+            "output_schema": self.output_schema,
+        }
+
+    def images(self) -> Iterator[Any]:
+        """Every image part the messages carry."""
+        for message in self.messages:
+            content = getattr(message, "content", None)
+            if isinstance(content, list):
+                for part in content:
+                    if getattr(part, "type", None) == "image":
+                        yield part
+
+
+def canonical_json(call: ModelCall) -> str:
+    """The call as bytes the way the model sees it: sorted object keys, fixed separators, no other change."""
+    payload = {k: v for k, v in call.payload().items() if k not in DROPPED_FIELDS}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _output_limit(limit: int | None) -> dict[str, int]:
+    """The `max_output_tokens` keyword, only when one was given: a transport that predates it is never passed it."""
+    return {} if limit is None else {"max_output_tokens": limit}
+
+
+def call_digest(call: ModelCall) -> str:
+    return hashlib.sha256(canonical_json(call).encode("utf-8")).hexdigest()
+
+
+def model_fingerprint(llm: object, *, arm: str, model_name: str = "", output_cap: int | None = None) -> str:
+    """A digest of how the model behind `llm` is configured (never its credentials), the transport arm and the output cap."""
+    seen: dict[str, Any] = {}
+    for attr in _FINGERPRINT_ATTRS:
+        value = getattr(llm, attr, None)
+        if value is not None and not callable(value):
+            seen[attr] = value
+    seen["_type"] = type(llm).__name__
+    seen["_arm"] = arm
+    seen["_model_name"] = model_name
+    seen["_output_cap"] = output_cap
+    return hashlib.sha256(json.dumps(seen, sort_keys=True, default=repr).encode("utf-8")).hexdigest()[:32]
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """How a run ended, as the bridge knows it after the answer was finalized."""
+
+    success: bool
+    cancelled: bool = False
+    awaiting_approval: bool = False
+    needs_input: bool = False
+    tool_calls: tuple[str, ...] = ()
+    # The answer as the finalizer completed it (what the person was shown), empty when the run had none.
+    answer: str = ""
+
+
+@runtime_checkable
+class ModelCallInterceptor(Protocol):
+    async def intercept(self, call: ModelCall) -> ModelResponse | StructuredResponse | None:
+        """A response to give instead of calling the provider, or None to call it."""
+        ...
+
+    async def observe(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
+        """A call that was made and answered by the provider."""
+        ...
+
+    async def on_run_end(self, facts: RunFacts) -> None:
+        """The run ended and its answer was finalized."""
+        ...
+
+
+class _NoInterceptor:
+    async def intercept(self, call: ModelCall) -> None:
+        return None
+
+    async def observe(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
+        return None
+
+    async def on_run_end(self, facts: RunFacts) -> None:
+        return None
+
+
+NO_INTERCEPTOR: ModelCallInterceptor = _NoInterceptor()
+_current: ContextVar[ModelCallInterceptor] = ContextVar("model_call_interceptor", default=NO_INTERCEPTOR)
+
+
+def current_model_call_interceptor() -> ModelCallInterceptor:
+    return _current.get()
+
+
+def set_model_call_interceptor(interceptor: ModelCallInterceptor) -> Token[ModelCallInterceptor]:
+    """Install `interceptor` for this context and the tasks started from it (a request task, for one request)."""
+    return _current.set(interceptor)
+
+
+@contextlib.contextmanager
+def using_model_call_interceptor(interceptor: ModelCallInterceptor) -> Iterator[ModelCallInterceptor]:
+    token = _current.set(interceptor)
+    try:
+        yield interceptor
+    finally:
+        with contextlib.suppress(ValueError):
+            _current.reset(token)
+
+
+def replay_events(response: ModelResponse) -> list[StreamEvent]:
+    """The events a provider stream that produced `response` would have yielded, ending in one normal completion."""
+    events: list[StreamEvent] = [
+        TextDeltaEvent(delta=part.text) for part in response.message.content if isinstance(part, TextPart) and part.text
+    ]
+    for index, call in enumerate(response.message.tool_calls or ()):
+        events.append(ToolCallDeltaEvent(
+            index=index, id=call.id, name=call.name, arguments_delta=json.dumps(call.arguments, ensure_ascii=False),
+        ))
+    events.append(StreamCompleteEvent(response=response))
+    return events
+
+
+def zero_usage(response: ModelResponse) -> ModelResponse:
+    """`response` as a call that cost nothing."""
+    return response.model_copy(update={"usage": TokenUsage()})
+
+
+async def report_run_end(result: Any, *, parked: bool, answer: str = "") -> None:  # noqa: ANN401 - an `AgentResult`
+    """Tells the installed interceptor how a finished run ended. A failure here never touches the turn."""
+    interceptor = current_model_call_interceptor()
+    if interceptor is NO_INTERCEPTOR:
+        return
+    try:
+        await interceptor.on_run_end(RunFacts(
+            success=bool(result.success),
+            cancelled=bool(result.cancelled),
+            awaiting_approval=parked,
+            needs_input=bool(result.needs_input),
+            tool_calls=tuple(call.name for turn in result.turns for call in turn.tool_calls),
+            answer=answer,
+        ))
+    except Exception:
+        logger.warning("model call interceptor failed in on_run_end", exc_info=True)
+
+
+class InterceptingTransport(LLMTransport):
+    """Decorates any `LLMTransport`, offering each call to `interceptor` first."""
+
+    def __init__(
+        self, inner: LLMTransport, interceptor: ModelCallInterceptor, fingerprint: str,
+        report: Callable[..., None] | None = None,
+    ) -> None:
+        self._inner = inner
+        self._interceptor = interceptor
+        self._fingerprint = fingerprint
+        self._report = report
+
+    @property
+    def provider(self) -> str:
+        return self._inner.provider
+
+    @property
+    def model_name(self) -> str:
+        return self._inner.model_name
+
+    @property
+    def accepts_output_limit(self) -> bool:
+        return self._inner.accepts_output_limit
+
+    def _call(self, kind: CallKind, messages: list[Message], **fields: Any) -> ModelCall:  # noqa: ANN401
+        return ModelCall(kind=kind, messages=messages, fingerprint=self._fingerprint, model_name=self._inner.model_name, **fields)
+
+    async def _offer(self, call: ModelCall) -> ModelResponse | StructuredResponse | None:
+        try:
+            return await self._interceptor.intercept(call)
+        except InterceptorRefusal:
+            raise
+        except Exception:
+            # An interceptor that fails is no interceptor for this call: the provider is asked as usual.
+            logger.warning("model call interceptor failed in intercept", exc_info=True)
+            return None
+
+    def _served(self, response: ModelResponse | StructuredResponse) -> None:
+        """A call an interceptor answered is a row in the request's usage: the interceptor's label, the usage it carries, and
+        `served=True`, so the ledger lists it but does not count it as an LLM call."""
+        if self._report is None:
+            return
+        try:
+            self._report(getattr(self._interceptor, "served_usage_source", "interceptor:served"), response.usage, served=True)
+        except Exception:
+            logger.warning("served call could not be reported", exc_info=True)
+
+    async def _seen(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
+        try:
+            await self._interceptor.observe(call, response)
+        except Exception:
+            logger.warning("model call interceptor failed in observe", exc_info=True)
+
+    async def complete(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system: str | None = None,
+        model: str | None = None,
+        thinking_budget: int | None = None,
+        effort: str | None = None,
+        system_blocks: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        *,
+        tool_choice: ToolChoice | None = None,
+    ) -> ModelResponse:
+        call = self._call(
+            "complete", messages, tools=tools, system=system, system_blocks=system_blocks, model=model,
+            thinking_budget=thinking_budget, effort=effort, tool_choice=tool_choice, max_output_tokens=max_output_tokens,
+        )
+        served = await self._offer(call)
+        if isinstance(served, ModelResponse):
+            self._served(served)
+            return served
+        response = await self._inner.complete(
+            messages, tools, system, model, thinking_budget, effort, system_blocks,
+            **_output_limit(max_output_tokens),
+            **({"tool_choice": tool_choice} if tool_choice else {}),
+        )
+        await self._seen(call, response)
+        return response
+
+    async def complete_structured(
+        self,
+        messages: list[Message],
+        output_schema: dict[str, Any],
+        system: str | None = None,
+        model: str | None = None,
+        max_output_tokens: int | None = None,
+    ) -> StructuredResponse:
+        call = self._call(
+            "structured", messages, system=system, model=model, output_schema=output_schema,
+            max_output_tokens=max_output_tokens,
+        )
+        served = await self._offer(call)
+        if isinstance(served, StructuredResponse):
+            self._served(served)
+            return served
+        response = await self._inner.complete_structured(
+            messages, output_schema, system, model, **_output_limit(max_output_tokens),
+        )
+        await self._seen(call, response)
+        return response
+
+    async def stream(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system: str | None = None,
+        model: str | None = None,
+        thinking_budget: int | None = None,
+        effort: str | None = None,
+        system_blocks: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        *,
+        tool_choice: ToolChoice | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        call = self._call(
+            "stream", messages, tools=tools, system=system, system_blocks=system_blocks, model=model,
+            thinking_budget=thinking_budget, effort=effort, tool_choice=tool_choice, max_output_tokens=max_output_tokens,
+        )
+        served = await self._offer(call)
+        if isinstance(served, ModelResponse):
+            self._served(served)
+            for event in replay_events(served):
+                yield event
+            return
+        async for event in self._inner.stream(
+            messages, tools, system, model, thinking_budget, effort, system_blocks,
+            **_output_limit(max_output_tokens),
+            **({"tool_choice": tool_choice} if tool_choice else {}),
+        ):
+            if isinstance(event, StreamCompleteEvent):
+                await self._seen(call, event.response)
+            yield event
+
+
+def with_model_call_interceptor(
+    factory: Callable[[], LLMTransport], fingerprint: str, report: Callable[..., None] | None = None,
+) -> Callable[[], LLMTransport]:
+    """The registry factory `factory`, its transport offered to the installed interceptor first.
+
+    The interceptor is the one installed where the registry is built (the request's task); with none installed the
+    factory is returned as it was, so nothing about the call path changes."""
+    interceptor = current_model_call_interceptor()
+    if interceptor is NO_INTERCEPTOR:
+        return factory
+    return lambda: InterceptingTransport(factory(), interceptor, fingerprint, report)
+
+
+class RecordReplayInterceptor:
+    """Deterministic chat tests: `record` writes each call and its response, `replay` answers a call from that file.
+
+    A call is matched by its canonical digest. A call with no recording raises `InterceptorRefusal` in `replay` (a test that drifted from
+    its recording must fail, not reach a provider) and is passed on in `record`. Test-only: `record` rewrites its file on every call. Responses keep their usage in the
+    recording and are replayed with none: a replayed call costs nothing."""
+
+    def __init__(self, path: Path, *, mode: Literal["record", "replay"]) -> None:
+        self._path = path
+        self._mode = mode
+        self._entries: dict[str, dict[str, Any]] = {}
+        self.ended: list[RunFacts] = []
+        if mode == "replay":
+            self._entries = json.loads(path.read_text(encoding="utf-8"))
+
+    async def intercept(self, call: ModelCall) -> ModelResponse | StructuredResponse | None:
+        if self._mode == "record":
+            return None
+        entry = self._entries.get(call_digest(call))
+        if entry is None:
+            # A refusal, not a miss: a test that drifted from its recording fails and never reaches a provider.
+            raise InterceptorRefusal(f"no recording for {call.kind} call {call_digest(call)[:12]}")
+        if call.kind == "structured":
+            return StructuredResponse.model_validate(entry["response"]).model_copy(update={"usage": TokenUsage()})
+        return zero_usage(ModelResponse.model_validate(entry["response"]))
+
+    async def observe(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
+        if self._mode != "record":
+            return
+        self._entries[call_digest(call)] = {"kind": call.kind, "response": response.model_dump(mode="json")}
+        self._path.write_text(json.dumps(self._entries, sort_keys=True, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    async def on_run_end(self, facts: RunFacts) -> None:
+        self.ended.append(facts)
+
+
+def text_response(text: str, *, stop: StopReason = StopReason.END_TURN, tool_calls: list[ToolCall] | None = None) -> ModelResponse:
+    """A response of plain text, for tests and recordings that are written by hand."""
+    return ModelResponse(
+        message=AssistantMessage(content=[TextPart(text=text)] if text else [], tool_calls=tool_calls or None),
+        stop_reason=stop,
+    )
+
+
+__all__ = [
+    "DROPPED_FIELDS", "NO_INTERCEPTOR", "CallKind", "InterceptingTransport", "InterceptorRefusal", "ModelCall", "ModelCallInterceptor",
+    "RecordReplayInterceptor", "RunFacts", "call_digest", "canonical_json", "current_model_call_interceptor",
+    "model_fingerprint", "replay_events", "report_run_end", "set_model_call_interceptor", "text_response", "using_model_call_interceptor",
+    "with_model_call_interceptor", "zero_usage",
+]
