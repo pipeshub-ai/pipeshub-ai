@@ -118,11 +118,13 @@ redis.call('EXPIRE', runs, tonumber(ARGV[5]))
 return grant
 """
 
-# KEYS: runs  ARGV: run id. A run that settled COMPLETED or SKIPPED gives up its own reservation and nothing else. The budget
-# is the content's, shared by every copy: one copy finishing says nothing about the others' sends, and a spent budget is
-# started over only by a user's reindex or by the redrive of a provider hold (``_RESET``, ``_NEW_EPOCH``).
+# KEYS: runs  ARGV: run id. A run that settled COMPLETED or SKIPPED releases its own reservation, and only if it is already
+# gone: ``_COMMIT`` deletes the reservation together with the counts it adds, so a reservation that is still here belongs to a run
+# whose commit did not happen (the store failed). That one must stay, to go stale and count as fully spent; deleting it would make
+# the budget forget the run's sends. Atomic and held in Redis, so it holds across a restart. Returns 1 when it is still held.
+# The budget is the content's, shared by every copy: a completion never touches it.
 _RELEASE = """
-return redis.call('HDEL', KEYS[1], ARGV[1])
+return redis.call('HEXISTS', KEYS[1], ARGV[1])
 """
 
 # KEYS: budget, runs, fence  ARGV: attempt, the state's run-id prefix, ttl (``<state key>@``). A forced redrive's fresh start: deletes the budget and the reservations of the state's runs

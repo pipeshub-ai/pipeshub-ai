@@ -84,8 +84,6 @@ class PauseJudge:
         self._limits_source = limits_source
         self._last_limits: PauseLimits | None = None
         self._store = store
-        # Runs whose commit failed: their reservations are kept (``release``), not released, so the sends stay counted.
-        self._uncommitted: set[str] = set()
         self._breaker_override = breaker
         self._limits = limits or PauseLimits.from_env()
         self._clock_ms = clock_ms
@@ -193,14 +191,9 @@ class PauseJudge:
     async def release(self, job: StageJob, *, attempt: int) -> None:
         """The revision completed or was skipped as ``attempt``: its run gives up its reservation. The budget itself is the
         content's and stays (only a user's reindex or a provider hold's redrive starts it over)."""
-        run = _run_id(job, attempt)
-        if run in self._uncommitted:
-            # This run's sends never reached the budget: its reservation stays and goes stale, which counts it as fully spent
-            # (a release now would make the budget undercount them).
-            self._uncommitted.discard(run)
-            return
         try:
-            await self._store.release_run(job.budget_key, run=run)
+            # Deletes nothing: a reservation still held here is a run whose commit failed, and stays until it goes stale.
+            await self._store.release_run(job.budget_key, run=_run_id(job, attempt))
         except PauseStoreUnavailable:
             self._logger.warning("could not release the reservation of %s; it goes stale on its own", job.state_key)
 
@@ -381,7 +374,6 @@ class PauseJudge:
             )
         except PauseStoreUnavailable as exc:
             self._logger.warning("the sends of %s were not committed (%s); its reservation counts them", job.state_key, exc)
-            self._uncommitted.add(_run_id(job, attempt))
             return None
 
     async def back_off(

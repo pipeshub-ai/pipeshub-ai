@@ -1798,7 +1798,9 @@ async def test_a_run_whose_commit_failed_keeps_its_reservation_when_it_completes
     monkeypatch.setattr(PauseStore, "apply", down)
     assert await h.judge.commit(runs[0], attempt=1, trace=trace) is None
     monkeypatch.undo()
-    await h.judge.release(runs[0], attempt=1)  # the run completes and cleans up
+    # the process restarts between the failed commit and the release: a fresh judge, no memory of the failure
+    restarted = PauseJudge(h.store, clock_ms=h.clock, limits=PauseLimits())
+    await restarted.release(runs[0], attempt=1)  # the run completes and cleans up
     assert await h.judge.reserve(job, attempt=9, stale_ms=60_000) == 0, "its reservation still holds a send"
     # a run whose commit succeeded releases normally
     await h.judge.commit(runs[1], attempt=2, trace=trace)
