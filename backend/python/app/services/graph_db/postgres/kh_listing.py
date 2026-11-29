@@ -16,6 +16,8 @@ The arrow of a group or a folder is on exactly when the browse of it (``kh_brows
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -26,15 +28,19 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingNotReady,
     KnowledgeHubListingTooLarge,
 )
+from app.models.permission import ORG_SHARE_PERMISSION_TYPES
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _doc
 from app.services.graph_db.postgres.kg import counts as kg_counts
+from app.services.graph_db.postgres.kg import drainer, grant_marks, net
+from app.services.graph_db.postgres.kg import hierarchy as kg_hierarchy
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
-from app.services.graph_db.postgres.kg.model import CODE_COLL, CODE_EPOCH
+from app.services.graph_db.postgres.kg.model import CODE_COLL, CODE_EPOCH, COLL_CODE
+from app.utils import error_class
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from app.core.db import Tx
 
@@ -45,6 +51,8 @@ HIDDEN_MAX = 100_000        # rows hidden by groups that hide their children tha
 # statement over the hierarchy if a folder that large must be searched whole.
 SCOPE_MAX = 100_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
+PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
+NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
 CLASS_MAX = 50_000          # classes of a connector a count evaluates
 # The children of a page's rows whose classes a browse reads to decide their arrows by those classes only: up to about this many, one read of their class ids costs less than
@@ -73,11 +81,82 @@ class LeadBudget:
 
 
 LINKS = "/* pipeshub:kg.listing_links */ SELECT child_sk, parent_sk, kind FROM kg.links WHERE org_id = $1 AND child_sk = ANY($2::bigint[])"
+APP_DOC = "/* pipeshub:kg.chain_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2"
 KEYS = "/* pipeshub:kg.listing_keys */ SELECT sk, coll, id FROM kg.node_keys WHERE org_id = $1 AND sk = ANY($2::bigint[])"
 DOCS = """/* pipeshub:kg.listing_docs */ SELECT n.coll, n.id, n.doc FROM unnest($2::text[], $3::text[]) AS q(coll, id)
     JOIN graph.nodes n ON n.org_id = $1 AND n.coll = q.coll AND n.id = q.id"""
 FILES = """/* pipeshub:kg.listing_files */ SELECT e.from_id, f.doc->>'extension' AS ext, f.doc->>'sizeInBytes' AS size FROM graph.edges e
     JOIN graph.nodes f ON f.org_id = e.org_id AND f.coll = 'files' AND f.id = e.to_id WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = ANY($2::text[])"""
+
+
+# Every grant of a viewer as kg holds it (kg.model.derive mirrors the walk's read, ``permissions._GRANTS_SQL``): the principals of the user's closure, each a range of
+# kg.scope_members by its key. Of their grants: none on an App (a connector's own grant is the gate's), no ``@uar`` row (the gate's too), an organisation's only of a sharing type
+# ($4), a source account's and its groups' (closure rows of a connector, ``app_sk`` <> 0) only inside that connector, and only on the gated connectors (their keys, $3: tested on
+# the member row, never a key read per grant). A deleted node keeps its members: every reader of these keys tests the row's own ``deleted`` (``read.class_verdicts``, the listing's
+# live rows).
+VIEWER_GRANTS = """/* pipeshub:kg.viewer_grants */ SELECT m.app_sk, array_agg(DISTINCT m.node_sk) AS sks
+    FROM (SELECT k.sk FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 4 AND k.id = $2) u
+    JOIN kg.principal_closure c ON c.org_id = $1 AND c.user_sk = u.sk
+    CROSS JOIN LATERAL (SELECT m.node_sk, m.app_sk FROM kg.scope_members m WHERE m.org_id = $1 AND m.principal_sk = c.principal_sk AND m.node_sk <> m.app_sk AND m.gtype <> '@uar'
+      AND m.app_sk = ANY($3::bigint[]) AND (c.via <> 'org' OR m.gtype = ANY($4::text[])) AND (c.app_sk = 0 OR m.app_sk = c.app_sk) OFFSET 0) m
+    GROUP BY m.app_sk"""
+APP_KEYS = "/* pipeshub:kg.app_keys */ SELECT sk, id FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = ANY($2::text[])"
+
+
+@dataclass(frozen=True)
+class KhGrants:
+    """The viewer's grants as a page reads them: ``own`` the App's, ``held`` every gated connector's (a clause's literals are nodes of any connector a walk passes through).
+    Node ids (the read of ``get_knowledge_hub_access_v3``, or the caller's), or kg keys (``by_sk``: :data:`VIEWER_GRANTS`, for a page whose every gated connector kg holds
+    current). ``access`` is what the access check is given: the grants by connector, or (``by_sk``) the gate alone, whose grants the check reads per node (``access.grants_of``)."""
+    own: frozenset = frozenset()
+    held: frozenset = frozenset()
+    access: dict[str, Any] = field(default_factory=dict)
+    by_sk: bool = False
+
+    def has(self, r: Any) -> bool:  # noqa: ANN401
+        """Whether a kg row (with ``sk`` and ``id``) is one of the App's own grants."""
+        # shortcut: by id a row's own grant is matched by its id alone, as the walk matches it; upgrade when the grants read by id carry their collection
+        return (r["sk"] if self.by_sk else r["id"]) in self.own
+
+    def __bool__(self) -> bool:
+        return bool(self.own)
+
+
+class TopGrants:
+    """The viewer's grants of one connector that can be chain-tops (``kg.grant_marks``: no parent the same principal holds covers them), by the record group of their node
+    (None: none, several, a group), as the chain-top walk takes them: ids of granted nodes. Without kg's answer (``by_group`` None: a connector kg does not serve, no user, the
+    walk) every grant, of no known group: the walk's own input. Every grant that is a chain-top is among them, so the walk over them places exactly what it places over all."""
+
+    def __init__(self, granted: KhGrants, by_group: dict[int | None, list[int]] | None, loose: dict[int, str], keys: Callable[[list[int]], Awaitable[dict[int, str]]],
+                 parents: dict[int, int] | None = None) -> None:
+        self.granted, self.by_group, self._ids, self._keys = granted, by_group, dict(loose), keys
+        self.parents = parents or {}      # node sk -> its one hierarchy parent, where kg's mark has it (``grant_marks`` node_parent)
+        self.groups: frozenset[int] = frozenset(g for g in by_group or () if g is not None)      # the record groups of the grants (by_group is never changed)
+
+    async def ids(self, groups: Collection[int] | None = None) -> list[str]:
+        """Those of the record groups ``groups`` (sks) and of no known group; every one when ``groups`` is None. Not inside a read unit of the caller (it may read the ids)."""
+        if self.by_group is None:
+            return sorted(await self._every()) if self.granted.by_sk else sorted(self.granted.own)
+        sks = [sk for g, gs in self.by_group.items() if groups is None or g is None or g in groups for sk in gs]
+        if need := [sk for sk in sks if sk not in self._ids]:
+            self._ids |= await self._keys(need)
+        return sorted({i for sk in sks if (i := self._ids.get(sk)) is not None and self.has(sk, i)})
+
+    async def _every(self, tx: Tx | None = None, org: str = "") -> set[str]:
+        """The ids of every grant of the App when they are kg keys (the walk's input, when kg has no answer for the chain-tops): read once, in ``tx`` when given."""
+        if need := [sk for sk in self.granted.own if sk not in self._ids]:
+            self._ids |= {r["sk"]: r["id"] for r in await tx.fetch(KEYS, org, sorted(need))} if tx is not None else await self._keys(sorted(need))
+        return {self._ids[sk] for sk in self.granted.own if sk in self._ids}
+
+    def has(self, sk: int, node_id: str) -> bool:
+        """Whether the node (its key and id) is one of the App's own grants."""
+        return self.granted.has({"sk": sk, "id": node_id})
+
+    async def held(self, tx: Tx, org: str, groups: list[int]) -> set[int]:
+        """Of the groups ``groups`` (sks), the ones that hold one of them: never fewer than the groups a chain-top is placed under. In the caller's unit."""
+        loose = sorted(await self._every(tx, org) if self.granted.by_sk else self.granted.own) if self.by_group is None else sorted({i for sk in self.by_group.get(None, []) if (i := self._ids.get(sk)) is not None and self.has(sk, i)})
+        found = {r["sk"] for r in await tx.fetch(kgl.HELD, org, groups, loose)} if loose and groups else set()
+        return found | (set(groups) & self.groups)
 
 
 def _node_type(coll: str, doc: dict) -> str:
@@ -88,17 +167,22 @@ def _node_type(coll: str, doc: dict) -> str:
     return "folder" if doc.get("mimeType") in FOLDER_MIME_TYPES or str(doc.get("recordType") or "").upper() == "FOLDER" else "record"
 
 
-async def class_sets(tx: Tx, org: str, app_sk: int, held: set[str], only: list[int] | None = None) -> dict[str, Any] | None:
+async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[int] | None = None, *, app_id: str) -> dict[str, Any] | None:
     """What the viewer's grants open of a connector kg serves, per class: met with no grant of the row's own (``plain``), met with the row's own grant (``own``), and the classes kg cannot vouch
     for (``unvouched``). ``held``: every grant of every gated connector. None when the connector has too many classes to evaluate. With ``only``, just those of the connector's classes
     are decided (``known``; one that is not the connector's opens nothing, as when every class is read): a row of any other class is the access check's (``_kh_class_split``), a
-    statement handed the sets reads only rows of known classes, and :func:`cover_children` decides more of them."""
+    statement handed the sets reads only rows of known classes, and :func:`cover_children` decides more of them. None too when this process distrusts ``app_id`` or a connector whose
+    grants ``held`` holds once the classes are read (``net.distrust``): the access check then decides every row."""
     got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, CLASS_MAX + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
     if got["n"] > CLASS_MAX:
         return None
     found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
-    verdicts = await kg_read.class_verdicts(tx, org, found, held)
-    return {"app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
+    verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk)
+    # after the last await: a connector distrusted while the classes were read decides nothing by class, the page's own nor one whose grants the verdicts used
+    # shortcut: a distrust after this returns still leaves the sets to the statements this page runs with them; re-check before each one if a page must stop mid-read
+    if net.DISTRUSTED and any((org, a) in net.DISTRUSTED for a in (app_id, *(held.access.get("gated_app_ids") or ()))):
+        return None
+    return {"app_id": app_id, "app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
             "known": None if only is None else set(only), "held": held}
 
 
@@ -109,7 +193,7 @@ async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[i
     new = None if len(kids) > CLASS_COVER else sorted({k["class_id"] for k in kids if k["class_id"] is not None} - sets["known"])
     if new == []:
         return sets
-    got = await class_sets(tx, org, sets["app_sk"], sets["held"], new)
+    got = await class_sets(tx, org, sets["app_sk"], sets["held"], new, app_id=sets["app_id"])
     if got is None:
         return None
     for k in ("plain", "own", "unvouched"):
@@ -118,7 +202,7 @@ async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[i
     return sets
 
 
-async def head(tx: Tx, org: str, app_id: str, held: set[str], *, by_class: bool) -> tuple[int | None, dict, list[int], bool, dict[str, set[int]] | None]:
+async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool) -> tuple[int | None, dict, list[int], bool, dict[str, set[int]] | None]:
     """A connector's listing state: its node key (None when kg holds no finished copy of it and it holds a node; :data:`NOTHING` when it holds none), its document, the rows groups
     that hide their children hide, whether kg serves it, and what the viewer's grants open of it by class (None unless ``by_class``: the page reads one snapshot, so the stamps it
     admits by are the ones the currency check saw). ``held``: every grant of every gated connector, since a clause's literals are the nodes a walk passes through, of any connector;
@@ -137,7 +221,7 @@ async def head(tx: Tx, org: str, app_id: str, held: set[str], *, by_class: bool)
         if len(hidden) > HIDDEN_MAX:
             raise KnowledgeHubListingTooLarge
     served = kg_read.enabled() and await kg_read.serves(tx, org, app_id)      # PG_KG_READ=0, or a connector this process distrusts (as ``read.decide``): every row is the live check's
-    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held) if served and by_class else None)
+    return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held, app_id=app_id) if served and by_class else None)
 
 
 def origin_of(app_doc: dict) -> str:
@@ -166,6 +250,15 @@ def where_of(org: str, app_sk: int, app_doc: dict, filters: dict[str, Any], hidd
     return base, where
 
 
+async def indexed_fetch(tx: Tx, sql: str, *values: Any) -> list[Any]:  # noqa: ANN401
+    """``sql`` under ``kgl.PAGE_PROFILE``: a page's window, or a node's children read up to a bound. The page's other reads share its transaction (its snapshot), so the
+    settings come back once the read answered (a failed read aborts the transaction anyway)."""
+    was = await tx.fetchrow(kgl.PAGE_PROFILE)
+    got = list(await tx.fetch(sql, *values))
+    await tx.fetchval(kgl.PAGE_RESTORE, was["o"], was["q"], was["b"], was["j"])
+    return got
+
+
 def capped_counts(rows: list[Any]) -> tuple[dict[str, int], bool]:
     """The counts by type of a count statement's rows (``count_sql``, ``browse_count_sql``: read up to COUNT_CAP + 1), and whether they reached past the cap. A count past it keeps
     COUNT_CAP: the row past the cap is dropped from its largest type, so the counts add up to what the total reports."""
@@ -184,6 +277,10 @@ class KhListingMixin(PgBase):
         if transaction:
             return await self._q(fn, transaction)
         return await self._db.run(fn, jobs=current_or_system().kind == "system", custom_plan=True)
+
+    async def _kq_page(self, sql: str, values: tuple[Any, ...], transaction: str | None) -> list[Any]:
+        """A read of :func:`indexed_fetch` in the page's transaction."""
+        return await self._kq(lambda tx: indexed_fetch(tx, sql, *values), transaction)
 
     async def get_knowledge_hub_connector_page_v3(
         self, app_id: str, org_id: str, grantee_ids: list[str], gated_app_ids: list[str], granted_ids: list[str] | None = None, limit: int = 50, *, flatten: bool = True,
@@ -234,13 +331,11 @@ class KhListingMixin(PgBase):
                 org=org, org_id=org_id, app_id=app_id, start_id=start_id, grantee_ids=grantee_ids, gated_app_ids=gated_app_ids, granted_ids=granted_ids, grants_by_connector=grants_by_connector,
                 user_key=user_key, grants_out=grants_out, limit=limit, sort_field=sort_field, order=order, after=after, direction=direction, filters=filters, include_total=include_total,
                 include_scope=include_scope, via_parent_id=via_parent_id, transaction=transaction, name_parents=name_parents, by_class=snapshot)
-        # Every gated connector's grants (`_kh_v3_page_grants`); a row's own grant is this App's.
-        every = await self._kh_v3_page_grants(app_id, org_id, gated_app_ids, granted_ids, grants_by_connector, user_key, transaction)
-        granted = every.get(app_id) or []
-        held = {g for ids in every.values() for g in ids}
-        if grants_out is not None:
-            grants_out[app_id] = granted
-        access = {"grantee_ids": grantee_ids, "gated_app_ids": gated_app_ids, "by_connector": every}
+        # Every gated connector's grants (`_kh_grants`); a row's own grant is this App's.
+        gset = await self._kh_grants(app_id, org_id, grantee_ids, gated_app_ids, granted_ids, grants_by_connector, user_key, transaction, by_class=snapshot)
+        if grants_out is not None and not gset.by_sk:      # grants read from kg are keys: the merged page's naming reads them per node (``name_knowledge_hub_parents``)
+            grants_out[app_id] = sorted(gset.own)
+        access, held = gset.access, gset
 
         app_sk, app_doc, hidden, served, sets = await self._kq(lambda tx: head(tx, org, app_id, held, by_class=snapshot), transaction)
         if app_sk is None:
@@ -259,14 +354,17 @@ class KhListingMixin(PgBase):
                 crumbs = self._kh_browse_scope(app_id, app_doc, start["sk"], trail, opened, set(gated_app_ids))
         elif max_depth < 50:
             scope = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
+        elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
+            scope = await self._kh_name_hits(org, app_id, filters, transaction)
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         base, where = where_of(org, app_sk, app_doc, filters, hidden)
+        keys = None
         if scope is not None:
-            where += f" AND r.sk = ANY({base.add(scope)}::bigint[])"
-        gset = set(granted)
+            keys = base.add(scope)
+            where += f" AND r.sk = ANY({keys}::bigint[])"
         admitted_of = self._kh_admitted_of(sets, gset, admit)
-        viewer = await self._kh_flat_viewer(sets, where, base, admit, granted, transaction)
+        viewer = await self._kh_flat_viewer(sets, where, base, admit, gset, transaction, keys)
         admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), where
         if viewer is not None and scope is not None:
             # The rows of a scope are read by their keys whatever the window, so each window read them all again: the classes admit inside the read, and one window is the page.
@@ -284,8 +382,11 @@ class KhListingMixin(PgBase):
             p = kgl.Params(list(pbase.values))
             p.values[2] = window
             branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
-            sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql)
-            got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
+            if scope is None:
+                got = await self._kq_page(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql), tuple(p.values), transaction)
+            else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
+                sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys))
+                got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
             allowed = None if viewer is not None else await admit([r["id"] for r in got]) if got else set()
             kept += [r for r in got if (r["ok"] if allowed is None else r["id"] in allowed)][:need - len(kept)]
             if found is not None:
@@ -310,12 +411,13 @@ class KhListingMixin(PgBase):
         if whole and found is not None and sum(found.values()) <= COUNT_CAP:
             total, counts = sum(found.values()), {k: v for k, v in found.items() if v}
         elif include_total:
-            total, counts, capped = await self._kh_flat_exact(org, app_sk, where, base, viewer, transaction) if viewer is not None else await self._kh_flat_count(org, app_sk, where, base, admit, transaction)
+            total, counts, capped = await self._kh_flat_exact(org, app_sk, where, base, viewer, transaction, keys) if viewer is not None else await self._kh_flat_count(org, app_sk, where, base, admit, transaction)
         # the arrow of a group or a folder: on exactly when a browse of it lists something
         containers = [c for c in kept[:need] if c["kind"] == 2 or c["folder"]]
+        top = await self._kh_top_grants(org, app_id, user_key, gset, transaction) if chain_tops_apply(app_doc) and containers else None
         rows, read = await self._kh_flat_rows(org, app_id, app_doc, kept[:need], sort_field, transaction,
-                                              also=lambda tx: self._kh_arrows_read(tx, org, containers, hidden, sets, gset, access, tops=chain_tops_apply(app_doc)))
-        tops = self._kh_tops_under(org, app_id, access, gset, transaction, apply=chain_tops_apply(app_doc))
+                                              also=lambda tx: self._kh_arrows_read(tx, org, containers, hidden, sets, gset, access, tops=top))
+        tops = self._kh_tops_under(org, app_id, access, top, transaction, apply=True) if top else None
         lists = await self._kh_lists(read, hidden, admitted_of, org, transaction, tops) if read else set()
         lists |= await self._kh_held_lists(kept[:need], read, lists, tops)
         for row, c in zip(rows, kept[:need], strict=True):
@@ -379,12 +481,39 @@ class KhListingMixin(PgBase):
             if not levels[-1]:
                 break
         async def read_unplaced(tx: Tx) -> list[Any]:
-            await tx.fetchval(kgl.NO_JIT)
             return await tx.fetch(kgl.UNPLACED, org, groups, app_id, SCOPE_MAX + 1)
         unplaced = await self._kq(lambda tx: kg_read.in_savepoint(tx, read_unplaced), transaction)
         if len(seen) + len(unplaced) > SCOPE_MAX:
             raise KnowledgeHubListingTooLarge
         return sorted((seen - {app_sk}) | {r["sk"] for r in unplaced})
+
+    async def _kh_name_hits(self, org: str, app_id: str, filters: dict[str, Any], transaction: str | None) -> list[int] | None:
+        """The rows of the connector a name search can match, found by the trigram index of the graph nodes' names (``kgl.name_pattern``): every row the search keeps
+        and some more, which the page's own conditions (the search's among them) drop. None, so that the page walks its sort order as before, when the search has
+        nothing the index can look up, matches more than NAME_HITS_MAX nodes, or runs as a job (the vetted read is the services' only). Called for a page that
+        reads one snapshot only.
+        The org is the session's: ``graph.records_by_name`` reads ``app.org_id`` itself.
+        The index reads the graph's names and the search's condition kg's, which differ for a node whose change the drain has not projected: those nodes (the
+        connector's keys in the change log, read in the same snapshot as the rows, since a drain projects and acknowledges in one commit) are candidates too, so
+        a row still listed under its old name is found by it, as the walk finds it. More than NAME_HITS_MAX of them, or a key that cannot be read, walks."""
+        pattern = kgl.name_pattern(filters.get("search_query"))
+        if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
+            return None
+
+        async def read(tx: Any) -> list[int] | None:  # noqa: ANN401
+            nodes = await tx.fetch(kgl.NAME_NODES, app_id, pattern, NAME_HITS_MAX + 1)
+            if len(nodes) > NAME_HITS_MAX:
+                return None
+            keys = {(COLL_CODE[n["coll"]], n["node_id"]) for n in nodes}
+            pending = [r["key"] for r in await tx.fetch(kgl.NAME_PENDING, org, app_id, NAME_HITS_MAX + 1)]
+            if len(pending) > NAME_HITS_MAX or any(k is None or not PENDING_KEY.match(k) for k in pending):
+                return None
+            keys |= {(int(k[0]), k[2:]) for k in pending if k[0] in "23"}
+            if not keys:
+                return []
+            colls, ids = zip(*sorted(keys), strict=True)
+            return [r["sk"] for r in await tx.fetch(kgl.NAME_ROWS, org, list(colls), list(ids))]
+        return await self._kq(read, transaction)
 
     async def _kh_not_ready(self, org: str, start_id: str, *, at_app: bool, access: dict[str, Any], transaction: str | None, include_scope: bool, include_total: bool) -> dict[str, Any]:
         """A start of a connector that holds nodes kg has not finished copying (``head``): nothing can be listed below it yet, which the caller answers as a source being prepared.
@@ -393,6 +522,77 @@ class KhListingMixin(PgBase):
         if not at_app and start_id not in await self._kh_admitter(org, access, transaction, served=False)([start_id]):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
         raise KnowledgeHubListingNotReady
+
+    async def _kh_grants(self, app_id: str, org_id: str, grantee_ids: list[str], gated_app_ids: list[str], granted_ids: list[str] | None,
+                         grants_by_connector: dict[str, list[str]] | None, user_key: str | None, transaction: str | None, *, by_class: bool) -> KhGrants:
+        """The viewer's grants for a page of ``app_id``. A page that reads them itself (``user_key``, no grants given) in its own snapshot (``by_class``) reads them from kg when
+        kg serves every gated connector (:meth:`_kh_kg_grants`); otherwise, and for the grants a caller gives, by node id (``_kh_v3_page_grants``)."""
+        if by_class and user_key and granted_ids is None and grants_by_connector is None and kg_read.enabled() and current_or_system().kind != "system":
+            org = current_org_id()
+            got = None
+            if org_id == org:
+                try:      # in a savepoint of the page's snapshot: a failed statement of it leaves the snapshot usable for the read by id
+                    got = await self._kq(lambda tx: kg_read.in_savepoint(tx, lambda t: self._kh_kg_grants(t, org, app_id, user_key, gated_app_ids)), transaction)
+                except Exception as e:      # kg's read is optional: a failed one is the read by id's, as the check's own kg read is the walk's
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_grants", step="kg_grants")
+            if got is not None:
+                return got
+        every = await self._kh_v3_page_grants(app_id, org_id, gated_app_ids, granted_ids, grants_by_connector, user_key, transaction)
+        return KhGrants(frozenset(every.get(app_id) or ()), frozenset(g for ids in every.values() for g in ids),
+                        {"grantee_ids": grantee_ids, "gated_app_ids": gated_app_ids, "by_connector": every})
+
+    async def _kh_kg_grants(self, tx: Tx, org: str, app_id: str, user_key: str, gated_app_ids: list[str]) -> KhGrants | None:
+        """The viewer's grants as kg keys (:data:`VIEWER_GRANTS`), in the page's snapshot, and the gate the access check reads the rest by (``_check_gate``). None, for the read
+        by id, unless kg serves every connector the viewer is gated into (``drainer.serving_apps``, ``serves`` for each: current, enforced, verified by this code, the principals'
+        copy finished) and this process distrusts none of them once their grants are read."""
+        gate = await self._check_gate(tx, org, user_key)
+        if "linked" not in gate:      # the user is no node of the graph: no grants, as the read by id says
+            return KhGrants(access={**gate, "gated_app_ids": list(gated_app_ids)})
+        # the gate of this snapshot, within the caller's: a connector the caller was gated into and this snapshot is not has no grant, as the read by id buckets them
+        gated = set(gate["gated_app_ids"])
+        apps = [a for a in gated_app_ids if a in gated]
+        if apps and set(apps) - await drainer.serving_apps(tx, org, apps):
+            return None
+        keys = {r["sk"]: r["id"] for r in await tx.fetch(APP_KEYS, org, apps)} if apps else {}
+        by = {keys[r["app_sk"]]: r["sks"] for r in await tx.fetch(VIEWER_GRANTS, org, user_key, sorted(keys), list(ORG_SHARE_PERMISSION_TYPES))} if keys else {}
+        # after the grants are read: a connector distrusted while they were read is the read by id's
+        for a in apps if net.DISTRUSTED else ():
+            if await net.distrusted(tx, org, a):
+                return None
+        wanted = set(apps)
+        # and after the last await: a check that read a connector's state let another task distrust one the loop had already passed
+        if any((org, a) in net.DISTRUSTED for a in wanted):
+            return None
+        access = {"grantee_ids": gate["grantee_ids"], "gated_app_ids": apps, "linked": {c: hs for c, hs in gate["linked"].items() if c in wanted}}
+        return KhGrants(frozenset(by.get(app_id) or ()), frozenset(sk for sks in by.values() for sk in sks), access, by_sk=True)
+
+    async def kh_pages_read_grants(self, user_key: str, org_id: str, gated_app_ids: list[str]) -> bool:
+        """Whether each page of a global listing can read the viewer's grants from kg now (the page's own read, :meth:`_kh_kg_grants`, answers); otherwise the listing reads them by
+        node id once, for every page."""
+        org = current_org_id()
+        if org_id != org or not user_key or not kg_read.enabled() or current_or_system().kind == "system":
+            return False
+        try:
+            return await self._q(lambda tx: self._kh_kg_grants(tx, org, "", user_key, gated_app_ids), None, isolation="repeatable_read") is not None
+        except Exception as e:      # kg's read is optional, as on the page (``_kh_grants``): a failed one is the read by id's
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING, op="kh_pages_read_grants", step="kg_grants")
+            return False
+
+    async def name_knowledge_hub_parents(self, rows: list[dict[str, Any]], org_id: str, access: dict[str, Any], *, transaction: str | None = None,
+                                         user_key: str | None = None) -> None:
+        """The interface's naming. When the pages left grants by node id for some gated connector unread (they read them from kg), the check reads the viewer's grants per node
+        from the gate instead (``access.grants_of``), so a parent is named the same as with every grant."""
+        by = access.get("by_connector")
+        gated = list(access.get("gated_app_ids") or ())
+        if user_key and (by is None or not set(gated) <= set(by)) and org_id == current_org_id():
+            org = org_id
+            gate = await self._q(lambda tx: self._check_gate(tx, org, user_key), transaction, isolation="repeatable_read")
+            keep = [a for a in gated if a in set(gate["gated_app_ids"])]
+            access = {**gate, "gated_app_ids": gated} if "linked" not in gate else \
+                {"grantee_ids": gate["grantee_ids"], "gated_app_ids": keep, "linked": {c: hs for c, hs in gate["linked"].items() if c in set(keep)}}
+            await self._kh_v3_name_parents(rows, org_id=org_id, apps=set(gated), access=access, listed_under=None, transaction=transaction)
+            return
+        await super().name_knowledge_hub_parents(rows, org_id, access, transaction=transaction)
 
     def _kh_admitter(self, org: str, access: dict[str, Any], transaction: str | None, *, served: bool) -> Callable[[list[str]], Awaitable[set[str]]]:
         """The access check for a list of ids: kg first for a connector it serves, the live walk otherwise."""
@@ -408,7 +608,7 @@ class KhListingMixin(PgBase):
             return out
         return admit
 
-    def _kh_admitted_of(self, sets: dict[str, Any] | None, gset: set[str], admit: Callable[[list[str]], Awaitable[set[str]]]) -> Callable[[list[Any]], Awaitable[set[str]]]:
+    def _kh_admitted_of(self, sets: dict[str, Any] | None, gset: KhGrants, admit: Callable[[list[str]], Awaitable[set[str]]]) -> Callable[[list[Any]], Awaitable[set[str]]]:
         """Of rows of the listing's window, the ids the viewer may open: the classes decide what they can, the access check the rest."""
         async def admitted_of(rows: list[Any]) -> set[str]:
             ok, left = self._kh_class_split(rows, sets, gset)
@@ -416,7 +616,7 @@ class KhListingMixin(PgBase):
         return admitted_of
 
     @staticmethod
-    def _kh_class_split(rows: list[Any], sets: dict[str, Any] | None, granted: set[str]) -> tuple[set[str], list[Any]]:
+    def _kh_class_split(rows: list[Any], sets: dict[str, Any] | None, granted: KhGrants) -> tuple[set[str], list[Any]]:
         """Of rows, the ids the stamped classes admit, and the rows the classes do not decide (no stamp, a placeholder, a pending restamp, a class kg cannot vouch for): those go to the access check."""
         if sets is None:
             return set(), list(rows)
@@ -426,32 +626,63 @@ class KhListingMixin(PgBase):
             # a row of another connector has its connector's classes, not these: the check decides it, as it does a deleted or a foreign one
             if (r["r13"] is False and r["has_path"] and r["class_id"] is not None and not r["fenced"] and not r["placeholder"] and r["class_id"] not in sets["unvouched"]
                     and r["app_sk"] == sets["app_sk"] and not r["deleted"] and not r["alien"] and (sets["known"] is None or r["class_id"] in sets["known"])):
-                if r["class_id"] in sets["plain"] or (r["class_id"] in sets["own"] and r["id"] in granted):
+                if r["class_id"] in sets["plain"] or (r["class_id"] in sets["own"] and granted.has(r)):
                     ok.add(r["id"])
             else:
                 left.append(r)
         return ok, left
 
-    def _kh_tops_under(self, org: str, app_id: str, access: dict[str, Any], gset: set[str], transaction: str | None, *, apply: bool) -> Callable[[list[Any]], Awaitable[set[int]]] | None:
-        """Of group rows, the sks the chain-top walk places a record under (``_kh_v3_chain_tops``, the rule every store shares), for the placeholder walk and the arrows. Resolved once
-        per request and held: the groups that hold a granted record (``kgl.HELD_ANY``, by key from the grants), then, only if there are any, the placements of every granted record
-        of the App in one pass; each question after that is answered from them. None in an App that opens everything."""
-        if not apply or not gset:
+    async def _kh_top_grants(self, org: str, app_id: str, user_key: str | None, granted: KhGrants, transaction: str | None) -> TopGrants:
+        """The viewer's grants of the connector that can be chain-tops (:class:`TopGrants`), read from kg by the principals the user holds in it (``kg.grant_marks``) for a
+        connector kg serves; every grant otherwise (``kg.hierarchy.answer``: the switch off, a caller's own transaction, the system role, a connector not served, an error)."""
+        async def keys(sks: list[int]) -> dict[int, str]:
+            return {r["sk"]: r["id"] for r in await self._kq(lambda tx: tx.fetch(KEYS, org, sks), transaction)}
+
+        async def read(tx: Tx) -> tuple[dict[int | None, list[int]], dict[int, str], dict[int, int]]:
+            app_sk = await kg_hierarchy._served(tx, org, app_id)
+            by: dict[int | None, list[int]] = {}
+            parents: dict[int, int] = {}
+            if (app := await tx.fetchval(APP_DOC, org, app_id)) is None or not chain_tops_apply(_doc(app)):
+                return by, {}, parents
+            for sk, (g, par) in (await grant_marks.candidates(tx, org, app_sk, user_key)).items():
+                by.setdefault(g, []).append(sk)
+                if par is not None:
+                    parents[sk] = par
+            loose = {r["sk"]: r["id"] for r in await tx.fetch(KEYS, org, by[None])} if by.get(None) else {}      # read here: ``TopGrants.held`` runs inside the caller's units
+            return by, loose, parents
+        got = await kg_hierarchy.answer(self, "chain_top_grants", transaction, read) if user_key and granted else None
+        by, loose, parents = got or (None, {}, {})
+        return TopGrants(granted, by, loose, keys, parents)
+
+    async def _kh_open_groups(self, org_id: str, top: TopGrants, access: dict[str, Any], transaction: str | None) -> set[int]:
+        """Of the record groups the grants ``top`` are in, the ones the viewer may open (as the chain-top walk asks: ``check_access``): a chain-top in one is listed there, not under the App."""
+        org = current_org_id()
+        ids = {r["sk"]: r["id"] for r in await self._kq(lambda tx: tx.fetch(KEYS, org, sorted(top.groups)), transaction)} if top.groups else {}
+        opened = (await self.check_access("", org_id, node_ids=set(ids.values()), access=access, transaction=transaction)).node_ids if ids else frozenset()
+        return {sk for sk, i in ids.items() if i in opened}
+
+    def _kh_tops_under(self, org: str, app_id: str, access: dict[str, Any], top: TopGrants, transaction: str | None, *, apply: bool) -> Callable[[list[Any]], Awaitable[set[int]]] | None:
+        """Of group rows, the sks the chain-top walk places a record under (``_kh_v3_chain_tops``, the rule every store shares), for the placeholder walk and the arrows. Held for
+        the request: the groups that hold a grant that can be a chain-top (``kgl.HELD_ANY`` for those of no known group), then, for the groups asked that hold one, the
+        placements of the grants of those groups (and of no known group) in one pass; each question after that is answered from them. None in an App that opens everything."""
+        if not apply or not top.granted:
             return None
         held: set[int] | None = None
-        placed: set[str] | None = None
+        placed: set[str] = set()
+        done: set[int] = set()
 
         async def under(groups: list[Any]) -> set[int]:
-            nonlocal held, placed
+            nonlocal held
             if held is None:
-                held = {r["sk"] for r in await self._kq(lambda tx: tx.fetch(kgl.HELD_ANY, org, sorted(gset)), transaction)}
+                loose = await top.ids(())
+                held = top.groups | ({r["sk"] for r in await self._kq(lambda tx: tx.fetch(kgl.HELD_ANY, org, loose), transaction)} if loose else set())
             asked = [g for g in groups if g["sk"] in held]
-            if not asked:
-                return set()
-            if placed is None:
-                by_groups = await self._kh_v3_chain_top_groups(app_id, org, sorted(gset), ANY_GROUP, transaction)
+            if new := {g["sk"] for g in asked} - done:
+                ids = await top.ids(new)
+                by_groups = await self._kh_v3_chain_top_groups(app_id, org, ids, ANY_GROUP, transaction) if ids else []
                 found = await self._kh_v3_chain_tops(app_id, org, access, transaction, only_group=ANY_GROUP, by_groups=by_groups) if by_groups else {}
-                placed = {g for g, rows in found.items() if rows and g != app_id}
+                placed.update(g for g, rows in found.items() if rows and g != app_id)
+                done.update(new if top.by_group is not None else held)      # without kg's groups the one pass placed every grant
             return {g["sk"] for g in asked if g["id"] in placed}
         return under
 
@@ -550,24 +781,25 @@ class KhListingMixin(PgBase):
                 break
         return False, used
 
-    async def _kh_arrows_read(self, tx: Tx, org: str, page: list[Any], hidden: list[int], sets: dict[str, Any] | None, gset: set[str], access: dict[str, Any], *,
-                              tops: bool, bound: int | None = None, cut: set[int] | None = None) -> tuple[set[int], list[Any], set[str], set[int]]:
+    async def _kh_arrows_read(self, tx: Tx, org: str, page: list[Any], hidden: list[int], sets: dict[str, Any] | None, gset: KhGrants, access: dict[str, Any], *,
+                              tops: TopGrants | None, bound: int | None = None, cut: set[int] | None = None) -> tuple[set[int], list[Any], set[str], set[int]]:
         """The read behind the arrows of a page's rows, in the caller's unit: the rows a statement over the classes finds a child for (a connector kg serves: exact), and for the
         others a sample of their children with the ones the viewer may open (the classes, then the live check for what they do not decide). Last, with ``tops``, the groups that
-        hold a granted record that may be a chain-top listed under them (``kgl.HELD``). ``bound``: the sample reads at most that many rows in all, the rows in the order asked;
+        hold a grant that can be a chain-top listed under them (``TopGrants.held``). ``bound``: the sample reads at most that many rows in all, the rows in the order asked;
         the rows whose sample it cut or did not reach go into ``cut`` (their arrow is unknown unless a child read lights it)."""
         asked = [c["sk"] for c in page if not c["hide_children"]]
         lists: set[int] = set()
         if not asked:
             return lists, [], set(), set()
         groups = [c["sk"] for c in page if c["kind"] == 2 and not c["hide_children"]]
-        held = {r["sk"] for r in await tx.fetch(kgl.HELD, org, groups, sorted(gset))} if tops and groups and gset else set()
+        held = await tops.held(tx, org, groups) if tops and groups else set()
         rest = asked
         if sets is not None and sets["known"] is not None:      # a browse decides by the classes it has read: those of these rows' children too
             sets = await cover_children(tx, org, sets, asked, hidden)
         if sets is not None:
             q = kgl.Params([org, asked, hidden])
-            admit_c = kgl.class_admit("c", q, {"plain": sorted(sets["plain"]), "own": sorted(sets["own"]), "unvouched": sorted(sets["unvouched"]), "granted": sorted(gset), "walked": set()})
+            admit_c = kgl.class_admit("c", q, {"plain": sorted(sets["plain"]), "own": sorted(sets["own"]), "unvouched": sorted(sets["unvouched"]), "granted": sorted(gset.own),
+                                                "by_sk": gset.by_sk, "walked": set()})
             # a child the classes do not decide (no stamp, a placeholder, a class kg cannot vouch for, another connector's): only the rows that have one are sampled
             found = await tx.fetch(kgl.arrows_sql(admit_c, kgl.undecided_child(q, sorted(sets["unvouched"]), sets["app_sk"]), ARROW_CHILDREN), *q.values)
             lists = {r["sk"] for r in found if r["lists"]}
@@ -610,7 +842,8 @@ class KhListingMixin(PgBase):
                 undecided |= {p for sk in unsure for p in by_stub[sk]} - lists
         return lists
 
-    async def _kh_flat_viewer(self, sets: dict[str, set[int]] | None, where: str, base: kgl.Params, admit: Any, granted: list[str], transaction: str | None) -> dict[str, Any] | None:  # noqa: ANN401
+    async def _kh_flat_viewer(self, sets: dict[str, set[int]] | None, where: str, base: kgl.Params, admit: Any, granted: KhGrants, transaction: str | None,  # noqa: ANN401
+                              keys: str | None = None) -> dict[str, Any] | None:
         """What the viewer's grants open of a connector kg serves, by class: the classes met with no grant of the row's own (``plain``), the classes that need the row's own grant (``own``), the classes
         kg cannot vouch for (``unvouched``) and the few rows no class decides, with the ones among them the access check admits (``walked``). None when the connector is not served or too many rows are
         left to the check: the rows are then asked of the access check one window at a time."""
@@ -619,13 +852,15 @@ class KhListingMixin(PgBase):
         plain, own, unvouched = sorted(sets["plain"]), sorted(sets["own"]), sorted(sets["unvouched"])
         p = kgl.Params(list(base.values))
         p.values[2] = UNDECIDED_MAX + 1
-        sql = kgl.undecided_sql(where, p.add(unvouched))
+        sql = kgl.undecided_sql(where, p.add(unvouched), keys)
         left = [r["id"] for r in await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)]
         if len(left) > UNDECIDED_MAX:
             return None
-        return {"plain": plain, "own": own, "unvouched": unvouched, "left": left, "walked": await admit(left) if left else set(), "granted": sorted(set(granted))}
+        return {"plain": plain, "own": own, "unvouched": unvouched, "left": left, "walked": await admit(left) if left else set(), "granted": sorted(granted.own),
+                "by_sk": granted.by_sk}
 
-    async def _kh_flat_exact(self, org: str, app_sk: int, where: str, base: kgl.Params, viewer: dict[str, Any], transaction: str | None) -> tuple[int, dict[str, int], bool]:
+    async def _kh_flat_exact(self, org: str, app_sk: int, where: str, base: kgl.Params, viewer: dict[str, Any], transaction: str | None,
+                             keys: str | None = None) -> tuple[int, dict[str, int], bool]:
         """The total of a connector kg serves, from the stamped classes: what the viewer's grants open by class are counted where the rows are, up to COUNT_CAP, and the few rows kg does not decide
         are counted from the access check's answer. Rows the counters count are exact and come on top of the capped scan, so a capped total is a lower bound that can pass COUNT_CAP;
         the counts by type always add up to the total."""
@@ -638,7 +873,8 @@ class KhListingMixin(PgBase):
             folded = await self._kq(lambda tx: kg_counts.class_rows(tx, org, app_sk, plain), transaction)
         q = kgl.Params(list(base.values))
         q.values[2] = COUNT_CAP + 1
-        sql = kgl.count_sql(where, q.add([] if folded is not None else viewer["plain"]), q.add(viewer["own"]), q.add(viewer["granted"]), q.add(viewer["unvouched"]))
+        sql = kgl.count_sql(where, q.add([] if folded is not None else viewer["plain"]), q.add(viewer["own"]), q.add(viewer["granted"]), q.add(viewer["unvouched"]), keys,
+                            by_sk=viewer["by_sk"])
         counts, capped = capped_counts(await self._kq(lambda tx, s=sql, v=tuple(q.values): tx.fetch(s, *v), transaction))
         for (kind, folder), n in (folded or {}).items():
             counts["recordGroup" if kind == 2 else "folder" if folder else "record"] += n

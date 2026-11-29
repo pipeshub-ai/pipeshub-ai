@@ -15,6 +15,7 @@ import {
   mcpDiscoveryScopes,
   AdminOnlyScopes,
   getAllowedScopeNamesForRole,
+  RetiredTokenScopes,
 } from '../../../../src/modules/oauth_provider/config/scopes.config'
 import { OAuthScopeNames } from '../../../../src/libs/enums/oauth-scopes.enum'
 
@@ -98,6 +99,15 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
     expect(compose.split('\n').filter((l) => l.includes('MCP_SCOPES=')).join('')).to.not.contain('code:write')
   })
 
+  // Opt-in for the presets, but not admin-only: a pushed repository becomes the pusher's own personal connector, which a
+  // member's session can already create, and the device login app (one for every user, cut to what a member may hold)
+  // would lose code:write for everyone, admins included, if it were admin-only.
+  it('code:write is a scope a member may register on an app and the device login app may carry', () => {
+    expect(AdminOnlyScopes.has('code:write')).to.equal(false)
+    expect(getAllowedScopeNamesForRole(false)).to.include('code:write')
+    expect(getAllowedScopeNamesForRole(true)).to.include('code:write')
+  })
+
   // MCP clients request every scope discovery lists, so it lists only what
   // the /mcp tools use, never more than MCP_SCOPES allows.
   it('mcpDiscoveryScopes keeps the MCP_SCOPES the tools use, in order', () => {
@@ -150,9 +160,17 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
 
   // requireScopes checks OAuthScopeNames, but an OAuth app can only be granted
   // what OAuthScopes lists, so a scope missing here locks every app out of its routes.
+  // A retired scope is left out on purpose: its routes take an interactive session.
   it('every scope a route can require can be granted to an OAuth app', () => {
-    const missing = Object.values(OAuthScopeNames).filter((name) => !(name in OAuthScopes))
+    const missing = Object.values(OAuthScopeNames).filter(
+      (name) => !(name in OAuthScopes) && !RetiredTokenScopes.has(name),
+    )
     expect(missing).to.deep.equal([])
+  })
+
+  it('config:write is retired: not grantable, and no other scope is', () => {
+    expect([...RetiredTokenScopes]).to.deep.equal(['config:write'])
+    expect('config:write' in OAuthScopes).to.equal(false)
   })
 
   // Scopes are grouped by walking ScopeCategories, so one outside it never

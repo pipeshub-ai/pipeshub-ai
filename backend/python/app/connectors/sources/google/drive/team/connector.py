@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from logging import Logger
-from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -302,6 +302,14 @@ UNDECIDED_KEPT_KEY = f"{UNDECIDED_REMOVALS_SYNC_POINT_PREFIX}kept"
 KEPT_RECORDS_BATCH = 100
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
+# The grants the reindex this task runs has written (None outside a reindex): its outside collaborators need app
+# membership from it, as a sync gives them theirs.
+_reindex_grants: ContextVar[list[Permission] | None] = ContextVar("drive_reindex_grants", default=None)
+
+
+def _note_grants(permissions: Iterable[Permission]) -> None:
+    if (granted := _reindex_grants.get()) is not None:
+        granted.extend(permissions)
 class _Withdrawal(Enum):
     """What applying a deletion or removal did, recorded for the user's sync only from that outcome (never before
     it): `_record_withdrawal`."""
@@ -686,6 +694,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         # drive's records from My Drive ones when that filter is checked.
         self._listed_shared_drive_ids: set = set()
         self._shared_drives_listed = False
+        self._kept_drives_noted: set[str] = set()
 
         # Collaborators granted access to a file but outside this Workspace domain.
         # Accumulated across the run and flushed once at the end, so an email repeated
@@ -952,6 +961,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             self._folder_probe_403s = {}
             self._folders_probed = set()
             self._synced_drive_ids = set()
+            self._kept_drives_noted = set()
             self._drive_has_member_cache = {}
             self._drive_member_emails = {}
             self._drive_managers = {}
@@ -1040,7 +1050,10 @@ class GoogleDriveTeamConnector(BaseConnector):
             if self._folder_seed_ids and self._unresolved_filter_folders():
                 # Files under a selected folder nobody could list fail the folder
                 # filter without being seen, so cleanup would read them as deleted.
-                self._sync_ledger.note_incomplete()
+                self._sync_ledger.note_incomplete(
+                    "no active user has an account in this Google Workspace" if self._run_report is not None and self._run_report.nobody_to_sync
+                    else "a selected folder could not be listed by any synced user"
+                )
             await self._keep_records_no_listing_may_show()
             self._sync_ledger.see_kept_ancestors()
             await reconcile_unseen_records(
@@ -1634,30 +1647,32 @@ class GoogleDriveTeamConnector(BaseConnector):
         inactive = getattr(self, "_inactive_emails", ())
         return bool(email) and email.lower() in inactive
 
-    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
-        """Note a user grant whose email is outside this Workspace domain.
+    def _external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> Optional[str]:
+        """The normalized email of a user grant outside this Workspace domain, else None.
 
         Guarded on a non-empty membership set: an empty one means user sync produced
         nothing, and treating the whole domain as external would flag every member.
         """
-        if entity_type != EntityType.USER or not email:
-            return
-        if not self.synced_user_emails:
-            return
+        if entity_type != EntityType.USER or not email or not self.synced_user_emails:
+            return None
         normalized = email.lower()
-        if normalized not in self.synced_user_emails:
-            self._external_emails.add(normalized)
+        return None if normalized in self.synced_user_emails else normalized
 
-    async def _flush_external_app_users(self) -> None:
-        """Hand accumulated external collaborators to the processor for app membership.
+    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
+        """Note a user grant whose email is outside this Workspace domain."""
+        if external := self._external_collaborator(entity_type, email):
+            self._external_emails.add(external)
+
+    async def _flush_external_app_users(self, emails: Optional[Iterable[str]] = None) -> None:
+        """Hand external collaborators (by default, those this sync accumulated) to the processor for app membership.
 
         Non-fatal: a sync that indexed every record should not be reported as failed
         because a visibility edge could not be written. The next run re-derives the set
         from source permissions and retries.
         """
-        if not self._external_emails:
+        emails = list(self._external_emails if emails is None else emails)
+        if not emails:
             return
-        emails = list(self._external_emails)
         if self._listing_cut:
             # A person missing from a cut listing looks external: those on a domain of the listed people, of the last
             # complete listing, or verified for the Workspace (an alias domain with no listed account) are held back
@@ -1763,33 +1778,87 @@ class GoogleDriveTeamConnector(BaseConnector):
         A deleted Workspace group keeps its members in PipesHub otherwise, and with them every grant made to
         the group. The directory documents no error answers for members.list
         (https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/list), so its "not
-        found" is confirmed with groups.get for that exact group; any other answer keeps the group for the next run.
+        found" is confirmed with groups.get for that exact group. A group members.list answers for is written
+        with the membership it lists now (none when the answer is empty), read the way a listed group's is; a
+        group whose members cannot all be read, or whose answer is neither, is kept as stored for the next run.
         """
         stored = await self.data_entities_processor.get_all_user_groups(self.connector_id, raise_on_error=True)
+        kept: list[AppUserGroup] = []
         for group in stored:
             group_id = (group.source_user_group_id or "").lower()
             if not group_id or "@" not in group_id or group_id in listed_group_ids:
                 continue
-            try:
-                await self.admin_data_source.members_list(groupKey=group_id, maxResults=1)
-            except HttpError as e:
-                if e.resp.status != HttpStatusCode.NOT_FOUND.value:
-                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {e}")
-                    continue
-                try:
-                    await self.admin_data_source.groups_get(groupKey=group_id)
-                except HttpError as again:
-                    if again.resp.status != HttpStatusCode.NOT_FOUND.value:
-                        self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {again}")
-                        continue
-                else:
-                    self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
-                    continue
-            else:
-                self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
+            state = await self._unlisted_group_state(group_id)
+            if state in ("empty", "members"):
+                if not await self._write_unlisted_group(group, state):
+                    kept.append(group)
+                continue
+            if state != "gone":
+                kept.append(group)
                 continue
             self.logger.info(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
+        # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
+        self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
+
+    async def _unlisted_group_state(self, group_id: str) -> str:
+        """What the directory says of a group missing from the listing: "gone" only when members.list and
+        groups.get both answer 404, "empty" when members.list answers that it has no members, "members" when it
+        lists members, else "kept"."""
+        try:
+            answer = await self.admin_data_source.members_list(groupKey=group_id, maxResults=1)
+        except HttpError as e:
+            if e.resp.status != HttpStatusCode.NOT_FOUND.value:
+                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {e}")
+                return "kept"
+            try:
+                await self.admin_data_source.groups_get(groupKey=group_id)
+            except HttpError as again:
+                if again.resp.status != HttpStatusCode.NOT_FOUND.value:
+                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {again}")
+                    return "kept"
+                return "gone"
+            self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
+            return "kept"
+        if self._is_empty_members_answer(answer):
+            return "empty"
+        if isinstance(answer, dict) and isinstance(answer.get("members"), list) and answer["members"]:
+            return "members"
+        self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
+        return "kept"
+
+    @staticmethod
+    def _is_empty_members_answer(answer: object) -> bool:
+        """Whether a members.list answer says the group has no members. The directory leaves an empty list's
+        key out, so an answer without it counts only when its kind marks it a members list; any other shape
+        is unknown, not empty."""
+        if not isinstance(answer, dict) or answer.get("nextPageToken"):
+            return False
+        if "members" in answer:
+            return answer["members"] == []
+        return answer.get("kind") == "admin#directory#members"
+
+    async def _write_unlisted_group(self, group: AppUserGroup, state: str) -> bool:
+        """Write a stored group the listing left out with the membership the directory gives it now ("empty":
+        none; "members": every page read, nested members included), so a user who left it loses the access
+        granted to it. False when the members cannot all be read, or the write fails (the run is then
+        incomplete); the group is then kept as stored."""
+        group_id = group.source_user_group_id
+        app_users: list[AppUser] = []
+        if state == "members":
+            try:
+                app_users = await self._group_app_users(group_id, conclusive=True)
+            except Exception as e:
+                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {e}")
+                return False
+        try:
+            await self.data_entities_processor.on_new_user_groups([(group, app_users)])
+        except Exception as e:
+            self._sync_ledger.note_incomplete()
+            self.logger.error(f"Could not write the members of group {group_id}: {e}", exc_info=True)
+            return False
+        self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
+        return True
 
     async def _process_group(self, group: Dict) -> None:
         """
@@ -1803,22 +1872,6 @@ class GoogleDriveTeamConnector(BaseConnector):
             if not group_id:
                 self.logger.warning("Skipping group without ID")
                 return
-
-            # Fetch members for this group
-            self.logger.debug(f"Fetching members for group: {group.get('name', group_id)}")
-            # Drive gives the members of a nested group the outer group's access, so the group's users are
-            # read with their nested memberships, not only its direct members.
-            members = await self._fetch_group_members(group_id, include_derived=True)
-
-            # Filter to only include user members (skip groups and customers), each once: a user can be a
-            # member directly and through a nested group.
-            seen_emails: set[str] = set()
-            user_members = []
-            for m in members:
-                email_key = (m.get("email") or "").lower()
-                if m.get("type") == "USER" and email_key not in seen_emails and not self._is_inactive_email(email_key):
-                    seen_emails.add(email_key)
-                    user_members.append(m)
 
             # Create AppUserGroup object
             group_name = group.get("name", "")
@@ -1843,50 +1896,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                 source_created_at=source_created_at
             )
 
-            # Create AppUser objects for each member
-            app_users: List[AppUser] = []
-            for member in user_members:
-                try:
-                    member_email = member.get("email", "")
-                    if not member_email:
-                        self.logger.warning(f"Skipping member without email: {member.get('id')}")
-                        continue
-
-                    # For group members, we may not have full user details
-                    # Use email as fallback for full_name if not available
-                    member_id = member.get("id", "")
-
-                    # Try to find user in synced users list for full details
-                    full_name = member_email  # Default to email
-                    source_created_at_user = None
-
-                    # Look up user in synced users if available
-                    if self.synced_users:
-                        for synced_user in self.synced_users:
-                            if synced_user.source_user_id == member_id or synced_user.email.lower() == member_email.lower():
-                                full_name = synced_user.full_name
-                                source_created_at_user = synced_user.source_created_at
-                                break
-
-                    app_user = AppUser(
-                        app_name=self.connector_name,
-                        connector_id=self.connector_id,
-                        source_user_id=member_id,
-                        email=member_email,
-                        full_name=full_name,
-                        source_created_at=source_created_at_user
-                    )
-                    app_users.append(app_user)
-
-                    # Directory API reports an out-of-domain member as type USER (its
-                    # EXTERNAL type is documented "not currently used"), so external
-                    # members arrive through the same filter as everyone else and are
-                    # only distinguishable against the synced workspace set.
-                    self._track_external_collaborator(EntityType.USER, member_email)
-
-                except Exception as e:
-                    self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
-                    continue
+            self.logger.debug(f"Fetching members for group: {group.get('name', group_id)}")
+            app_users = await self._group_app_users(group_id)
 
             # Stored even with no direct user members: a group of groups still needs its
             # node, or a file shared with it gets no grant edge and a synced user who
@@ -1898,13 +1909,84 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {e}", exc_info=True)
             raise
 
-    async def _fetch_group_members(self, group_id: str, *, include_derived: bool = False) -> List[Dict]:
+    async def _group_app_users(self, group_id: str, *, conclusive: bool = False) -> list[AppUser]:
+        """The group's users as the directory lists them now, every page and nested group read; raises when
+        any page cannot be read, so a partial membership is never taken as the whole. With conclusive, it also
+        raises when a page is neither a members list nor the directory's empty answer, or when a member stands
+        for a whole domain (CUSTOMER), whose users the directory does not list."""
+        # Drive gives the members of a nested group the outer group's access, so the group's users are
+        # read with their nested memberships, not only its direct members.
+        members = await self._fetch_group_members(group_id, include_derived=True, conclusive=conclusive)
+        if conclusive and any(str(m.get("type", "")).upper() == "CUSTOMER" for m in members):
+            raise ValueError(f"group {group_id} holds every user of a domain; its users are not listed")
+
+        # Filter to only include user members (skip groups and customers), each once: a user can be a
+        # member directly and through a nested group.
+        seen_emails: set[str] = set()
+        user_members = []
+        for m in members:
+            email_key = (m.get("email") or "").lower()
+            if m.get("type") == "USER" and email_key not in seen_emails and not self._is_inactive_email(email_key):
+                seen_emails.add(email_key)
+                user_members.append(m)
+
+        # Create AppUser objects for each member
+        app_users: List[AppUser] = []
+        for member in user_members:
+            try:
+                member_email = member.get("email", "")
+                if not member_email:
+                    self.logger.warning(f"Skipping member without email: {member.get('id')}")
+                    continue
+
+                # For group members, we may not have full user details
+                # Use email as fallback for full_name if not available
+                member_id = member.get("id", "")
+
+                # Try to find user in synced users list for full details
+                full_name = member_email  # Default to email
+                source_created_at_user = None
+
+                # Look up user in synced users if available
+                if self.synced_users:
+                    for synced_user in self.synced_users:
+                        if synced_user.source_user_id == member_id or synced_user.email.lower() == member_email.lower():
+                            full_name = synced_user.full_name
+                            source_created_at_user = synced_user.source_created_at
+                            break
+
+                app_user = AppUser(
+                    app_name=self.connector_name,
+                    connector_id=self.connector_id,
+                    source_user_id=member_id,
+                    email=member_email,
+                    full_name=full_name,
+                    source_created_at=source_created_at_user
+                )
+                app_users.append(app_user)
+
+                # Directory API reports an out-of-domain member as type USER (its
+                # EXTERNAL type is documented "not currently used"), so external
+                # members arrive through the same filter as everyone else and are
+                # only distinguishable against the synced workspace set.
+                self._track_external_collaborator(EntityType.USER, member_email)
+
+            except Exception as e:
+                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
+                continue
+        return app_users
+
+    async def _fetch_group_members(
+        self, group_id: str, *, include_derived: bool = False, conclusive: bool = False
+    ) -> List[Dict]:
         """
         Fetch all members of a group with pagination.
 
         Args:
             group_id: The group ID or email
             include_derived: Also list the members of nested groups
+            conclusive: Raise on a page that is neither a members list nor the directory's empty answer,
+                instead of taking it as an empty last page
 
         Returns:
             List of member dictionaries
@@ -1920,6 +2002,11 @@ class GoogleDriveTeamConnector(BaseConnector):
                     pageToken=page_token,
                     maxResults=200  # Maximum allowed by Google Admin API
                 )
+                if conclusive and not (
+                    isinstance(result, dict) and isinstance(result.get("members"), list)
+                    or self._is_empty_members_answer(result)
+                ):
+                    raise ValueError(f"members.list gave group {group_id} a page that is not a members list")
 
                 page_members = result.get("members", [])
                 members.extend(page_members)
@@ -2624,6 +2711,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 best[email] = p
         if best:
             await self.data_entities_processor.add_permission_to_record(record, list(best.values()))
+            _note_grants(best.values())
         for group in held:
             if group.external_id not in kept_groups:
                 await self.data_entities_processor.delete_group_permission_from_record(
@@ -3053,6 +3141,18 @@ class GoogleDriveTeamConnector(BaseConnector):
             # excludes them, so their record group is still removed if they are deleted later.
             {"driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids))},
         )
+
+    async def _note_kept_shared_drive(self, drive_id: str) -> None:
+        """A shared drive a member lists that the admin listing left out is not written this run, so the full sync's
+        unlink would take its members' access unless it is noted kept. Failing that, nothing may be unlinked."""
+        if drive_id in self._listed_shared_drive_ids or drive_id in self._kept_drives_noted:
+            return
+        self._kept_drives_noted.add(drive_id)
+        try:
+            await self.data_entities_processor.note_kept_record_group(self.connector_id, drive_id)
+        except Exception as e:
+            self._sync_ledger.note_incomplete()
+            self.logger.warning(f"Shared drive {drive_id} is kept but could not be noted kept: {e}")
 
     async def _shared_drive_is_gone(self, drive_id: str) -> bool:
         return await self._shared_drive_exists(drive_id) is False
@@ -4470,6 +4570,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 ]
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
+                    _note_grants(named)
             except Exception as e:
                 self.logger.warning(
                     f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
@@ -5644,6 +5745,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 if _role_rank(p) > _role_rank(None, held.get((p.email or "").lower()))
                             ]:
                                 await self.data_entities_processor.add_permission_to_record(existing_record, raising)
+                                _note_grants(raising)
                         elif user_email and member_reads_through_drive and not keeps_own_grant:
                             # They reach it from the drive (a grant of their own, from an earlier sync, would outlast a
                             # limited folder): their own stored grant goes, everyone else's stays.
@@ -5875,6 +5977,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                         record_update.record,
                         record_update.new_permissions
                     )
+                    _note_grants(record_update.new_permissions or [])
 
                 if record_update.content_changed:
                     self.logger.info(f"Content changed for record: {record_update.record.record_name}")
@@ -7083,6 +7186,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                         self.logger.warning(f"Skipping drive without ID: {drive_name}")
                         continue
 
+                    await self._note_kept_shared_drive(drive_id)
                     try:
                         self.logger.info(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
 
@@ -7496,10 +7600,17 @@ class GoogleDriveTeamConnector(BaseConnector):
         active_user_emails = {active_user.email.lower() for active_user in all_active_users}
 
         # A suspended or archived account cannot be impersonated, and reads nothing at the source.
-        return [
+        matching = [
             user for user in users
             if user.email and user.email.lower() in active_user_emails and user.is_active is not False
         ]
+        # No active users at all is a read that failed: whoever set the connector up is one. A cut listing may
+        # leave out the one account that matches.
+        if self._run_report is not None:  # also called outside a run
+            self._run_report.note_nobody_to_sync(
+                nobody=bool(users and active_user_emails) and not matching and not self._listing_cut
+            )
+        return matching
 
     async def _process_users_in_batches(self, users: List[AppUser]) -> None:
         """
@@ -8024,6 +8135,9 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        # Every grant this reindex writes, on whichever path: see _note_grants.
+        granted: list[Permission] = []
+        token = _reindex_grants.set(granted)
         try:
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
@@ -8069,7 +8183,13 @@ class GoogleDriveTeamConnector(BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
+                _note_grants(p for _, permissions in updated_records for p in permissions)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+            # After the grants are committed: membership resolves the principals they created. Now, not at the next
+            # sync, whose reaper may also have judged a membership while these grants were being written.
+            await self._flush_external_app_users(
+                {e for p in granted if (e := self._external_collaborator(p.entity_type, p.email))}
+            )
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -8078,6 +8198,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_grants.reset(token)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record

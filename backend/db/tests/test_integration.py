@@ -493,6 +493,140 @@ def test_profile_fence_is_volatile_read_committed_and_callable_by_the_login(db):
         assert {("pipeshub_query_login", "USAGE"), ("pipeshub_node_login", "USAGE")} <= grants
 
 
+def _prologue(fence: str) -> str:
+    """The units' shape (app/core/db/uow.py, src/libs/db/uow.ts): the org is set in a materialized pre that the fence's subquery reads."""
+    return ("WITH pre AS MATERIALIZED (SELECT %s::text AS role, set_config('app.org_id', %s, true) AS org) "
+            f"SELECT s.fence FROM pre, LATERAL (SELECT set_config('role', pre.role, true), {fence}(1) AS fence WHERE pre.org IS NOT NULL) s")
+
+
+def test_the_write_fences_refuse_only_an_org_whose_writes_are_held(db):
+    """kernel.org_writes_held holds no org here, so both fences answer as before; a body that holds one org (as an extra migration
+    location would plant) refuses that org's write units with 25006, and only them."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    held, other = "a" * 24, "b" * 24
+
+    def prologue(login: str, role: str, fence: str, org: str) -> None:
+        with connect(cluster, name, login) as c:
+            c.autocommit = False
+            try:
+                c.execute(_prologue(fence), (role, org))
+            finally:
+                c.rollback()
+
+    def every_unit(org: str) -> None:
+        prologue("pipeshub_node_login", "pipeshub_node", "kernel.assert_profile_epoch", org)
+        prologue("pipeshub_node_login", "pipeshub_node", "kernel.assert_store_epoch", org)
+
+    for org in (held, other, ""):
+        every_unit(org)
+    def hold_body(body: str) -> None:      # what an extra migration location's run does: the owner replaces the body
+        with connect(cluster, name) as c:
+            c.execute("GRANT CREATE ON SCHEMA kernel TO pipeshub_vetted_kernel")
+            c.execute("SET ROLE pipeshub_vetted_kernel")
+            c.execute("CREATE OR REPLACE FUNCTION kernel.org_writes_held(p_org text) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER "
+                      f"SET search_path = pg_catalog, kernel, pg_temp SET standard_conforming_strings = on AS $fn$ BEGIN {body} END $fn$")
+            c.execute("RESET ROLE")
+            c.execute("REVOKE CREATE ON SCHEMA kernel FROM pipeshub_vetted_kernel")
+
+    hold_body(f"RETURN p_org = '{held}';")
+    try:
+        for fence in ("kernel.assert_profile_epoch", "kernel.assert_store_epoch"):
+            with pytest.raises(psycopg.errors.ReadOnlySqlTransaction, match="writes are held"):
+                prologue("pipeshub_node_login", "pipeshub_node", fence, held)
+        every_unit(other)
+        every_unit("")
+    finally:
+        hold_body("RETURN false;")
+    with connect(cluster, name) as c:      # nobody but the fences' owner can call the hook
+        for role in ("pipeshub_node", "pipeshub_jobs"):
+            assert c.execute("SELECT has_function_privilege(%s, 'kernel.org_writes_held(text)', 'EXECUTE')", (role,)).fetchone()[0] is False
+
+
+def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_no_table_lock(db):
+    """Every org table carries org_erase for the owner role. Here kernel.org_erase_allows names no org, so the owner reaches no
+    org row; a body that names one org (as an extra migration location would plant) lets the owner delete that org's rows, with
+    the triggers writing that org's derived rows, under row security: no ACCESS EXCLUSIVE lock and nothing of another org."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    gone, kept = "a" * 24, "b" * 24
+    with connect(cluster, name) as c:
+        for org in (gone, kept):
+            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 50) i", (org,))
+        missing = c.execute("SELECT g.rel::text FROM kernel.rls_registry g WHERE g.class IN ('org', 'lineage') AND NOT EXISTS "
+                            "(SELECT 1 FROM pg_policy p WHERE p.polrelid = g.rel AND p.polname = 'org_erase')").fetchall()
+        assert missing == []
+
+    def owner_delete(org: str) -> tuple[int, list]:
+        with connect(cluster, name, MIGRATE) as m:
+            m.autocommit = False
+            n = m.execute("DELETE FROM graph.nodes WHERE org_id = %s", (org,)).rowcount
+            modes = m.execute("SELECT DISTINCT mode FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'relation'").fetchall()
+            m.commit()
+            return n, sorted(x for (x,) in modes)
+
+    def erase_body(body: str) -> None:      # what an extra migration location's run does: the owner replaces the body
+        with connect(cluster, name) as c:
+            c.execute("SET ROLE pipeshub_owner")
+            c.execute(f"CREATE OR REPLACE FUNCTION kernel.org_erase_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE "
+                      f"SET search_path = pg_catalog, kernel, pg_temp AS $fn$ {body} $fn$")
+
+    assert owner_delete(gone)[0] == 0
+    erase_body(f"SELECT p_org = '{gone}'")
+    try:
+        assert owner_delete(kept)[0] == 0
+        n, modes = owner_delete(gone)
+        assert n == 50 and "AccessExclusiveLock" not in modes, modes
+        with connect(cluster, name) as c:
+            assert c.execute("SELECT count(*) FROM graph.nodes WHERE org_id = %s", (kept,)).fetchone()[0] == 50
+            assert c.execute("SELECT count(*) FROM kg.graph_changes WHERE org_id = %s", (gone,)).fetchone()[0] > 0     # the capture trigger ran
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):             # the owner writes nothing of another org
+                with connect(cluster, name, MIGRATE) as m:
+                    m.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'x', '{}')", (kept,))
+    finally:
+        erase_body("SELECT false")
+    with connect(cluster, name) as c, c.transaction(force_rollback=True):        # the check expects the policy on every org table
+        c.execute("DROP POLICY org_erase ON graph.edges")
+        assert ("142 org_erase policy is missing or differs", "graph.edges") in c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+    with connect(cluster, name) as c, c.transaction(force_rollback=True):        # and only in its own shape: for the owner alone
+        c.execute("ALTER POLICY org_erase ON graph.edges TO pipeshub_owner, pipeshub_node")
+        found = c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+        assert {("04 unexpected policy org_erase", "graph.edges"), ("142 org_erase policy is missing or differs", "graph.edges")} <= set(found)
+
+
+def test_a_hold_is_recorded_behind_the_fences_barriers_so_no_writer_in_flight_outlives_it(db):
+    """The fences ask for the hold after they hold their install-wide barrier (7341 for the profile fence, 7340 for the document
+    store's), shared to commit: whoever records a hold takes both exclusively first, so it cannot start while any writer is past its
+    fence, and while it is open every new writer is refused; the fences take no lock of their own for the hold."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    org, other = "a" * 24, "b" * 24
+    take = "SELECT pg_try_advisory_xact_lock(7341, 1) AND pg_try_advisory_xact_lock(7340, 1)"
+
+    def unit(fence: str, who: str) -> psycopg.Connection:
+        c = connect(cluster, name, "pipeshub_node_login")
+        c.autocommit = False
+        c.execute(_prologue(fence), ("pipeshub_node", who))
+        return c
+
+    with connect(cluster, name) as k:
+        for fence in ("assert_profile_epoch", "assert_store_epoch"):
+            src = k.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (f"kernel.{fence}(int)",)).fetchone()[0]
+            assert src.count("advisory") == 1 and "org_writes_held" in src
+    for fence in ("kernel.assert_profile_epoch", "kernel.assert_store_epoch"):
+        with unit(fence, org) as writer, connect(cluster, name) as opener:      # a writer is past its fence
+            opener.autocommit = False
+            assert opener.execute(take).fetchone()[0] is False
+            opener.rollback()
+            writer.rollback()                                                  # it ends
+            assert opener.execute(take).fetchone()[0] is True                  # now the hold can be recorded
+            for who in (org, other, ""):                                       # and nobody writes until it commits
+                with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+                    unit(fence, who).close()
+            opener.rollback()
+        unit(fence, org).close()
+
+
 def test_a_downgrade_to_the_previous_revision_leaves_a_clean_catalog_and_upgrades_again(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
@@ -543,7 +677,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
             c.execute("INSERT INTO identity.org_auth_config (org_id, id, auth_steps, created_at, updated_at) VALUES (%s, %s, '[1]', now(), now())", (org, "a" * 24))
         assert c.execute(policies).fetchone()[0] == 1
         assert [tuple(x) for x in c.execute(grants)] == families
-        as_jobs(c, (), 12)      # every identity table refused, the gauges still answer
+        as_jobs(c, (), 13)      # every identity table refused (identity_0008 adds org_slugs), the gauges still answer
         for fn in gauges:
             who = [r[0] for r in c.execute("SELECT r.rolname FROM pg_roles r WHERE has_function_privilege(r.oid, %s::regprocedure, 'EXECUTE') AND NOT r.rolsuper ORDER BY 1", (f"identity.{fn}()",))]
             assert who == ["pipeshub_jobs", "pipeshub_vetted_identity"], who      # the grant, and the owner
@@ -916,11 +1050,14 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
         with connect(cluster, name) as c:
             return c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0]
 
-    assert run_migrate(url).returncode == 0 and mode() is False                   # shadow by default
-    r = run_migrate(url, PG_KV_ACCESS="enforce")
-    assert r.returncode == 0 and "key-value access by prefix: enforce" in r.stdout and mode() is True
-    assert run_migrate(url).returncode == 0 and mode() is True                    # unset keeps what the operator chose
-    assert run_migrate(url, PG_KV_ACCESS="shadow").returncode == 0 and mode() is False
+    r = run_migrate(url)
+    assert r.returncode == 0 and mode() is True and "shadow mode" not in r.stdout   # enforce by default (platform_0014)
+    r = run_migrate(url, PG_KV_ACCESS="shadow")
+    assert r.returncode == 0 and "key-value access by prefix: shadow" in r.stdout and mode() is False
+    assert "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
+    r = run_migrate(url)
+    assert r.returncode == 0 and mode() is False and "WARNING" in r.stdout        # unset keeps what the operator chose, and warns again
+    assert run_migrate(url, PG_KV_ACCESS="enforce").returncode == 0 and mode() is True
     with connect(cluster, name, "pipeshub_query_login") as c:                     # no service role can switch it
         c.execute("SET ROLE pipeshub_query")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -967,6 +1104,9 @@ KV_MATRIX = [
     ("indexing", "/services/platform/artifactRollout/membership/h1", True, True),
     ("indexing", "/services/entityCleanup/pending/c1", True, True), ("indexing", "/migrations/class_units_backfill/1", True, True),
     ("indexing", "state:lease:record:r1:o1", True, True),
+    *[("indexing", k, True, True) for k in ("/migrations/pdf_page_limit_audit", "/migrations/pdf_page_limit_audit_cursor",
+                                            "/migrations/pdf_page_limit_audit_reruns")],      # the PDF page limit audit (platform_0013)
+    ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
@@ -1053,6 +1193,58 @@ def test_in_enforce_each_service_role_reads_and_writes_only_its_prefixes(kv_db):
     assert wrong == []
 
 
+PREFIXED_PATH = ("CREATE OR REPLACE FUNCTION platform.kv_access_path(p_key text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS "
+                 "$$ SELECT CASE WHEN pg_catalog.starts_with(p_key, 'ns1/') THEN pg_catalog.substr(p_key, 5) ELSE p_key END $$")
+
+
+def _prefixed_access(cluster, name):
+    """(role, key, read, wrote) for every row of KV_MATRIX, the key stored under the prefix ns1/."""
+    out = []
+    for role, key, _, _ in KV_MATRIX:
+        with _as(cluster, name, role) as c:
+            seen = c.execute("SELECT value FROM platform.kv_entries WHERE key = %s", ("ns1/" + key,)).fetchone() is not None
+            try:
+                c.execute(UPSERT, ("ns1/" + key,))
+                wrote = True
+            except psycopg.errors.InsufficientPrivilege:
+                wrote = False
+            c.rollback()
+            out.append((role, key, seen, wrote))
+    return out
+
+
+def test_in_enforce_the_matrix_checks_the_path_kv_access_path_gives(kv_db):
+    """By default the path is the key, so a key under a prefix is judged as that whole key (the allow-list roles see none of
+    them). A replaced body (as an extra migration location may install) makes the matrix check the path after the prefix: each role then
+    reads and writes the prefixed keys exactly as it does the plain ones, and the policies and the catalog stay as registered."""
+    cluster, name = kv_db
+    _set_mode(cluster, name, True)
+    with connect(cluster, name) as c:
+        for k in sorted({k for _, k, _, _ in KV_MATRIX}):
+            c.execute("INSERT INTO platform.kv_entries (key, value) VALUES (%s, 'secret-value')", ("ns1/" + k,))
+    expected = {(role, key): (may_read, may_write) for role, key, may_read, may_write in KV_MATRIX}
+    default = _prefixed_access(cluster, name)
+    # the allow-list roles see no prefixed key, and the deny-list ones read admin-only keys under it: the prefix changes the answer
+    assert all((seen, wrote) == (False, False) for role, _k, seen, wrote in default if role in ("indexing", "kv"))
+    assert [x for x in default if (x[2], x[3]) != expected[(x[0], x[1])]] != []
+    with connect(cluster, name) as c, c.transaction():
+        c.execute("SET LOCAL ROLE pipeshub_owner")
+        c.execute(PREFIXED_PATH)
+    assert [x for x in _prefixed_access(cluster, name) if (x[2], x[3]) != expected[(x[0], x[1])]] == []
+    with connect(cluster, name) as c:
+        assert [r for r in c.execute("SELECT rule, object FROM kernel.rls_violations") if "kv_" in r[0] or "kv_entries" in r[1]] == []
+
+
+def test_platform_0015_downgrades_to_the_policies_on_the_key_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    assert run_migrate(url, "downgrade", "platform_0014", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regprocedure('platform.kv_access_path(text)')").fetchone()[0] is None
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    assert run_migrate(url).returncode == 0
+
+
 def test_in_enforce_a_new_key_outside_the_prefixes_is_refused_and_a_dead_row_is_purged_only_where_the_writer_can_read(kv_db):
     cluster, name = kv_db
     _set_mode(cluster, name, True)
@@ -1080,6 +1272,7 @@ def test_in_enforce_a_new_key_outside_the_prefixes_is_refused_and_a_dead_row_is_
 
 def test_in_shadow_every_access_is_admitted_and_one_outside_the_prefixes_is_logged_without_its_value(kv_db):
     cluster, name = kv_db
+    _set_mode(cluster, name, False)
     for role, key, may_read, may_write in KV_MATRIX:
         notes = []
         with _as(cluster, name, role) as c:
@@ -1091,8 +1284,38 @@ def test_in_shadow_every_access_is_admitted_and_one_outside_the_prefixes_is_logg
         outside = [n for n in notes if "outside the role's prefixes (shadow)" in n]
         assert bool(outside) is not (may_read and may_write), (role, key, notes)
         assert all(f"role pipeshub_{role}" in n and "secret-value" not in n and n.count("/") <= 3 for n in outside), outside
+
+
+def _python_constant(rel_path, name):
+    import ast
+    tree = ast.parse((BACKEND / "python" / rel_path).read_text(encoding="utf-8"))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, "id", None) == name for t in n.targets))
+
+
+@pytest.mark.parametrize("plan", ["", "SET enable_indexscan = off; SET enable_bitmapscan = off",
+                                  "SET enable_hashjoin = off; SET enable_mergejoin = off", "SET enable_seqscan = off"])
+def test_in_shadow_the_expired_row_purge_logs_no_live_row_it_does_not_delete(kv_db, plan):
+    """The services' purge (postgres_store._PURGE) removes expired rows only: in shadow it must not report the live rows it passes over
+    as accesses outside the role's prefixes, whatever plan runs it, or every purge (once a minute per process) floods the log."""
+    cluster, name = kv_db
+    _set_mode(cluster, name, False)
+    purge = _python_constant("app/config/providers/postgres_store.py", "_PURGE")
     with connect(cluster, name) as c:
-        assert c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0] is False
+        c.execute("UPDATE platform.kv_entries SET expires_at = now() - interval '1 second' WHERE key = '/services/agents/parked-turns/c1'")
+    for role in ("connectors", "query", "indexing", "kv"):
+        notes = []
+        with _as(cluster, name, role) as c:
+            c.add_notice_handler(lambda d, notes=notes: notes.append(d.message_primary))
+            c.execute("SET client_min_messages = log")
+            for s in filter(None, plan.split("; ")):
+                c.execute(s)
+            c.execute(purge)
+            logged = [n for n in notes if "outside the role's prefixes" in n]
+            gone = c.execute("SELECT count(*) FROM platform.kv_entries WHERE key = '/services/agents/parked-turns/c1'").fetchone()[0] == 0
+            live = c.execute("SELECT count(*) FROM platform.kv_entries").fetchone()[0]
+            c.rollback()
+        assert logged == [], (role, plan, logged)
+        assert gone and live == len({k for _, k, _, _ in KV_MATRIX}) - 1, (role, live)    # the dead row is removed, every live one kept
 
 
 def test_in_enforce_connectors_writes_the_epoch_keys_of_a_cleanup_and_no_pin_or_other_vector_key(kv_db):
@@ -1183,6 +1406,24 @@ def test_platform_0012_downgrades_to_the_matrix_of_platform_0011_and_the_guard_o
     with connect(cluster, name) as c:
         assert c.execute("SELECT platform.kv_admin_or_credential(%s)", (guarded,)).fetchone()[0] is True
 
+def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_operator_keeps_shadow(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+
+    def mode():
+        with connect(cluster, name) as c:
+            return c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0]
+
+    assert run_migrate(url, "downgrade", "platform_0013", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0 and mode() is False
+    assert run_migrate(url).returncode == 0 and mode() is True                     # an install upgraded with nothing set: enforce
+    with _as(cluster, name, "query") as c:                                       # refused outside the prefixes, not only logged
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, ("/services/smtp",))
+    assert run_migrate(url, "downgrade", "platform_0013", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    r = run_migrate(url, PG_KV_ACCESS="shadow")                                  # the escape hatch is applied after the upgrade
+    assert r.returncode == 0 and mode() is False and "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
+
+
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):
     """kv_may has no search_path of its own (so it is inlined): its names must not be shadowable by a caller."""
     cluster, name = kv_db
@@ -1209,14 +1450,14 @@ def test_pg_kv_access_is_applied_when_the_database_is_ahead_and_compatible(db):
     assert run_migrate(url).returncode == 0
     _as_newer_build(cluster, name)
     with connect(cluster, name) as c:
+        assert c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0] is True
+    r = run_migrate(url, PG_KV_ACCESS="shadow")
+    assert r.returncode == 0 and "database is ahead of this build" in r.stdout and "shadow mode" in r.stdout, r.stdout
+    with connect(cluster, name) as c:
         assert c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0] is False
-    r = run_migrate(url, PG_KV_ACCESS="enforce")
-    assert r.returncode == 0 and "database is ahead of this build" in r.stdout, r.stdout
+    assert run_migrate(url, PG_KV_ACCESS="enforce").returncode == 0
     with connect(cluster, name) as c:
         assert c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0] is True
-    assert run_migrate(url, PG_KV_ACCESS="shadow").returncode == 0
-    with connect(cluster, name) as c:
-        assert c.execute("SELECT enforce FROM platform.kv_access").fetchone()[0] is False
 
 
 def test_moving_an_internal_policy_expression_between_using_and_with_check_is_detected(db):

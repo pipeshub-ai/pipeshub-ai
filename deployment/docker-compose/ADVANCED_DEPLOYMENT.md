@@ -616,6 +616,23 @@ so any tool that can populate the container environment will work.
 
 ---
 
+### Internal routes and public access
+
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+
+A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
+
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+
+- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+
+A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
+
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+
+These routes also require their scoped token.
+
 ## OAuth dynamic registration and device grant
 
 PipesHub's authorization server advertises RFC 7591 dynamic client registration
@@ -871,7 +888,7 @@ Not counted: waits for one organisation's own share of sandboxes (a bigger machi
 
 The cooldown is kept in the configuration store, so restarts do not resend. `SANDBOX_ALERT_SCOPE` names the machine whose sandboxes are counted; leave it unset in Compose. Stacks whose services run directly on one host as one user need their own `SANDBOX_STATE_ID` (above), or they share one evaluator.
 
-Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. Alert events are not signed. When envelope signing is enforced (`ENVELOPE_CTX_REQUIRED=true`, or `ENVELOPE_SIGN=true` with `ORG_CONTEXT_MODE=enforce`), alerts are dropped and Node and the query service each log one error at startup; this lasts until alerts can be signed without an organisation.
+Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. With `ENVELOPE_SIGN=true` the query service sends each active organisation its own copy of an alert, signed under that organisation, and Node delivers it to that organisation's admins only, once. With signing off the one copy is unsigned and Node delivers it to the admins of every organisation; if `ENVELOPE_CTX_REQUIRED=true` is set without `ENVELOPE_SIGN=true`, unsigned alerts are dropped and Node and the query service each log one error at startup.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

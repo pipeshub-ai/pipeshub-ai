@@ -4,7 +4,16 @@ import logging
 import math
 import os
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +24,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
+    LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
 )
 
@@ -86,10 +96,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     requested_scope_ids,
 )
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -385,6 +397,12 @@ EMBEDDING_OUT_OF_CREDIT_MESSAGE = (
     "Search can't run because the embedding model's provider account is out of credit. "
     "An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models."
 )
+# The embedding provider kept refusing the query as rate limited (another workload can be using the same limit).
+# Allowlisted by the Node gateway like the messages above.
+EMBEDDING_RATE_LIMITED_MESSAGE = (
+    "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
+    "Please try again in a minute."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -527,6 +545,24 @@ def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[s
 _SELECTION_REQUEST_KEYS = frozenset(
     (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
 )
+
+class QueryEmbeddingRateLimitedError(Exception):
+    """The embedding provider refused the query with a rate limit (429), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider is rate limiting queries")
+
+
+@contextmanager
+def _naming_rate_limits() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+    try:
+        yield
+    except Exception as exc:
+        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
+            raise
+        raise QueryEmbeddingRateLimitedError from exc
+
 
 class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
@@ -1688,6 +1724,9 @@ class RetrievalService:
         except ValueError as e:
             self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+        except QueryEmbeddingRateLimitedError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
         except Exception as e:
             # A refused query embedding lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -2909,6 +2948,15 @@ class RetrievalService:
             QueryContext(org_id=org_id, accessible_connector_names=connector_names)
         )
 
+    def _query_embed_bounds(self) -> tuple[float | None, float | None]:
+        """(per-attempt timeout, deadline for all attempts) for embedding a search query."""
+        if self._cached_embedding_is_local:
+            # A local model may be loading, so no attempt is cut short; but one deadline over all of
+            # them, so a server that accepts the connection and never answers can't hold the search
+            # for the client's own timeout, while a quick transient error is still retried.
+            return None, LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS
+        return QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS, None
+
     async def _execute_parallel_searches(
         self, queries, filter, limit, org_id: str, user_id: str | None = None,
         *, plan: "_QueryPlan | None" = None, record_cut: RecordCut | None = None,
@@ -2941,7 +2989,7 @@ class RetrievalService:
         if not dense_embeddings:
             raise ValueError("No dense embeddings found")
         # Read before the next await, while it still describes the instance just returned.
-        attempt_timeout = None if self._cached_embedding_is_local else QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS
+        attempt_timeout, deadline = self._query_embed_bounds()
         # Read with it: the config the vectors below come from, the key they are cached under.
         config_hash = getattr(self, "_cached_embedding_config_hash", None)
 
@@ -2955,12 +3003,12 @@ class RetrievalService:
         async def embed(text: str) -> list[float]:
             if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
                 return cached
-            vector = await await_with_retry(
+            vector = await asyncio.wait_for(await_with_retry(
                 lambda: asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout),
                 max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
                 operation="aembed_query",
                 service_name="retrieval",
-            )
+            ), timeout=deadline)
             if cache is not None and isinstance(vector, list):
                 cache.put(org_id, config_hash, text, vector)
             return vector
@@ -2970,7 +3018,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -3197,6 +3245,7 @@ class RetrievalService:
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
+            Status.EMBEDDING_RATE_LIMITED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

@@ -96,6 +96,7 @@ from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
+from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.fingerprint import content_revision
@@ -178,6 +179,15 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     """A duplicate shares its twin's parse, so it takes a finished twin's parsing status."""
     status = twin.get("parsingStatus")
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
+
+
+def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
+    """Whether a block's ``data`` holds something to compare: a blank Notion line has ``""``."""
+    if isinstance(data, str):
+        return bool(data.strip())
+    if isinstance(data, (list, dict)):
+        return bool(data)
+    return data is not None
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -524,7 +534,7 @@ class EventProcessor:
             if content:  # as `_check_duplicate_by_md5`: no bytes, no checksum
                 data = content.encode("utf-8") if isinstance(content, str) else content
                 md5 = await offload_if_large(self._hash_for_dedup, data, record.get("recordType"), record.get("mimeType"))
-                if record.get("md5Checksum") != md5:
+                if md5 and record.get("md5Checksum") != md5:
                     fields["md5Checksum"] = md5
             if not fields:
                 return
@@ -1340,13 +1350,15 @@ class EventProcessor:
         content: bytes,
         record_type: str | None = None,
         mime_type: str | None = None,
-    ) -> str:
-        """Normalise then hash, as one synchronous unit for ``offload_if_large``."""
-        return hashlib.md5(
-            self._normalize_content_for_dedup(
-                content=content, record_type=record_type, mime_type=mime_type
-            )
-        ).hexdigest()
+    ) -> str | None:
+        """Normalise then hash, as one synchronous unit for ``offload_if_large``.
+
+        ``None`` when nothing is left to compare: every blank page would otherwise share one hash, and so one virtual record.
+        """
+        normalized = self._normalize_content_for_dedup(content=content, record_type=record_type, mime_type=mime_type)
+        if not normalized:
+            return None
+        return hashlib.md5(normalized).hexdigest()
 
     def _normalize_content_for_dedup(
         self,
@@ -1375,10 +1387,7 @@ class EventProcessor:
                     tag.attrs.pop("data-emoji-id", None)
                     tag.attrs.pop("data-emoji-fallback", None)
                 text = soup.get_text(separator="\n", strip=True)
-                if text:
-                    return text.encode("utf-8")
-                # self.info(f"🔍 HTML normalized for dedup: {text}")  
-                return content    
+                return text.encode("utf-8")
             except Exception as e:
                 # No text: a UnicodeDecodeError's args carry the document's bytes.
                 log_failure(self.logger, "index.dedup_normalize_failed", e, level=logging.WARNING, include_error_text=False)
@@ -1390,15 +1399,19 @@ class EventProcessor:
 
             if "block_groups" in parsed or "blocks" in parsed:
                 parts: list[str] = []
+                meaningful = False
                 for bg in parsed.get("block_groups", []):
                     if bg.get("data") is not None:
                         parts.append(json.dumps(bg["data"], sort_keys=True, default=str))
+                        meaningful = meaningful or _is_meaningful_block_data(bg["data"])
                 for b in parsed.get("blocks", []):
                     if b.get("data") is not None:
                         parts.append(json.dumps(b["data"], sort_keys=True, default=str))
-                if parts:
-                    return "\n".join(parts).encode("utf-8")
-                return content
+                        meaningful = meaningful or _is_meaningful_block_data(b["data"])
+                # Emptiness is judged apart from `parts`, so a page with any data hashes exactly as before.
+                if not meaningful:
+                    return b""
+                return "\n".join(parts).encode("utf-8")
             return json.dumps(parsed, sort_keys=True, default=str).encode("utf-8")
         except (json.JSONDecodeError, Exception):
             return content
@@ -1754,7 +1767,7 @@ class EventProcessor:
             md5_checksum = md5 or await offload_if_large(
                 self._hash_for_dedup, content, record_type, mime_type
             )
-            if existing_md5_checksum != md5_checksum:
+            if md5_checksum and existing_md5_checksum != md5_checksum:
                 success = await self.update_record_fields(
                     doc,
                     {"md5Checksum": md5_checksum},
@@ -1764,6 +1777,13 @@ class EventProcessor:
                 )
 
             self.logger.debug("Calculated md5_checksum: %s for record type: %s", md5_checksum, record_type)
+
+        if not md5_checksum and existing_md5_checksum:
+            # Blank, zero bytes or no content now: a checksum kept from the text the record had would let a new copy of
+            # that text attach to this record (or park behind it while it runs) and take its EMPTY outcome. Only PDFs
+            # read a source-provided checksum (the page limit), and only non-empty PDF bytes reach it.
+            success = await self.update_record_fields(doc, {"md5Checksum": None})
+            self._require_persisted(success, "Failed to clear md5Checksum for record", doc)
 
         if not md5_checksum:
             return DedupDecision(virtual_record_id=None, skip_indexing=False)
@@ -2567,7 +2587,7 @@ class EventProcessor:
             )
             delivery_id = event_data.get(DELIVERY_ID_KEY)
             # Kinds whose stored blocks are not the whole content (code is read from the bytes, SQL
-            # tables keep a few rows), and runs that do not index, never resume or leave a marker.
+            # tables keep a few rows), runs that do not index, and pushed records never resume or leave a marker.
             resumable_kind = (
                 not store_only
                 and not is_code
@@ -2577,6 +2597,9 @@ class EventProcessor:
                 and bool(delivery_id)
                 and not rebuild_shared_vrid
                 and not dedup_decision.virtual_record_id
+                # A pushed record's values ride with the downloaded bytes and are not part of the stored blocks, so a
+                # resume could not hand them on and would publish an artifact set without them: parse it again.
+                and not record_is_push_origin(doc)
             )
             keep_old_copy.end_swap()
             # A run that replaces an indexed copy writes the new set under a fresh vrid and keeps the record on the old one until

@@ -226,6 +226,9 @@ column graph.stats_records.org_id type=text notnull=true identity= generated= de
 column graph.stats_records.record_id type=text notnull=true identity= generated= default=-
 column graph.stats_records.record_type type=text notnull=true identity= generated= default=-
 column graph.stats_records.sid type=text notnull=false identity= generated= default=-
+column graph.stats_sweeps.after type=text notnull=true identity= generated= default=-
+column graph.stats_sweeps.done type=boolean notnull=true identity= generated= default=false
+column graph.stats_sweeps.org_id type=text notnull=true identity= generated= default=-
 column harness.admission_quotas.count type=integer notnull=true identity= generated= default=-
 column harness.admission_quotas.holds type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column harness.admission_quotas.key type=text notnull=true identity= generated= default=-
@@ -612,6 +615,8 @@ column identity.org_logos.logo_url type=text notnull=false identity= generated= 
 column identity.org_logos.mime_type type=text notnull=false identity= generated= default=-
 column identity.org_logos.org_id type=text notnull=true identity= generated= default=-
 column identity.org_logos.version type=integer notnull=true identity= generated= default=0
+column identity.org_slugs.org_id type=text notnull=true identity= generated= default=-
+column identity.org_slugs.slug type=text notnull=true identity= generated= default=-
 column identity.orgs.account_type type=text notnull=true identity= generated= default=-
 column identity.orgs.admin_role_guard_at type=timestamp with time zone notnull=false identity= generated= default=-
 column identity.orgs.contact_email type=text notnull=true identity= generated= default=-
@@ -888,17 +893,24 @@ column kg.records.alien type=boolean notnull=true identity= generated= default=f
 column kg.records.app_sk type=bigint notnull=false identity= generated= default=-
 column kg.records.class_id type=bigint notnull=false identity= generated= default=-
 column kg.records.coll type=smallint notnull=true identity= generated= default=-
+column kg.records.connector_name type=text notnull=false identity= generated= default=-
 column kg.records.created_ms type=bigint notnull=false identity= generated= default=-
 column kg.records.delete_batch type=text notnull=false identity= generated= default=-
 column kg.records.deleted type=boolean notnull=true identity= generated= default=false
 column kg.records.deleted_ms type=bigint notnull=false identity= generated= default=-
+column kg.records.doc_created_ms type=bigint notnull=false identity= generated= default=-
+column kg.records.doc_updated_ms type=bigint notnull=false identity= generated= default=-
 column kg.records.external_id type=text notnull=false identity= generated= default=-
 column kg.records.fence_job type=bigint notnull=false identity= generated= default=-
+column kg.records.file_kind type=smallint notnull=false identity= generated= default=-
+column kg.records.file_size type=bigint notnull=false identity= generated= default=-
 column kg.records.folder type=boolean notnull=true identity= generated= default=false
 column kg.records.granted type=boolean notnull=true identity= generated= default=false
 column kg.records.group_sk type=bigint notnull=false identity= generated= default=-
 column kg.records.hide_children type=boolean notnull=true identity= generated= default=false
 column kg.records.id type=text notnull=true identity= generated= default=-
+column kg.records.indexing_status type=text notnull=false identity= generated= default=-
+column kg.records.kb_odd type=boolean notnull=true identity= generated= default=false
 column kg.records.kind type=smallint notnull=true identity= generated= default=-
 column kg.records.leaf type=boolean notnull=false identity= generated= default=-
 column kg.records.legacy_reason type=smallint notnull=false identity= generated= default=-
@@ -943,8 +955,11 @@ column kg.scope_classes.org_id type=text notnull=true identity= generated= defau
 column kg.scope_members.app_sk type=bigint notnull=false identity= generated= default=-
 column kg.scope_members.gtype type=text notnull=true identity= generated= default=-
 column kg.scope_members.leaf type=boolean notnull=true identity= generated= default=false
+column kg.scope_members.node_group type=bigint notnull=false identity= generated= default=-
+column kg.scope_members.node_parent type=bigint notnull=false identity= generated= default=-
 column kg.scope_members.node_sk type=bigint notnull=true identity= generated= default=-
 column kg.scope_members.org_id type=text notnull=true identity= generated= default=-
+column kg.scope_members.parent_held type=boolean notnull=true identity= generated= default=false
 column kg.scope_members.principal_sk type=bigint notnull=true identity= generated= default=-
 column kg.scope_members.role type=text notnull=false identity= generated= default=-
 column kg.scopes.app_sk type=bigint notnull=true identity= generated= default=-
@@ -1283,11 +1298,15 @@ column retrieval.group_members.group_key type=text notnull=true identity= genera
 column retrieval.group_members.kind type=smallint notnull=true identity= generated= default=-
 column retrieval.group_members.member_id type=text notnull=true identity= generated= default=-
 column retrieval.group_members.org_id type=text notnull=true identity= generated= default=-
+column retrieval.lexical_bound_pending.collection_id type=smallint notnull=true identity= generated= default=-
+column retrieval.lexical_bound_pending.org_id type=text notnull=true identity= generated= default=-
+column retrieval.lexical_bound_pending.space_id type=smallint notnull=true identity= generated= default=-
 column retrieval.lexical_df.collection_id type=smallint notnull=true identity= generated= default=-
 column retrieval.lexical_df.df type=bigint notnull=true identity= generated= default=-
 column retrieval.lexical_df.org_id type=text notnull=true identity= generated= default=-
 column retrieval.lexical_df.space_id type=smallint notnull=true identity= generated= default=-
 column retrieval.lexical_df.term type=integer notnull=true identity= generated= default=-
+column retrieval.lexical_df.wmax type=real notnull=false identity= generated= default=-
 column retrieval.lexical_df_delta.collection_id type=smallint notnull=true identity= generated= default=-
 column retrieval.lexical_df_delta.d type=integer notnull=true identity= generated= default=-
 column retrieval.lexical_df_delta.org_id type=text notnull=true identity= generated= default=-
@@ -1303,6 +1322,7 @@ column retrieval.lexical_term_delta.org_id type=text notnull=true identity= gene
 column retrieval.lexical_term_delta.seq type=bigint notnull=true identity=a generated= default=-
 column retrieval.lexical_term_delta.space_id type=smallint notnull=true identity= generated= default=-
 column retrieval.lexical_term_delta.term type=integer notnull=true identity= generated= default=-
+column retrieval.lexical_term_delta.wmax type=real notnull=false identity= generated= default=-
 column retrieval.member_stats.collection_id type=smallint notnull=true identity= generated= default=-
 column retrieval.member_stats.kind type=smallint notnull=true identity= generated= default=-
 column retrieval.member_stats.member_id type=text notnull=true identity= generated= default=-
@@ -1435,6 +1455,9 @@ constraint graph.stats_counts stats_counts_pkey p def=02d2b4a38fdf2a926235d52957
 constraint graph.stats_records org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint graph.stats_records org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint graph.stats_records stats_records_pkey p def=57049586eb6364f8fe3932dbfc7e8425
+constraint graph.stats_sweeps org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint graph.stats_sweeps org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint graph.stats_sweeps stats_sweeps_pkey p def=23790d7e3b152b2426b0cd980c7b2821
 constraint harness.admission_quotas admission_quotas_count_check c def=a09c734f4fdf6c0b6c5b5fd6ebe54b83
 constraint harness.admission_quotas admission_quotas_pkey p def=9006271a2fad6f11654dbaee87f8a232
 constraint harness.admission_quotas org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
@@ -1619,6 +1642,8 @@ constraint identity.org_logos org_id_format c def=e0f1eb94c06a8955f0a535ae12b278
 constraint identity.org_logos org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint identity.org_logos org_logos_logo_check c def=9edc969b98b761bdd0b4b3ab71f35cc9
 constraint identity.org_logos org_logos_pkey p def=23790d7e3b152b2426b0cd980c7b2821
+constraint identity.org_slugs org_slugs_org_id_key u def=41dce2c67c3f50cbef7c010413516c70
+constraint identity.org_slugs org_slugs_pkey p def=df1d6753f9f1b7aeda2246f8247da522
 constraint identity.orgs org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint identity.orgs org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint identity.orgs orgs_account_type_check c def=698f4d4d852e6bdd049f1379017366e2
@@ -1863,6 +1888,9 @@ constraint retrieval.group_members group_members_kind_check c def=1e52f69e5a8b5e
 constraint retrieval.group_members group_members_pkey p def=18e9bd91b19dda8f7f72b1c172e66de6
 constraint retrieval.group_members org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint retrieval.group_members org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint retrieval.lexical_bound_pending lexical_bound_pending_pkey p def=a0e1e519074bfa68e74187cc357ba717
+constraint retrieval.lexical_bound_pending org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint retrieval.lexical_bound_pending org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint retrieval.lexical_df lexical_df_pkey p def=b65d149b27ca0d386d77b7f3ca713a0e
 constraint retrieval.lexical_df org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint retrieval.lexical_df org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
@@ -1918,6 +1946,8 @@ extension vector schema=ext owner=<bootstrap-superuser>
 func graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=9ae98ec8332b6d2fb92c06b85de10b02 ext=-
 func graph.blocks_by_record(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f93dc1d6ae8f68dbb4802aaadd6b9825 ext=-
 func graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=03811e4b833c71b572c93e9ab629cfce ext=-
+func graph.code_files_by_repo(text,text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f79f29faeb00ec07943a3c1e2e068f22 ext=-
+func graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=656291d7827b43bfb069a42899b08154 ext=-
 func graph.declared_record_groups(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b60419229e5f17eeccdb6bb4bf222040 ext=-
 func graph.named_entities_by_alias(text,text[],text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=27ffd53475e34a3b42c305c2143d20c9 ext=-
 func graph.named_entities_by_keys(text,text,text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3bd6e8bf058c6abcef3f3348ef40172b ext=-
@@ -1929,6 +1959,9 @@ func graph.person_by_source_key(text) owner=pipeshub_vetted_graph secdef=true le
 func graph.principals_by_email(text[],text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=6a33bd7db303fb546e7d022e6e760846 ext=-
 func graph.record_by_external(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fecf8201da859ec9b8130c4a6c38c607 ext=-
 func graph.record_by_issue_url(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e4633fcd31ecdc8695837ee6dc77ad9a ext=-
+func graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3e5b96b74289a4072cbcb72f4d1abf07 ext=-
+func graph.record_groups_by_repo_key(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a50d7e850216f9024d18b528ebe9b5fc ext=-
+func graph.records_by_name(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=256d0309251ba56a2701c3613b4460ec ext=-
 func graph.records_by_revision(text[],text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fabfcd807dfc2dc04e8e24e2166fe227 ext=-
 func graph.records_by_virtual_id(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7b37fec02326bf5e1b55832b1a484cb7 ext=-
 func graph.records_by_weburl(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3b5614297fbcd4a23631d756abcadd7b ext=-
@@ -1941,20 +1974,24 @@ func graph.stage_states_stale(text[],bigint,integer) owner=pipeshub_vetted_graph
 func graph.stage_states_unheld(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ba9881d75c81ed3a8070a207d711a4a3 ext=-
 func graph.stats_app_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=afda13637bd674ab8c91ebd15ebc5560 ext=-
 func graph.stats_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, graph, pg_temp;enable_nestloop=off;jit=off body=fd12d9a0cd5db04cbc89c3fbf70f4cfe ext=-
-func graph.system_app(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=ef1fbddbd72fc30dec6a4841e6c3691e ext=-
-func graph.system_apps(boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=48011eecd76084ecc02f84468779b9b1 ext=-
-func graph.system_orgs(boolean,boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=e304f1fb996469c629ea8ca32ecee2c6 ext=-
+func graph.system_app(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=7e852a41157bd583b59cd355ecf2ab17 ext=-
+func graph.system_apps(boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=38a12375221a8449e9c71d161e1a420a ext=-
+func graph.system_orgs(boolean,boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=ad1a12833a71cb173abe6c2fc37f174e ext=-
 func graph.ticket_sites(text,text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5b5b0d0a31e868c7aad82a9470d6b9f1 ext=-
 func graph.user_by_user_id(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=06aa7f0e52fbe10f39035dc887d816dc ext=-
 func graph.value_mentions_by_records(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2b9b901ead6fbde52bb4cdc8db310454 ext=-
+func identity.copied_org_slug_claim(text,text) owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=5d6ee3c3dd21f6abf35e87522d0847f6 ext=-
 func identity.gauge_auth_configs() owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=3552003eb4695b7ca0cab3eeae5e9e09 ext=-
 func identity.gauge_live_orgs() owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=f76feba6daecb9efd1f27e8c4fcf3455 ext=-
 func identity.gauge_user_counts() owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=9e6fc8a791411aba6338419c433f72cc ext=-
 func identity.oldest_org() owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=7b7fd3d718eb548a5a207136e23c8290 ext=-
 func identity.org_count(boolean) owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=892c38309b38ba7ac2fb88a0d1f3aaea ext=-
+func identity.org_slug_claim(text) owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=0b2c74f5428c7bb8dd76fe6a7b21ec92 ext=-
+func kernel._fresh_vetted_owner(oid) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, kernel, pg_temp body=839c6c7e8cdbda33887ada6b5638b103 ext=-
 func kernel._import_policy(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=e487fa418a1422d72efe0653ec0fc640 ext=-
 func kernel._internal_policy_md5(regclass,name) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog body=2c3f2ecf3de45cbf160a0250124e3917 ext=-
-func kernel._secure_rel(regclass,regclass,text,boolean,boolean,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=45e944ca69cf028cb941e242e4632ec7 ext=-
+func kernel._org_erase_policy_ok(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, pg_temp body=5b7d12c5266f4df90d1e8e3cc63aa475 ext=-
+func kernel._secure_rel(regclass,regclass,text,boolean,boolean,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=d07de2685eca942080965f9738a40882 ext=-
 func kernel._sync_vetted_privs(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=747275dd9bec9bbdfed44bae8293ba49 ext=-
 func kernel._vetted_org_policy(regclass,regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=4ef3b302aaac501d6fb397dbca31f17c ext=-
 func kernel.allow_vetted_delete(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=b8b4486fa5fdd2cbc37ea306db8250f9 ext=-
@@ -1962,9 +1999,11 @@ func kernel.allow_vetted_write_op(regprocedure,regclass,text,name[],name[],name,
 func kernel.annotate_function(regprocedure,text,regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=387b680675daab47ab27aed7509546b9 ext=-
 func kernel.apply_rls(regclass,text,boolean,boolean,text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=916adc3ea995abf19c362ef1c52a4224 ext=-
 func kernel.apply_rls_partition(regclass,regclass,text) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=11c43c9acfff84c19685af9a65f2ddb8 ext=-
-func kernel.assert_profile_epoch(integer) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=162d140f491f16e476f7a0f9df464d0a ext=-
-func kernel.assert_store_epoch(integer) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=a9359f45061785e9af50b8da0c38e054 ext=-
-func kernel.declare_extension_schema(name) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=b9da3c6332da59a2fbc1ddb6040080c5 ext=-
+func kernel.assert_org_writable(text) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=acf233f5241cac6f42be89b04a33b13a ext=-
+func kernel.assert_profile_epoch(integer) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=cc876dc61477062d7871f416a9a653b6 ext=-
+func kernel.assert_store_epoch(integer) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=75d08837d920da2585b2a05c27d5a707 ext=-
+func kernel.bootstrap_admin() owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, kernel, pg_temp body=ebbf274070afd609e8a89d7c0506f3a7 ext=-
+func kernel.declare_extension_schema(name) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=1de19a7a0eb142d3ec416a416f875079 ext=-
 func kernel.exempt_constraint(regclass,name,text,text,text) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=32c4a15e8a767e354922828a28af36e8 ext=-
 func kernel.exempt_trigger(regprocedure,text,text) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=ba198108fb9374224c91da29e844c153 ext=-
 func kernel.grant_import_access(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=43f693635cfaec8b0f563e5aa961a997 ext=-
@@ -1972,8 +2011,10 @@ func kernel.grant_job_gate(name) owner=pipeshub_owner secdef=false leakproof=fal
 func kernel.grant_vetted_owner_select(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=a1427a71de0492fa7b22f3b784064bd8 ext=-
 func kernel.has_extension(text) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, pg_temp body=9a911c56d70d1fb1fdc091c65d4ed2c9 ext=-
 func kernel.mark_person(regclass) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=b484b2534a793edfa2ae9602b73116a0 ext=-
+func kernel.org_erase_allows(text) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, kernel, pg_temp body=3ae94a39ba9f187cd82a90200bb15269 ext=-
 func kernel.org_lineage(text) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=13472cd4766a802b66ccfd6b2a167682 ext=-
 func kernel.org_parent_ids(text) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=784c5292fdf530dd3ed72a8f021e7f2e ext=-
+func kernel.org_writes_held(text) owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=8737922293d78caae4dadbd30b399e32 ext=-
 func kernel.pg_major() owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, pg_temp body=6925a6b0331dc612469f3d602ea42f17 ext=-
 func kernel.postgres_store_epoch() owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=99fdf6eb1e3d20d978c618b85d8c83ba ext=-
 func kernel.profile_epoch() owner=pipeshub_vetted_kernel secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, kernel, pg_temp;standard_conforming_strings=on body=032994c6311412f0f44ca0a3e09466fd ext=-
@@ -1990,26 +2031,29 @@ func kg.coll_code(text) owner=pipeshub_owner secdef=false leakproof=false volati
 func kg.count_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=af173ac29cb98cf28aab9bc955ab04a1 ext=-
 func kg.count_keys(kg.records[],bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=search_path=pg_catalog, pg_temp body=e38f492d83d1b0c2389cc707e58d855f ext=-
 func kg.count_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=afda13637bd674ab8c91ebd15ebc5560 ext=-
-func kg.edge_ends(text,text,text,text,text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=e671570d28e072cd101915e10014ed37 ext=-
+func kg.edge_ends(text,text,text,text,text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=57337d71b2e3db93f671dd871f50f648 ext=-
 func kg.edge_sem(text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=4ee117750a97059370f78e27a2b20ea6 ext=-
-func kg.log_graph_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;enable_nestloop=off;jit=off body=def83579e7d02d05887fc5d1611287c4 ext=-
-func kg.proj_doc(text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=d47523d57a6cc1e17aba26201d163088 ext=-
+func kg.log_graph_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;enable_nestloop=off;jit=off body=3b9ed755d10934b1f4428a71e6fb5bcc ext=-
+func kg.proj_doc(text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=b9e4e9e171e168156e7627caff1b1616 ext=-
 func kg.refuse_truncate() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=7e7bdc290cfd80fba9d7f003e6e3314f ext=-
 func kg.stamp_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=c2d564b9001cfde74232432425286116 ext=-
 func kg.w_analyze_request(bigint) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7c519f6a2a4cec92038c04d99a5534f7 ext=-
 func kg.w_app_cross_set(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=d39fe554581dafffacce0dee83a7b721 ext=-
 func kg.w_app_facts_set(bigint,boolean,boolean) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e81274fd2cfe9af69cd104b6ffe729dd ext=-
-func kg.w_changes_ack(integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5a30380daba38e6724421ce158b57a83 ext=-
-func kg.w_changes_delete(bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=25cd1dce398b60e8a2b6ee4089cde1d6 ext=-
+func kg.w_changes_ack(integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f702fefb33f1933c0798a2858ed2ba7c ext=-
+func kg.w_changes_delete(bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=737a31c3452c58c01cdf988f546c231c ext=-
 func kg.w_class_literals_set(bigint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=728f7dcc6df209ed77f031357df684c7 ext=-
 func kg.w_classes_set(bigint[],bigint[],bigint[],jsonb[],bytea[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=92026c685bb557cbb85215fb74fa6c08 ext=-
 func kg.w_closure_delete(bigint[],bigint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=825bb285be0d5e32b91be5b362cc038e ext=-
 func kg.w_closure_set(bigint[],bigint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7672cf64c7dbee24a7eee45c5b40a796 ext=-
 func kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=8981284ce85e1d373ca9167918d7ab61 ext=-
 func kg.w_counts_delete(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=4c02df341628d49cf3e768e476f3416b ext=-
-func kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=4b638226dfd954d324269e07dad47295 ext=-
+func kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=553a45ab631cf173e51e51324e74ee98 ext=-
+func kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=6a5abbf0a8471ca3b3e2e735386ad885 ext=-
+func kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fa7aeca54ef4d2f48147e0537dc1d9de ext=-
 func kg.w_grants_delete(bigint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=70bb96316f1e1e28b2210034e4a2bf70 ext=-
 func kg.w_grants_set(bigint[],bigint[],text[],text[],bigint[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=763e59b905bd196b412d66b8dda38411 ext=-
+func kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],bigint[],bigint[],bigint[],smallint[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=1cb0ca8bee4abf467efd490384d242a4 ext=-
 func kg.w_links_delete(bigint[],smallint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b4800faebf9f38aef5e58ab82bceea22 ext=-
 func kg.w_links_set(bigint[],smallint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ef3ae30c837f6999f0ddab9dce7ee6ff ext=-
 func kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=58d45b7348cfb4f6dae5b61cd99c4a13 ext=-
@@ -2017,22 +2061,24 @@ func kg.w_nodes_upsert(smallint[],text[]) owner=pipeshub_vetted_kg secdef=true l
 func kg.w_pc_top_set(bigint[],smallint[],text[],smallint[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ef62934777bf0a90bfc1a97b5b1da7a9 ext=-
 func kg.w_projection_set(bigint,integer,text,text,text,timestamp with time zone) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2e71bdff7589756a237e177947d0fdcf ext=-
 func kg.w_queue_add(bigint,bigint,text,text,boolean) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b05070a103e3b9bc5ebba0ff7a18b405 ext=-
-func kg.w_queue_done(bigint,integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c16588117aefc9eb417de24c49788aa3 ext=-
+func kg.w_queue_done(bigint,integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e79518d50eda22eeb8850fe69258e68a ext=-
 func kg.w_queue_release(bigint,text) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f4738c5680101d255c4271ae22f91add ext=-
-func kg.w_queue_touch(bigint,bigint,text,integer,text,integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5ded3cdd77dfd826f7f9cef1d0fa01c2 ext=-
+func kg.w_queue_touch(bigint,bigint,text,integer,text,integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c244627c700567f90033c8abf8abe537 ext=-
 func kg.w_r13_set(bigint[],smallint[],text[],smallint[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f0c2d2ac4cc0c25014eebd361bdf6557 ext=-
 func kg.w_records_delete(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ffd03e3d4587772a450530f01b8e3a1d ext=-
 func kg.w_records_upsert(bigint[],smallint[],text[],smallint[],bigint[],bigint[],bigint[],text[],text[],text[],text[],text[],bigint[],bigint[],bigint[],text[],text[],text[],boolean[],boolean[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=d088440ca92905c5ff0ba01d133d47b2 ext=-
 func kg.w_scopes_delete(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=552aaea95e92c5484d2a129b7229fa93 ext=-
 func kg.w_scopes_set(bigint[],smallint[],bigint[],boolean[],boolean[],boolean[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=9737197d1910cc67bc402d68cc422187 ext=-
-func kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=503a4359a4680f9619a0bc411cf4dfb5 ext=-
+func kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=46e864a0ddff2fe9ca18802abfa5c0e7 ext=-
+func kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=07dfd059280826094b502e969bed24b0 ext=-
 func kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=99d501bfb5e69adbf628a2cc038ef5a4 ext=-
 func platform.docstore_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp body=b3deca7d471ac77b2002c7f13ea80663 ext=-
 func platform.job_checkpoint(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=cf7661f94594d8ec819c0366b33552c3 ext=-
 func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=3d09739831c3da55ece8c82d25d49989 ext=-
 func platform.job_start(text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=decc34a34ab24b2019d64f57cbcc241e ext=-
+func platform.kv_access_path(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=ef194eedc233b5b0a1afca5337f27086 ext=-
 func platform.kv_admin_or_credential(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=b86e9c8a9898ff8f0fd0a00639f98534 ext=-
-func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=7ad9f2367afa3bf0fb8802b54b68c57a ext=-
+func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=40839fc0adbfc81fb40c169d7372fb4f ext=-
 func platform.kv_outside(text,text,timestamp with time zone) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, pg_temp body=da3fbdc19817fc5f91e2cb37c013aba4 ext=-
 func retrieval.collection_create(text,boolean,boolean,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=6881aa406340bf1c4dcee0d6fc6c7b25 ext=-
 func retrieval.collection_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=14c63d7ec9cef2ed8b66e1241e62fd0d ext=-
@@ -2041,6 +2087,8 @@ func retrieval.collection_mark_deleting(text) owner=pipeshub_vetted_retrieval se
 func retrieval.collection_stamp_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=bcb5ce019a56dbac7b864300c73e0a6a ext=-
 func retrieval.collection_stamp_set(text,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=a358ba71caf938fef247ab25db065cee ext=-
 func retrieval.group_members_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=11d1c8180c9ca3144465474295a09531 ext=-
+func retrieval.lexical_df_bound() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=24d909fbe690f1d139883d54ae154d68 ext=-
+func retrieval.lexical_term_delta_bound() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=01d8f6f1701c8f5dbe7fafe406e424f6 ext=-
 func retrieval.org_leaf_request() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=121cc10a4b241c64c98211721b1ba6eb ext=-
 func retrieval.org_leaf_status() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=49b06a05dc27d7fd4cf7d1151b4c79a0 ext=-
 func retrieval.org_space_adopt(text,integer,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=8da01d32de7aaac6ad09c37230533d9c ext=-
@@ -2049,8 +2097,8 @@ func retrieval.org_space_name(text) owner=pipeshub_vetted_retrieval secdef=true 
 func retrieval.org_space_named_by() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=a88c56b36a816e8b8dea17f0a111210f ext=-
 func retrieval.org_space_replace_empty(text,integer,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=1dfeb2fbdd5d12c80f3daf9de061cc5b ext=-
 func retrieval.points_member_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=4ad58bfe8dca9b96d84ab6c6aa1919b4 ext=-
-func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=d52969cdc4d528f0be9f9bf36b48ee79 ext=-
-func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=8ac92fc00540a2e92e83e2fde942dcce ext=-
+func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=3aafa56cc4be81c737ff962fda2dd794 ext=-
+func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c2f15cc27ee6f99fb6746bb0207db005 ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
 funcacl graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
@@ -2062,6 +2110,12 @@ funcacl graph.blocks_by_record(text,text[],jsonb[],boolean,text,integer) pipeshu
 funcacl graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
+funcacl graph.code_files_by_repo(text,text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.code_files_by_repo(text,text,text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.code_files_by_repo(text,text,text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
+funcacl graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_connectors EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_indexing EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_query EXECUTE
@@ -2095,6 +2149,15 @@ funcacl graph.record_by_external(text,text) pipeshub_query EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_connectors EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_indexing EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_query EXECUTE
+funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
+funcacl graph.record_groups_by_repo_key(text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.record_groups_by_repo_key(text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.record_groups_by_repo_key(text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
+funcacl graph.records_by_name(text,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_by_name(text,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.records_by_name(text,text,integer) pipeshub_query EXECUTE
 funcacl graph.records_by_revision(text[],text[]) pipeshub_connectors EXECUTE
 funcacl graph.records_by_revision(text[],text[]) pipeshub_indexing EXECUTE
 funcacl graph.records_by_revision(text[],text[]) pipeshub_query EXECUTE
@@ -2139,11 +2202,14 @@ funcacl graph.user_by_user_id(text) pipeshub_query EXECUTE
 funcacl graph.value_mentions_by_records(text[]) pipeshub_connectors EXECUTE
 funcacl graph.value_mentions_by_records(text[]) pipeshub_indexing EXECUTE
 funcacl graph.value_mentions_by_records(text[]) pipeshub_query EXECUTE
+funcacl identity.copied_org_slug_claim(text,text) pipeshub_import EXECUTE
 funcacl identity.gauge_auth_configs() pipeshub_jobs EXECUTE
 funcacl identity.gauge_live_orgs() pipeshub_jobs EXECUTE
 funcacl identity.gauge_user_counts() pipeshub_jobs EXECUTE
 funcacl identity.oldest_org() pipeshub_node EXECUTE
 funcacl identity.org_count(boolean) pipeshub_node EXECUTE
+funcacl identity.org_slug_claim(text) pipeshub_node EXECUTE
+funcacl kernel.assert_org_writable(text) pipeshub_jobs EXECUTE
 funcacl kernel.assert_profile_epoch(integer) pipeshub_connectors EXECUTE
 funcacl kernel.assert_profile_epoch(integer) pipeshub_connectors_login EXECUTE
 funcacl kernel.assert_profile_epoch(integer) pipeshub_indexing EXECUTE
@@ -2189,8 +2255,11 @@ funcacl kg.w_closure_set(bigint[],bigint[],bigint[],text[]) pipeshub_connectors 
 funcacl kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_counts_delete(bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) pipeshub_connectors EXECUTE
+funcacl kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) pipeshub_connectors EXECUTE
+funcacl kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_grants_delete(bigint[],bigint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.w_grants_set(bigint[],bigint[],text[],text[],bigint[],boolean[]) pipeshub_connectors EXECUTE
+funcacl kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],bigint[],bigint[],bigint[],smallint[],boolean[]) pipeshub_connectors EXECUTE
 funcacl kg.w_links_delete(bigint[],smallint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_links_set(bigint[],smallint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) pipeshub_connectors EXECUTE
@@ -2206,12 +2275,18 @@ funcacl kg.w_records_delete(bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_records_upsert(bigint[],smallint[],text[],smallint[],bigint[],bigint[],bigint[],text[],text[],text[],text[],text[],bigint[],bigint[],bigint[],text[],text[],text[],boolean[],boolean[],boolean[]) pipeshub_connectors EXECUTE
 funcacl kg.w_scopes_delete(bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_scopes_set(bigint[],smallint[],bigint[],boolean[],boolean[],boolean[],boolean[]) pipeshub_connectors EXECUTE
+funcacl kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],boolean[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) pipeshub_connectors EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_import EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_owner EXECUTE
 funcacl platform.job_finish(bigint,text) pipeshub_owner EXECUTE
 funcacl platform.job_start(text) pipeshub_owner EXECUTE
+funcacl platform.kv_access_path(text) pipeshub_connectors EXECUTE
+funcacl platform.kv_access_path(text) pipeshub_indexing EXECUTE
+funcacl platform.kv_access_path(text) pipeshub_kv EXECUTE
+funcacl platform.kv_access_path(text) pipeshub_node EXECUTE
+funcacl platform.kv_access_path(text) pipeshub_query EXECUTE
 funcacl platform.kv_admin_or_credential(text) pipeshub_connectors EXECUTE
 funcacl platform.kv_admin_or_credential(text) pipeshub_indexing EXECUTE
 funcacl platform.kv_admin_or_credential(text) pipeshub_kv EXECUTE
@@ -2234,6 +2309,8 @@ funcacl retrieval.collection_mark_deleting(text) pipeshub_jobs EXECUTE
 funcacl retrieval.collection_stamp_get(text) pipeshub_app EXECUTE
 funcacl retrieval.collection_stamp_set(text,text) pipeshub_indexing EXECUTE
 funcacl retrieval.group_members_keys() PUBLIC EXECUTE
+funcacl retrieval.lexical_df_bound() PUBLIC EXECUTE
+funcacl retrieval.lexical_term_delta_bound() PUBLIC EXECUTE
 funcacl retrieval.org_leaf_request() pipeshub_indexing EXECUTE
 funcacl retrieval.org_leaf_status() pipeshub_app EXECUTE
 funcacl retrieval.org_space_adopt(text,integer,text) pipeshub_indexing EXECUTE
@@ -2282,16 +2359,22 @@ index conversation.semantic_searches_pkey on conversation.semantic_searches uniq
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
+index graph.edges_external_by_app on graph.edges unique=false exclusion=false valid=true def=ed1d4438b02855e755e3dbee88c49050
+index graph.edges_external_by_holder on graph.edges unique=false exclusion=false valid=true def=793e6407deff782124890e80ac8380c9
 index graph.edges_pkey on graph.edges unique=true exclusion=false valid=true def=cb40875fb7aeea0903e6713524de17e3
 index graph.nodes_app_by_id on graph.nodes unique=false exclusion=false valid=true def=9fb2c424ad701514ef37f152dfa19f27
 index graph.nodes_block_name_seek on graph.nodes unique=false exclusion=false valid=true def=e008c0ac8ab0ab02de10697fc2be6c50
 index graph.nodes_block_record_seek on graph.nodes unique=false exclusion=false valid=true def=99061850c0170da5e22afa32e717cdd4
 index graph.nodes_codefile_path on graph.nodes unique=false exclusion=false valid=true def=a0ca69de02117c30b4a5b6c5f666ed6e
 index graph.nodes_codefile_path_seek on graph.nodes unique=false exclusion=false valid=true def=50392ab445805fcb4dcfd60fbcfc121d
+index graph.nodes_codefile_repo_seek on graph.nodes unique=false exclusion=false valid=true def=d0f6f6b0b580be3a518efa5823ebbc25
+index graph.nodes_codefile_scope_seek on graph.nodes unique=false exclusion=false valid=true def=ed85a5d6c60e8b2743ee641f40ee5917
 index graph.nodes_file_path on graph.nodes unique=false exclusion=false valid=true def=73d839b6dcd5439ecd9a5b192b6e5325
 index graph.nodes_group_by_external on graph.nodes unique=false exclusion=false valid=true def=b8bd5c14dc0ab6ce8b252f15de2cf812
 index graph.nodes_group_email on graph.nodes unique=false exclusion=false valid=true def=2cb5691aa86567072a8f53cc8229f0fb
 index graph.nodes_group_external on graph.nodes unique=false exclusion=false valid=true def=82c18bdfd57b6cb002b36f3cedcdaca2
+index graph.nodes_group_parent_seek on graph.nodes unique=false exclusion=false valid=true def=a28970d53119250f5f302d97480fab39
+index graph.nodes_group_repo_key_seek on graph.nodes unique=false exclusion=false valid=true def=a64bb6bda460cb58d85b60ef4ec3e83d
 index graph.nodes_ne_aliases on graph.nodes unique=false exclusion=false valid=true def=1efb3b62d1caedf23c23a308969a1476
 index graph.nodes_ne_kind_key on graph.nodes unique=false exclusion=false valid=true def=47fc150762c94fa2fa36620a7a676ad7
 index graph.nodes_org_by_id on graph.nodes unique=false exclusion=false valid=true def=6385b1241b0a62b5d98a1ca4c43f3c8f
@@ -2306,6 +2389,7 @@ index graph.nodes_record_connector_c on graph.nodes unique=false exclusion=false
 index graph.nodes_record_connector_id on graph.nodes unique=false exclusion=false valid=true def=e9822c643d639761d85db36c3c97c7b7
 index graph.nodes_record_external on graph.nodes unique=false exclusion=false valid=true def=722f3304e57357338b93de57feed4e54
 index graph.nodes_record_external_any on graph.nodes unique=false exclusion=false valid=true def=6bf577338a8f5cc6491718d073f1ec00
+index graph.nodes_record_name_trgm on graph.nodes unique=false exclusion=false valid=true def=44fba1b11a87c6c66e71a273b0725baf
 index graph.nodes_record_parent on graph.nodes unique=false exclusion=false valid=true def=355737265fa9f21dc8128c5a660c4f99
 index graph.nodes_record_pending_vrid on graph.nodes unique=false exclusion=false valid=true def=e9cf8f4cc709d7da6cb0f813649cc954
 index graph.nodes_record_refresh_intent on graph.nodes unique=false exclusion=false valid=true def=fb87455fa6227258d671b7d118a5e0a0
@@ -2330,6 +2414,7 @@ index graph.stats_counts_pkey on graph.stats_counts unique=true exclusion=false 
 index graph.stats_records_app on graph.stats_records unique=false exclusion=false valid=true def=bbc46ea3c027726fa30a53bcb86a249c
 index graph.stats_records_pkey on graph.stats_records unique=true exclusion=false valid=true def=35dc0d0c5c7079f82c7a9fbdf5c38a96
 index graph.stats_records_sid on graph.stats_records unique=false exclusion=false valid=true def=aabcd20a1acae58445bf5ba7c26456ef
+index graph.stats_sweeps_pkey on graph.stats_sweeps unique=true exclusion=false valid=true def=6161c0dce0aa9ca4954108d3fd3b55ff
 index harness.admission_quotas_pkey on harness.admission_quotas unique=true exclusion=false valid=true def=599a6243a8cb92eee8ba68839280bfb1
 index harness.admission_receipts_by_age on harness.admission_receipts unique=false exclusion=false valid=true def=a139248204751735c2ce2ce876db0d08
 index harness.admission_receipts_by_session on harness.admission_receipts unique=false exclusion=false valid=true def=9e4d528b22fe993ba8215491d8ab3d99
@@ -2463,6 +2548,8 @@ index harness.workspace_writers_by_session on harness.workspace_writers unique=f
 index harness.workspace_writers_pkey on harness.workspace_writers unique=true exclusion=false valid=true def=84334db67b778e989f57778e7f60a326
 index identity.org_auth_config_pkey on identity.org_auth_config unique=true exclusion=false valid=true def=e69b8d3e8cc5a807296a9f0ad4388780
 index identity.org_logos_pkey on identity.org_logos unique=true exclusion=false valid=true def=12e487b6867b2ce725f022f849f4ae7f
+index identity.org_slugs_org_id_key on identity.org_slugs unique=true exclusion=false valid=true def=6a3f2f029b71b3b9a6dc06e08593c544
+index identity.org_slugs_pkey on identity.org_slugs unique=true exclusion=false valid=true def=1917386861413c33545c5673e50c03ae
 index identity.orgs_pkey on identity.orgs unique=true exclusion=false valid=true def=c5b9d956eb272cd5dc1422305510520a
 index identity.session_families_by_expiry on identity.session_families unique=false exclusion=false valid=true def=523bc9eac1924972d8163a10c2705d74
 index identity.session_families_pkey on identity.session_families unique=true exclusion=false valid=true def=3955380101874ce647bb622148c12e98
@@ -2524,6 +2611,8 @@ index kg.principal_closure_by_principal on kg.principal_closure unique=false exc
 index kg.principal_closure_pkey on kg.principal_closure unique=true exclusion=false valid=true def=36e6794459f60325d29802e5fbe2bafd
 index kg.projection_state_pkey on kg.projection_state unique=true exclusion=false valid=true def=6c3a596dbc76e1bea0f0f52ea51235ae
 index kg.records_app on kg.records unique=false exclusion=false valid=true def=4fb41a24de7b34a871580791308043fc
+index kg.records_child_app on kg.records unique=false exclusion=false valid=true def=443dd7e14998024f7ef0861a96f68a5a
+index kg.records_child_undecided on kg.records unique=false exclusion=false valid=true def=cf80aca642ba8cf1d437075211930b8a
 index kg.records_children_name_asc on kg.records unique=false exclusion=false valid=true def=3a9e3a2e3062bcb2f893958ba9521e24
 index kg.records_children_name_desc on kg.records unique=false exclusion=false valid=true def=7f9672dee90fb95483eb67efbbed96d4
 index kg.records_children_updated_asc on kg.records unique=false exclusion=false valid=true def=84cf4379c58cd3c42b788447233e2769
@@ -2546,6 +2635,7 @@ index kg.records_parent on kg.records unique=false exclusion=false valid=true de
 index kg.records_pc_tops on kg.records unique=false exclusion=false valid=true def=c4d5739d6261e059ab393c652f6ae2ed
 index kg.records_pkey on kg.records unique=true exclusion=false valid=true def=8f0f1990df7a2315c96effeb3b4dec8b
 index kg.records_trash on kg.records unique=false exclusion=false valid=true def=897458ed8e4dcb94d61161b893119a21
+index kg.records_trash_app_batch on kg.records unique=false exclusion=false valid=true def=e80250054d027ad64732e74f00615a28
 index kg.records_trash_batch on kg.records unique=false exclusion=false valid=true def=55f171719201e6a8ad1c9a2cc0d5ef57
 index kg.records_undecided on kg.records unique=false exclusion=false valid=true def=f92470ea3ce0b7233b15b8257f63823c
 index kg.restamp_queue_pkey on kg.restamp_queue unique=true exclusion=false valid=true def=71ae5c6cc52ed6d3af6c14276df32e01
@@ -2555,6 +2645,7 @@ index kg.scope_classes_pkey on kg.scope_classes unique=true exclusion=false vali
 index kg.scope_members_by_app on kg.scope_members unique=false exclusion=false valid=true def=3478709a7055d29344ba2740614912e0
 index kg.scope_members_by_node on kg.scope_members unique=false exclusion=false valid=true def=bdceb2383f884502c22edff6bf0e30d7
 index kg.scope_members_pkey on kg.scope_members unique=true exclusion=false valid=true def=4bdea6ca4d0ddcd117fab409da9bd74d
+index kg.scope_members_tops on kg.scope_members unique=false exclusion=false valid=true def=714505c74620f0dc66a809c035e643af
 index kg.scopes_app on kg.scopes unique=false exclusion=false valid=true def=753547d37e42392afe81e6a25977340e
 index kg.scopes_pkey on kg.scopes unique=true exclusion=false valid=true def=92c81946c98bf57da079ba68f85489b7
 index oauth.access_tokens_by_actor on oauth.access_tokens unique=false exclusion=false valid=true def=bc3d7e0515e91dc35794e4be69c871f8
@@ -2647,10 +2738,12 @@ index retrieval.embedding_spaces_model_dim_metric_key on retrieval.embedding_spa
 index retrieval.embedding_spaces_pkey on retrieval.embedding_spaces unique=true exclusion=false valid=true def=f3b675683c09fbe20d87c942e82e53fd
 index retrieval.group_members_member on retrieval.group_members unique=false exclusion=false valid=true def=116b9f55ba4e70065ec2925f112a933e
 index retrieval.group_members_pkey on retrieval.group_members unique=true exclusion=false valid=true def=39239c9a5c238b1b73cb096738a1e6cb
+index retrieval.lexical_bound_pending_pkey on retrieval.lexical_bound_pending unique=true exclusion=false valid=true def=2f82b0ee6adefc820a93d233ab44d9af
 index retrieval.lexical_df_delta_count on retrieval.lexical_df_delta unique=false exclusion=false valid=true def=18ae9e46a947b9afd182a2b9110c324a
 index retrieval.lexical_df_delta_pkey on retrieval.lexical_df_delta unique=true exclusion=false valid=true def=e549fc595c3305bddb94c73fd9d2ae15
 index retrieval.lexical_df_pending_pkey on retrieval.lexical_df_pending unique=true exclusion=false valid=true def=e519e8443a7dcd2b47771b41cf2d3160
 index retrieval.lexical_df_pkey on retrieval.lexical_df unique=true exclusion=false valid=true def=7311944cf83bbf007def75370e2f9395
+index retrieval.lexical_df_unbounded on retrieval.lexical_df unique=false exclusion=false valid=true def=c137fcaaf5f3e027e725d5622d3311f4
 index retrieval.lexical_term_delta_pkey on retrieval.lexical_term_delta unique=true exclusion=false valid=true def=1bb11a5fe71ad0c35e8ac91eabceb726
 index retrieval.lexical_term_delta_term on retrieval.lexical_term_delta unique=false exclusion=false valid=true def=83369b27ae378fb115627b6f854fd843
 index retrieval.member_stats_pkey on retrieval.member_stats unique=true exclusion=false valid=true def=07d00888fdba4a3afaff417af5314abb
@@ -2757,8 +2850,11 @@ pin kg.w_closure_set(bigint[],bigint[],bigint[],text[]) kg.principal_closure ups
 pin kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) kg.counts insert key=- set=- txn=- max=5000
 pin kg.w_counts_delete(bigint[]) kg.counts delete key=id set=- txn=- max=5000
 pin kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) kg.records upsert key=- set=fence_job txn=- max=5000
+pin kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) kg.scope_members update key=- set=- txn=- max=5000
+pin kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) kg.scope_members update key=- set=- txn=- max=5000
 pin kg.w_grants_delete(bigint[],bigint[],text[]) kg.scope_members delete key=principal_sk,node_sk,gtype set=- txn=- max=5000
 pin kg.w_grants_set(bigint[],bigint[],text[],text[],bigint[],boolean[]) kg.scope_members upsert key=- set=role,app_sk,leaf txn=- max=5000
+pin kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],bigint[],bigint[],bigint[],smallint[],boolean[]) kg.records upsert key=- set=indexing_status,connector_name,doc_created_ms,doc_updated_ms,file_size,file_kind,kb_odd txn=- max=5000
 pin kg.w_links_delete(bigint[],smallint[],bigint[]) kg.links delete key=parent_sk,kind,child_sk set=- txn=- max=5000
 pin kg.w_links_set(bigint[],smallint[],bigint[]) kg.links upsert key=- set= txn=- max=5000
 pin kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) kg.records upsert key=- set=folder,hide_children,alien,name_sort txn=- max=5000
@@ -2774,564 +2870,695 @@ pin kg.w_records_delete(bigint[]) kg.records delete key=sk set=- txn=- max=5000
 pin kg.w_records_upsert(bigint[],smallint[],text[],smallint[],bigint[],bigint[],bigint[],text[],text[],text[],text[],text[],bigint[],bigint[],bigint[],text[],text[],text[],boolean[],boolean[],boolean[]) kg.records upsert key=- set=coll,id,kind,app_sk,group_sk,parent_sk,rule,model,vrid,name,name_key,updated_ms,created_ms,size_bytes,record_type,origin,external_id,deleted,placeholder,granted txn=- max=5000
 pin kg.w_scopes_delete(bigint[]) kg.scopes delete key=sk set=- txn=- max=5000
 pin kg.w_scopes_set(bigint[],smallint[],bigint[],boolean[],boolean[],boolean[],boolean[]) kg.scopes upsert key=- set=kind,app_sk,restricted,rule_restricted,needs_grant,deleted txn=- max=5000
+pin kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],boolean[],integer) kg.records upsert key=- set=path,class_id,self_lit,seed,own_grant,under_deleted,legacy_reason,leaf,r13 txn=- max=5000
 pin kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) kg.records upsert key=- set=path,class_id,self_lit,seed,own_grant,under_deleted,legacy_reason,leaf txn=- max=5000
 pin kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) kg.records upsert key=- set=deleted_ms,delete_batch txn=- max=5000
 policy content.documents backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy content.documents import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy content.documents org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy content.documents org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy content.documents restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy content.project_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy content.project_members import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy content.project_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy content.project_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy content.project_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy content.projects backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy content.projects import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy content.projects org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy content.projects org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy content.projects restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.chat_messages backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.chat_messages import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.chat_messages jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.chat_messages org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.chat_messages org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.chat_messages restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.chat_session_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.chat_session_members import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.chat_session_members jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.chat_session_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.chat_session_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.chat_session_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.chat_sessions backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.chat_sessions import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.chat_sessions jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.chat_sessions org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.chat_sessions org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.chat_sessions restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.citations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.citations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.citations jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.citations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.citations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.citations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.semantic_search_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.semantic_search_members import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.semantic_search_members jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.semantic_search_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.semantic_search_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.semantic_search_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy conversation.semantic_searches backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy conversation.semantic_searches import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy conversation.semantic_searches jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy conversation.semantic_searches org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy conversation.semantic_searches org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.semantic_searches restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.edges backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy graph.edges jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy graph.edges org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.edges org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.edges restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.nodes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy graph.nodes jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy graph.nodes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.nodes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.nodes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.nodes vetted_read cmd=r permissive=true roles=pipeshub_vetted_graph using=true check=-
 policy graph.stats_apps backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.stats_apps org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.stats_apps org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.stats_apps restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.stats_changes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.stats_changes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.stats_changes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.stats_changes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.stats_counts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.stats_counts org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.stats_counts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.stats_counts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.stats_records backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.stats_records org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.stats_records org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.stats_records restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy graph.stats_sweeps backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.stats_sweeps org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy graph.stats_sweeps org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy graph.stats_sweeps restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.admission_quotas backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.admission_quotas import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.admission_quotas jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.admission_quotas org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.admission_quotas org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.admission_quotas restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.admission_receipts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.admission_receipts import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.admission_receipts jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.admission_receipts org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.admission_receipts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.admission_receipts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.agent_erasures backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.agent_erasures import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.agent_erasures jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.agent_erasures org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.agent_erasures org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.agent_erasures restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.audit_anchors backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.audit_anchors import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.audit_anchors jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.audit_anchors org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.audit_anchors org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.audit_anchors restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.audit_chain_checks backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.audit_chain_checks jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.audit_chain_checks org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.audit_chain_checks org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.audit_chain_checks restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.audit_heads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.audit_heads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.audit_heads jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.audit_heads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.audit_heads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.audit_heads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.audit_pending backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.audit_pending import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.audit_pending jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.audit_pending org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.audit_pending org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.audit_pending restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.audit_records backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.audit_records import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.audit_records jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.audit_records org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.audit_records org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.audit_records restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.budget_accounts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.budget_accounts import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.budget_accounts jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.budget_accounts org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.budget_accounts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.budget_accounts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.budget_reservations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.budget_reservations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.budget_reservations jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.budget_reservations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.budget_reservations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.budget_reservations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.command_receipts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.command_receipts import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.command_receipts jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.command_receipts org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.command_receipts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.command_receipts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_bindings backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_bindings import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.cp_bindings jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.cp_bindings org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_bindings org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_bindings restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_capability_ledger backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_capability_ledger import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_capability_ledger org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_capability_ledger org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_capability_ledger restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_catalog_items backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_catalog_items import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_catalog_items org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_catalog_items org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_catalog_items restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_grants backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_grants import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_grants org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_grants org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_grants restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_installation_history backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_installation_history import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_installation_history org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_installation_history org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_installation_history restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_installations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_installations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_installations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_installations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_installations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_migration_ledger backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_migration_ledger import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.cp_migration_ledger jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.cp_migration_ledger org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_migration_ledger org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_migration_ledger restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_org_heads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_org_heads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_org_heads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_org_heads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_org_heads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_policy_history backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_policy_history import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy harness.cp_policy_history org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_policy_history org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_policy_history restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.cp_policy_layers backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.cp_policy_layers import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.cp_policy_layers jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.cp_policy_layers org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.cp_policy_layers org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.cp_policy_layers restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.data_keys backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.data_keys import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.data_keys jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.data_keys org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.data_keys org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.data_keys restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.engine_signins backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.engine_signins import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.engine_signins jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.engine_signins org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.engine_signins org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.engine_signins restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.erasure_backfill_items backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.erasure_backfill_items import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.erasure_backfill_items jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.erasure_backfill_items org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.erasure_backfill_items org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.erasure_backfill_items restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.erasure_backfill_markers backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.erasure_backfill_markers import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.erasure_backfill_markers jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.erasure_backfill_markers org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.erasure_backfill_markers org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.erasure_backfill_markers restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.inbox_preferences backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.inbox_preferences import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.inbox_preferences jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.inbox_preferences org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.inbox_preferences org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.inbox_preferences restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.journal_payloads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.journal_payloads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.journal_payloads jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.journal_payloads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.journal_payloads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.journal_payloads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.memories backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.memories import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.memories jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.memories org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.memories org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.memories restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.next_runs backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.next_runs import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.next_runs jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.next_runs org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.next_runs org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.next_runs restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.personal_choices backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.personal_choices import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.personal_choices jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.personal_choices org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.personal_choices org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.personal_choices restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.principal_erasures backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.principal_erasures import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.principal_erasures jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.principal_erasures org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.principal_erasures org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.principal_erasures restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.run_end_notices backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.run_end_notices import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.run_end_notices jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.run_end_notices org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.run_end_notices org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.run_end_notices restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.run_events backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.run_events import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.run_events jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.run_events org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.run_events org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.run_events restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.run_watchers backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.run_watchers jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.run_watchers org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.run_watchers org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.run_watchers restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.runs backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.runs import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.runs jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.runs org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.runs org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.runs restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.sandbox_snapshots backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.sandbox_snapshots import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.sandbox_snapshots jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.sandbox_snapshots org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.sandbox_snapshots org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.sandbox_snapshots restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.schedule_counters backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.schedule_counters import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.schedule_counters jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.schedule_counters org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.schedule_counters org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.schedule_counters restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.schedule_firings backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.schedule_firings import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.schedule_firings jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.schedule_firings org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.schedule_firings org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.schedule_firings restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.schedules backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.schedules import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.schedules jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.schedules org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.schedules org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.schedules restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.session_counters backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.session_counters import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.session_counters jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.session_counters org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.session_counters org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.session_counters restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.session_erasures backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.session_erasures import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.session_erasures jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.session_erasures org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.session_erasures org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.session_erasures restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.session_events backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.session_events import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.session_events jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.session_events org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.session_events org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.session_events restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.session_forks backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.session_forks import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.session_forks jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.session_forks org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.session_forks org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.session_forks restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.stream_counters backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.stream_counters import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.stream_counters jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.stream_counters org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.stream_counters org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.stream_counters restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.workspace_heads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.workspace_heads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.workspace_heads jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.workspace_heads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.workspace_heads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.workspace_heads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.workspace_keys backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.workspace_keys import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.workspace_keys jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.workspace_keys org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.workspace_keys org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.workspace_keys restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.workspace_manifests backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.workspace_manifests import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.workspace_manifests jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.workspace_manifests org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.workspace_manifests org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.workspace_manifests restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.workspace_writers backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.workspace_writers jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.workspace_writers org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.workspace_writers org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.workspace_writers restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.org_auth_config backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.org_auth_config import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.org_auth_config org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.org_auth_config org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.org_auth_config restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.org_auth_config vetted_read cmd=r permissive=true roles=pipeshub_vetted_identity using=true check=-
 policy identity.org_logos backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.org_logos import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.org_logos org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.org_logos org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.org_logos restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.orgs backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.orgs import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.orgs org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.orgs org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.orgs restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.orgs vetted_read cmd=r permissive=true roles=pipeshub_vetted_identity using=true check=-
 policy identity.session_families backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.session_families jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy identity.session_families org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.session_families org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.session_families restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.slug_counters backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.slug_counters import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.slug_counters org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.slug_counters org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.slug_counters restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.used_reset_links backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.used_reset_links import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.used_reset_links org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.used_reset_links org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.used_reset_links restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.user_activities backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.user_activities import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.user_activities org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.user_activities org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.user_activities restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.user_credentials backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.user_credentials import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.user_credentials org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.user_credentials org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.user_credentials restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.user_group_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.user_group_members import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.user_group_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.user_group_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.user_group_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.user_groups backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.user_groups import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.user_groups org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.user_groups org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.user_groups restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.user_pictures backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.user_pictures import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.user_pictures org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.user_pictures org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.user_pictures restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.users backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy identity.users import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy identity.users org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy identity.users org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy identity.users restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy identity.users vetted_read cmd=r permissive=true roles=pipeshub_vetted_identity using=true check=-
 policy integrations.slack_threads backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy integrations.slack_threads import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy integrations.slack_threads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy integrations.slack_threads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy integrations.slack_threads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy integrations.slack_user_links backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy integrations.slack_user_links import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy integrations.slack_user_links org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy integrations.slack_user_links org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy integrations.slack_user_links restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.analyze_requests backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy kg.analyze_requests jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy kg.analyze_requests org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.analyze_requests org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.analyze_requests restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.analyze_requests vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.class_literals backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.class_literals org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.class_literals org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.class_literals restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.class_literals vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.counts backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.counts org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.counts org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.counts restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.counts vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.graph_changes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.graph_changes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.graph_changes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.graph_changes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.graph_changes vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.links backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.links org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.links org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.links restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.links vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.node_keys backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.node_keys org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.node_keys org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.node_keys restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.node_keys vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.principal_closure backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.principal_closure org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.principal_closure org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.principal_closure restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.principal_closure vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.projection_state backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.projection_state org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.projection_state org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.projection_state restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.projection_state vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.records backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.records org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.records org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.records restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.records vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.restamp_queue backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.restamp_queue org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.restamp_queue org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.restamp_queue restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.restamp_queue vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scope_classes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.scope_classes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.scope_classes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scope_classes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.scope_classes vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scope_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.scope_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.scope_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scope_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.scope_members vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scopes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy kg.scopes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy kg.scopes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scopes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.scopes vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.access_tokens backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.access_tokens import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.access_tokens jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.access_tokens org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.access_tokens org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.access_tokens restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.agent_call_events backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.agent_call_events jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.agent_call_events org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.agent_call_events org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.agent_call_events restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.agent_registrations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.agent_registrations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.agent_registrations jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.agent_registrations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.agent_registrations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.agent_registrations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.apps backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.apps import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy oauth.apps org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.apps org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.apps restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.authorization_codes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.authorization_codes import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.authorization_codes jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.authorization_codes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.authorization_codes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.authorization_codes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.delegation_events backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.delegation_events import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.delegation_events jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.delegation_events org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.delegation_events org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.delegation_events restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.device_authorizations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.device_authorizations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.device_authorizations jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.device_authorizations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.device_authorizations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.device_authorizations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.refresh_tokens backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.refresh_tokens import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.refresh_tokens jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy oauth.refresh_tokens org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.refresh_tokens org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.refresh_tokens restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.service_account_delegations backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.service_account_delegations import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy oauth.service_account_delegations org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy oauth.service_account_delegations org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy oauth.service_account_delegations restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.connectors_config backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.connectors_config import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy platform.connectors_config org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.connectors_config org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.connectors_config restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.consumer_inbox backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.consumer_inbox jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy platform.consumer_inbox org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.consumer_inbox org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.consumer_inbox restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.docstore_changes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.docstore_changes import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy platform.docstore_changes jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy platform.docstore_changes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.docstore_changes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.docstore_changes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.docstore_keymap backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.docstore_keymap import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy platform.docstore_keymap org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.docstore_keymap org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.docstore_keymap restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
-policy platform.kv_entries kv_delete cmd=d permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(key, true) OR (expires_at <= now()) OR platform.kv_outside(key, 'delete'::text, expires_at)) check=-
-policy platform.kv_entries kv_insert cmd=a permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=- check=(platform.kv_may(key, true) OR platform.kv_outside(key, 'insert'::text, expires_at))
-policy platform.kv_entries kv_read cmd=r permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(key, false) OR platform.kv_outside(key, 'read'::text, expires_at)) check=-
-policy platform.kv_entries kv_update cmd=w permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(key, true) OR platform.kv_outside(key, 'update'::text, expires_at)) check=(platform.kv_may(key, true) OR platform.kv_outside(key, 'update'::text, expires_at))
+policy platform.kv_entries kv_delete cmd=d permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(platform.kv_access_path(key), true) OR (expires_at <= now()) OR platform.kv_outside(platform.kv_access_path(key), 'delete'::text, expires_at)) check=-
+policy platform.kv_entries kv_insert cmd=a permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=- check=(platform.kv_may(platform.kv_access_path(key), true) OR platform.kv_outside(platform.kv_access_path(key), 'insert'::text, expires_at))
+policy platform.kv_entries kv_read cmd=r permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(platform.kv_access_path(key), false) OR platform.kv_outside(platform.kv_access_path(key), 'read'::text, expires_at)) check=-
+policy platform.kv_entries kv_update cmd=w permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_kv,pipeshub_node,pipeshub_query using=(platform.kv_may(platform.kv_access_path(key), true) OR platform.kv_outside(platform.kv_access_path(key), 'update'::text, expires_at)) check=(platform.kv_may(platform.kv_access_path(key), true) OR platform.kv_outside(platform.kv_access_path(key), 'update'::text, expires_at))
 policy platform.mail_log backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.mail_log import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy platform.mail_log org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.mail_log org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.mail_log restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.notifications backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.notifications import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy platform.notifications jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy platform.notifications org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.notifications org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.notifications restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy platform.outbox backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy platform.outbox import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy platform.outbox jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy platform.outbox org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy platform.outbox org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy platform.outbox restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.collection_stats backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.collection_stats jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.collection_stats org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.collection_stats org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.collection_stats restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.collection_stats vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.group_members backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.group_members jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.group_members org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.group_members org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.group_members restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.group_members vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
+policy retrieval.lexical_bound_pending backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy retrieval.lexical_bound_pending jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.lexical_bound_pending org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy retrieval.lexical_bound_pending org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy retrieval.lexical_bound_pending restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.lexical_df backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.lexical_df jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.lexical_df org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.lexical_df org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.lexical_df restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.lexical_df vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.lexical_df_delta backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.lexical_df_delta jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.lexical_df_delta org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.lexical_df_delta org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.lexical_df_delta restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.lexical_df_delta vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.lexical_df_pending backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.lexical_df_pending jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.lexical_df_pending org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.lexical_df_pending org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.lexical_df_pending restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.lexical_df_pending vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.lexical_term_delta backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.lexical_term_delta jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.lexical_term_delta org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.lexical_term_delta org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.lexical_term_delta restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.lexical_term_delta vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.member_stats backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.member_stats jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.member_stats org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.member_stats org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.member_stats restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.member_stats vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.org_spaces backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.org_spaces jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.org_spaces org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.org_spaces org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.org_spaces restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.org_spaces vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.org_spaces vetted_write cmd=* permissive=true roles=pipeshub_vetted_retrieval using=true check=true
 policy retrieval.placement_requests backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.placement_requests jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.placement_requests org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.placement_requests org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.placement_requests restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.placement_requests vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.placement_requests vetted_write cmd=* permissive=true roles=pipeshub_vetted_retrieval using=true check=true
 policy retrieval.point_groups backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.point_groups jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.point_groups org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.point_groups org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.point_groups restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.point_groups vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.point_text backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.point_text jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.point_text org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.point_text org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.point_text restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.point_text vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.point_tombstones backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.point_tombstones jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.point_tombstones org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.point_tombstones org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.point_tombstones restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.point_tombstones vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.points backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.points jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.points org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.points org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.points restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.points vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.postings backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.postings jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.postings org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.postings org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.postings restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.postings vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
 policy retrieval.space_checks backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy retrieval.space_checks jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy retrieval.space_checks org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy retrieval.space_checks org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy retrieval.space_checks restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy retrieval.space_checks vetted_read cmd=r permissive=true roles=pipeshub_vetted_retrieval using=true check=-
@@ -3351,6 +3578,7 @@ rel graph.stats_changes kind=r owner=pipeshub_owner rls=true force=true options=
 rel graph.stats_changes_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
 rel graph.stats_counts kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.stats_records kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
+rel graph.stats_sweeps kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.admission_quotas kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.admission_receipts kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.agent_erasures kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -3408,6 +3636,7 @@ rel harness.workspace_writers kind=r owner=pipeshub_owner rls=true force=true op
 rel identity.org_auth_config kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel identity.org_logos kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel identity.org_slug_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
+rel identity.org_slugs kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel identity.orgs kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel identity.session_families kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel identity.slug_counters kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -3427,17 +3656,17 @@ rel kernel.function_registry kind=r owner=pipeshub_owner rls=false force=false o
 rel kernel.internal_policies kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.job_gate_grants kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.lock_keys kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
-rel kernel.org_policy_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=6787dc7f01438b42591d936627e0bc18
-rel kernel.person_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=3c61dc5686c98e4f31b82f45e2e73cbf
-rel kernel.pin_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=f21415c6a10dd434488da4dc4697c40d
+rel kernel.org_policy_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=2c948c472d9333acd152ec96adebfa6e
+rel kernel.person_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=37a448d72ff69703da57b4c9f20168d3
+rel kernel.pin_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=752f845b6cc8d90eeb84d8b8e70a123f
 rel kernel.pin_writers kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.policy_template kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.restore_window kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.rls_exemptions kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.rls_registry kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
-rel kernel.rls_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=267eb1faa45f61621dae5c6f14a97aef
-rel kernel.rls_violations_core kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=e232e39bc8fc37a16c579397aa6379a6
-rel kernel.rls_warnings kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=82f66d8e056dc84e6344cb21d9064d00
+rel kernel.rls_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=d244e52e2b3d865c9359de9962264591
+rel kernel.rls_violations_core kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=8cf8353cf0059dbcfd9f8eb28866fa4b
+rel kernel.rls_warnings kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=c07853bae43882b0b3f3cc2f623ce9c7
 rel kernel.schema_epoch kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.sequence_waivers kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.settings kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
@@ -3445,7 +3674,7 @@ rel kernel.surface_skips kind=r owner=pipeshub_owner rls=false force=false optio
 rel kernel.trigger_exemptions kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.vetted_extension_reads kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.vetted_open_ops kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
-rel kernel.vetted_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=ac60a8348f9045e9ea4af61a1da3eeac
+rel kernel.vetted_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=ec2e0b6ba1551c8d2b399cb54997ba8d
 rel kernel.vetted_write_pins kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kg.analyze_requests kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel kg.class_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
@@ -3504,6 +3733,7 @@ rel retrieval.collections_collection_id_seq kind=S owner=pipeshub_owner rls=fals
 rel retrieval.embedding_spaces kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel retrieval.embedding_spaces_space_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
 rel retrieval.group_members kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
+rel retrieval.lexical_bound_pending kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel retrieval.lexical_df kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel retrieval.lexical_df_delta kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel retrieval.lexical_df_delta_seq_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
@@ -3699,6 +3929,12 @@ relacl graph.stats_records pipeshub_connectors UPDATE grantable=false
 relacl graph.stats_records pipeshub_indexing SELECT grantable=false
 relacl graph.stats_records pipeshub_query SELECT grantable=false
 relacl graph.stats_records pipeshub_restore INSERT grantable=false
+relacl graph.stats_sweeps pipeshub_backup SELECT grantable=false
+relacl graph.stats_sweeps pipeshub_connectors DELETE grantable=false
+relacl graph.stats_sweeps pipeshub_connectors INSERT grantable=false
+relacl graph.stats_sweeps pipeshub_connectors SELECT grantable=false
+relacl graph.stats_sweeps pipeshub_connectors UPDATE grantable=false
+relacl graph.stats_sweeps pipeshub_restore INSERT grantable=false
 relacl harness.admission_quotas pipeshub_backup SELECT grantable=false
 relacl harness.admission_quotas pipeshub_import DELETE grantable=false
 relacl harness.admission_quotas pipeshub_import INSERT grantable=false
@@ -4380,6 +4616,10 @@ relacl identity.org_logos pipeshub_node SELECT grantable=false
 relacl identity.org_logos pipeshub_node UPDATE grantable=false
 relacl identity.org_logos pipeshub_restore INSERT grantable=false
 relacl identity.org_slug_seq pipeshub_node USAGE grantable=false
+relacl identity.org_slugs pipeshub_backup SELECT grantable=false
+relacl identity.org_slugs pipeshub_vetted_identity INSERT grantable=false
+relacl identity.org_slugs pipeshub_vetted_identity SELECT grantable=false
+relacl identity.org_slugs pipeshub_vetted_identity UPDATE grantable=false
 relacl identity.orgs pipeshub_backup SELECT grantable=false
 relacl identity.orgs pipeshub_import DELETE grantable=false
 relacl identity.orgs pipeshub_import INSERT grantable=false
@@ -4914,6 +5154,11 @@ relacl retrieval.group_members pipeshub_jobs UPDATE grantable=false
 relacl retrieval.group_members pipeshub_query SELECT grantable=false
 relacl retrieval.group_members pipeshub_restore INSERT grantable=false
 relacl retrieval.group_members pipeshub_vetted_retrieval SELECT grantable=false
+relacl retrieval.lexical_bound_pending pipeshub_backup SELECT grantable=false
+relacl retrieval.lexical_bound_pending pipeshub_jobs DELETE grantable=false
+relacl retrieval.lexical_bound_pending pipeshub_jobs INSERT grantable=false
+relacl retrieval.lexical_bound_pending pipeshub_jobs SELECT grantable=false
+relacl retrieval.lexical_bound_pending pipeshub_restore INSERT grantable=false
 relacl retrieval.lexical_df pipeshub_backup SELECT grantable=false
 relacl retrieval.lexical_df pipeshub_jobs DELETE grantable=false
 relacl retrieval.lexical_df pipeshub_jobs INSERT grantable=false
@@ -5246,6 +5491,7 @@ trigger graph.nodes stats_nodes_delete enabled=A function=graph.stats_log_change
 trigger graph.nodes stats_nodes_insert enabled=A function=graph.stats_log_change()
 trigger graph.nodes stats_nodes_update enabled=A function=graph.stats_log_change()
 trigger graph.stats_apps graph_stats_apps_restore enabled=O function=graph.stats_app_restored()
+trigger graph.stats_sweeps graph_stats_sweeps_restore enabled=O function=graph.stats_app_restored()
 trigger identity.org_auth_config docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger identity.org_logos docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger identity.slug_counters docstore_change_log enabled=O function=platform.docstore_log_change()
@@ -5276,6 +5522,8 @@ trigger platform.notifications docstore_change_log enabled=O function=platform.d
 trigger retrieval.group_members group_members_keys_delete enabled=O function=retrieval.group_members_keys()
 trigger retrieval.group_members group_members_keys_insert enabled=O function=retrieval.group_members_keys()
 trigger retrieval.group_members group_members_keys_update enabled=O function=retrieval.group_members_keys()
+trigger retrieval.lexical_df lexical_df_bound enabled=O function=retrieval.lexical_df_bound()
+trigger retrieval.lexical_term_delta lexical_term_delta_bound enabled=O function=retrieval.lexical_term_delta_bound()
 trigger retrieval.points points_member_keys enabled=O function=retrieval.points_member_keys()
 trigger retrieval.postings postings_df_delete enabled=O function=retrieval.postings_df_capture()
 trigger retrieval.postings postings_df_insert enabled=O function=retrieval.postings_df_capture()

@@ -65,6 +65,8 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
       return i18n.t('chatStream.admission.engineUnavailable');
     case 'ENGINE_SANDBOX_MISSING':
       return i18n.t('chatStream.admission.engineSandboxMissing');
+    case 'ENGINE_RUNS_OFF':
+      return i18n.t('chatStream.admission.engineRunsOff');
     case 'RUN_CONFIG_UNAVAILABLE':
       return i18n.t('chatStream.admission.configUnavailable');
     // WP-64: today's loop would serve it and holds no gates; only an admin can turn the runtime on.

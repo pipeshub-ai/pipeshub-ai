@@ -78,6 +78,8 @@ export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/conne
 export { ToolsetToolRulesNotice as ToolsetToolRulesDialog } from '@/app/(main)/workspace/actions/components/toolset-tool-rules-notice';
 // Notices for features this edition does not include (OSS: shown)
 export { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
+// Which edition this is, on General settings (OSS: Community Edition, with a link to what Enterprise adds)
+export { WorkspaceEditionSection } from '@/app/(main)/workspace/general/edition-section';
 export { McpAgentApprovalsNotice } from '@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice';
 // Rules beyond the usual one that decide who approves an ask, and the card's note for one (OSS: none; nothing shown)
 export { approvalAskRules } from '@/app/(main)/chat/approval-ask-rules';
@@ -128,6 +130,8 @@ export { workspaceNavExtras } from '@/app/(main)/workspace/sidebar/workspace-nav
 export type { WorkspaceNavExtra, WorkspaceNavSection } from '@/app/(main)/workspace/sidebar/workspace-nav';
 // Pages an edition adds that shared views link to, by name (OSS: none; the views show no link)
 export { workspacePageLinks } from '@/app/(main)/workspace/sidebar/workspace-page-links';
+// Settings pages an edition reaches from outside the workspace sidebar, with the way in (OSS: none)
+export { workspacePagesElsewhere } from '@/app/(main)/workspace/sidebar/workspace-pages-elsewhere';
 // An org MCP server's panel: a tab and settings an edition adds (OSS: none)
 export { McpInstanceConfigExtras, useMcpInstanceAdminTab } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
 export type { McpInstanceAdminProps } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';

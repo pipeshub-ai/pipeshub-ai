@@ -288,12 +288,6 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     category: 'Configuration',
     requiresUserConsent: true,
   },
-  'config:write': {
-    name: 'config:write',
-    description: 'Update system configuration',
-    category: 'Configuration',
-    requiresUserConsent: true,
-  },
 
   // Crawling Manager
   'crawl:read': {
@@ -344,7 +338,29 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
   },
 };
 
-/** Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes). */
+/**
+ * Scopes no token may hold any more. Organization configuration changes only from an
+ * interactive session, so `config:write` is not offered, a request for it is refused,
+ * and a token issued before the change loses it when it is used.
+ */
+export const RetiredTokenScopes: ReadonlySet<string> = new Set([
+  'config:write',
+]);
+
+export const RETIRED_SCOPE_MESSAGE =
+  "config:write can't be granted to tokens; change configuration in the PipesHub UI";
+
+/** `scopes` without the retired ones. */
+export function withoutRetiredScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((scope) => !RetiredTokenScopes.has(scope));
+}
+
+/**
+ * Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes).
+ * `code:write` is not one: a pushed repository is indexed only into the pusher's own
+ * personal connector, and the device login app every user signs in with is cut to the
+ * scopes a member may hold.
+ */
 export const AdminOnlyScopes = new Set<string>([
   'org:write',
   'org:admin',
@@ -352,7 +368,6 @@ export const AdminOnlyScopes = new Set<string>([
   'user:delete',
   'usergroup:write',
   'team:write',
-  'config:write',
   'crawl:write',
   'crawl:delete',
 ]);
@@ -422,7 +437,9 @@ export const AgentMcpScopes = [
  * both in Node and in the Python service it forwards to, plus `offline_access`
  * so MCP clients get a refresh token. Clients such as Claude Code request
  * every scope in `scopes_supported`, so discovery advertises only these.
- * MCP_SCOPES stays the cap on what any token may hold.
+ * MCP_SCOPES stays the cap on personal access tokens, service tokens, dynamically
+ * registered clients and the device login app. An app registered in Developer
+ * settings is capped by its creator's role instead (`AdminOnlyScopes`).
  */
 export const McpToolScopes = [
   'offline_access',

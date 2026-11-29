@@ -162,7 +162,7 @@ export async function migrateOffline(
   js.progress.flip = { at: new Date().toISOString(), backend: 'postgres' };
   await js.checkpoint();
   await js.finish('done');
-  await clearMarkers(rt);
+  const markers = await clearMarkers(rt);
   return {
     ok: true,
     stage: 'done',
@@ -170,6 +170,6 @@ export async function migrateOffline(
     postLoad: pl,
     verify: v,
     mongoAppWrites: writes,
-    message: `copied and verified; set DOC_STORE=postgres and start the application.${appWritesNote(writes)}`,
+    message: `copied and verified; set DOC_STORE=postgres and start the application.${appWritesNote(writes)}${markers}`,
   };
 }
