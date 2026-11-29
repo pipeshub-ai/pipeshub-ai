@@ -198,5 +198,36 @@ def mark_fresh_vrid(vrid: str | None) -> None:
     _fresh_vrid.set(vrid or None)
 
 
+def is_first_index_vrid(
+    *,
+    minted_here: bool,
+    stored_vrid: str | None,
+    marker: Mapping[str, Any] | None,
+    resumed: bool,
+    store_only: bool,
+    rebuild_shared: bool,
+    twin_vrid: str | None,
+    swap_old_vrid: str | None,
+    prev_vrid: str | None,
+    abandoned_vrid: str | None,
+) -> bool:
+    """Whether the vrid an attempt is about to index under is one no point can exist under: it minted the id itself
+    (the event and the record named none), for a record that never named one, with no marker of an interrupted run, and
+    nothing resumed, swapped, rebuilt, shared with a twin or left behind by a replaced copy. Every doubt answers False,
+    which keeps the delete."""
+    return bool(
+        minted_here
+        and not stored_vrid
+        and not marker
+        and not resumed
+        and not store_only
+        and not rebuild_shared
+        and not twin_vrid
+        and not swap_old_vrid
+        and not prev_vrid
+        and not abandoned_vrid
+    )
+
+
 def is_fresh_vrid(vrid: str | None) -> bool:
     return bool(vrid) and _fresh_vrid.get() == vrid

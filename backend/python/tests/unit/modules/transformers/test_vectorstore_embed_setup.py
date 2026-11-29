@@ -65,39 +65,73 @@ def world():
 
 @pytest.mark.asyncio
 async def test_the_settings_are_read_from_the_store_once_for_many_records(world) -> None:
-    vector_store, _config, store, _state, builds, key = world
+    vector_store, config, store, _state, builds, key = world
+    spy = AsyncMock(wraps=config.get_config)
+    config.get_config = spy
     for _ in range(20):
         await vector_store.get_embedding_model_instance()
     reads = [c for c in store.get_key.await_args_list if c.args[0] == key]
     assert len(reads) == 1
     assert len(builds) == 1
+    assert spy.await_count == 1, "no record after the first asks the configuration service at all"
 
 
 @pytest.mark.asyncio
-async def test_a_change_made_in_the_admin_settings_is_picked_up_at_once(world) -> None:
+async def test_a_change_is_picked_up_on_the_change_event(world) -> None:
     vector_store, config, store, state, builds, key = world
     await vector_store.get_embedding_model_instance()
     state["models"] = _models("text-embedding-3-large")
+    await vector_store.get_embedding_model_instance()
+    assert len(builds) == 1, "nothing told the store about the change yet"
     config._invalidation_callback(key)  # what every writer publishes, delivered by the change subscription
     await vector_store.get_embedding_model_instance()
     assert [b["configuration"]["model"] for b in builds] == ["text-embedding-3-small", "text-embedding-3-large"]
 
 
 @pytest.mark.asyncio
-async def test_a_change_is_picked_up_within_the_maximum_age_when_no_invalidation_arrives(world) -> None:
+async def test_a_change_of_another_setting_does_not_cause_a_read(world) -> None:
+    vector_store, config, store, _state, builds, key = world
+    await vector_store.get_embedding_model_instance()
+    config._invalidation_callback("/services/somethingElse")
+    await vector_store.get_embedding_model_instance()
+    assert len([c for c in store.get_key.await_args_list if c.args[0] == key]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clear_all_event_makes_the_next_record_look_again(world) -> None:
     vector_store, config, store, state, builds, key = world
     await vector_store.get_embedding_model_instance()
     state["models"] = _models("text-embedding-3-large")
-    config._cached_at[key] -= vs.EMBED_CONFIG_MAX_AGE_SECONDS + 1  # the subscription is dead: nothing invalidated the entry
+    config._invalidation_callback("__CLEAR_ALL__")
     await vector_store.get_embedding_model_instance()
     assert len(builds) == 2
 
 
 @pytest.mark.asyncio
-async def test_a_settings_store_that_cannot_be_read_is_not_cached_as_empty(world) -> None:
+async def test_the_safety_net_finds_a_change_whose_event_never_came(world) -> None:
+    vector_store, config, store, state, builds, key = world
+    await vector_store.get_embedding_model_instance()
+    state["models"] = _models("text-embedding-3-large")
+    vector_store._embedding_checked_at -= vs.EMBED_CONFIG_MAX_AGE_SECONDS + 1  # the subscription is down: no event
+    await vector_store.get_embedding_model_instance()
+    assert len(builds) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_placement_pin_is_still_asked_for_every_record(world) -> None:
+    vector_store, *_ = world
+    for _ in range(3):
+        await vector_store.get_embedding_model_instance()
+    # the first record builds the client (which checks it); each later one asks again
+    assert vs.require_embeddings_placement.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_settings_store_that_cannot_be_read_is_not_taken_for_unchanged(world) -> None:
     vector_store, config, store, state, builds, key = world
     store.get_key = AsyncMock(side_effect=ConnectionError("down"))
     await vector_store.get_embedding_model_instance()  # reads as "never saved": the default model
     store.get_key = AsyncMock(side_effect=lambda k, **_: state["models"] if k == key else None)
+    config._invalidation_callback(key)
     await vector_store.get_embedding_model_instance()
     assert builds[-1] is not None and builds[-1]["configuration"]["model"] == "text-embedding-3-small"

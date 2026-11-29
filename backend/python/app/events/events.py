@@ -60,6 +60,7 @@ from app.modules.indexing.embed_resume import (
     chain_end_fields,
     cleared_fields,
     end_attempt,
+    is_first_index_vrid,
     marker_of,
     mark_fresh_vrid,
     may_resume,
@@ -2692,17 +2693,17 @@ class EventProcessor:
                 virtual_record_id = str(uuid4())
             # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
             # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
-            first_index_vrid = (
-                vrid_minted_here
-                and not doc.get("virtualRecordId")
-                and not embed_marker
-                and checkpoint is None
-                and not store_only
-                and not rebuild_shared_vrid
-                and not dedup_decision.virtual_record_id
-                and not swap_old_vrid
-                and not prev_virtual_record_id
-                and not abandoned_virtual_record_id
+            first_index_vrid = is_first_index_vrid(
+                minted_here=vrid_minted_here,
+                stored_vrid=doc.get("virtualRecordId"),
+                marker=embed_marker,
+                resumed=checkpoint is not None,
+                store_only=store_only,
+                rebuild_shared=rebuild_shared_vrid,
+                twin_vrid=dedup_decision.virtual_record_id,
+                swap_old_vrid=swap_old_vrid,
+                prev_vrid=prev_virtual_record_id,
+                abandoned_vrid=abandoned_virtual_record_id,
             )
 
             leave_old_copy: Callable[[], Awaitable[None]] | None = None

@@ -13,7 +13,7 @@ import pytest
 from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError, VectorStoreError
 from app.services.llm_gateway.gateway import ProviderUnavailableError
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.services.messaging.provider_rate_limit import ProviderRateLimitRequeue, ProviderRefusalRequeue
+from app.services.messaging.provider_rate_limit import ProviderRateLimitRequeue
 from tests.support.record_event_harness import Harness
 from tests.support.record_event_harness import make_payload as _payload
 from tests.support.record_event_harness import make_record as _record
@@ -54,6 +54,8 @@ async def test_without_the_deferral_fields_it_waits_on_the_delivery_backstop(mon
     monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
     harness = Harness(_record(indexingStatus="QUEUED"))
     harness.fail_with = _refusal(retry_after=None)
+    from app.services.messaging.provider_rate_limit import ProviderRefusalRequeue  # imported here: absent before this change
+
     with pytest.raises(ProviderRefusalRequeue) as raised:
         await harness.run(_payload(parseNow=False, is_final_failure=True))
     assert raised.value.counts_toward_backstop is True and raised.value.delay_s >= 30.0

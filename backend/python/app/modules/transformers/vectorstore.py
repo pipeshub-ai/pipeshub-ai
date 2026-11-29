@@ -301,15 +301,19 @@ _RECORD_PRESENCE_MAX_AGE_S = 2.0
 _EXISTENCE_CHUNK = 500
 
 
+_CONFIG_SAFETY_NET_SECONDS = 300.0
+
+
 def _config_max_age(raw: str | None) -> float:
     try:
-        value = float(raw) if raw is not None else 30.0
+        value = float(raw) if raw is not None else _CONFIG_SAFETY_NET_SECONDS
     except ValueError:
-        return 30.0
-    return value if value > 0 else 30.0
+        return _CONFIG_SAFETY_NET_SECONDS
+    return value if value > 0 else _CONFIG_SAFETY_NET_SECONDS
 
 
-#: The longest an embedding-settings read may be served from the configuration cache (``EMBED_CONFIG_MAX_AGE_SECONDS``, default 30).
+#: A safety net, not the way a change is noticed (the configuration service's change event is): the longest the embedding settings
+#: are taken as unchanged without a look, for a change event that never arrived (the subscription is down). ``EMBED_CONFIG_MAX_AGE_SECONDS``, default 300.
 EMBED_CONFIG_MAX_AGE_SECONDS = _config_max_age(os.getenv("EMBED_CONFIG_MAX_AGE_SECONDS"))
 
 # Blocks are already capped at this size by the parsers (text_splitting.MAX_TEXT_BLOCK_CHARS),
@@ -1407,6 +1411,13 @@ class VectorStore(Transformer):
 
         self.dense_embeddings = None
         self._embedding_config_hash: str | None = None
+        # Set by the configuration service's change event for the AI-model settings; cleared before each look at them.
+        self._embedding_settings_dirty = True
+        self._embedding_checked_at = float("-inf")
+        self._embedding_entry: dict[str, Any] | None = None
+        listen = getattr(config_service, "add_change_listener", None)
+        if callable(listen) and not inspect.iscoroutinefunction(listen):
+            listen(self._on_config_change)
         self._embedding_model_lock = asyncio.Lock()
         self.api_key = None
         self.embedding_endpoint = None
@@ -2408,6 +2419,13 @@ class VectorStore(Transformer):
     # Embedding model initialisation
     # ------------------------------------------------------------------
 
+    def _on_config_change(self, key: str) -> None:
+        """The configuration service's change event (from its watch thread: only sets a flag)."""
+        from app.config.constants.service import config_node_constants
+
+        if key in (config_node_constants.AI_MODELS.value, "__CLEAR_ALL__"):
+            self._embedding_settings_dirty = True
+
     async def get_embedding_model_instance(self) -> bool:
         """Initialise dense embeddings.
 
@@ -2419,14 +2437,30 @@ class VectorStore(Transformer):
         """
         self.logger.debug("Getting embedding model")
 
+        # Nothing changed since the last look (no change event, inside the safety net): the settings are not read at all. The
+        # placement pin is another setting and is asked again for every record.
+        if (
+            self.dense_embeddings is not None
+            and not self._embedding_settings_dirty
+            and time.monotonic() - self._embedding_checked_at < EMBED_CONFIG_MAX_AGE_SECONDS
+        ):
+            await require_embeddings_placement(self.config_service, self._embedding_entry)
+            return self.is_multimodal_embedding
+
+        # Cleared before the read: a change that arrives while it runs sets the flag again.
+        self._embedding_settings_dirty = False
+
         # Settings never saved means the default model, like an empty list.
-        ai_models = await load_ai_models(self.config_service, max_age_seconds=EMBED_CONFIG_MAX_AGE_SECONDS)
+        ai_models = await load_ai_models(self.config_service)
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
+        self._embedding_entry = (
+            next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
+        )
+        self._embedding_checked_at = time.monotonic()
 
-        # The config is looked up for every record, from the configuration service's cache: an admin-UI change
-        # invalidates the entry (and takes effect from the next record), and the maximum age bounds a change that
-        # arrived while the invalidation subscription was down. Rebuilding the client is not free: it opens a fresh
+        # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
+        # the next record. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
