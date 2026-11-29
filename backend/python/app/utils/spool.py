@@ -1,0 +1,663 @@
+"""Scratch files on disk, owned by one process run.
+
+Two users share this code: the KB push spool (``connectors/sources/localKB/push/spool.py``) and the
+indexing service's record spool below, which holds the body of a large download so the process
+does not keep it in memory.
+
+Run directories
+    A run directory is created under a ``.new-`` name, its ``.alive`` file is locked (``flock``, held
+    for the life of the process), and only then renamed to ``run-<host>-<id>``. The sweeper removes a
+    ``run-`` directory only when it can take that lock (its owner is gone) and the directory is older
+    than a floor, so a live process is never swept, whatever the interleaving. A lock error other than
+    "held" means skip, at any age: a failed probe says nothing about the owner. A descriptor inherited
+    by a forked child keeps a directory alive after its owner died (a leak, never an early delete).
+
+Record spool
+    One ``SpoolHandle`` per record run, made when the download starts and released, synchronously, in
+    the handler's ``finally``. A handle is never trimmed by age while it is live. It never goes into a
+    message payload. A run that cannot take its lock does not spool at all (the body then stays in
+    memory, counted), and a root on a network or memory-backed file system disables the spool.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import errno
+import logging
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from typing import TYPE_CHECKING, Final
+
+from app.utils.env_config import env_int
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+try:
+    import fcntl
+except ImportError:  # no flock on this platform: a run then goes by age only (the record spool is off)
+    fcntl = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+RUN_PREFIX: Final = "run-"
+NEW_PREFIX: Final = ".new-"
+TRASH_PREFIX: Final = ".trash-"
+ALIVE: Final = ".alive"
+DISK_FULL: Final = (errno.ENOSPC, errno.EDQUOT)
+#: File systems where ``flock`` cannot be trusted across processes or hosts, and memory-backed ones where
+#: the spool would count as the container's memory. ``fuse`` matches ``fuse.*`` too.
+UNSAFE_FSTYPE_PREFIXES: Final = ("nfs", "cifs", "smb", "9p", "fuse")
+MEMORY_FSTYPES: Final = ("tmpfs", "ramfs", "devtmpfs")
+
+
+class SpoolFull(Exception):
+    """A write found no room: ENOSPC, an exhausted quota, or the spool budget. Never a reason to hold the body in memory."""
+
+
+class SpoolBudgetFull(SpoolFull):
+    """The spool's byte budget (or its free-space reserve) leaves no room for this record."""
+
+
+class SpoolUnavailable(Exception):
+    """No usable spool file could be opened (no lock, wrong owner, read-only, unsupported file system)."""
+
+
+# ---- run directories -------------------------------------------------------------------------------------
+
+
+def _age(path: str, now: float) -> float | None:
+    try:
+        return now - os.stat(path, follow_symlinks=False).st_mtime
+    except OSError:
+        return None
+
+
+def owner_state(path: str) -> str:
+    """``dead`` (lock taken and released), ``alive`` (held), ``none`` (no lock file), ``error`` (the probe failed)
+    or ``unknown`` (no flock on this platform)."""
+    if fcntl is None:
+        return "unknown"
+    try:
+        fd = os.open(os.path.join(path, ALIVE), os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return "none"
+    except OSError:
+        return "error"
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "alive"
+        except OSError:
+            return "error"
+        return "dead"
+    finally:
+        os.close(fd)
+
+
+def sweep_runs(
+    root: str,
+    *,
+    floor_s: float,
+    no_lock_age_s: float | None,
+    unlockable_age_s: float,
+    leftover_age_s: float,
+    label: str,
+    now: float | None = None,
+) -> int:
+    """Remove the directories of runs that ended; returns how many. Blocking: call it in a thread from the loop.
+
+    ``no_lock_age_s`` is the age at which a ``run-`` directory with no lock file goes; ``None`` never removes
+    one (a spool that does not create lockless runs has none that is not somebody's live run)."""
+    now = time.time() if now is None else now
+    removed = unprobed = 0
+    if not os.path.isdir(root):
+        return 0
+    for entry in os.scandir(root):
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        age = _age(entry.path, now)
+        if age is None:
+            continue
+        name = entry.name
+        if name.startswith(RUN_PREFIX):
+            state = owner_state(entry.path)
+            unprobed += state == "error"
+            doomed = (
+                (state == "dead" and age > floor_s)
+                or (state == "none" and no_lock_age_s is not None and age > no_lock_age_s)
+                or (state == "unknown" and age > unlockable_age_s)
+            )
+        elif name.startswith(NEW_PREFIX):
+            doomed = age > leftover_age_s and owner_state(entry.path) in ("dead", "none")
+        elif name.startswith(TRASH_PREFIX):
+            doomed = age > leftover_age_s
+        else:
+            continue
+        if doomed:
+            shutil.rmtree(entry.path, ignore_errors=True)
+            removed += 1
+    if unprobed:
+        logger.warning("the %s sweep skipped %d run directories whose lock could not be probed", label, unprobed)
+    return removed
+
+
+def spool_report(root: str, mountinfo: str = "/proc/self/mountinfo") -> dict[str, str]:
+    """The file system the spool lives on: ``{"fstype", "mount"}`` ("unknown" when it cannot be read)."""
+    unknown = {"fstype": "unknown", "mount": "unknown"}
+    try:
+        with open(mountinfo, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return unknown
+    target = os.path.realpath(root)
+    best: tuple[int, dict[str, str]] | None = None
+    for line in lines:
+        left, sep, right = line.partition(" - ")
+        fields, rest = left.split(), right.split()
+        if not sep or len(fields) < 5 or not rest:
+            continue
+        mount = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+        inside = target == mount or target.startswith(mount.rstrip("/") + "/")
+        if inside and (best is None or len(mount) >= best[0]):
+            best = (len(mount), {"fstype": rest[0], "mount": mount})
+    return best[1] if best else unknown
+
+
+def fstype_refusal(fstype: str) -> str | None:
+    """Why a file system cannot hold the record spool, or ``None``."""
+    if fstype.startswith(UNSAFE_FSTYPE_PREFIXES):
+        return f"file system {fstype} cannot be trusted with flock"
+    if fstype in MEMORY_FSTYPES:
+        return f"file system {fstype} is memory-backed"
+    return None
+
+
+def _host_tag() -> str:
+    return "".join(c if c.isalnum() or c in ".-" else "_" for c in socket.gethostname())[:40] or "host"
+
+
+class RunDirs:
+    """One process run's locked directory under *root*."""
+
+    def __init__(
+        self,
+        root: str,
+        *,
+        host_in_name: bool = False,
+        require_lock: bool = False,
+        disk_full: Callable[[], BaseException] = SpoolFull,
+    ) -> None:
+        self.root = root
+        self._disk_full = disk_full
+        try:
+            os.makedirs(self.root, mode=0o700, exist_ok=True)
+        except OSError as e:
+            if e.errno in DISK_FULL:
+                raise self._disk_full() from e
+            raise
+        name = uuid.uuid4().hex
+        if host_in_name:
+            name = f"{_host_tag()}-{name}"
+        self.dir = os.path.join(self.root, f"{RUN_PREFIX}{name}")
+        self._lock_fd: int | None = None
+        try:
+            self._create_locked(os.path.join(self.root, f"{NEW_PREFIX}{name}"))
+        except OSError as e:
+            if self._lock_fd is not None:
+                os.close(self._lock_fd)
+                self._lock_fd = None
+            if require_lock:
+                raise SpoolUnavailable(f"the spool run could not take its lock (errno {e.errno})") from e
+            # A full disk here must not fail every push: run without the lock; the sweeper then keeps the
+            # directory for the long age and the push that cannot write answers by itself.
+            logger.warning("the push spool could not take its lock file (errno %s); running without it", e.errno)
+            with contextlib.suppress(OSError):
+                os.makedirs(self.dir, mode=0o700, exist_ok=True)
+
+    def _create_locked(self, tmp: str) -> None:
+        os.makedirs(tmp, mode=0o700)
+        try:
+            fd = os.open(os.path.join(tmp, ALIVE), os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600)
+            if fcntl is not None:
+                self._lock_fd = fd
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                os.close(fd)
+            os.rename(tmp, self.dir)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+    def close(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+        if self._lock_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self._lock_fd)
+            self._lock_fd = None
+
+
+# ---- record spool ----------------------------------------------------------------------------------------
+
+#: A dead owner's directory younger than this stays: the held lock proves liveness, so the floor is short.
+RECORD_FLOOR_S: Final = 60.0
+RECORD_SWEEP_INTERVAL_S: Final = 300.0
+RECORD_LEFTOVER_AGE_S: Final = 3600.0
+#: Worst case for a directory left by a crash: floor plus one sweep interval.
+RECORD_DEAD_DIR_BOUND_S: Final = RECORD_FLOOR_S + RECORD_SWEEP_INTERVAL_S
+DEFAULT_THRESHOLD_BYTES: Final = 16 * 1024 * 1024
+BUDGET_CAP_BYTES: Final = 8 * 1024 ** 3
+FREE_RESERVE_BYTES: Final = 2 * 1024 ** 3
+#: A handle that outgrows its reservation (no length known up front) reserves in steps of this size.
+GROW_STEP_BYTES: Final = 64 * 1024 * 1024
+#: How long a record that found the spool full waits before it is delivered again.
+REQUEUE_DELAY_S: Final = 30.0
+_RETRY_CREATE_AFTER_S: Final = 60.0
+
+
+def spool_threshold_bytes() -> int:
+    """``INDEXING_SPOOL_THRESHOLD_BYTES``: a download at or above this is written to disk (default 16 MiB)."""
+    value = env_int("INDEXING_SPOOL_THRESHOLD_BYTES", DEFAULT_THRESHOLD_BYTES)
+    return value if value > 0 else DEFAULT_THRESHOLD_BYTES
+
+
+def default_spool_dir() -> str:
+    """A subdirectory of the service's data directory, never ``/tmp`` (mode 1777, often memory-backed)."""
+    configured = os.environ.get("INDEXING_SPOOL_DIR")
+    if configured:
+        return configured
+    data = os.environ.get("PIPESHUB_DATA_DIR") or "/data/pipeshub"
+    if not os.path.isdir(data):
+        data = os.path.join(os.path.expanduser("~"), ".pipeshub")
+    return os.path.join(data, "indexing-spool")
+
+
+def default_budget_bytes(root: str) -> int:
+    """``INDEXING_SPOOL_BUDGET_BYTES``, else ``min(25 % of the free space, 8 GiB)``."""
+    configured = env_int("INDEXING_SPOOL_BUDGET_BYTES", 0)
+    if configured > 0:
+        return configured
+    try:
+        st = os.statvfs(root)
+        free = st.f_bavail * st.f_frsize
+    except OSError:
+        return 0
+    return min(free // 4, BUDGET_CAP_BYTES)
+
+
+def _free_bytes(root: str) -> int | None:
+    try:
+        st = os.statvfs(root)
+    except OSError:
+        return None
+    return st.f_bavail * st.f_frsize
+
+
+class SpoolHandle:
+    """One record run's spool file. ``release()`` is synchronous and idempotent: it closes and unlinks the
+    file and gives back the reservation. A handle is never put in a payload and never age-trimmed while live."""
+
+    def __init__(self, spool: RecordSpool, path: str, fd: int, reserved: int) -> None:
+        self._spool = spool
+        self.path = path
+        self._fd: int | None = fd
+        self.reserved = reserved
+        self.size = 0
+        self.released = False
+        self._lock = threading.Lock()
+
+    def write(self, data: bytes | memoryview) -> None:
+        """Append *data*. Blocking: call it in a thread from the loop."""
+        if self.released or self._fd is None:
+            raise SpoolUnavailable("the spool file is closed")
+        need = self.size + len(data)
+        if need > self.reserved:
+            self._spool._grow(self, need)
+        try:
+            view = memoryview(data)
+            while view:
+                n = os.write(self._fd, view)
+                view = view[n:]
+        except OSError as e:
+            if e.errno in DISK_FULL:
+                raise SpoolFull("the spool volume is full") from e
+            raise
+        self.size = need
+
+    def close_writer(self) -> None:
+        with self._lock:
+            if self._fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(self._fd)
+                self._fd = None
+
+    def read_bytes(self) -> bytes:
+        """The whole file. Blocking. Until the parsers take a file, this is the one copy a parse holds."""
+        with open(self.path, "rb") as f:
+            return f.read()
+
+    def release(self) -> None:
+        """Remove the file and give back the reservation. Synchronous: safe in a ``finally`` on cancellation."""
+        with self._lock:
+            if self.released:
+                return
+            self.released = True
+            if self._fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(self._fd)
+                self._fd = None
+        with contextlib.suppress(OSError):
+            os.unlink(self.path)
+        self._spool._give_back(self.reserved)
+        self.reserved = 0
+
+
+class RecordSpool(RunDirs):
+    """The indexing service's record spool: a locked run directory plus a byte budget."""
+
+    def __init__(self, root: str, *, budget_bytes: int | None = None, host_in_name: bool = True) -> None:
+        super().__init__(root, host_in_name=host_in_name, require_lock=True)
+        self.fstype = spool_report(root)
+        self.budget = default_budget_bytes(root) if budget_bytes is None else budget_bytes
+        self._reserved = 0
+        self._budget_lock = threading.Lock()
+        self._sweeper: asyncio.Task[None] | None = None
+
+    @property
+    def reserved_bytes(self) -> int:
+        return self._reserved
+
+    def reserve(self, nbytes: int) -> None:
+        """Take *nbytes* of the budget, or raise ``SpoolBudgetFull``. Also refuses when the volume's free space
+        after this record would drop under the reserve."""
+        with self._budget_lock:
+            if self._reserved + nbytes > self.budget:
+                raise SpoolBudgetFull("the spool budget is spent")
+            free = _free_bytes(self.root)
+            if free is not None and free - nbytes < FREE_RESERVE_BYTES:
+                raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
+            self._reserved += nbytes
+
+    def _give_back(self, nbytes: int) -> None:
+        with self._budget_lock:
+            self._reserved = max(0, self._reserved - nbytes)
+
+    def _grow(self, handle: SpoolHandle, need: int) -> None:
+        step = max(GROW_STEP_BYTES, need - handle.reserved)
+        self.reserve(step)
+        handle.reserved += step
+
+    def open_handle(self, size_hint: int | None) -> SpoolHandle:
+        """A new spool file for one record, with *size_hint* bytes reserved (a threshold's worth when unknown).
+
+        ``SpoolBudgetFull`` / ``SpoolFull``: no room, the record waits. ``SpoolUnavailable``: this file cannot be
+        opened, so the record holds its body in memory instead (decided here, before any byte arrives)."""
+        want = size_hint if size_hint and size_hint > 0 else spool_threshold_bytes()
+        self.reserve(want)
+        path = os.path.join(self.dir, f"{uuid.uuid4().hex}.rec")
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o600)
+        except OSError as e:
+            self._give_back(want)
+            if e.errno in DISK_FULL:
+                raise SpoolFull("the spool volume is full") from e
+            raise SpoolUnavailable(f"the spool file could not be opened (errno {e.errno})") from e
+        return SpoolHandle(self, path, fd, want)
+
+    def ensure_sweeper(self, interval_s: float = RECORD_SWEEP_INTERVAL_S) -> None:
+        """Start, once per loop, the periodic sweep of other runs' dead directories. Call from the running loop.
+
+        Only dead owners' directories are touched: nothing here trims a live run's files by age."""
+        task = self._sweeper
+        if task is not None and not task.done() and not task.get_loop().is_closed():
+            return
+        from app.core.org_context import spawn_detached
+
+        self._sweeper = spawn_detached(_sweep_loop(self, interval_s), name="indexing-spool-sweep")
+
+    def stop_sweeper(self) -> None:
+        if self._sweeper is not None:
+            with contextlib.suppress(RuntimeError):  # its loop may be closed at exit
+                self._sweeper.cancel()
+            self._sweeper = None
+
+    def sweep(self, now: float | None = None) -> int:
+        return sweep_runs(
+            self.root,
+            floor_s=RECORD_FLOOR_S,
+            no_lock_age_s=None,
+            unlockable_age_s=86400.0,
+            leftover_age_s=RECORD_LEFTOVER_AGE_S,
+            label="indexing spool",
+            now=now,
+        )
+
+
+async def _sweep_loop(spool: RecordSpool, interval_s: float) -> None:
+    while True:
+        try:
+            removed = await asyncio.to_thread(spool.sweep)
+            if removed:
+                logger.info("the indexing spool sweep removed %d leftover entries", removed)
+        except Exception as e:  # the timer must outlive any one failure
+            logger.warning("the indexing spool sweep failed: %s", type(e).__name__)
+        await asyncio.sleep(interval_s * random.uniform(0.9, 1.1))
+
+
+def lock_selftest(spool: RecordSpool, timeout_s: float = 20.0) -> bool:
+    """Whether a second process is refused the run's lock (a file system that grants ``flock`` to everyone would
+    let a sibling sweep a live run). Run once at start, on the real directory."""
+    if fcntl is None:
+        return False
+    code = (
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+        "try:\n"
+        "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "except BlockingIOError:\n"
+        "    sys.exit(0)\n"
+        "sys.exit(3)\n"
+    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", code, os.path.join(spool.dir, ALIVE)],
+            timeout=timeout_s, check=False, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+# ---- the process's record spool, and its counters --------------------------------------------------------
+
+class _State:
+    """The process's one record spool and its counters."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.spool: RecordSpool | None = None
+        self.disabled_reason: str | None = None
+        self.retry_at = 0.0
+        self.fallbacks = 0
+        self.atexit_registered = False
+
+
+_state = _State()
+
+
+def _try_create(root: str) -> RecordSpool:
+    spool = RecordSpool(root)
+    refusal = fstype_refusal(spool.fstype["fstype"])
+    if refusal is None and not lock_selftest(spool):
+        refusal = "a second process could take the run's lock"
+    if refusal is not None:
+        spool.close()
+        raise SpoolUnavailable(refusal)
+    return spool
+
+
+def get_record_spool() -> RecordSpool | None:
+    """This process's record spool, made at first use, or ``None`` when it cannot be used (the record then holds its
+    body in memory; see ``note_fallback``). A failure is retried after a minute."""
+    st = _state
+    with st.lock:
+        if st.spool is not None:
+            return st.spool
+        if time.monotonic() < st.retry_at:
+            return None
+        root = default_spool_dir()
+        try:
+            st.spool = _try_create(root)
+        except (SpoolUnavailable, SpoolFull, OSError) as e:
+            st.disabled_reason = str(e) or type(e).__name__
+            st.retry_at = time.monotonic() + _RETRY_CREATE_AFTER_S
+            logger.warning("the indexing spool is off, large downloads stay in memory: %s", st.disabled_reason)
+            return None
+        st.disabled_reason = None
+        if not st.atexit_registered:
+            atexit.register(close_record_spool)
+            st.atexit_registered = True
+        with contextlib.suppress(OSError):
+            removed = st.spool.sweep()
+            if removed:
+                logger.info("the indexing spool sweep removed %d leftover entries", removed)
+        logger.info(
+            "the indexing spool is on %s (%s), budget %d bytes",
+            st.spool.fstype["fstype"], st.spool.fstype["mount"], st.spool.budget,
+        )
+        return st.spool
+
+
+def close_record_spool() -> None:
+    """Remove this run's directory (shutdown)."""
+    with _state.lock:
+        spool, _state.spool = _state.spool, None
+    if spool is not None:
+        spool.stop_sweeper()
+        spool.close()
+
+
+def set_record_spool(spool: RecordSpool | None) -> None:
+    """Install *spool* as the process's (tests, and a service that builds its own)."""
+    with _state.lock:
+        _state.spool = spool
+        _state.retry_at = 0.0
+
+
+def note_fallback(reason: str) -> None:
+    """A record that was to spool holds its body in memory: counted, and warned about once."""
+    with _state.lock:
+        _state.fallbacks += 1
+        first = _state.fallbacks == 1
+        _state.disabled_reason = _state.disabled_reason or reason
+    if first:
+        logger.warning("a large download is held in memory, the indexing spool is not usable: %s", reason)
+
+
+def spool_fallback_total() -> int:
+    return _state.fallbacks
+
+
+def reset_counters() -> None:
+    with _state.lock:
+        _state.fallbacks = 0
+        _state.disabled_reason = None
+        _state.retry_at = 0.0
+
+
+def spool_status() -> dict[str, object]:
+    """The ``/health`` field: whether the spool is usable, where, and how often it was bypassed."""
+    st = _state
+    spool = st.spool
+    if spool is None:
+        return {"enabled": False, "reason": st.disabled_reason or "not started", "fallbackTotal": st.fallbacks}
+    return {
+        "enabled": True,
+        "dir": spool.dir,
+        "fstype": spool.fstype["fstype"],
+        "budgetBytes": spool.budget,
+        "reservedBytes": spool.reserved_bytes,
+        "fallbackTotal": st.fallbacks,
+    }
+
+
+# ---- the body of one download ----------------------------------------------------------------------------
+
+
+class BodySink:
+    """Collects one download body: in memory below the threshold, in a spool file at or above it.
+
+    ``begin`` is told the length when the response says it; with a length at or above the threshold the spool file
+    is opened before any byte arrives, and that is where the fallback to memory is decided. With no length the body
+    is held until it reaches the threshold and then moved to the file. ``SpoolFull`` (also mid-download) is never
+    answered with memory. One sink per attempt: ``discard`` leaves nothing behind."""
+
+    def __init__(self, *, size_hint: int | None = None, threshold: int | None = None) -> None:
+        self.threshold = spool_threshold_bytes() if threshold is None else threshold
+        self._hint = size_hint
+        self._mem: bytearray | None = bytearray()
+        self.handle: SpoolHandle | None = None
+        self._no_spool = False
+        self.total = 0
+
+    def _open(self, size: int | None) -> bool:
+        spool = get_record_spool()
+        if spool is None:
+            note_fallback("no usable spool")
+            return False
+        try:
+            self.handle = spool.open_handle(size)
+            with contextlib.suppress(RuntimeError):  # not on a loop (a thread): the next record starts it
+                spool.ensure_sweeper()
+        except SpoolUnavailable as e:
+            note_fallback(str(e))
+            return False
+        return True
+
+    def begin(self, content_length: int | None) -> None:
+        size = content_length if content_length and content_length > 0 else self._hint
+        if size is not None and size >= self.threshold and not self._open(size):
+            self._no_spool = True
+
+    async def write(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        if self.handle is not None:
+            await asyncio.to_thread(self.handle.write, chunk)
+            return
+        assert self._mem is not None
+        self._mem.extend(chunk)
+        if len(self._mem) >= self.threshold and not self._no_spool:
+            if not self._open(None):
+                self._no_spool = True
+                return
+            pending, self._mem = bytes(self._mem), bytearray()
+            try:
+                await asyncio.to_thread(self.handle.write, pending)  # type: ignore[union-attr]
+            finally:
+                del pending
+
+    def finish(self) -> bytes | SpoolHandle:
+        if self.handle is not None:
+            self.handle.close_writer()
+            handle, self.handle = self.handle, None
+            self._mem = None
+            return handle
+        mem, self._mem = self._mem, None
+        return bytes(mem or b"")
+
+    def discard(self) -> None:
+        """Drop the partial body: the file is removed and the reservation given back. Safe to call twice."""
+        self._mem = None
+        handle, self.handle = self.handle, None
+        if handle is not None:
+            handle.release()
