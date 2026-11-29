@@ -691,7 +691,7 @@ export class RunModel {
           personWaitWindowMs({}, waitForPersonMs()),
         );
         run.deadline = held.absoluteDeadlineAt;
-        run.workLeft = held.workLeftMs;
+        run.workLeft = held.workLeftMs ?? null;
         leave('waiting_approval');
         run.attempts = 0;
         return;
