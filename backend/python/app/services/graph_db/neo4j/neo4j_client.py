@@ -35,7 +35,7 @@ from neo4j.exceptions import (
 from app.exceptions.graph_db_exceptions import MEMORY_LIMIT_CODES, GraphMemoryLimitError
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class
-from app.utils.db_query_log import query_logged
+from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -872,9 +872,18 @@ class Neo4jClient:
     @staticmethod
     async def _rows(result: "AsyncResult", *, plain: bool) -> list[dict[str, Any]]:
         if not plain:
-            return await result.data()
-        keys = result.keys()
-        return [dict(zip(keys, values)) for values in await result.values()]
+            rows = await result.data()
+        else:
+            keys = result.keys()
+            rows = [dict(zip(keys, values)) for values in await result.values()]
+        # What the server spent, for the slow-query record: tells a heavy statement from one that waited for a pooled
+        # connection or the event loop.
+        try:
+            summary = await result.consume()
+            note_server_ms((summary.result_available_after or 0) + (summary.result_consumed_after or 0))
+        except Exception:
+            pass  # a timing never fails the query
+        return rows
 
     async def _run_autocommit(
         self, query: str, parameters: dict[str, Any], *, plain: bool = False, timeout: float | None = None,

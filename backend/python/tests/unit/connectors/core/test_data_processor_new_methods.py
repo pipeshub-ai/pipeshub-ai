@@ -331,7 +331,6 @@ class TestDelegateMethods:
             connector_id="conn-1",
             status_filters=None,
             limit=None,
-            offset=0,
             record_group_id="rg-1",
             is_placeholder=True,
             after_key=None,

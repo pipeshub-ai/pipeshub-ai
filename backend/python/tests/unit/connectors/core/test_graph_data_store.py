@@ -388,7 +388,7 @@ class TestGraphTransactionStore:
 
     @pytest.mark.asyncio
     async def test_get_records_by_status(self, tx_store, mock_graph_provider) -> None:
-        result = await tx_store.get_records_by_status("org1", "conn1", ["active"], limit=10, offset=0)
+        result = await tx_store.get_records_by_status("org1", "conn1", ["active"], limit=10)
         assert result == []
         mock_graph_provider.get_records_by_status.assert_awaited_once()
 

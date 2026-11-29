@@ -1,0 +1,131 @@
+"""A connector's record listing (``get_records_by_status``) on PostgreSQL: keyset pages that cost what they return.
+
+The listing used to read the type of every record of the connector before it limited the page. These tests seed one connector
+among others, walk it by ``after_key``, and gate the statement's plan by how many records it reads for a page at depth, not by time.
+Needs a migrated database: PG_CORE_URL, PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from tests.support import plan_gate
+
+from .pg_support import OrgBound, StandInProvider, new_org
+from .test_lookups import raw
+
+pytestmark = pytest.mark.integration
+
+PAGE = 50
+MINE, OTHER = 600, 600
+
+
+async def _seed(p: OrgBound, connector: str, n: int, *, prefix: str, status_of=lambda i: "QUEUED" if i % 3 else "COMPLETED") -> list[str]:
+    keys = [f"{prefix}{i:05d}" for i in range(n)]
+    await p.batch_upsert_nodes([raw(p.org, k, connectorId=connector, indexingStatus=status_of(i)) for i, k in enumerate(keys)], "records")
+    await p.batch_upsert_nodes([{"_key": k, "isFile": True, "extension": "txt", "mimeType": "text/plain"} for k in keys], "files")
+    await p.batch_create_edges(
+        [{"from_id": k, "from_collection": "records", "to_id": k, "to_collection": "files"} for k in keys], "isOfType")
+    return keys
+
+
+@pytest.fixture
+async def world(pg_db):
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    mine = await _seed(p, "c1", MINE, prefix="m")
+    await _seed(p, "c2", OTHER, prefix="o")
+    return p, mine
+
+
+async def _walk(p: OrgBound, statuses, **kw) -> list[str]:
+    seen, after = [], None
+    while page := await p.get_records_by_status(p.org, "c1", statuses, limit=PAGE, after_key=after, **kw):
+        seen += [r.id for r in page]
+        after = page[-1].id
+    return seen
+
+
+async def test_the_walk_returns_each_record_of_the_connector_once_in_id_order(world) -> None:
+    p, mine = world
+    assert await _walk(p, None) == sorted(mine)
+
+
+async def test_a_status_filter_walk_returns_exactly_that_status(world) -> None:
+    p, mine = world
+    done = [k for i, k in enumerate(mine) if i % 3 == 0]
+    assert await _walk(p, ["COMPLETED"]) == sorted(done)
+    assert await _walk(p, ["COMPLETED", "QUEUED"]) == sorted(mine)
+    assert await _walk(p, ["NOT_STARTED"]) == []
+
+
+async def test_a_record_that_leaves_the_filter_during_the_walk_does_not_make_it_skip_a_neighbour(world) -> None:
+    p, mine = world
+    seen, after, moved = [], None, False
+    while page := await p.get_records_by_status(p.org, "c1", ["QUEUED"], limit=PAGE, after_key=after):
+        seen += [r.id for r in page]
+        after = page[-1].id
+        if not moved:   # the first page's records finish indexing while the walk is in progress
+            moved = True
+            await p.update_indexing_status_for_record_ids(seen[:], "COMPLETED")
+    queued = sorted(k for i, k in enumerate(mine) if i % 3)
+    assert seen == queued
+
+
+async def test_an_offset_is_refused(world) -> None:
+    p, _ = world
+    with pytest.raises(ValueError, match="after_key"):
+        await p.get_records_by_status(p.org, "c1", None, limit=PAGE, offset=PAGE)
+
+
+async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan gate: the isOfType edges are read once per record of the page (plus the existence probe), never per record of the connector."""
+    p, mine = world
+    sent: list[tuple[str, tuple]] = []
+    inner = p._p
+    original = inner._lrows
+
+    async def spy(sql, *args, **kw):
+        if "graph.get_records_by_status" in sql:
+            sent.append((sql, args))
+        return await original(sql, *args, **kw)
+    monkeypatch.setattr(inner, "_lrows", spy)
+    await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2])
+    (sql, args), = sent
+
+    async def explain(tx) -> str:
+        return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
+    plan = plan_gate.root(await p._q(explain, None))
+    edge_loops = sum(n.get("Actual Loops", 1) for n in plan_gate.scans(plan, "edges"))
+    # the probe stops at the first edge of a record, and the type read takes one: a few reads per record of the page
+    assert edge_loops <= 3 * PAGE, f"{edge_loops} edge reads for a page of {PAGE} (the connector holds {MINE})"
+
+
+async def test_a_run_of_records_with_no_type_is_skipped_and_every_page_is_full(world) -> None:
+    p, mine = world
+    untyped = [f"m00100x{j:03d}" for j in range(3 * PAGE)]
+    await p.batch_upsert_nodes([raw(p.org, k, connectorId="c1", indexingStatus="QUEUED") for k in untyped], "records")
+    first = await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[99])
+    assert [r.id for r in first] == sorted(mine)[100:100 + PAGE]
+    assert await _walk(p, None) == sorted(mine)
+
+
+async def test_a_repeated_status_is_one_status_and_a_none_is_refused(world) -> None:
+    p, mine = world
+    assert await _walk(p, ["QUEUED", "QUEUED"]) == await _walk(p, ["QUEUED"])
+    with pytest.raises(ValueError, match="None"):
+        await p.get_records_by_status(p.org, "c1", [None], limit=PAGE)
+
+
+async def test_a_multi_status_walk_over_keys_of_mixed_case_lists_each_record_once(pg_db) -> None:
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    keys = ["A1", "a2", "B3", "b4", "C5", "c6", "D7", "d8"]
+    await p.batch_upsert_nodes([raw(p.org, k, connectorId="c1", indexingStatus="QUEUED" if i % 2 else "FAILED") for i, k in enumerate(keys)], "records")
+    await p.batch_upsert_nodes([{"_key": k, "isFile": True, "extension": "txt", "mimeType": "text/plain"} for k in keys], "files")
+    await p.batch_create_edges([{"from_id": k, "from_collection": "records", "to_id": k, "to_collection": "files"} for k in keys], "isOfType")
+    for page in (1, 2, 3, 5):
+        seen, after = [], None
+        while rows := await p.get_records_by_status(p.org, "c1", ["QUEUED", "FAILED"], limit=page, after_key=after):
+            seen += [r.id for r in rows]
+            after = rows[-1].id
+        assert sorted(seen) == sorted(keys) and len(seen) == len(set(seen)), (page, seen)

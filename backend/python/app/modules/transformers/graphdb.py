@@ -693,6 +693,20 @@ class GraphDBTransformer(Transformer):
 
             record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
 
+            # The edges to the shared taxonomy nodes (a department, a category, a language, a topic is linked
+            # by every record that has it) are written last, in this order, just before the transaction
+            # commits. Creating an edge locks its target until the commit, so a hub edge written first made
+            # every concurrent classification queue on the hub for the rest of its transaction (1.6 s waits
+            # holding the record's own lock, which blocked the record's status writes). Written last, the
+            # hub is held for the commit only. The fixed order covers the edges it creates; the stale edges
+            # each kind then deletes are not ordered, so a re-classification that swaps two hubs in opposite
+            # orders can still deadlock on Neo4j (the retry recovers it).
+            hub_edges: list[Any] = []
+
+            async def write_hub_edges() -> None:
+                for write in hub_edges:
+                    await write()
+
             # --- Reconcile department edges ---
             new_dept_tos: Dict[str, str] = {}
             for department in metadata.departments or []:
@@ -719,11 +733,10 @@ class GraphDBTransformer(Transformer):
                     self.logger.warning(f"⚠️ No department found for: {department}")
 
             if metadata.departments is not None:
-                await self._reconcile_edges(
+                hub_edges.append(lambda: self._reconcile_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_DEPARTMENT.value,
-                    new_dept_tos, "department",
-                )
+                    CollectionNames.BELONGS_TO_DEPARTMENT.value, new_dept_tos, "department",
+                ))
 
             # --- Reconcile category edges ---
             new_cat_tos: Dict[str, str] = {}
@@ -816,11 +829,10 @@ class GraphDBTransformer(Transformer):
 
             # Reconcile category edges (convert set to dict for _reconcile_edges)
             if primary_category:
-                await self._reconcile_edges(
+                hub_edges.append(lambda: self._reconcile_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_CATEGORY.value,
-                    new_cat_tos, "category", extracted_names=cat_extracted,
-                )
+                    CollectionNames.BELONGS_TO_CATEGORY.value, new_cat_tos, "category", extracted_names=cat_extracted,
+                ))
 
             # --- Reconcile language edges ---
             new_lang_tos: Dict[str, str] = {}
@@ -843,11 +855,10 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.languages is not None:
-                await self._reconcile_edges(
+                hub_edges.append(lambda: self._reconcile_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_LANGUAGE.value,
-                    new_lang_tos, "language", extracted_names=lang_extracted,
-                )
+                    CollectionNames.BELONGS_TO_LANGUAGE.value, new_lang_tos, "language", extracted_names=lang_extracted,
+                ))
 
             # --- Reconcile topic edges ---
             new_topic_tos: Dict[str, str] = {}
@@ -870,16 +881,16 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.topics is not None:
-                await self._reconcile_edges(
+                hub_edges.append(lambda: self._reconcile_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_TOPIC.value,
-                    new_topic_tos, "topic", extracted_names=topic_extracted,
-                )
+                    CollectionNames.BELONGS_TO_TOPIC.value, new_topic_tos, "topic", extracted_names=topic_extracted,
+                ))
 
             self.logger.debug(
                 "🚀 Metadata saved successfully for document"
             )
             if not write_status:
+                await write_hub_edges()
                 return touched_entities
 
             # Update only extractionStatus — indexingStatus is managed
@@ -908,7 +919,8 @@ class GraphDBTransformer(Transformer):
                     "⚠️ Failed to update extraction status for record %s - record may not exist",
                     record_id,
                 )
-                return touched_entities
+            await write_hub_edges()
+            return touched_entities
 
         except Exception as e:
             # execute_idempotent_in_transaction retries and logs write conflicts.

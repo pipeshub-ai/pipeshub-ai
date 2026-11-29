@@ -131,6 +131,20 @@ def query_ended(
         pass  # a log record never breaks the query
 
 
+# The milliseconds the server itself spent on the statements of the call being timed (``db.query.slow`` says it as
+# ``server_ms``): a call that took 900 ms of which the server spent 1 was waiting for a pooled connection or for the
+# event loop, not running a query. A holder, not a value: the client may run the statement in another task, whose
+# context is a copy.
+_server_ms: ContextVar[list[int] | None] = ContextVar("db_query_server_ms", default=None)
+
+
+def note_server_ms(ms: int) -> None:
+    """Called by a client with the server-side time of one statement it ran for the call being timed."""
+    holder = _server_ms.get()
+    if holder is not None:
+        holder.append(max(0, int(ms)))
+
+
 def query_logged(
     backend: str, op: str, *, describe: Describe, skip: tuple[str, ...],
 ) -> Callable[[Callable[..., Awaitable[_T]]], Callable[..., Awaitable[_T]]]:
@@ -142,14 +156,19 @@ def query_logged(
         @functools.wraps(method)
         async def run(self: Any, *args: object, **kwargs: object) -> _T:  # noqa: ANN401
             started = time.perf_counter()
+            holder: list[int] = []
+            token = _server_ms.set(holder)
             try:
                 result = await method(self, *args, **kwargs)
             except Exception as e:
                 query_ended(self.logger, backend, op, started, e, describe=describe, skip=skip)
                 raise
+            finally:
+                _server_ms.reset(token)
             threshold = slow_query_ms()
             if threshold and (time.perf_counter() - started) * 1000 >= threshold:
-                query_ended(self.logger, backend, op, started, describe=describe, skip=skip)
+                extra = {"server_ms": sum(holder)} if holder else {}
+                query_ended(self.logger, backend, op, started, describe=describe, skip=skip, **extra)
             return result
         return run
     return wrap

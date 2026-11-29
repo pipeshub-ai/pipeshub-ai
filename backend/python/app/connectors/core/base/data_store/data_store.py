@@ -155,7 +155,6 @@ class BaseDataStore(ABC):
         connector_id: str,
         status_filters: list[str],
         limit: Optional[int] = None,
-        offset: int = 0,
         record_group_id: Optional[str] = None,
         is_placeholder: Optional[bool] = None,
         after_key: Optional[str] = None,

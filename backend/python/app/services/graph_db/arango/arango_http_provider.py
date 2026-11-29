@@ -7174,6 +7174,33 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception as e:
             raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
 
+    # ERROR_QUERY_FORCED_INDEX_HINT_UNPOSSIBLE: the statement forces an index the server cannot use (it was dropped or rebuilt).
+    _FORCED_HINT_REFUSED = 1593
+    # How long "there is no such index" is believed before the indexes are read again (a provider that starts before the schema).
+    _INDEX_MISS_RECHECK_SECONDS = 30.0
+
+    async def _records_index_hint(self, fields: list[str]) -> str:
+        """``OPTIONS {...}`` that makes a records scan use the persistent index on exactly ``fields``, "" when there is none.
+
+        The index is found by its fields, not its name: one that existed before a name was asked for keeps the name the
+        server gave it. A name found is kept; "there is none" is kept for ``_INDEX_MISS_RECHECK_SECONDS`` only, so a schema
+        created after this process started is picked up. A store whose indexes cannot be read answers "" (the planner decides)."""
+        cache = self.__dict__.setdefault("_records_index_names", {})
+        key = tuple(fields)
+        entry = cache.get(key)
+        if entry is None or (entry[0] is None and time.monotonic() - entry[1] >= self._INDEX_MISS_RECHECK_SECONDS):
+            try:
+                indexes = await self.http_client.get_indexes(CollectionNames.RECORDS.value)
+            except Exception:
+                return ""
+            name = next((i["name"] for i in indexes if i.get("type") == "persistent" and i.get("fields") == fields and i.get("name")), None)
+            entry = cache[key] = (name, time.monotonic())
+        return f'OPTIONS {{ indexHint: "{entry[0]}", forceIndexHint: true }}' if entry[0] else ""
+
+    def _forget_records_index(self, fields: list[str]) -> None:
+        """The index named for ``fields`` is gone: look for it again on the next call."""
+        self.__dict__.setdefault("_records_index_names", {}).pop(tuple(fields), None)
+
     async def get_records_by_status(
         self,
         org_id: str,
@@ -7203,9 +7230,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         self.logger.debug(f"Retrieving records for connector {connector_id} with status filters: {status_filters}, limit: {limit}, offset: {offset}, after_key: {after_key}")
 
+        if offset:
+            raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         status_attr = record_status_field(status_field)
-        limit_clause = "LIMIT @offset, @limit" if limit else ""
-        after_key_clause = "FILTER record._key > @after_key" if after_key else ""
+        if any(x is None for x in status_filters or []):
+            raise ValueError("status_filters holds a None: pass None or [] for any status")
+        statuses = list(dict.fromkeys(status_filters or []))
+        limit_clause = "LIMIT @limit" if limit else ""
         exclude_clause = (
             "FILTER record.indexingStatus NOT IN @exclude_statuses"
             if exclude_statuses
@@ -7223,7 +7254,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         bind_vars = {
             "org_id": org_id,
             "connector_id": connector_id,
-            "status_filters": status_filters,
         }
 
         record_group_clause = ""
@@ -7270,54 +7300,97 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         else:
             type_doc_expr = "null"
 
-        query = f"""
-        FOR record IN {CollectionNames.RECORDS.value}
-            FILTER record.orgId == @org_id
-                AND record.connectorId == @connector_id
-                AND (@status_filters == null OR LENGTH(@status_filters) == 0 OR record.{status_attr} IN @status_filters)
+        # Limited in index order BEFORE the type is read: the edge and type-document lookups run on one page,
+        # not on every record of the connector. A status filter is one seek per status of
+        # [orgId, connectorId, indexingStatus, _key], united and sorted once IN the store (so the page's end and
+        # the next `_key > @after_key` use the same collation); with no filter [connectorId, _key] is read in
+        # order. The index is named in the statement: left to its statistics the planner picks the status index
+        # for a no-filter page and sorts the rest of the connector.
+        per_status = bool(statuses) and status_attr == "indexingStatus"
+        hint_fields = ["orgId", "connectorId", "indexingStatus", "_key"] if per_status else ["connectorId", "_key"]
+        hint = await self._records_index_hint(hint_fields)
+        records = CollectionNames.RECORDS.value
+        scan_filters = f"""FILTER record.connectorId == @connector_id
+                AND record.orgId == @org_id
+                <<STATUS>>
                 AND {aql_record_visibility("record", visibility)}
                 {record_group_clause}
                 {placeholder_clause}
             {exclude_clause}
-            {after_key_clause}
-
-            LET typeDoc = (
+            FILTER record._key > @after_key"""
+        typed_tail = f"""LET typeDoc = (
                 {type_doc_expr}
             )
-            FILTER typeDoc != null
-
-            SORT record._key
-            {limit_clause}
-
             RETURN {{
                 record: record,
                 typeDoc: typeDoc
-            }}
+            }}"""
+        if per_status:
+            names = [f"s{i}" for i in range(len(statuses))]
+            subqueries = "\n".join(
+                f"""LET {name} = (FOR record IN {records} {hint}
+            {scan_filters.replace("<<STATUS>>", f"AND record.indexingStatus == @status{i}")}
+            SORT record._key
+            {limit_clause}
+            RETURN record)"""
+                for i, name in enumerate(names)
+            )
+            for i, status in enumerate(statuses):
+                bind_vars[f"status{i}"] = status
+            query = f"""
+        {subqueries}
+        FOR record IN {names[0] if len(names) == 1 else "UNION(" + ", ".join(names) + ")"}
+            SORT record._key
+            {limit_clause}
+            {typed_tail}
         """
-
-        if limit:
-            bind_vars["limit"] = limit
-            bind_vars["offset"] = offset
-        if after_key:
-            bind_vars["after_key"] = after_key
+        else:
+            status_pred = f"AND record.{status_attr} IN @status_filters" if statuses else ""
+            if statuses:
+                bind_vars["status_filters"] = statuses
+            query = f"""
+        FOR record IN {records} {hint}
+            {scan_filters.replace("<<STATUS>>", status_pred)}
+            SORT record._key
+            {limit_clause}
+            {typed_tail}
+        """
         if exclude_statuses:
             bind_vars["exclude_statuses"] = exclude_statuses
 
-        try:
-            results = await self.http_client.execute_aql(query, bind_vars, transaction)
-        except Exception as e:
-            raise GraphQueryError(
-                f"Could not list records for connector {connector_id}: {e}"
-            ) from e
-
-        # Convert raw DB results to properly typed Record instances
-        typed_records = []
-        for result in results:
-            record = self._create_typed_record_from_arango(
-                result["record"],
-                result.get("typeDoc")
+        base = dict(bind_vars)
+        base["after_key"] = after_key or ""
+        if limit:
+            base["limit"] = limit
+        # A record whose type cannot be read (no edge, or the edge points at a deleted document) is not listed. It is
+        # left out after the limit, so a chunk may come back short of the limit with records still to read: the next
+        # chunk starts after the last record scanned, until the page is full or the records run out.
+        typed_records: list[Record] = []
+        chunk = dict(base)
+        while True:
+            try:
+                try:
+                    results = await self.http_client.execute_aql(query, chunk, transaction)
+                except Exception as refused:
+                    # The forced index was dropped after its name was found: read without the hint, look the index up again later.
+                    if hint and getattr(refused, "error_num", None) == self._FORCED_HINT_REFUSED:
+                        self._forget_records_index(hint_fields)
+                        query, hint = query.replace(hint, ""), ""
+                        results = await self.http_client.execute_aql(query, chunk, transaction)
+                    else:
+                        raise
+            except Exception as e:
+                raise GraphQueryError(
+                    f"Could not list records for connector {connector_id}: {e}"
+                ) from e
+            typed_records.extend(
+                self._create_typed_record_from_arango(result["record"], result["typeDoc"])
+                for result in results if result.get("typeDoc") is not None
             )
-            typed_records.append(record)
+            if not limit or len(results) < chunk["limit"] or len(typed_records) >= limit:
+                break
+            chunk["after_key"] = results[-1]["record"]["_key"]
+            chunk["limit"] = limit - len(typed_records)
 
         self.logger.debug(f"✅ Successfully retrieved {len(typed_records)} typed records for connector {connector_id}")
         return typed_records

@@ -171,6 +171,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_holds_vrid,
     cypher_live_record,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
@@ -922,6 +923,9 @@ _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
+# A connector's record listing reads its records in id order: by (connector, id), or (connector, status, id) for a status filter.
+_CONNECTOR_KEY_INDEX = "record_connector_id_key"
+_CONNECTOR_KEY_HINT = "USING INDEX r:Record(connectorId, id)"
 
 
 def _record_ids_by_type_page(hint: str) -> str:
@@ -5393,14 +5397,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         An empty list means no record matched; a listing that could not be read
         raises GraphQueryError. A status_field that is not a record status
         field raises ValueError before any query runs."""
+        if offset:
+            raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         status_attr = record_status_field(status_field)
-        limit_clause = f"SKIP {offset} LIMIT {limit}" if limit else ""
-        after_key_clause = "AND r.id > $after_key" if after_key else ""
+        page_clause = "LIMIT $limit" if limit else ""
         # NOT (null IN list) is null in Cypher, which would drop a record with no indexingStatus.
         exclude_clause = (
             "AND NOT coalesce(r.indexingStatus, '') IN $exclude_statuses" if exclude_statuses else ""
         )
-
         record_group_clause = "AND r.recordGroupId = $record_group_id" if record_group_id else ""
         if is_placeholder is True:
             placeholder_clause = "AND coalesce(r.isPlaceholder, false) = true"
@@ -5409,35 +5413,68 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         else:
             placeholder_clause = ""
 
-        query = f"""
-        MATCH (r:Record)
-        WHERE r.orgId = $org_id
-          AND r.connectorId = $connector_id
-          AND ($status_filters IS NULL OR size($status_filters) = 0 OR r.{status_attr} IN $status_filters)
-          AND {cypher_record_visibility("r", visibility)}
-          {record_group_clause}
-          {placeholder_clause}
-          {exclude_clause}
-          {after_key_clause}
+        # The records are limited in index order BEFORE their type is read: the type expand and the
+        # collect run on one page, not on every record of the connector (3.8M db hits per page at 300k
+        # records). A status filter is a seek of the (connector, status, id) index, one per status,
+        # merged by id; with no filter the (connector, id) index is read in order.
+        if any(s is None for s in status_filters or []):
+            raise ValueError("status_filters holds a None: pass None or [] for any status")
+        statuses = list(dict.fromkeys(status_filters or []))
+        if statuses and status_attr == "indexingStatus":
+            unwind, scope = "UNWIND $status_filters AS st", "(st) {\n          WITH st"
+            index, hint = _UNSUPPORTED_PAGE_INDEX, _UNSUPPORTED_PAGE_HINT
+            status_pred = "AND r.indexingStatus = st"
+            order = "r.connectorId, r.indexingStatus, r.id"
+        else:
+            unwind, scope = "", "() {"
+            index, hint = _CONNECTOR_KEY_INDEX, _CONNECTOR_KEY_HINT
+            status_pred = f"AND r.{status_attr} IN $status_filters" if statuses else ""
+            order = "r.connectorId, r.id"
+
+        # `WITH st` is kept inside `CALL (st) {`: it makes the per-status seek explicit whatever the planner version (the
+        # form without it was seen to scan the whole index when the index hint is not applied). The unscoped `CALL {` is
+        # deprecated (removed in Cypher 25).
+        def listing(using: str) -> str:
+            return f"""
+        {unwind}
+        CALL {scope}
+          MATCH (r:Record)
+          {using}
+          WHERE r.connectorId = $connector_id
+            {status_pred}
+            AND r.id > $after_key
+            AND r.orgId = $org_id
+            AND {cypher_record_visibility_flat("r", visibility)}
+            {record_group_clause}
+            {placeholder_clause}
+            {exclude_clause}
+            AND EXISTS {{ (r)-[:IS_OF_TYPE]->() }}
+          WITH r ORDER BY {order}
+          {page_clause}
+          RETURN r AS cand
+        }}
+        WITH cand AS r ORDER BY r.id
+        {page_clause}
         MATCH (r)-[:IS_OF_TYPE]->(typeDoc)
         WITH r, head(collect(typeDoc)) AS typeDoc
         ORDER BY r.id
-        {limit_clause}
         RETURN r, typeDoc
         """
 
         try:
-            results = await self.client.execute_query(
-                query,
-                parameters={
+            results = await self._execute_hinted(
+                listing(hint), listing(""),
+                {
                     "org_id": org_id,
                     "connector_id": connector_id,
-                    "status_filters": status_filters,
+                    "status_filters": statuses,
                     "record_group_id": record_group_id,
-                    "after_key": after_key,
+                    "after_key": after_key or "",
                     "exclude_statuses": exclude_statuses,
+                    **({"limit": int(limit)} if limit else {}),
                 },
-                txn_id=transaction
+                transaction,
+                index=index,
             )
         except Exception as e:
             raise GraphQueryError(

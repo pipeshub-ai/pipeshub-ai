@@ -28,6 +28,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_searchable_record,
     cypher_live_record,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
     cypher_searchable_record,
     is_live_record,
     matches_visibility,
@@ -150,7 +151,10 @@ class TestVisibilityParameter:
         provider = _arango() if backend == "arango" else _neo4j()
         await getattr(provider, method)(**kwargs)
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        assert any(_expected(backend, var[backend], RecordVisibility.LIVE) in q for q in queries), queries
+        wanted = [_expected(backend, var[backend], RecordVisibility.LIVE)]
+        if backend == "neo4j":   # the same records, in the form that keeps a seek in index order (no OR)
+            wanted.append(cypher_record_visibility_flat(var[backend], RecordVisibility.LIVE))
+        assert any(w in q for w in wanted for q in queries), queries
 
     async def test_deleted_selects_only_the_trash(self, backend, method, kwargs, var) -> None:
         provider = _arango() if backend == "arango" else _neo4j()
