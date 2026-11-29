@@ -168,3 +168,55 @@ async def test_a_chunked_json_answer_is_held_to_the_cap(serve) -> None:  # noqa:
     base = await serve.up()
     with pytest.raises(ResponseTooLargeError):
         await relay_stored_file(base + "/f", "t", media_type="text/plain", max_bytes=100_000)
+
+
+async def test_a_cancel_while_the_response_or_session_closes_releases_the_streamed_file(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """The body is complete when the contexts close. Kills: returning the handle from inside them (an exit that
+    raised lost it, and its file and reservation stayed)."""
+    import asyncio
+
+    serve.add("/big", body_handler(300 * 1024))
+    base = await serve.up()
+    for cls in (aiohttp.ClientResponse, aiohttp.ClientSession):
+        real = cls.__aexit__
+
+        async def exit_then_cancel(self, *args, real=real) -> None:
+            await real(self, *args)
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(cls, "__aexit__", exit_then_cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await make_api_call(f"{base}/big", "t", spool_body=True)
+        monkeypatch.undo()
+        assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_relay_whose_client_leaves_before_the_body_starts_closes_the_upstream(serve, monkeypatch) -> None:  # noqa: F811
+    """The server sends the headers, then iterates the body: a client that is gone by then never starts it, so only
+    the response itself can close the upstream. Kills: closing only in the body generator's finally."""
+    from app.utils.api_call import relay_stored_file
+
+    serve.add("/f", body_handler(3 * MIB))
+    base = await serve.up()
+    closed: list[str] = []
+    for cls, name in ((aiohttp.ClientResponse, "close"), (aiohttp.ClientSession, "close")):
+        real = getattr(cls, name)
+
+        def spy(self, *a, real=real, label=cls.__name__, **k) -> object:
+            closed.append(label)
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(cls, name, spy)
+
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+
+    async def receive() -> dict:
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            raise OSError("client gone")
+
+    with pytest.raises((OSError, BaseExceptionGroup)):
+        await relayed({"type": "http"}, receive, send)
+    assert closed.count("ClientResponse") >= 1 and closed.count("ClientSession") == 1

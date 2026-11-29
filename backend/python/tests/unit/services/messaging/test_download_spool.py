@@ -11,7 +11,10 @@ from typing import TYPE_CHECKING
 import pytest
 from aiohttp import web
 
-from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.consumer_concurrency import (
+    RequeueWithoutAttempt,
+    SpoolFullRequeue,
+)
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError
 from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
@@ -147,7 +150,7 @@ async def test_enospc_requeues_without_attempt(serve, spool, monkeypatch) -> Non
         return real_write(fd, data)
 
     monkeypatch.setattr(sp.os, "write", full_after_first)
-    with pytest.raises(RequeueWithoutAttempt) as raised:
+    with pytest.raises(SpoolFullRequeue) as raised:
         await _make_handler()._download_from_signed_url(f"{base}/big", "r1", {})
     monkeypatch.undo()
     assert raised.value.delay_s == sp.REQUEUE_DELAY_S and len(hits) == 1
@@ -279,7 +282,7 @@ async def test_a_body_of_unknown_length_goes_to_a_file_at_the_small_mark(spool) 
     and the bytes held so far are handed over without a copy. Kills: waiting for the 16 MiB threshold (a peak of
     twice the threshold over idle)."""
     sink = sp.BodySink(threshold=16 * MIB)
-    sink.begin(None)
+    await sink.begin(None)
     chunk = b"z" * MIB
     for _ in range(sp.UNKNOWN_LENGTH_SPOOL_AT_BYTES // MIB - 1):
         await sink.write(chunk)
@@ -297,7 +300,84 @@ async def test_a_body_of_unknown_length_goes_to_a_file_at_the_small_mark(spool) 
 
 async def test_a_body_with_a_known_small_length_stays_in_memory(spool) -> None:  # noqa: F811
     sink = sp.BodySink(threshold=16 * MIB)
-    sink.begin(8 * MIB)
+    await sink.begin(8 * MIB)
     for _ in range(8):
         await sink.write(b"k" * MIB)
     assert sink.handle is None and sink.finish() == b"k" * (8 * MIB)
+
+
+def test_a_full_spool_waits_and_is_never_given_up_on() -> None:
+    """Kills: the base RequeueWithoutAttempt (counted toward the delivery backstop, so a busy disk lost the record,
+    and it paused the consumer)."""
+    assert issubclass(SpoolFullRequeue, RequeueWithoutAttempt)
+    assert SpoolFullRequeue.counts_toward_backstop is False and SpoolFullRequeue.pauses_consumer is False
+
+
+async def test_a_known_length_above_the_whole_budget_falls_back_to_memory(serve, spool) -> None:  # noqa: F811
+    """No wait could ever fit it: memory, counted, before any byte. Kills: a requeue that repeats forever."""
+    spool.budget = 100 * 1024
+    serve.add("/big", sized_handler(300 * 1024))
+    base = await serve.up()
+    got = await _make_handler()._download_from_signed_url(f"{base}/big", "r1", {})
+    assert isinstance(got, bytes) and got == b"x" * (300 * 1024)
+    assert sp.spool_fallback_total() == 1 and spool.reserved_bytes == 0 and spool_files(spool) == []
+
+
+async def test_an_unknown_length_past_the_whole_budget_is_a_counted_failure_not_a_requeue(serve, spool) -> None:  # noqa: F811
+    hits: list[int] = []
+    spool.budget = 200 * 1024
+    serve.add("/chunked", sized_handler(500 * 1024, hits=hits, content_length=False))
+    base = await serve.up()
+    with pytest.raises(sp.SpoolBodyTooLarge, match="larger than the spool budget") as raised:
+        await _make_handler()._download_from_signed_url(f"{base}/chunked", "r1", {})
+    assert not isinstance(raised.value, RequeueWithoutAttempt)
+    assert len(hits) == 1  # not retried: the next try would meet the same size
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+@pytest.mark.parametrize("which", ["session", "response"])
+async def test_a_cancel_while_the_http_contexts_close_leaves_no_file(serve, spool, monkeypatch, which) -> None:  # noqa: F811
+    """The body is complete when the response or session closes. Kills: finish() inside the contexts (the handle was
+    taken from the sink, then lost when the exit raised, and nothing owned the file)."""
+    import aiohttp
+
+    serve.add("/big", sized_handler(300 * 1024))
+    base = await serve.up()
+    cls = aiohttp.ClientSession if which == "session" else aiohttp.ClientResponse
+    real = cls.__aexit__
+
+    async def exit_then_cancel(self, *args) -> None:
+        await real(self, *args)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(cls, "__aexit__", exit_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await _make_handler()._download_from_signed_url(f"{base}/big", "r1", {})
+    monkeypatch.undo()
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_spool_that_cannot_be_made_for_want_of_room_waits(serve, tmp_path, monkeypatch) -> None:  # noqa: F811
+    """A full volume when the run is made is queue time; the body is not kept in memory instead.
+    Kills: get_record_spool() answering None (memory) for ENOSPC."""
+    import fcntl
+
+    monkeypatch.setenv("INDEXING_SPOOL_THRESHOLD_BYTES", str(64 * 1024))
+    monkeypatch.setenv("INDEXING_SPOOL_DIR", str(tmp_path / "full"))
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 10**13)
+    sp.set_record_spool(None)
+    sp.reset_counters()
+    serve.add("/big", sized_handler(300 * 1024))
+    base = await serve.up()
+
+    def full(*_a, **_k) -> None:
+        raise OSError(errno.ENOSPC, "no space")
+
+    monkeypatch.setattr(fcntl, "flock", full)
+    try:
+        for record in ("r1", "r2"):  # the second is inside the retry cooldown
+            with pytest.raises(SpoolFullRequeue):
+                await _make_handler()._download_from_signed_url(f"{base}/big", record, {})
+        assert sp.spool_fallback_total() == 0
+    finally:
+        sp.reset_counters()

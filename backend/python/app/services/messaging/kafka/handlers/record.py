@@ -134,7 +134,10 @@ from app.services.messaging.config import (
     Topic,
     messaging_env,
 )
-from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.consumer_concurrency import (
+    RequeueWithoutAttempt,
+    SpoolFullRequeue,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -176,7 +179,13 @@ from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import current_timeline, note, stage
 from app.utils.jwt import generate_jwt
 from app.utils.loop_bridge import run_on_loop
-from app.utils.spool import REQUEUE_DELAY_S, BodySink, SpoolFull, SpoolHandle
+from app.utils.spool import (
+    REQUEUE_DELAY_S,
+    BodySink,
+    SpoolBodyTooLarge,
+    SpoolFull,
+    SpoolHandle,
+)
 from app.utils.table_row_memory import end_previous_rows
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -3109,8 +3118,10 @@ class RecordEventHandler(BaseEventService):
                         )
                     if not response:
                         raise Exception("Failed to download file from signed URL")
-                except RequeueWithoutAttempt:
-                    raise  # the spool is full: queue time, and the connector stream would need the same room
+                except (RequeueWithoutAttempt, SpoolBodyTooLarge):
+                    # The spool is full (queue time) or the body outgrew its whole budget: the connector stream
+                    # would need the same room, or meet the same size.
+                    raise
                 except ResponseTooLargeError:
                     # Refused for its size: the connector stream would only fetch the same bytes.
                     await self._refuse_too_large(record_id, decision.limited_as)
@@ -3167,7 +3178,7 @@ class RecordEventHandler(BaseEventService):
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
                             )
                     except SpoolFull as full:
-                        raise RequeueWithoutAttempt(
+                        raise SpoolFullRequeue(
                             f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
                         ) from full
                     except ResponseTooLargeError:
@@ -3644,7 +3655,8 @@ class RecordEventHandler(BaseEventService):
             and the caller releases it) at or above it. Nothing is kept across a retry back-off.
 
         Raises:
-            RequeueWithoutAttempt: the spool volume or its budget is full.
+            SpoolFullRequeue: the spool volume or its budget is full (the record waits, never counted against it).
+            SpoolBodyTooLarge: a body of unknown length outgrew the whole spool budget.
         """
         chunk_size = 1024 * 1024 * 3  # 3MB chunks
         max_retries = 3
@@ -3661,6 +3673,7 @@ class RecordEventHandler(BaseEventService):
         for attempt in range(max_retries):
             delay = base_delay * (2**attempt)  # Exponential backoff
             sink = BodySink(size_hint=size_hint)
+            total_size = 0
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     try:
@@ -3681,10 +3694,9 @@ class RecordEventHandler(BaseEventService):
                                     f"Expected file size: {int(content_length) / (1024*1024):.2f} MB"
                                 )
                             # Decided here, before any byte: a body at or above the threshold goes to a file.
-                            sink.begin(int(content_length) if content_length and content_length.isdigit() else None)
+                            await sink.begin(int(content_length) if content_length and content_length.isdigit() else None)
 
                             last_logged_size = 0
-                            total_size = 0
                             log_interval = chunk_size
 
                             self.logger.info("Starting chunked download...")
@@ -3706,22 +3718,24 @@ class RecordEventHandler(BaseEventService):
                                     f"IO error during chunk download: {str(io_err)}"
                                 ) from io_err
 
-                            file_content = sink.finish()
-                            self.logger.info(
-                                f"Download complete. Total size: {total_size / (1024*1024):.2f} MB"
-                            )
-                            return file_content
-
                     except aiohttp.ServerDisconnectedError as sde:
                         raise aiohttp.ClientError(f"Server disconnected: {str(sde)}") from sde
                     except aiohttp.ClientConnectorError as cce:
                         raise aiohttp.ClientError(f"Connection error: {str(cce)}") from cce
 
+                # Both contexts have exited: only now does the body become the caller's. A cancel or an error while
+                # they closed finds the sink still owning the file, and the ``finally`` below removes it.
+                file_content = sink.finish()
+                self.logger.info(
+                    f"Download complete. Total size: {total_size / (1024*1024):.2f} MB"
+                )
+                return file_content
+
             except SpoolFull as full:
                 # No room is queue time, not a failure of the file: back in line with no attempt counted, and
                 # never answered with the body in memory (a full disk would grow the process without bound).
                 sink.discard()
-                raise RequeueWithoutAttempt(
+                raise SpoolFullRequeue(
                     f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
                 ) from full
             except (aiohttp.ClientError, asyncio.TimeoutError, IOError) as e:
