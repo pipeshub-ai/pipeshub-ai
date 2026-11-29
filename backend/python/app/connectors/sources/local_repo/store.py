@@ -1069,7 +1069,7 @@ class Repo:
                         shutil.rmtree(stale, ignore_errors=True)
                         out["builds"] += 1
                 current = self.current_tree()
-                if current is not None:
+                if current is not None and fd is not None:  # a running build may have published a generation and not yet switched to it: not ours to retire
                     before = {p.name for p in self.generations.iterdir()}
                     self._retire_old_generations(current.name)
                     out["generations"] = len(before - {p.name for p in self.generations.iterdir()})
@@ -1299,16 +1299,6 @@ class Repo:
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
                         continue
-                    for i in range(1, len(path.split("/"))):  # a file where a directory is now needed goes away
-                        anc = "/".join(path.split("/")[:i])
-                        gone = ManifestDB.row(conn, anc)
-                        if gone is not None:
-                            conn.execute("DELETE FROM files WHERE path = ?", (anc,))
-                            count -= 1
-                            total -= gone[1]
-                            user_total -= gone[1]
-                            held -= _held(gone[1], gone[2])
-                            room += _held(gone[1], gone[2])
                     sha = hashlib.sha256(data).hexdigest()
                     try:
                         blocks = self._put_object(sha, data, written)
@@ -1320,6 +1310,17 @@ class Repo:
                             raise
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
                         continue
+                    # A file where a directory is now needed goes away, but only now that the new file is stored: a refused upload removes nothing.
+                    for i in range(1, len(path.split("/"))):
+                        anc = "/".join(path.split("/")[:i])
+                        gone = ManifestDB.row(conn, anc)
+                        if gone is not None:
+                            conn.execute("DELETE FROM files WHERE path = ?", (anc,))
+                            count -= 1
+                            total -= gone[1]
+                            user_total -= gone[1]
+                            held -= _held(gone[1], gone[2])
+                            room += _held(gone[1], gone[2])
                     conn.execute("INSERT INTO files (path, sha, size, blocks, state) VALUES (?, ?, ?, ?, ?) "
                                  "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state",
                                  (path, sha, len(data), blocks, STAGED))

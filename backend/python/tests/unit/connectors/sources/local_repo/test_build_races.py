@@ -313,3 +313,29 @@ def test_the_janitor_leaves_a_repository_whose_commit_is_waiting_for_its_build(r
     assert repo.janitor() == {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}  # it did not take the build lock or the repository lock
     release.set()
     assert repo.wait_commit(status["epoch"], 120)
+
+
+def test_a_refused_file_below_a_file_leaves_that_file_in_place(repo, monkeypatch):
+    # `a` is a file; `a/b` needs it to be a directory. When `a/b` is refused, nothing was stored for it, so `a` stays.
+    repo.store([e("a", "x = 1\n"), e("keep.py", "k = 1\n")])
+    real = store.Repo._put_object
+
+    def full(self, sha_, data, written):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store.Repo, "_put_object", full)
+    stored, rejected = repo.store([e("a/b", "y = 2\n")])
+    assert stored == [] and rejected == [{"path": "a/b", "reason": "insufficient_space"}]
+    monkeypatch.setattr(store.Repo, "_put_object", real)
+    with repo._db().read() as conn:
+        assert store.ManifestDB.row(conn, "a") is not None
+        assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (2, 12)
+
+
+def test_a_stored_file_below_a_file_replaces_that_file(repo):
+    repo.store([e("a", "x = 1\n")])
+    stored, rejected = repo.store([e("a/b", "y = 2\n")])
+    assert stored == ["a/b"] and rejected == []
+    with repo._db().read() as conn:
+        assert store.ManifestDB.row(conn, "a") is None
+        assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (1, 6)
