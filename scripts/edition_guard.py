@@ -177,94 +177,188 @@ def _spread_keywords(keywords: Sequence[ast.keyword]) -> list[tuple[str | None, 
     return out
 
 
-def _constant_int(node: ast.expr) -> bool:
-    return isinstance(node, ast.Constant) and type(node.value) is int
+# Limit, on purpose: the guard reads names built from constants, and nothing else. In Python that is the class the
+# whitelist below admits: str, bytes, int, bool and None constants (ints up to _FOLD_LIMIT); + - * % // (not **);
+# unary operators; tuples, lists, sets and dicts; starred spreads; subscripts and slices; f-strings; and the pure
+# str/bytes methods in _PURE_METHODS. A name computed from run-time values (a variable, another call, a builtin)
+# cannot be read without running the code; review catches that, not this script.
+_FOLD_LIMIT = 4096
+_PURE_METHODS = frozenset({
+    "format", "format_map", "join", "replace", "strip", "lstrip", "rstrip", "lower", "upper", "casefold", "title",
+    "capitalize", "decode", "encode", "removeprefix", "removesuffix", "zfill", "center", "ljust", "rjust", "split",
+    "rsplit", "partition", "rpartition", "swapcase",
+})
+_FOLD_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Mod, ast.FloorDiv)
+_FOLD_NODES = (ast.BinOp, ast.UnaryOp, ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Subscript, ast.JoinedStr, ast.Call)
+_SCALARS = (str, bytes, int, type(None))
+_CODECS = frozenset({"utf-8", "utf8", "ascii", "latin-1", "latin1", "utf-16", "utf-32"})
+_CODEC_ERRORS = frozenset({"strict", "ignore", "replace"})
+# A format field that looks up an attribute or an item (``{0.__class__}``, ``{0[k]}``), one whose spec holds another
+# field (``{:{}}``, a width taken from an argument), and a width or precision past 9999: all refused, so formatting can
+# only place constants.
+_FORMAT_LOOKUP = re.compile(r"\{[^{}:!]*[.\[]|\{[^{}]*[:!][^{}]*\{")
+_FORMAT_WIDE = re.compile(r"\d{5,}")
+
+
+class _Unfoldable(Exception):
+    """An expression outside the whitelist, or a value too large to name a module."""
+
+
+def _bounded(value: object) -> object:
+    if isinstance(value, int) and abs(value) > _FOLD_LIMIT:
+        raise _Unfoldable
+    if isinstance(value, (str, bytes, tuple, list, set, frozenset, dict)) and len(value) > _FOLD_LIMIT:
+        raise _Unfoldable
+    return value
+
+
+def _sized(value: object) -> int:
+    return len(value) if isinstance(value, (str, bytes, tuple, list)) else 0
+
+
+def _precheck(node: ast.expr, values: dict[str, object]) -> None:
+    """Refuses, before evaluating ``node`` (its children already folded into ``values``, in order), an operation that
+    could build something far larger than its result may be, or format anything but a plain constant."""
+    folded = list(values.values())
+
+    def scalars(items: object) -> None:
+        if not all(isinstance(x, _SCALARS) for x in items):
+            raise _Unfoldable
+
+    def plain_format(text: object) -> None:
+        if isinstance(text, str) and (_FORMAT_LOOKUP.search(text) or _FORMAT_WIDE.search(text)):
+            raise _Unfoldable
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        left, right = folded
+        count, sized = (left, right) if isinstance(left, int) else (right, left)
+        if isinstance(count, int) and _sized(sized) * count > _FOLD_LIMIT:
+            raise _Unfoldable
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and isinstance(folded[0], (str, bytes)):
+        left, right = folded
+        if isinstance(left, bytes):
+            left = left.decode("latin-1")
+        plain_format(left)
+        if _FORMAT_WIDE.search(left):
+            raise _Unfoldable
+        scalars(right.values() if isinstance(right, dict) else right if isinstance(right, tuple) else [right])
+    elif isinstance(node, ast.JoinedStr):
+        scalars(folded)
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue) and part.format_spec is not None:
+                plain_format(part.format_spec.values[0].value)
+    elif isinstance(node, ast.Call):
+        owner, method = values[node.func.value.id], node.func.attr
+        args: list[object] = []
+        for arg in node.args:  # a starred argument spreads its folded sequence
+            args.extend(values[arg.value.id] if isinstance(arg, ast.Starred) else [values[arg.id]])
+        named: dict[object, object] = {}
+        for k in node.keywords:  # a ``**`` argument spreads its folded mapping
+            named.update(values[k.value.id] if k.arg is None else {k.arg: values[k.value.id]})
+        if method in ("format", "format_map"):
+            plain_format(owner)
+            if method == "format_map":
+                scalars(args[0].values() if len(args) == 1 and isinstance(args[0], dict) else [object()])
+            else:
+                scalars([*args, *named.values()])
+        elif method == "join" and args:
+            items = list(args[0]) if isinstance(args[0], (tuple, list, set, frozenset, dict, str, bytes)) else []
+            if _sized(owner) * max(len(items) - 1, 0) + sum(_sized(x) for x in items) > _FOLD_LIMIT:
+                raise _Unfoldable
+        elif method == "replace" and len(args) >= 2 and isinstance(owner, (str, bytes)):
+            old, new = args[0], args[1]
+            if isinstance(old, type(owner)) and isinstance(new, type(owner)):
+                times = owner.count(old) if old else len(owner) + 1
+                if len(owner) + times * len(new) > _FOLD_LIMIT:
+                    raise _Unfoldable
+        elif method in ("encode", "decode"):
+            codec = args[0] if args else named.get("encoding", "utf-8")
+            errors = args[1] if len(args) > 1 else named.get("errors", "strict")
+            if not (isinstance(codec, str) and codec.lower() in _CODECS and errors in _CODEC_ERRORS):
+                raise _Unfoldable
+
+
+def _fold(node: ast.expr) -> object:
+    """The value of ``node`` when every part of it is in the whitelist above. Children fold first; then the node alone
+    is compiled with each child replaced by a name bound to its value, and evaluated with no builtins. Every value,
+    on the way and at the end, must fit ``_FOLD_LIMIT``. Raises ``_Unfoldable`` otherwise; nothing else ever runs."""
+    if isinstance(node, ast.Constant):
+        if not isinstance(node.value, (str, bytes, int, type(None))):
+            raise _Unfoldable
+        return _bounded(node.value)
+    if not isinstance(node, _FOLD_NODES) or (isinstance(node, ast.BinOp) and not isinstance(node.op, _FOLD_OPS)):
+        raise _Unfoldable
+    if isinstance(node, ast.Call) and not (
+        isinstance(node.func, ast.Attribute) and node.func.attr in _PURE_METHODS
+    ):
+        raise _Unfoldable
+    values: dict[str, object] = {}
+
+    def hole(child: ast.expr) -> ast.expr:
+        if isinstance(child, ast.Starred):
+            return ast.Starred(value=hole(child.value), ctx=ast.Load())
+        name = f"_{len(values)}"
+        values[name] = _fold(child)
+        return ast.Name(id=name, ctx=ast.Load())
+
+    shallow: ast.expr
+    if isinstance(node, ast.BinOp):
+        shallow = ast.BinOp(left=hole(node.left), op=node.op, right=hole(node.right))
+    elif isinstance(node, ast.UnaryOp):
+        shallow = ast.UnaryOp(op=node.op, operand=hole(node.operand))
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        shallow = type(node)(elts=[hole(e) for e in node.elts], ctx=ast.Load())
+    elif isinstance(node, ast.Set):
+        shallow = ast.Set(elts=[hole(e) for e in node.elts])
+    elif isinstance(node, ast.Dict):
+        keys = [None if k is None else hole(k) for k in node.keys]
+        shallow = ast.Dict(keys=keys, values=[hole(v) for v in node.values])
+    elif isinstance(node, ast.Subscript):
+        target = hole(node.value)
+        index = node.slice
+        if isinstance(index, ast.Slice):
+            parts = (index.lower, index.upper, index.step)
+            index = ast.Slice(*(None if p is None else hole(p) for p in parts))
+        else:
+            index = hole(index)
+        shallow = ast.Subscript(value=target, slice=index, ctx=ast.Load())
+    elif isinstance(node, ast.JoinedStr):
+        parts: list[ast.expr] = []
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue):
+                spec = None
+                if part.format_spec is not None:
+                    text = _fold(part.format_spec)
+                    spec = ast.JoinedStr(values=[ast.Constant(value=text)])
+                part = ast.FormattedValue(value=hole(part.value), conversion=part.conversion, format_spec=spec)
+            elif not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+                raise _Unfoldable
+            parts.append(part)
+        shallow = ast.JoinedStr(values=parts)
+    else:
+        func = ast.Attribute(value=hole(node.func.value), attr=node.func.attr, ctx=ast.Load())
+        args = [hole(a) for a in node.args]
+        keywords = [ast.keyword(arg=k.arg, value=hole(k.value)) for k in node.keywords]
+        shallow = ast.Call(func=func, args=args, keywords=keywords)
+    try:
+        _precheck(shallow, values)
+        code = compile(ast.fix_missing_locations(ast.Expression(body=shallow)), "<constant>", "eval")
+        return _bounded(eval(code, {"__builtins__": {}}, values))  # noqa: S307 - whitelisted constants only
+    except _Unfoldable:
+        raise
+    except Exception as error:  # an operation the constants do not support: not a name
+        raise _Unfoldable from error
 
 
 def _literal_name(node: ast.expr | None) -> str | None:
-    """The value of a name made only of constants: a literal, ``+``, ``%`` and ``*`` of constants, an f-string whose
-    parts are constants, ``"...".format(...)``, ``.format_map({...})`` and ``".".join([...])`` of constants, with
-    starred lists and ``**`` dicts of constants spread. None for anything else."""
-    if isinstance(node, ast.Constant):
-        return node.value if isinstance(node.value, str) else None
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        texts = [t for x in (node.left, node.right) if (t := _literal_name(x)) is not None]
-        counts = [x.value for x in (node.left, node.right) if _constant_int(x)]
-        # shortcut: a repeat longer than any module name is left unread; it could not name one.
-        if len(texts) == 1 and len(counts) == 1 and len(texts[0]) * counts[0] <= 4096:
-            return texts[0] * counts[0]
+    """The value of a name made only of constants (see the limit above), or None for anything else."""
+    if node is None:
         return None
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-        left = _literal_name(node.left)
-        if left is None:
-            return None
-        if isinstance(node.op, ast.Add):
-            right = _literal_name(node.right)
-            return None if right is None else left + right
-        if isinstance(node.right, ast.Dict):
-            entries = _dict_items(node.right)
-            values = {key: _literal_name(value) for key, value in entries or []}
-            if entries is None or None in values.values():
-                return None
-            operand: object = values
-        else:
-            items = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
-            args = [_literal_name(v) for v in items]
-            if any(a is None for a in args):
-                return None
-            operand = tuple(args)
-        try:
-            return left % operand
-        except (TypeError, ValueError, KeyError):
-            return None
-    if isinstance(node, ast.JoinedStr):
-        parts = []
-        for part in node.values:
-            if isinstance(part, ast.FormattedValue):
-                value = _literal_name(part.value)
-                spec = "" if part.format_spec is None else _literal_name(part.format_spec)
-                if value is None or spec is None:
-                    return None
-                convert = {ord("r"): repr, ord("a"): ascii}.get(part.conversion, str)
-                try:
-                    parts.append(format(convert(value), spec))
-                except (TypeError, ValueError):
-                    return None
-                continue
-            text = _literal_name(part)
-            if text is None:
-                return None
-            parts.append(text)
-        return "".join(parts)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        owner = _literal_name(node.func.value)
-        if owner is None:
-            return None
-        if node.func.attr == "format":
-            args = [_literal_name(a) for a in _spread_args(node.args)]
-            kwargs = {key: _literal_name(value) for key, value in _spread_keywords(node.keywords)}
-            if None in kwargs or any(v is None for v in (*args, *kwargs.values())):
-                return None
-            try:
-                return owner.format(*args, **kwargs)
-            except (IndexError, KeyError, ValueError):
-                return None
-        args = _spread_args(node.args)
-        if node.func.attr == "format_map" and len(args) == 1 and isinstance(args[0], ast.Dict) and not node.keywords:
-            entries = _dict_items(args[0])
-            values = {key: _literal_name(value) for key, value in entries or []}
-            if entries is None or None in values.values():
-                return None
-            try:
-                return owner.format_map(values)
-            except (IndexError, KeyError, ValueError):
-                return None
-        if node.keywords:
-            return None
-        if node.func.attr == "join" and len(args) == 1 and isinstance(args[0], (ast.List, ast.Tuple)):
-            items = [_literal_name(a) for a in _spread_args(args[0].elts)]
-            return None if any(i is None for i in items) else owner.join(items)
-    return None
+    try:
+        value = _fold(node)
+    except (_Unfoldable, RecursionError):
+        return None
+    return value if isinstance(value, str) else None
 
 
 def _leading_text(node: ast.expr | None) -> str:
@@ -405,11 +499,13 @@ def _open_script_import(path: str, text: str) -> bool:
     )
 
 
-# Limit, on purpose: the guard catches mistakes and constant tricks (any layout, brackets, comments, escapes, joins
-# and formats of constants). A name computed from run-time values cannot be read without running the code; review
-# catches that, not this script.
-# A script import over the whole file: the specifier may sit on a later line, inside extra brackets, after a comment,
-# or be built from constant strings with ``+`` or a template whose substitutions are constants.
+# Limit, on purpose, for scripts: a specifier is read when it is a constant of this subset, and nothing else. String
+# and array literals; template literals whose substitutions are in the subset; ``String.raw`` with no substitutions;
+# integers (repeat counts, indexes and slice bounds, up to _FOLD_LIMIT); ``+``; ``...`` of a constant array or string
+# inside an array or a call; an index of a constant array or string; and the methods ``concat``, ``join`` (also tagged
+# with a plain template), ``slice`` on arrays and strings, and ``repeat``, ``substring``, ``replace``/``replaceAll``
+# with string arguments, ``toLowerCase``, ``toUpperCase`` and ``trim`` on strings. Any layout, brackets, comments and
+# escapes. A specifier computed from run-time values (a variable, another API or builtin) is for review.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
 _SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
 
@@ -448,146 +544,214 @@ def _gap(source: str, i: int) -> int:
     return _SCRIPT_GAP.match(source, i).end()
 
 
-def _script_args(source: str, i: int) -> tuple[list[str | list[str]], int] | None:
-    """The arguments of a call at ``source[i]`` (an opening parenthesis), each a constant string or a constant array,
-    and where the call ends. None when any argument is something else."""
-    if not source.startswith("(", i):
-        return None
-    args: list[str | list[str]] = []
-    i = _gap(source, i + 1)
-    while i < len(source) and source[i] != ")":
-        found = _script_constant(source, i) or _script_array(source, i)
-        if found is None:
-            return None
-        arg, i = found
-        args.append(arg)
-        if i < len(source) and source[i] == ",":
-            i = _gap(source, i + 1)
-        elif i < len(source) and source[i] != ")":
-            return None
-    return (args, _gap(source, i + 1)) if i < len(source) else None
+class _NotConstant(Exception):
+    """A script expression outside the subset the guard reads."""
 
 
-def _script_array(source: str, i: int) -> tuple[list[str], int] | None:
-    """A constant array at ``source[i]`` (an opening bracket): its items, with ``...`` of a constant array or string
-    spread in, and any ``.concat(...)`` of constants after it. None when any item is something else."""
-    if not source.startswith("[", i):
-        return None
-    items: list[str] = []
-    i = _gap(source, i + 1)
-    while i < len(source) and source[i] != "]":
+_SCRIPT_NAME = re.compile(r"[A-Za-z_$][\w$]*")
+_SCRIPT_INT = re.compile(r"-?\d+(?![\w.])")
+_STRING_RAW = re.compile(r"String\s*\.\s*raw\s*`")
+_STRING_METHODS = frozenset({"concat", "repeat", "slice", "substring", "replace", "replaceAll", "toLowerCase",
+                             "toUpperCase", "trim"})
+_ARRAY_METHODS = frozenset({"concat", "join", "slice"})
+
+
+def _js_string(value: object) -> str:
+    """JavaScript's ToString of a value the subset builds: a string, an integer, or an array of those."""
+    if isinstance(value, list):
+        return ",".join(_js_string(v) for v in value)
+    return str(value)
+
+
+def _js_bounded(value: object) -> object:
+    if isinstance(value, (str, list)) and len(value) > _FOLD_LIMIT or isinstance(value, int) and abs(value) > _FOLD_LIMIT:
+        raise _NotConstant
+    return value
+
+
+def _script_items(source: str, i: int, close: str) -> tuple[list[object], int]:
+    """Comma-separated items up to ``close`` (array elements or call arguments), ``...`` of a constant array or string
+    spread in place; ``i`` is just past the opening bracket. Returns them and the index past ``close``."""
+    items: list[object] = []
+    i = _gap(source, i)
+    while i < len(source) and source[i] != close:
         spread = source.startswith("...", i)
+        value, i = (_script_term if spread else _script_expr)(source, i + 3 if spread else i)
         if spread:
-            i = _gap(source, i + 3)
-        found = _script_constant(source, i) or (_script_array(source, i) if spread else None)
-        if found is None:
-            return None
-        item, i = found
-        items.extend(item) if spread else items.append(item)
+            if not isinstance(value, (str, list)):
+                raise _NotConstant
+            items.extend(value)
+        else:
+            items.append(value)
         if i < len(source) and source[i] == ",":
             i = _gap(source, i + 1)
-        elif i < len(source) and source[i] != "]":
-            return None
+        elif i >= len(source) or source[i] != close:
+            raise _NotConstant
     if i >= len(source):
-        return None
-    i = _gap(source, i + 1)
-    while source.startswith(".concat", i):
-        found = _script_args(source, _gap(source, i + len(".concat")))
-        if found is None:
-            return None
-        args, i = found
-        for arg in args:
-            items.extend(arg) if isinstance(arg, list) else items.append(arg)
-    return items, i
+        raise _NotConstant
+    return items, _gap(source, i + 1)
 
 
-def _script_joined(source: str, i: int) -> tuple[str, int] | None:
-    """``['a', 'b'].join('')`` of a constant array at ``source[i]`` (an opening bracket): its value and where it
-    ends."""
-    found = _script_array(source, i)
-    if found is None:
-        return None
-    items, i = found
-    if not source.startswith(".join", i):
-        return None
-    called = _script_args(source, _gap(source, i + len(".join")))
-    if called is None:
-        return None
-    args, i = called
-    if len(args) > 1 or (args and not isinstance(args[0], str)):
-        return None
-    return (args[0] if args else ",").join(items), i
-
-
-def _script_string(source: str, i: int) -> tuple[str, int] | None:
-    """A quoted or template string of constants at ``source[i]`` (its quote): its value and where it ends."""
-    quote, i, value = source[i], i + 1, ""
-    while i < len(source) and source[i] != quote:
+def _script_template(source: str, i: int, raw: bool = False) -> tuple[str, int]:
+    """A template at ``source[i]`` (its backtick), substitutions folded; a raw one (``String.raw``) keeps its escapes
+    as written and takes no substitutions."""
+    i, value = i + 1, ""
+    while i < len(source) and source[i] != "`":
         if source[i] == "\\" and i + 1 < len(source):
-            char, i = _script_escape(source, i)
-            value += char
-        elif quote == "`" and source.startswith("${", i):
-            inner = _script_constant(source, i + 2)
-            if inner is None:
-                return None
-            text, i = inner
+            if raw:
+                value, i = value + source[i : i + 2], i + 2
+            else:
+                char, i = _script_escape(source, i)
+                value += char
+        elif source.startswith("${", i):
+            if raw:
+                raise _NotConstant
+            inner, i = _script_expr(source, i + 2)
             if i >= len(source) or source[i] != "}":
-                return None
-            value, i = value + text, i + 1
+                raise _NotConstant
+            value, i = value + _js_string(inner), i + 1
         else:
             value, i = value + source[i], i + 1
-    return (value, _gap(source, i + 1)) if i < len(source) else None
+    if i >= len(source):
+        raise _NotConstant
+    return _js_bounded(value), _gap(source, i + 1)
 
 
-def _script_term(source: str, i: int) -> tuple[str, int] | None:
-    """One operand of a constant expression: a string, a template, a joined array, or a bracketed expression, with
-    any ``.concat(...)`` of constants after it."""
+def _script_primary(source: str, i: int) -> tuple[object, int]:
     i = _gap(source, i)
     if i >= len(source):
-        return None
-    if source[i] == "(":
-        inner = _script_constant(source, i + 1)
-        if inner is None:
-            return None
-        value, i = inner
+        raise _NotConstant
+    char = source[i]
+    if char in "'\"":
+        value, i = "", i + 1
+        while i < len(source) and source[i] != char:
+            if source[i] == "\\" and i + 1 < len(source):
+                piece, i = _script_escape(source, i)
+                value += piece
+            else:
+                value, i = value + source[i], i + 1
+        if i >= len(source):
+            raise _NotConstant
+        return _js_bounded(value), _gap(source, i + 1)
+    if char == "`":
+        return _script_template(source, i)
+    if (raw := _STRING_RAW.match(source, i)):
+        return _script_template(source, raw.end() - 1, raw=True)
+    if char == "[":
+        items, i = _script_items(source, i + 1, "]")
+        return _js_bounded(items), i
+    if char == "(":
+        value, i = _script_expr(source, i + 1)
         if i >= len(source) or source[i] != ")":
-            return value, i  # a call's own parenthesis (``require('x', options)``): the first argument is the name
-        i = _gap(source, i + 1)
-    elif source[i] == "[":
-        found = _script_joined(source, i)
-        if found is None:
-            return None
-        value, i = found
-    elif source[i] in "'\"`":
-        found = _script_string(source, i)
-        if found is None:
-            return None
-        value, i = found
-    else:
-        return None
-    while source.startswith(".concat", i):
-        called = _script_args(source, _gap(source, i + len(".concat")))
-        if called is None or not all(isinstance(arg, str) for arg in called[0]):
-            return None
-        value, i = value + "".join(called[0]), called[1]
+            raise _NotConstant
+        return value, _gap(source, i + 1)
+    if (number := _SCRIPT_INT.match(source, i)):
+        return _js_bounded(int(number.group())), _gap(source, number.end())
+    raise _NotConstant
+
+
+def _js_replace(text: str, old: str, new: str, every: bool) -> str:
+    """``replace``/``replaceAll`` with string arguments, the replacement's ``$$``, ``$&``, ``$` `` and ``$'`` applied."""
+    out, start, at = [], 0, text.find(old)
+    while at != -1:
+        swap = re.sub(r"\$([$&`'])", lambda m: {"$": "$", "&": old, "`": text[:at], "'": text[at + len(old):]}[m.group(1)], new)
+        out += [text[start:at], swap]
+        start = at + len(old)
+        if not every:
+            break
+        at = text.find(old, start + (0 if old else 1)) if start + (0 if old else 1) <= len(text) else -1
+        _js_bounded("".join(out))
+    return "".join([*out, text[start:]])
+
+
+def _script_method(value: object, name: str, args: list[object]) -> object:
+    """One call of the subset's string and array methods on a constant, with constant arguments."""
+    ints = all(isinstance(a, int) for a in args)
+    strings = all(isinstance(a, str) for a in args)
+    if isinstance(value, list) and name in _ARRAY_METHODS:
+        if name == "concat":
+            return [*value, *(x for a in args for x in (a if isinstance(a, list) else [a]))]
+        if name == "join" and len(args) <= 1:
+            sep = _js_string(args[0]) if args else ","
+            if len(sep) * max(len(value) - 1, 0) > _FOLD_LIMIT:
+                raise _NotConstant
+            return sep.join(_js_string(v) for v in value)
+        if name == "slice" and ints and len(args) <= 2:
+            return value[slice(*args)] if len(args) == 2 else value[args[0] if args else 0 :]
+    if isinstance(value, str) and name in _STRING_METHODS:
+        if name == "concat":
+            return value + "".join(_js_string(a) for a in args)
+        if name == "repeat" and ints and len(args) == 1 and 0 <= args[0] and len(value) * args[0] <= _FOLD_LIMIT:
+            return value * args[0]
+        if name == "slice" and ints and len(args) <= 2:
+            return value[slice(*args)] if len(args) == 2 else value[args[0] if args else 0 :]
+        if name == "substring" and ints and 1 <= len(args) <= 2:
+            start, end = (min(max(a, 0), len(value)) for a in (*args, len(value))[:2])
+            return value[min(start, end) : max(start, end)]
+        if name in ("replace", "replaceAll") and strings and len(args) == 2:
+            return _js_replace(value, args[0], args[1], every=name == "replaceAll")
+        if name in ("toLowerCase", "toUpperCase", "trim") and not args:
+            return {"toLowerCase": str.lower, "toUpperCase": str.upper, "trim": str.strip}[name](value)
+    raise _NotConstant
+
+
+def _script_term(source: str, i: int) -> tuple[object, int]:
+    """A primary with its postfix: an index (``[0]``), a method call, or ``.join`` tagged with a plain template."""
+    value, i = _script_primary(source, i)
+    while i < len(source):
+        if source[i] == "[":
+            index, i = _script_expr(source, i + 1)
+            if i >= len(source) or source[i] != "]" or not isinstance(index, int) or isinstance(value, int):
+                raise _NotConstant
+            if not 0 <= index < len(value):
+                raise _NotConstant
+            value, i = value[index], _gap(source, i + 1)
+        elif source[i] == "." and not source.startswith("...", i):
+            name = _SCRIPT_NAME.match(source, _gap(source, i + 1))
+            if name is None:
+                raise _NotConstant
+            j = _gap(source, name.end())
+            if name.group() == "join" and isinstance(value, list) and source.startswith("`", j):
+                sep, i = _script_template(source, j)  # a tagged template: its one string is the separator
+                if "${" in source[j:i]:
+                    raise _NotConstant
+                value = _script_method(value, "join", [sep])
+            elif source.startswith("(", j):
+                args, i = _script_items(source, j + 1, ")")
+                value = _script_method(value, name.group(), args)
+            else:
+                raise _NotConstant
+            value = _js_bounded(value)
+        else:
+            break
+    return value, i
+
+
+def _script_expr(source: str, i: int) -> tuple[object, int]:
+    """Terms joined by ``+``: integers add, anything else concatenates as strings."""
+    value, i = _script_term(source, i)
+    while i < len(source) and source[i] == "+" and not source.startswith("++", i):
+        right, i = _script_term(source, i + 1)
+        both = isinstance(value, int) and isinstance(right, int)
+        value = _js_bounded(value + right if both else _js_string(value) + _js_string(right))
     return value, i
 
 
 def _script_constant(source: str, i: int) -> tuple[str, int] | None:
-    """A constant string expression at ``source[i:]``: strings, templates whose substitutions are constants, joined
-    arrays and ``.concat`` of constants, joined by ``+`` in any number of brackets. Returns its value and where it ends,
-    or None when any piece is not a constant."""
-    value = ""
-    while True:
-        found = _script_term(source, i)
-        if found is None:
-            return None
-        piece, i = found
-        value += piece
-        if i < len(source) and source[i] == "+":
+    """The specifier after an import keyword at ``source[i:]``: a call's first argument (``require(...)``,
+    ``import(...)``) or the string after ``from``, when it is a constant of the subset; its text and where it ends."""
+    i = _gap(source, i)
+    try:
+        if source.startswith("(", i):
+            value, i = _script_expr(source, i + 1)
+            if i >= len(source) or source[i] not in ",)":
+                return None
             i += 1
-            continue
-        return value, i
+        else:  # an import declaration's specifier is a plain string; what follows it is another statement
+            value, i = _script_primary(source, i)
+    except (_NotConstant, RecursionError):
+        return None
+    return _js_string(value), i
 
 
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
