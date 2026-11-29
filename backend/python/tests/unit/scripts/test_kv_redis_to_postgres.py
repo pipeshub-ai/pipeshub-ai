@@ -35,6 +35,9 @@ class FakePg:
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.rows if k.startswith(directory)]
 
+    async def may_write(self, key) -> bool:
+        return True
+
 
 def _src(redis, namespace="") -> RedisDistributedKeyValueStore:
     store = RedisDistributedKeyValueStore(bytes, bytes, host="x", port=1, key_prefix="pipeshub:kv:")
@@ -192,6 +195,46 @@ async def test_a_configuration_key_only_postgres_holds_is_a_conflict_and_runtime
     out = await copy_kv(_src(redis), dst, overwrite=True)
     assert "/services/removed" not in dst.rows and dst.rows["lease:sync:1"] == b"runtime"
     assert out["different_after"] == 0
+
+
+async def test_a_key_the_login_may_not_write_refuses_the_run_before_any_write(redis) -> None:
+    class RowPolicies(FakePg):  # as PostgreSQL refuses a login outside its key prefixes
+        async def may_write(self, key) -> bool:
+            return key != "/services/b"
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            if not await self.may_write(key):
+                raise ConnectionError("Failed to create key: new row violates row-level security policy")
+            return await super().create_key(key, value, overwrite, ttl)
+
+    dst = RowPolicies()
+    out = await copy_kv(_src(redis), dst)
+    assert out["not_writable"] == ["/services/b"]
+    assert dst.rows == {}
+
+
+async def test_a_scanned_key_gone_at_the_first_read_is_checked_too(redis) -> None:
+    src = _src(redis)
+    listed = await src.get_all_keys()
+
+    async def with_a_gone_key() -> list[str]:
+        return [*listed, "/services/back"]  # listed by the scan, absent at the first read
+
+    class WrittenAgainOutsideTheLoginsPrefixes(FakePg):
+        async def may_write(self, key) -> bool:
+            return key != "/services/back"
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            await redis.set("pipeshub:kv:/services/back", b"enc-back")  # a service writes it again mid-copy
+            if not await self.may_write(key):
+                raise ConnectionError("Failed to create key: new row violates row-level security policy")
+            return await super().create_key(key, value, overwrite, ttl)
+
+    src.get_all_keys = with_a_gone_key
+    dst = WrittenAgainOutsideTheLoginsPrefixes()
+    out = await copy_kv(src, dst)
+    assert out["not_writable"] == ["/services/back"]
+    assert dst.rows == {}
 
 
 class OrgRecordingPg(FakePg):
