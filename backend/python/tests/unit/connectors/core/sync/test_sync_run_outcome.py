@@ -249,11 +249,73 @@ async def test_a_failed_run_records_a_safe_summary_and_action_item_without_drive
     assert idle[Keys.LAST_SYNC_OUTCOME] == "failed"
     assert summary["errorClass"] == "timeout"
     assert summary["reason"]
+    assert "graph store" not in summary["reason"].lower()
+    assert "graph store" not in items[0]["message"].lower()
     assert secret not in idle[Keys.LAST_SYNC_SUMMARY]
     assert secret not in idle[Keys.ACTION_ITEMS]
     assert items[0]["code"] == "sync_failed"
     assert items[0]["severity"] == "error"
     assert items[0]["params"] == {"errorClass": "timeout"}
+
+
+async def test_a_failed_run_preserves_stored_action_items_when_connector_sets_none() -> None:
+    import json
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(return_value={
+        "id": "c1",
+        "status": "SYNCING",
+        Keys.ACTION_ITEMS: json.dumps([
+            {
+                "code": "certificate_sign_in",
+                "severity": "warning",
+                "title": "Switch",
+                "message": "Upload a certificate",
+                "action": "authenticate",
+            },
+            {
+                "code": "sync_failed",
+                "severity": "error",
+                "title": "Old failure",
+                "message": "Stale",
+            },
+        ]),
+    })
+
+    with pytest.raises(RuntimeError):
+        await run_sync_task(_connector(_boom), "c1", gp, _LOG)
+
+    items = json.loads(_idle_write(gp)[Keys.ACTION_ITEMS])
+    assert [item["code"] for item in items] == ["certificate_sign_in", "sync_failed"]
+
+
+async def test_a_failed_run_preserves_connector_action_items_when_connector_sets_a_list() -> None:
+    import json
+
+    from app.connectors.core.base.connector.connector_service import ActionItem
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(return_value={
+        "id": "c1",
+        "status": "SYNCING",
+        Keys.ACTION_ITEMS: json.dumps([
+            {"code": "certificate_sign_in", "severity": "warning", "title": "Switch", "message": "Upload"},
+        ]),
+    })
+
+    async def sets_own_and_fails() -> None:
+        connector.last_action_items = [
+            ActionItem(code="folder_filter_unmatched", title="No match", message="Check filter"),
+        ]
+        raise RuntimeError("boom")
+
+    connector = _connector(sets_own_and_fails)
+
+    with pytest.raises(RuntimeError):
+        await run_sync_task(connector, "c1", gp, _LOG)
+
+    items = json.loads(_idle_write(gp)[Keys.ACTION_ITEMS])
+    assert [item["code"] for item in items] == ["folder_filter_unmatched", "sync_failed"]
 
 
 async def test_a_subsequent_successful_run_clears_a_stored_sync_failed_action_item() -> None:

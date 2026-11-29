@@ -61,9 +61,9 @@ _SYNC_FAILED_ACTION_CODE = "sync_failed"
 
 _FAILURE_DETAILS_BY_CLASS: dict[str, tuple[str, str, str]] = {
     "timeout": (
-        "The graph store timed out under load; a resync continues from where this run stopped",
-        "Sync timed out writing to the store",
-        "The graph store timed out under load; a resync continues from where this run stopped.",
+        "An operation timed out during sync; a resync continues from where this run stopped",
+        "Sync timed out",
+        "An operation timed out during sync; a resync continues from where this run stopped.",
     ),
     "unavailable": (
         "The store or upstream service was unavailable; a resync continues from where this run stopped",
@@ -110,12 +110,40 @@ def _failure_details(cls: str) -> tuple[str, str, str]:
     )
 
 
-def _record_failure_reason(connector: object, error: BaseException) -> None:
+def _parse_stored_action_items(raw_items: object) -> list[dict[str, object]]:
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except ValueError:
+            return []
+    if not isinstance(raw_items, list):
+        return []
+    return [item for item in raw_items if isinstance(item, dict)]
+
+
+def _items_without_sync_failure(items: list[dict[str, object]]) -> list[ActionItem]:
+    kept: list[ActionItem] = []
+    for item in items:
+        if item.get("code") != _SYNC_FAILED_ACTION_CODE:
+            with contextlib.suppress(Exception):
+                kept.append(ActionItem.model_validate(item))
+    return kept
+
+
+def _record_failure_reason(
+    connector: object,
+    error: BaseException,
+    stored_action_items: object = None,
+) -> None:
     """Record a safe error-class summary and action item when a run failed without its own summary."""
     cls = error_class.classify_error(error)
     reason, title, message = _failure_details(cls)
     if getattr(connector, "last_sync_summary", None) is None:
         connector.last_sync_summary = {"errorClass": cls, "reason": reason}
+    if getattr(connector, "last_action_items", None) is None:
+        connector.last_action_items = _items_without_sync_failure(
+            _parse_stored_action_items(stored_action_items)
+        )
     replace_action_item(
         connector,
         _SYNC_FAILED_ACTION_CODE,
@@ -131,21 +159,10 @@ def _record_failure_reason(connector: object, error: BaseException) -> None:
 
 def _remaining_items_without_sync_failure(raw_items: object) -> list[ActionItem] | None:
     """Return remaining stored ActionItems after stripping ``sync_failed``, or None if none was present."""
-    if isinstance(raw_items, str):
-        try:
-            raw_items = json.loads(raw_items)
-        except ValueError:
-            return None
-    if not isinstance(raw_items, list):
+    items = _parse_stored_action_items(raw_items)
+    if not any(item.get("code") == _SYNC_FAILED_ACTION_CODE for item in items):
         return None
-    if not any(isinstance(item, dict) and item.get("code") == _SYNC_FAILED_ACTION_CODE for item in raw_items):
-        return None
-    kept: list[ActionItem] = []
-    for item in raw_items:
-        if isinstance(item, dict) and item.get("code") != _SYNC_FAILED_ACTION_CODE:
-            with contextlib.suppress(Exception):
-                kept.append(ActionItem.model_validate(item))
-    return kept
+    return _items_without_sync_failure(items)
 
 
 class SyncStartNotRecorded(RuntimeError):
@@ -1057,7 +1074,7 @@ async def run_sync_task(
         if error is not None:
             error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
             if not start_failed:
-                _record_failure_reason(connector, error)
+                _record_failure_reason(connector, error, stored_action_items)
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,
