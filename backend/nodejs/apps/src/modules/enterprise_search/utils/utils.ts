@@ -952,6 +952,8 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
+    filter?: Record<string, unknown>;
   },
   // A driver session, or the unit-of-work handle the harness's stores pass.
   transaction?: ClientSession | Tx | null,
@@ -963,6 +965,7 @@ export const getMessages = async (
     populateCitations = false,
     sort = 1,
     withLabels = false,
+    filter = {},
   } = options;
   const mongoSession =
     transaction && 'store' in transaction
@@ -972,6 +975,7 @@ export const getMessages = async (
     return [];
   }
   let query = ChatSessionMessage.find({
+    ...filter,
     sessionId,
     orgId,
     ...NOT_REMOVED,

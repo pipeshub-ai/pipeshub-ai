@@ -148,6 +148,11 @@ export interface RowVerdict {
    * have, and the card's words in it do not (`withheldCardAnswer`).
    */
   cardWithheld?: true;
+  /**
+   * Not the reader's at all, not even that it is there (`agentUsersOnlyOf`): its turn is built on an agent's own work
+   * that they can't use. Read as hidden by whatever asks only whether a row shows; a list leaves it out (`withoutAbsent`).
+   */
+  absent?: true;
 }
 
 /**
@@ -220,6 +225,8 @@ export interface ReaderRow {
   inReplyTo?: unknown;
   /** A question that answers a card: the card it was bound to when it was sent. */
   answersCard?: unknown;
+  /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
+  agentUsersOnly?: unknown;
 }
 
 /** The chat being read: who owns it and who it is shared with. */
@@ -835,6 +842,24 @@ export const rowAuthorOf = (
   return by ?? ownerId;
 };
 
+/**
+ * The agents a row is kept to: its turn is built on the own work of each of them, so only people who can use every
+ * one read the row, and nobody else learns it is there. Its own author or asker always reads it. An edition writes it on
+ * the turn's rows; a row without it is judged as any other.
+ */
+export const agentUsersOnlyOf = (row: {
+  agentUsersOnly?: unknown;
+}): string[] =>
+  Array.isArray(row.agentUsersOnly)
+    ? [
+        ...new Set(
+          (row.agentUsersOnly as unknown[]).filter(
+            (key): key is string => typeof key === 'string' && key !== '',
+          ),
+        ),
+      ].sort()
+    : [];
+
 // ---- membership and consent ------------------------------------------------------------------------------
 
 interface ShareRow {
@@ -1434,6 +1459,9 @@ class Judge {
                 }),
                 ...(stored.respondingAgentKey !== undefined && {
                   respondingAgentKey: stored.respondingAgentKey,
+                }),
+                ...(stored.agentUsersOnly !== undefined && {
+                  agentUsersOnly: stored.agentUsersOnly,
                 }),
                 // A page's row may name no chat; what is kept of the row (its closure) is looked up by it.
                 ...(given.sessionId === undefined &&
@@ -3630,6 +3658,9 @@ const withStoredLabel = (
         ...(stored.requestedBy !== undefined && {
           requestedBy: stored.requestedBy,
         }),
+        ...(stored.agentUsersOnly !== undefined && {
+          agentUsersOnly: stored.agentUsersOnly,
+        }),
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
       }
     : {
@@ -3876,6 +3907,62 @@ const depsFor = (reader: Reader, deps: VisibilityDeps): VisibilityDeps =>
           }),
       };
 
+/**
+ * The rows kept to the users of some agents (`agentUsersOnlyOf`) that `reader` can't use one of now, or can't be told:
+ * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked. A row of the turn
+ * of an absent row (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes with
+ * it. Who may use an agent is asked once per agent per read; an answer that can't be had counts as no.
+ */
+async function markAbsent(
+  reader: Reader,
+  deps: VisibilityDeps,
+  rows: readonly ReaderRow[],
+  stored: ReadonlyMap<string, ReaderRow>,
+  out: Map<string, RowVerdict>,
+  ownerId: string | undefined,
+  usable: readonly string[] = [],
+): Promise<void> {
+  const own = (row: ReaderRow): boolean =>
+    rowAuthorOf(row, ownerId) === reader.userId;
+  const marked = rows.flatMap((row) => {
+    const id = idOf(row._id);
+    if (id === undefined || own(row)) return [];
+    const keys = agentUsersOnlyOf(stored.get(id) ?? row);
+    return keys.length === 0 ? [] : [{ id, keys }];
+  });
+  if (marked.length === 0) return;
+  const use = new Map<string, boolean | undefined>(
+    usable.map((key) => [key, true]),
+  );
+  const asked = [...new Set(marked.flatMap((m) => m.keys))].filter(
+    (key) => !use.has(key),
+  );
+  const answers = await Promise.all(
+    asked.map((key) => deps.canUseAgent(reader, key).catch(() => undefined)),
+  );
+  asked.forEach((key, i) => use.set(key, answers[i]));
+  const absent = new Set(
+    marked
+      .filter(({ keys }) => keys.some((key) => use.get(key) !== true))
+      .map(({ id }) => id),
+  );
+  if (absent.size === 0) return;
+  for (const row of rows) {
+    const id = idOf(row._id);
+    const turn = idOf(row.inReplyTo);
+    if (id !== undefined && turn !== undefined && absent.has(turn) && !own(row))
+      absent.add(id);
+  }
+  const validUntil = deps.now() + VERDICT_TTL_MS;
+  for (const id of absent)
+    out.set(id, {
+      verdict: 'hidden',
+      reason: 'agent',
+      absent: true,
+      validUntil,
+    });
+}
+
 async function judgeRows(
   viewer: Reader,
   session: ReaderSession | undefined,
@@ -3887,12 +3974,22 @@ async function judgeRows(
   const now = deps.now();
   // A failed read of the rule leaves the stricter one.
   if (!(await deps.labelRule(reader.orgId).catch(() => true))) {
-    return perRecordJudged(
+    const judged = perRecordJudged(
       reader,
       rows,
       opts.ownerId ?? idOf(session?.userId),
       now,
     );
+    await markAbsent(
+      reader,
+      deps,
+      rows,
+      new Map(),
+      judged.verdicts,
+      opts.ownerId ?? idOf(session?.userId),
+      opts.usableAgents,
+    );
+    return judged;
   }
   const out = new Map<string, RowVerdict>();
   const forever = now + VERDICT_TTL_MS;
@@ -4160,6 +4257,22 @@ async function judgeRows(
       validUntil: shown?.validUntil ?? forever,
     });
   });
+  // Last: a row kept to an agent's users is no one else's, whatever its label says. Its mark as stored, for the rows
+  // whose stored fields were read.
+  await markAbsent(
+    reader,
+    deps,
+    rows,
+    new Map(
+      [...given, ...copies.values()].map((row) => [
+        idOf(row._id) as string,
+        judge.rows.get(idOf(row._id) as string) ?? row,
+      ]),
+    ),
+    out,
+    rowsOwnerId,
+    opts.usableAgents,
+  );
   return {
     verdicts: out,
     rows: judge.rows,
@@ -5331,6 +5444,26 @@ export function hiddenView(row: ReaderRow & Plain): Record<string, unknown> {
   return out;
 }
 
+/**
+ * What a row that is not the reader's at all (`RowVerdict.absent`) is handed on as, by a read that keeps its rows in
+ * step: which row it is and its kind, for the list to leave it out (`withoutAbsent`). No text, author, place or time.
+ */
+export function absentRow(row: ReaderRow & Plain): Record<string, unknown> {
+  return {
+    _id: row._id,
+    messageType: row.messageType,
+    absent: true,
+  };
+}
+
+/** Whether a row a read handed on is one the reader is not given at all (`absentRow`). */
+export const isAbsent = (row: object): boolean =>
+  (row as Plain).absent === true;
+
+/** The rows a reader is given: every one but those that are not theirs at all (`absentRow`). */
+export const withoutAbsent = <M extends object>(rows: readonly M[]): M[] =>
+  rows.filter((m) => !isAbsent(m));
+
 /** What anyone but its asker reads of a failed run, past the app, which says it in their language and by name. */
 export const FAILED_FOR_OTHERS =
   "This question couldn't be answered. Only the person who asked can see why.";
@@ -5769,6 +5902,14 @@ export async function readerView<M extends object>(
   const asRows = rows as unknown as Array<ReaderRow & Plain>;
   const judged = await judgeRows(viewer, session, asRows, { ...opts, known });
   const verdicts = judged.verdicts;
+  /** Not the reader's at all; a row read with no id that is kept to some agent's users, unless it is theirs. */
+  const isAbsentFor = (row: ReaderRow): boolean => {
+    const id = idOf(row._id);
+    return id === undefined
+      ? agentUsersOnlyOf(row).length > 0 &&
+          rowAuthorOf(row, ownerId) !== viewer.userId
+      : verdicts.get(id)?.absent === true;
+  };
   const appConfig = opts.appConfig ?? appConfigOf?.();
   const perRecord =
     opts.perRecordView ??
@@ -5800,7 +5941,8 @@ export async function readerView<M extends object>(
     shown.forEach((m, i) => {
       const id = idOf((rows[i] as unknown as ReaderRow)._id);
       const hidden = (m as unknown as Plain).answerHidden;
-      if (id === undefined || !isPlain(hidden)) return;
+      if (id === undefined || !isPlain(hidden) || isAbsentFor(asRows[i] ?? {}))
+        return;
       verdicts.set(id, perRecordVerdict(hidden));
     });
     const viewedRows = withoutLabels(viewer, asRows, shown, verdicts, {
@@ -5810,11 +5952,13 @@ export async function readerView<M extends object>(
       now,
     });
     return {
-      // Someone else's answer to a card reads only as answered, as under the label rule.
       rows: viewedRows.map((view, i) => {
-        const id = idOf(asRows[i]?._id);
+        const row = asRows[i] ?? {};
+        if (isAbsentFor(row)) return absentRow(row as ReaderRow & Plain) as M;
+        // Someone else's answer to a card reads only as answered, as under the label rule.
+        const id = idOf(row._id);
         return id !== undefined && verdicts.get(id)?.cardWithheld === true
-          ? withheldCardAnswer({ ...view, content: asRows[i]?.content })
+          ? withheldCardAnswer({ ...view, content: row.content })
           : view;
       }),
       verdicts,
@@ -5825,6 +5969,7 @@ export async function readerView<M extends object>(
     .filter(({ m }) => {
       const row = m as unknown as ReaderRow;
       const id = idOf(row._id);
+      if (isAbsentFor(row)) return false;
       return (
         opts.perRecordFor?.(
           row,
@@ -5874,6 +6019,7 @@ export async function readerView<M extends object>(
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? undefined : verdicts.get(id);
+    if (isAbsentFor(row)) return absentRow(row) as M;
     if (othersFailure(row)) {
       // The row no longer says that the per-record view hid it; the verdict does, for the files its run made.
       const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
@@ -6179,6 +6325,18 @@ const replyTargetOf = (row: Plain): string | undefined => {
   return idOf(reply.messageId);
 };
 
+/** Any row a reply holds words of (a message, an answer or a copy): the quote is checked against it. */
+const quotedRowOf = (row: Plain): string | undefined => {
+  const reply = row.replyTo;
+  if (
+    !isPlain(reply) ||
+    typeof reply.excerpt !== 'string' ||
+    reply.excerpt === ''
+  )
+    return undefined;
+  return idOf(reply.messageId);
+};
+
 /** An answer a reply quotes, as the reader is judged against it: their verdict now, and the version it is for. */
 interface QuotedAnswer {
   verdict: RowVerdict | undefined;
@@ -6188,7 +6346,16 @@ interface QuotedAnswer {
   versions: number;
   /** For a reply that names the agent behind the answer: whether the reader may use it now. */
   agentUse?: boolean;
+  /** The quoted row, of any kind, is not the reader's at all (`RowVerdict.absent`), or could not be read. */
+  absent?: true;
 }
+
+/** A quoted row nothing is known of. */
+const UNREAD_QUOTE: QuotedAnswer = {
+  verdict: undefined,
+  ver: undefined,
+  versions: 0,
+};
 
 const replyAgentOf = (row: Plain): string | undefined => {
   const reply = row.replyTo;
@@ -6219,14 +6386,43 @@ async function replyVerdicts(
       }),
     ),
   ];
-  if (ids.length === 0) return out;
+  // Every row a reply quotes words of, of any kind: one that is not the reader's at all is quoted to them by no word.
+  const quoted = [
+    ...new Set(
+      rows.flatMap((row) => {
+        const target = quotedRowOf(row);
+        return target === undefined ? [] : [target];
+      }),
+    ),
+  ];
+  if (quoted.length === 0) return out;
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
   let targets: ReadonlyMap<string, ReaderRow>;
   try {
-    targets = await deps.labels(viewer.orgId, ids);
+    targets = await deps.labels(viewer.orgId, quoted);
   } catch {
+    // Nothing of what is quoted can be told: every excerpt is withheld.
+    for (const id of quoted) out.set(id, { ...UNREAD_QUOTE, absent: true });
     return out;
   }
+  const absent = new Map<string, RowVerdict>();
+  await markAbsent(
+    asMember(viewer, session, opts.member),
+    depsFor(viewer, deps),
+    quoted.flatMap((id) => {
+      const target = targets.get(id);
+      return page.has(id) || target === undefined ? [] : [target];
+    }),
+    new Map(),
+    absent,
+    opts.ownerId ?? idOf(session?.userId),
+    opts.usableAgents,
+  );
+  for (const id of quoted) {
+    if (page.get(id)?.absent === true || absent.has(id))
+      out.set(id, { ...UNREAD_QUOTE, absent: true });
+  }
+  if (ids.length === 0) return out;
   const missing = ids.flatMap((id) => {
     const target = targets.get(id);
     return page.has(id) || target === undefined ? [] : [target];
@@ -6258,16 +6454,19 @@ async function replyVerdicts(
     );
   }
   for (const id of ids) {
+    if (out.get(id)?.absent === true) continue;
     const target = targets.get(id);
     const agent = agentOf.get(id);
+    const verdict = page.get(id) ?? judged.get(id);
     out.set(id, {
-      verdict: page.get(id) ?? judged.get(id),
+      verdict,
       ver: target === undefined ? undefined : versionOf(target),
       versions:
         target === undefined
           ? 0
           : 1 + listOf<unknown>(target.labelHistory).length,
       ...(agent !== undefined && { agentUse: uses.get(agent) === true }),
+      ...(verdict?.absent === true && { absent: true }),
     });
   }
   return out;
@@ -6307,6 +6506,12 @@ const withCheckedReply = <M>(
       .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
   )
     return withheld();
+  // A row that is not the reader's at all: none of its words, nor the agent behind it. The reply stays, its own words.
+  const quotedRow = quotedRowOf(r);
+  if (quotedRow !== undefined && replies.get(quotedRow)?.absent === true) {
+    const { agentKey: _agent, ...unnamed } = given;
+    return withheld(false, unnamed);
+  }
   const target = replyTargetOf(r);
   if (target === undefined)
     return copiedFrom === undefined
@@ -6385,6 +6590,12 @@ export interface IncludableOptions extends VisibleRowsOptions {
    * `session`. A private thread's answer, built on its room's rows, is read by its asker alone.
    */
   othersRead?: boolean;
+  /**
+   * The agents the turn this history feeds is kept to the users of (`agentUsersOnlyOf` of its question). A row kept to
+   * any other agent is no part of its history, not even an empty row: the turn would be built on it, and would have to
+   * be kept to that agent's users too. Left out, rows are not judged by what they are kept to.
+   */
+  keptTo?: readonly string[];
 }
 
 /**
@@ -6513,12 +6724,44 @@ export async function includableRows<R extends object>(
     return stored !== undefined && tree.covered(stored, versionOf(stored));
   };
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
+  // A row that is not the sender's at all (`RowVerdict.absent`) goes to their model in no form, not even empty: nothing
+  // of its turn reaches it. One read with no id that is kept to some agent's users goes only when it is theirs.
+  // A row kept to an agent the turn is not kept to stays out of its history (`keptTo`), with the rest of its turn: by
+  // the agents stored for it, or given with it when it has no stored label fields.
+  const allowed = opts.keptTo === undefined ? undefined : new Set(opts.keptTo);
+  const outsideTurn = new Set<string>();
+  if (allowed !== undefined) {
+    for (const row of asRows) {
+      const id = idOf(row._id);
+      if (id === undefined) continue;
+      const keys = agentUsersOnlyOf(judged.rows.get(id) ?? row);
+      if (keys.some((key) => !allowed.has(key))) outsideTurn.add(id);
+    }
+    for (const row of asRows) {
+      const id = idOf(row._id);
+      const turn = idOf(row.inReplyTo);
+      if (id !== undefined && turn !== undefined && outsideTurn.has(turn))
+        outsideTurn.add(id);
+    }
+  }
+  const kept = rows.filter((m) => {
+    const row = m as unknown as ReaderRow;
+    const id = idOf(row._id);
+    if (id === undefined)
+      return allowed === undefined
+        ? agentUsersOnlyOf(row).length === 0 ||
+            rowAuthorOf(row, ownerId) === reader.userId
+        : agentUsersOnlyOf(row).every((key) => allowed.has(key)) &&
+            (agentUsersOnlyOf(row).length === 0 ||
+              rowAuthorOf(row, ownerId) === reader.userId);
+    return verdicts.get(id)?.absent !== true && !outsideTurn.has(id);
+  });
   // No label rule: the history the sender's own filter built, marked, with another person's answers given as the
   // reader's own view gives them (`withoutLabels`): never one whose run was given what earlier turns' tools returned,
   // and none after an answer the sender may not read, which went to every later run as history.
   if (judged.perRecord) {
     let before = false;
-    return rows.map((m) => {
+    return kept.map((m) => {
       const row = m as unknown as ReaderRow & Plain;
       const type = row.messageType;
       if (type === 'system' || type === 'feedback') return m;
@@ -6561,7 +6804,7 @@ export async function includableRows<R extends object>(
   const oldCards = othersReadIt
     ? cardsFromBeforeLabels(asRows)
     : new Set<object>();
-  return rows.map((m) => {
+  return kept.map((m) => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? idlessVerdict(row) : verdicts.get(id);

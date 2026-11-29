@@ -256,6 +256,10 @@ export const historyForSender = async <M extends IMessage>(
       ...(opts.replyTargetId !== undefined && {
         replyTargetId: opts.replyTargetId,
       }),
+      // A turn that holds the chat writes what it is kept to: a row kept to anyone else is no part of its history.
+      ...(turn.run.lease !== undefined && {
+        keptTo: turn.run.agentUsersOnly ?? [],
+      }),
     },
   );
 };

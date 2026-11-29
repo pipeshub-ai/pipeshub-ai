@@ -131,6 +131,7 @@ import {
   readerView,
   repliedRowOf,
   unlabelledAnswers,
+  withoutAbsent,
   type Reader,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
@@ -1644,7 +1645,14 @@ export const getConversationById =
         String(session.orgId),
       );
 
+      // Only the rows the caller is given count, and fill the pages.
+      const rowFilter =
+        (await conversationExtensions().details.rowFilter?.(
+          req,
+          String(sessionId),
+        )) ?? {};
       const totalMessages = await ChatSessionMessage.countDocuments({
+        ...rowFilter,
         sessionId,
         orgId,
         ...NOT_REMOVED,
@@ -1665,6 +1673,7 @@ export const getConversationById =
           skip,
           limit: effectiveLimit,
           populateCitations: true,
+          filter: rowFilter,
         }),
       );
 
@@ -1747,9 +1756,12 @@ export const getConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
       );
-      const redacted = conversationExtensions().details.afterReaderCheck(
-        conversationResponse.messages,
-        shown,
+      // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
+      const redacted = withoutAbsent(
+        conversationExtensions().details.afterReaderCheck(
+          conversationResponse.messages,
+          shown,
+        ),
       );
       conversationResponse.messages = sortMessages(
         redacted as unknown as IMessageDocument[],
@@ -3029,6 +3041,10 @@ async function regenerateAnswersInternal(
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
       ...(editedQuery !== null && { editedQuestion: editedQuery }),
+      // Its question's: what the turn is kept to holds for every row it writes again.
+      ...(userQuery.agentUsersOnly !== undefined && {
+        agentUsersOnly: userQuery.agentUsersOnly,
+      }),
     };
     run = turnRun;
 
@@ -3085,6 +3101,10 @@ async function regenerateAnswersInternal(
           // As the follow-up it answers again: the row its question replies to is the sender's pick.
           ...(repliedRowOf(askedQuestion) !== undefined && {
             replyTargetId: repliedRowOf(askedQuestion),
+          }),
+          // And kept to what its question is: a row kept to anyone else is no part of its history.
+          ...(gate.lease !== undefined && {
+            keptTo: userQuery.agentUsersOnly ?? [],
           }),
         },
       ),
@@ -4028,10 +4048,17 @@ const runFork = async (
       ...target.fields,
       projectId: await resolveForkProjectId(source, orgId, userId),
     };
-    // A room's notes are its people's conversation with each other, not the chat being forked.
+    // A room's notes are its people's conversation with each other, not the chat being forked; and no row the forker is
+    // given none of is in it, the fork point included.
     const rowFilter: Record<string, unknown> =
       conversationContextOf(req).extended === true
-        ? { messageType: { $ne: 'note' } }
+        ? {
+            messageType: { $ne: 'note' },
+            ...(await conversationExtensions().details.rowFilter?.(
+              req,
+              String(source._id),
+            )),
+          }
         : {};
     // Outside the transaction: this call can take minutes, longer than MongoDB
     // lets a transaction live.
@@ -4815,18 +4842,20 @@ export const listAllArchivesConversation =
       const chatOwnerBySession = new Map(
         conversations.map((c) => [String(c._id), String(c.userId)]),
       );
-      // Each archived chat's rows as its detail shows them to the caller, sources included.
+      // Each archived chat's rows as its detail shows them to the caller, sources included; none they are given none of.
       const allMessages = await conversationExtensions().views.viewSources(
-        await redactForViewer(
-          req,
-          appConfig,
-          storedMessages,
-          (m) => rowOwnerOf(ownerBySession.get(String(m.sessionId)))(m),
-          new Map(
-            conversations.map((c) => [
-              String(c._id),
-              { userId: String(c.userId), initiator: String(c.initiator) },
-            ]),
+        withoutAbsent(
+          await redactForViewer(
+            req,
+            appConfig,
+            storedMessages,
+            (m) => rowOwnerOf(ownerBySession.get(String(m.sessionId)))(m),
+            new Map(
+              conversations.map((c) => [
+                String(c._id),
+                { userId: String(c.userId), initiator: String(c.initiator) },
+              ]),
+            ),
           ),
         ),
         viewerOf(userId, orgId),
@@ -6796,7 +6825,14 @@ export const getAgentConversationById =
         String(session.orgId),
       );
 
+      // Only the rows the caller is given count, and fill the pages.
+      const rowFilter =
+        (await conversationExtensions().details.rowFilter?.(
+          req,
+          String(sessionId),
+        )) ?? {};
       const totalMessages = await ChatSessionMessage.countDocuments({
+        ...rowFilter,
         sessionId,
         orgId,
         ...NOT_REMOVED,
@@ -6817,6 +6853,7 @@ export const getAgentConversationById =
           skip,
           limit: effectiveLimit,
           populateCitations: true,
+          filter: rowFilter,
         }),
       );
 
@@ -6908,9 +6945,12 @@ export const getAgentConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
       );
-      const redacted = conversationExtensions().details.afterReaderCheck(
-        conversationResponse.messages,
-        shown,
+      // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
+      const redacted = withoutAbsent(
+        conversationExtensions().details.afterReaderCheck(
+          conversationResponse.messages,
+          shown,
+        ),
       );
       conversationResponse.messages = sortMessages(
         redacted as unknown as IMessageDocument[],

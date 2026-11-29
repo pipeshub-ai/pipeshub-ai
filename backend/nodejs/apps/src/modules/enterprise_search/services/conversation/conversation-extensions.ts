@@ -158,6 +158,14 @@ export interface ConversationDetailExtension {
    * read. The default keeps `shown`.
    */
   afterReaderCheck<M extends object>(before: readonly M[], shown: M[]): M[];
+  /**
+   * More conditions on the detail's rows, for its count and pages: rows the caller is given none of are left out of
+   * both, so its pages and totals are what the caller reads. Left out, none.
+   */
+  rowFilter?(
+    req: AuthenticatedUserRequest,
+    sessionId: string,
+  ): Promise<Record<string, unknown>>;
 }
 
 /** How earlier turns are retold to the AI backend. */
@@ -391,6 +399,7 @@ const defaults = (): ConversationExtensions => ({
   details: {
     decorate: (_req, response) => Promise.resolve(response),
     afterReaderCheck: (_before, shown) => shown,
+    rowFilter: () => Promise.resolve({}),
   },
   history: { toolResult: () => undefined },
   events: {

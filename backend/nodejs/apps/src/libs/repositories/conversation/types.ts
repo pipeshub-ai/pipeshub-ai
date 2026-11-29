@@ -199,6 +199,8 @@ export interface MessageLabelRow {
   removedAt?: Date;
   /** A question that answers a card: the card it was bound to when it was sent. A store that binds none leaves it out. */
   answersCard?: string;
+  /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
+  agentUsersOnly?: string[];
 }
 
 /**

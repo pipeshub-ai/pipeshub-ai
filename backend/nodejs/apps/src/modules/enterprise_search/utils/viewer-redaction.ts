@@ -56,6 +56,7 @@ import {
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
+  withoutAbsent,
   withoutWaitingLine,
   type ReaderRow,
   type ReaderSession,
@@ -1550,7 +1551,8 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
         ),
     },
   );
-  return { ...conversation, messages: rows };
+  // A row the viewer is given none of (the reader check's `absent`) leaves the frame.
+  return { ...conversation, messages: withoutAbsent(rows) };
 };
 
 const plain = (s: ViewerSearch): ViewerSearch =>

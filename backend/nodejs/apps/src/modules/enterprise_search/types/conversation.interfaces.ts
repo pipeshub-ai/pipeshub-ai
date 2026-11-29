@@ -362,6 +362,11 @@ export interface IMessage {
   consentTo?: AnswerConsentEntry[];
   /** A `bot_response` only: members' asks to see it; never selected by default, never returned. */
   shareRequests?: ShareRequest[];
+  /**
+   * The agents whose own work the row's turn is built on: only people who can use every one of them read the row, and
+   * its author or asker. An edition writes it; absent, the row is judged as any other.
+   */
+  agentUsersOnly?: string[];
 }
 
 export interface IConversation {

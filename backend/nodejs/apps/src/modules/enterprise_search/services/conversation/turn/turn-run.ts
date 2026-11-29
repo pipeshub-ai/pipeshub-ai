@@ -21,9 +21,14 @@ export interface TurnRun {
   readonly editedQuestion?: string;
   /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */
   readonly earlierResults?: true;
+  /** The agents the turn's rows are kept to the users of (`IMessage.agentUsersOnly`); stamped on every row it writes. */
+  readonly agentUsersOnly?: readonly string[];
 }
 
-/** Stamps a row a turn produces (`bot_response`, `error`, `tool_call`) with who asked, what it answers and which run wrote it. */
+/**
+ * Stamps a row a turn produces (`bot_response`, `error`, `tool_call`) with who asked, what it answers, which run wrote it
+ * and the agents its turn is kept to the users of.
+ */
 export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage =>
   run === undefined
     ? message
@@ -36,6 +41,10 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage =>
           respondingAgentKey: run.respondingAgentKey,
         }),
         ...(run.earlierResults === true && { earlierResults: true }),
+        ...(run.agentUsersOnly !== undefined &&
+          run.agentUsersOnly.length > 0 && {
+            agentUsersOnly: [...run.agentUsersOnly],
+          }),
       };
 
 /** Runs a turn write fenced on the lease, or plainly on `dbSession` when the turn holds none. */
