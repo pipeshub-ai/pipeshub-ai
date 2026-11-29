@@ -32,7 +32,8 @@ def _packages(text: str) -> set[str]:
 
 
 def test_pptxprev_the_e2e_app_image_installs_the_shipped_images_conversion_packages() -> None:
-    shipped = _packages(_stage("Dockerfile.base", "runtime-base")) | _packages(_stage("Dockerfile", "runtime-base"))
+    # The app Dockerfile installs no apt packages: the runtime base it builds from holds them all.
+    shipped = _packages(_stage("Dockerfile.base", "runtime-base"))
     assert "libreoffice-impress-nogui" in shipped
     assert _packages(_stage("deployment/e2e/Dockerfile.app", None)) == shipped
 
@@ -60,5 +61,5 @@ def _apt_installed(text: str) -> set[str]:
 def test_wp81_git_1_the_e2e_app_image_installs_the_git_the_worker_fetches_repositories_with() -> None:
     """WP-81: a long research run's two approved clones were refused "Repository fetch is not available on this deployment":
     the shipped image installs git for repository_fetch (WP-63), the stack's app image did not."""
-    assert "git" in _apt_installed(_stage("Dockerfile", "runtime-base"))
+    assert "git" in _apt_installed(_stage("Dockerfile.base", "runtime-base"))
     assert "git" in _apt_installed(_stage("deployment/e2e/Dockerfile.app", None))

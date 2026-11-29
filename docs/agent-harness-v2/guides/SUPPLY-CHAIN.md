@@ -103,11 +103,10 @@ with `uv sync --locked`, which checks uv.lock's hashes and fails if the lock is 
 Every install in a Dockerfile or workflow is `npm ci` against a committed `package-lock.json`, and npm checks each
 tarball against its sha512 `integrity`.
 
-Three tools that used to be installed with `npm install -g <latest>` each have a locked package next to where they
+Two tools that used to be installed with `npm install -g <latest>` each have a locked package next to where they
 are used:
 
 - `deployment/sandbox/tsx/` for the sandbox image's tsx;
-- `backend/nodejs/apps/docker/pm2/` for the standalone Node image's pm2;
 - `.github/tools/spectral/` for CI's Spectral.
 
 `frontend/package-lock.json` had 580 entries with neither `resolved` nor `integrity`. npm drops them, and

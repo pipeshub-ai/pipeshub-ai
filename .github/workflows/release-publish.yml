@@ -113,18 +113,21 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
+  # Slim first, then full, on one native runner per architecture so the full
+  # build reuses the slim layers. Each arch pushes its own tag; merge joins them.
   build:
-    name: Build ${{ matrix.variant }}
+    name: Build app (${{ matrix.arch }})
     needs: resolve
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/volume=200gb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: full
-            python_deps: python-deps
-          - variant: slim
-            python_deps: python-deps-slim
+          - arch: amd64
+            runner: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/volume=200gb
+          - arch: arm64
+            runner: runs-on=${{ github.run_id }}/runner=8cpu-linux-arm64/volume=200gb
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,15 +146,19 @@ jobs:
       # The base images are rebuilt deliberately, not on every release (see the
       # header of Dockerfile.base), and are built from by digest: a base tag
       # re-pushed on Docker Hub cannot reach a release unless a reviewed change
-      # moves contracts/supply-chain/release-bases.json (SEC-D-04).
+      # moves contracts/supply-chain/release-bases.json (SEC-D-04). Record the
+      # digests of the python-deps-<hash>, runtime-<hash> and models-bge-<hash>
+      # tags Base images publishes for this tree; REQUIRE_CURRENT_BASE below
+      # refuses a python-deps that does not match the lock.
       - name: Pull base images by digest
         id: bases
-        env:
-          PYTHON_DEPS_TAG: ${{ matrix.python_deps }}
         run: |
           set -euo pipefail
-          for tag in "$PYTHON_DEPS_TAG" runtime; do
-            digest="$(jq -er --arg t "$tag" '.digests[$t]' contracts/supply-chain/release-bases.json)"
+          for tag in python-deps runtime models-bge; do
+            if ! digest="$(jq -er --arg t "$tag" '.digests[$t]' contracts/supply-chain/release-bases.json)"; then
+              echo "::error::contracts/supply-chain/release-bases.json records no ${tag} digest. Publish the base (Dockerfile.base) and record the digest of ${BASE_IMAGE}:${tag}-$(bash scripts/docker/base_tag.sh --hash)."
+              exit 1
+            fi
             ref="${BASE_IMAGE}@${digest}"
             if ! docker pull "$ref"; then
               echo "::error::${BASE_IMAGE}:${tag} at ${digest} is not on Docker Hub. Publish the base (Dockerfile.base) and record its digest in contracts/supply-chain/release-bases.json."
@@ -160,33 +167,130 @@ jobs:
             echo "${tag//-/_}=${ref}" >> "$GITHUB_OUTPUT"
           done
           # The base is published by hand, so it can lag the Node the backend is built with and needs.
-          # Read from the image's build history, so the arm64 image needs no emulation here.
-          for platform in linux/amd64 linux/arm64; do
-            node_major=$(docker buildx imagetools inspect "${BASE_IMAGE}:runtime" --format "{{json (index .Image \"${platform}\")}}" | grep -o 'setup_[0-9]*' | tail -n 1 | tr -dc '0-9' || true)
-            if [ "${node_major:-0}" -lt 22 ]; then
-              echo "::error::${BASE_IMAGE}:runtime for ${platform} has Node ${node_major:-of an unknown version}, below the backend's minimum of 22. Build and publish it from Dockerfile.base first (see its header)."
-              exit 1
-            fi
-          done
+          # This runner is native to the arch, so the base's own node answers.
+          node_major="$(docker run --rm --entrypoint node "${BASE_IMAGE}@$(jq -er '.digests.runtime' contracts/supply-chain/release-bases.json)" -p 'process.versions.node.split(".")[0]' || echo 0)"
+          if [ "${node_major:-0}" -lt 22 ]; then
+            echo "::error::The recorded runtime base has Node ${node_major:-of an unknown version}, below the backend's minimum of 22. Build and publish it from Dockerfile.base first (see its header)."
+            exit 1
+          fi
 
-      - name: Build and push candidate
+      - name: Labels
+        id: labels
+        run: |
+          set -euo pipefail
+          echo "base=$(bash scripts/docker/base_tag.sh --hash)" >> "$GITHUB_OUTPUT"
+          echo "npm=$(sha256sum backend/nodejs/apps/package-lock.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push slim
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64,linux/arm64
+          target: runtime-slim
+          platforms: linux/${{ matrix.arch }}
           push: true
           provenance: true
           sbom: true
           build-args: |
-            PYTHON_DEPS_IMAGE=${{ matrix.python_deps == 'python-deps' && steps.bases.outputs.python_deps || steps.bases.outputs.python_deps_slim }}
+            PYTHON_DEPS_IMAGE=${{ steps.bases.outputs.python_deps }}
             RUNTIME_BASE_IMAGE=${{ steps.bases.outputs.runtime }}
+            REQUIRE_CURRENT_BASE=1
             APP_VERSION=${{ needs.resolve.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
+            BASE_HASH=${{ steps.labels.outputs.base }}
+            NPM_LOCK_HASH=${{ steps.labels.outputs.npm }}
           tags: |
-            ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.variant == 'slim' && '-slim' || '' }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
+            ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}-slim-${{ matrix.arch }}
+          cache-from: type=gha,scope=app-${{ matrix.arch }}
+          cache-to: type=gha,scope=app-${{ matrix.arch }},mode=max
+
+      - name: Build and push full
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            PYTHON_DEPS_IMAGE=${{ steps.bases.outputs.python_deps }}
+            RUNTIME_BASE_IMAGE=${{ steps.bases.outputs.runtime }}
+            MODELS_IMAGE=${{ steps.bases.outputs.models_bge }}
+            REQUIRE_CURRENT_BASE=1
+            APP_VERSION=${{ needs.resolve.outputs.version }}
+            GIT_COMMIT=${{ github.sha }}
+            BASE_HASH=${{ steps.labels.outputs.base }}
+            NPM_LOCK_HASH=${{ steps.labels.outputs.npm }}
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=app-${{ matrix.arch }}
+          cache-to: type=gha,scope=app-${{ matrix.arch }},mode=max
+
+  merge:
+    name: Merge app manifests
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create multi-arch tags
+        env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "${IMAGE}:${CANDIDATE}-slim" \
+            "${IMAGE}:${CANDIDATE}-slim-amd64" \
+            "${IMAGE}:${CANDIDATE}-slim-arm64"
+          docker buildx imagetools create \
+            -t "${IMAGE}:${CANDIDATE}" \
+            "${IMAGE}:${CANDIDATE}-amd64" \
+            "${IMAGE}:${CANDIDATE}-arm64"
+
+      - name: Remove per-arch tags
+        continue-on-error: true
+        env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+          HUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          jwt="$(curl -fsS -H 'Content-Type: application/json' \
+            -d "$(jq -cn --arg u "$HUB_USERNAME" --arg p "$HUB_TOKEN" '{username:$u,password:$p}')" \
+            https://hub.docker.com/v2/users/login | jq -r .token)"
+          for tag in "${CANDIDATE}-slim-amd64" "${CANDIDATE}-slim-arm64" "${CANDIDATE}-amd64" "${CANDIDATE}-arm64"; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+              -H "Authorization: JWT ${jwt}" \
+              "https://hub.docker.com/v2/repositories/${IMAGE}/tags/${tag}/")"
+            echo "delete ${IMAGE}:${tag} -> HTTP ${code}"
+          done
+
+  layer-report:
+    name: Layer diff
+    needs: [resolve, merge]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+
+      - name: Compare slim layers with the published slim tag
+        env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+        run: python3 scripts/docker/layer_diff.py "${IMAGE}:slim" "${IMAGE}:${CANDIDATE}-slim"
 
   # ---------------------------------------------------------------------------
   # install.sh pulls pipeshubai/pipeshub-sandbox:${IMAGE_TAG}, so the candidate
@@ -232,7 +336,7 @@ jobs:
   # yet, so this runs against exactly what a user would install.
   verify:
     name: Verify ${{ matrix.deploy }} candidate (${{ matrix.arch }}${{ matrix.graph && format(', {0}', matrix.graph) || '' }})
-    needs: [resolve, build, build-sandbox]
+    needs: [resolve, merge, build-sandbox]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -297,6 +401,13 @@ jobs:
             exit 1
           }
 
+      - name: Image structure
+        if: ${{ !matrix.graph }}
+        env:
+          PIPESHUB_IMAGE: ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+          PIPESHUB_IMAGE_VARIANT: ${{ matrix.deploy }}
+        run: bash deployment/docker-compose/tests/image_structure_test.sh
+
       - name: First-run smoke against the candidate image
         env:
           PIPESHUB_DEPLOY_TYPE: ${{ matrix.deploy }}
@@ -336,7 +447,7 @@ jobs:
   # promoted. Trivy runs from a digest-pinned image, never a moving action tag.
   scan:
     name: Scan ${{ matrix.ref }}
-    needs: [resolve, build, build-sandbox]
+    needs: [resolve, merge, build-sandbox]
     runs-on: ubuntu-latest
     permissions:
       contents: read

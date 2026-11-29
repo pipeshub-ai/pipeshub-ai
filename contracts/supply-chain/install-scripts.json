@@ -5,9 +5,6 @@
       "@scarf/scarf": {"run": "skip", "why": "install telemetry only"},
       "fsevents": {"run": "skip", "why": "macOS only"}
     },
-    "backend/nodejs/apps/docker/pm2/package-lock.json": {
-      "fsevents": {"run": "skip", "why": "macOS only"}
-    },
     "backend/nodejs/apps/package-lock.json": {
       "@scarf/scarf": {"run": "skip", "why": "install telemetry only"},
       "bun": {"run": "skip", "why": "a dependency of @pipeshub-ai/mcp that nothing in the API runs; its script copies the platform binary into bin/"},

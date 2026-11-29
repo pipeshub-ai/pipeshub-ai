@@ -365,6 +365,13 @@ if [[ -f "$OUT/eks-single-az.yaml" ]]; then
   expect eks-single-az 'app.kubernetes.io/instance: pipeshub-ai' absent
 fi
 
+# The image decides where the browsers live (full: /root, slim: the data volume); a
+# value here overrode only one of the two variables the drivers read.
+if [[ -f "$OUT/local-neo4j-kafka.yaml" ]]; then
+  expect local-neo4j-kafka 'PLAYWRIGHT_BROWSERS_PATH' absent
+  expect local-neo4j-kafka 'PATCHRIGHT_BROWSERS_PATH' absent
+fi
+
 # MongoDB topology per preset: data-bearing members, arbiters, and the
 # connection string the app gets. Local is a single-node replica set; the
 # harness preset (cloud) and EKS are three data members with no arbiter, and

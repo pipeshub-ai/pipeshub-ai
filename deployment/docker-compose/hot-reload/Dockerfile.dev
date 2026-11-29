@@ -1,175 +1,59 @@
-# Global ARG — must be declared before the first FROM so it can be used in
-# FROM instructions.  Override with a pre-built image to skip re-installing
-# packages that haven't changed:
-#   --build-arg PYTHON_DEPS_BASE=ghcr.io/pipeshub/python-deps:latest
-# Default falls back to the locally-built build-base stage (full install).
-ARG PYTHON_DEPS_BASE=build-base
+# syntax=docker/dockerfile:1
+# Dev image. Python dependencies come from the published python-deps base,
+# reconciled with the hashed lock, plus the standalone tools (watchdog's
+# watchmedo). It does not download embedding or reranker models (those are not
+# in python-deps).
+ARG PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps
+ARG RUNTIME_BASE_IMAGE=pipeshubai/pipeshub-ai-base:runtime
 
-# -----------------------------------------------------------------------------
-# Stage 1: Build Base - Contains all build tools (NOT in final image)
-# -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
-
-FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS build-base
-ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    build-essential \
-    gnupg \
-    wget \
-    librocksdb-dev \
-    libgflags-dev \
-    libsnappy-dev \
-    zlib1g-dev \
-    libbz2-dev \
-    liblz4-dev \
-    libzstd-dev \
-    libssl-dev \
-    libspatialindex-dev \
-    libmariadb-dev \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Rust with minimal profile (only needed for building certain pip packages)
-# A pinned rustup-init, checked against its published sha256, installs a pinned toolchain (SEC-D-11).
-ARG RUSTUP_VERSION=1.29.3
-ARG RUST_TOOLCHAIN=1.99.0
-RUN set -eu; \
-    case "$(uname -m)" in \
-      x86_64) triple=x86_64-unknown-linux-gnu; sum=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
-      aarch64) triple=aarch64-unknown-linux-gnu; sum=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;; \
-      *) echo "no pinned rustup-init for $(uname -m)" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${triple}/rustup-init"; \
-    echo "${sum}  /tmp/rustup-init" | sha256sum -c -; \
-    chmod +x /tmp/rustup-init; \
-    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"; \
-    rm /tmp/rustup-init
-ENV PATH="/root/.cargo/bin:${PATH}"
-
-# -----------------------------------------------------------------------------
-# Stage 2: Python Dependencies Build
-# When PYTHON_DEPS_BASE is a pre-built image, pip skips packages already at their
-# locked version and only installs the delta the hashed lock (SEC-SC-07) adds.
-# ML model downloads below are no-ops when the models are already present.
-# -----------------------------------------------------------------------------
-FROM ${PYTHON_DEPS_BASE} AS python-deps
+FROM ${PYTHON_DEPS_IMAGE} AS python-deps
 WORKDIR /app/python
-
-COPY ./backend/python/pyproject.toml ./
-COPY ./backend/python/requirements/ ./requirements/
-
-# Install Python dependencies + watchdog for hot reload (watchmedo command), both from hashed locks.
+COPY backend/python/pyproject.toml ./
+COPY backend/python/requirements/ ./requirements/
 # A base image published before the fork was excluded still carries unclecode-litellm, which installs into the
 # same litellm/ directory as the real package. Both leave together so the locked litellm is installed whole.
 ENV PIP_ROOT_USER_ACTION=ignore
-RUN if python3 -m pip show -q unclecode-litellm 2>/dev/null; then \
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    if python3 -m pip show -q unclecode-litellm 2>/dev/null; then \
       python3 -m pip uninstall -y --disable-pip-version-check unclecode-litellm litellm; \
     fi && \
-    sh requirements/install.sh runtime --project . --editable && \
-    sh requirements/install.sh tools && \
-    # Download ML models (no-op when already present in the base image)
-    python -c "import nltk; nltk.download('punkt', quiet=True)" && \
-    # Clean up caches to save space
-    rm -rf /root/.cache/pip /tmp/*
+    sh requirements/install.sh runtime && \
+    sh requirements/install.sh tools
 
-# -----------------------------------------------------------------------------
-# Stage 3: Node.js Backend (DEV - keep devDependencies for nodemon + ts-node)
-# -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS nodejs-backend
+# Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-bin
+
+FROM node-bin AS nodejs-backend
 WORKDIR /app/backend
-
-COPY backend/nodejs/apps/package*.json ./
-COPY backend/nodejs/apps/tsconfig.json ./
-
-# Install ALL dependencies including devDependencies (nodemon, ts-node, typescript)
+COPY backend/nodejs/apps/package.json backend/nodejs/apps/package-lock.json backend/nodejs/apps/tsconfig.json ./
 # No install scripts on any architecture: the lock ships every native part prebuilt (sharp, msgpackr-extract),
 # and what the scripts would add is telemetry (@scarf/scarf), a bun binary nothing runs, or a version notice
 # (contracts/supply-chain/install-scripts.json). An allowlisted `npm rebuild` would run here if one were needed.
-RUN npm ci --ignore-scripts
-
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --ignore-scripts
 COPY backend/nodejs/apps/src ./src
-# DEV: no npm run build — runtime uses "npm run dev" (nodemon) for hot reload
 
-# -----------------------------------------------------------------------------
-# Stage 4: Frontend (DEV - source + deps; compose runs Next.js dev server)
-# Memory optimization: NODE_OPTIONS for heap limit set via docker-compose env
-# -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS frontend-dev
+FROM node-bin AS frontend-dev
 WORKDIR /app/frontend
-
-COPY frontend/package*.json ./
-
+COPY frontend/package.json frontend/package-lock.json ./
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 # No install scripts, as the frontend-build stage of the shipped Dockerfile (C644-FU-1).
-RUN npm config set legacy-peer-deps true && \
-    npm ci --ignore-scripts && \
-    npm cache clean --force
-
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm config set legacy-peer-deps true && \
+    npm ci --ignore-scripts
 COPY frontend/ ./
 
-# -----------------------------------------------------------------------------
-# Stage 5: Runtime Base - Minimal runtime dependencies only
-# -----------------------------------------------------------------------------
-FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS runtime-base
-ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    iputils-ping \
-    dnsutils \
-    libsnappy1v5 \
-    zlib1g \
-    liblz4-1 \
-    libzstd1 \
-    libpq5 \
-    libmariadb3 \
-    libgl1 \
-    libglib2.0-0 \
-    libreoffice-writer-nogui \
-    libreoffice-calc-nogui \
-    libreoffice-impress-nogui \
-    fonts-noto-cjk \
-    procps \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-# Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
-COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
-    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
-    node --version
-
-# -----------------------------------------------------------------------------
-# Stage 6: Final Dev Runtime Image
-# -----------------------------------------------------------------------------
-FROM runtime-base AS runtime
+FROM ${RUNTIME_BASE_IMAGE} AS runtime
 WORKDIR /app
-
-# Copy Python site-packages from build stage (includes watchdog / watchmedo)
-COPY --from=python-deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=python-deps /usr/local/bin /usr/local/bin
-
-# Copy ML model data
-COPY --from=python-deps /root/.cache/huggingface /root/.cache/huggingface
-COPY --from=python-deps /root/nltk_data /root/nltk_data
-
-# Copy Node.js backend (WITH devDependencies: nodemon, ts-node, typescript)
-COPY --from=nodejs-backend /app/backend/ ./backend/
-
-# Copy full frontend source + node_modules for Next.js dev at runtime
-COPY --from=frontend-dev /app/frontend/ ./frontend/
-
-# Ensure backend public dir exists (used by Node when serving static in prod; ignored in dev)
+COPY --link --from=python-deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --link --from=python-deps /usr/local/bin /usr/local/bin
+COPY --link --from=python-deps /root/.cache/fastembed /root/.cache/fastembed
+COPY --link --from=python-deps /root/nltk_data /root/nltk_data
+COPY --link --from=nodejs-backend /app/backend/ ./backend/
+COPY --link --from=frontend-dev /app/frontend/ ./frontend/
 RUN mkdir -p ./backend/dist/public
-
-# Copy Python application code (will be overridden by bind-mount in docker-compose)
-COPY backend/python/app/ /app/python/app/
-COPY backend/python/harness_core/ /app/python/harness_core/
+COPY --link backend/python/app/ /app/python/app/
+COPY --link backend/python/harness_core/ /app/python/harness_core/
 
 EXPOSE 3000 3001 8000 8002 8088 8091 8081
-
-# Entrypoint script is bind-mounted from docker-compose for easy editing without rebuild
 CMD ["/app/dev_process_monitor.sh"]

@@ -2,7 +2,7 @@
 # The stack runs this tree's code from bind mounts on python:3.12-slim; this adds what the shipped image has
 # for document conversion, so PPT/PPTX and legacy .doc previews convert here as they do in production
 # (PPTXPREV: without it every presentation preview was a 500). The packages are the LibreOffice and font
-# packages of Dockerfile.base's runtime-base plus the shipped Dockerfile's; the C-PPTXPREV cohesion test
+# packages of Dockerfile.base's runtime-base; the C-PPTXPREV cohesion test
 # (tests/cohesion/test_pptxprev_e2e_image_converts.py) fails when the two lists drift.
 # git: the worker's repository_fetch (WP-63) runs the distribution's git, as the shipped image does; without it every
 # approved clone on the stack was refused "not available on this deployment" (WP-81).
@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-calc-nogui \
     libreoffice-impress-nogui \
     fonts-noto-cjk \
+    fonts-liberation \
     git \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 # KEYRING-FU-1: an operator's command in this container runs as written for the shipped image, whose `python` sees

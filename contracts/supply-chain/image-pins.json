@@ -107,7 +107,8 @@
       "ref": "pipeshubai/pipeshub-ai-base:python-deps",
       "category": "first-party",
       "files": [
-        "Dockerfile"
+        "Dockerfile",
+        "deployment/docker-compose/hot-reload/Dockerfile.dev"
       ],
       "localDigest": "sha256:455164dbc6d97b69dfd8734db767854426b3e21542593fc879cd1fefe558ebb2",
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
@@ -116,7 +117,8 @@
       "ref": "pipeshubai/pipeshub-ai-base:runtime",
       "category": "first-party",
       "files": [
-        "Dockerfile"
+        "Dockerfile",
+        "deployment/docker-compose/hot-reload/Dockerfile.dev"
       ],
       "localDigest": "sha256:dd5d6e193c7009c334b8ec07e6b2736547a145b56a6cbad68885e825ab62099d",
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."

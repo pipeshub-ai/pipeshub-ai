@@ -3,7 +3,6 @@
   "repository": "pipeshubai/pipeshub-ai-base",
   "digests": {
     "python-deps": "sha256:455164dbc6d97b69dfd8734db767854426b3e21542593fc879cd1fefe558ebb2",
-    "python-deps-slim": "sha256:770ad28fc41466ba6e8612f3915ee91bf3446cfd6288e02252e06c1dafc4bc45",
     "runtime": "sha256:dd5d6e193c7009c334b8ec07e6b2736547a145b56a6cbad68885e825ab62099d"
   }
 }
