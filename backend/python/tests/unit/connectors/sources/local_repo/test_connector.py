@@ -584,3 +584,13 @@ async def test_an_unchanged_repository_is_not_read_again_by_the_next_sync(env):
     with patch.object(env.c, "_inspect", side_effect=AssertionError("re-read an unchanged file")):
         await env.c.run_sync()
     assert env.c.record_sync_point.doc["root"] == root_before
+
+
+async def test_a_minified_body_under_dist_is_left_out_but_a_long_line_elsewhere_and_short_dist_source_are_kept(env):
+    one_line = "var a=1;" * 2000  # over 8 KB, one line, no generator marker
+    push(env.repo, **{"dist/app.js": one_line, "src/data.js": one_line, "dist/tool.js": "const a = 1;\nmodule.exports = a;\n", "build/config/gen.py": "A = 1\n"})
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert type(recs.get("dist/app.js")).__name__ != "CodeFileRecord"
+    assert type(recs["dist/tool.js"]).__name__ == "CodeFileRecord" and type(recs["build/config/gen.py"]).__name__ == "CodeFileRecord"
+    assert type(recs["src/data.js"]).__name__ == "CodeFileRecord"
