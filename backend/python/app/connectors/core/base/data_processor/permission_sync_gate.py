@@ -26,7 +26,7 @@ LICENCE_MAX_AGE_SECONDS = 300
 _licence_answers: "weakref.WeakKeyDictionary[ConfigurationService, tuple[float, bool]]" = weakref.WeakKeyDictionary()
 
 OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
-    Connectors.S3, Connectors.MINIO, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES,
+    Connectors.S3, Connectors.MINIO, Connectors.CLOUDFLARE_R2, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES,
     Connectors.SMB, Connectors.CIFS, Connectors.POSTGRESQL, Connectors.MARIADB, Connectors.SNOWFLAKE,
     Connectors.WEB, Connectors.RSS,
     # Not a source: collections, whose access is given in PipesHub itself.
