@@ -1367,12 +1367,18 @@ class Repo:
         after = ""
         while db is not None:
             with db.read() as conn:
-                if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
-                    raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
+                # The horizon and the page are read in one transaction: a collection that lands between two autocommit statements would leave the
+                # page without rows that were live at ``g`` and not raise.
+                conn.execute("BEGIN")
                 try:
-                    rows = ManifestDB.snapshot_page(conn, g, after, page)
-                except ValueError as exc:
-                    raise StoreError("snapshot_duplicate") from exc
+                    if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                        raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
+                    try:
+                        rows = ManifestDB.snapshot_page(conn, g, after, page)
+                    except ValueError as exc:
+                        raise StoreError("snapshot_duplicate") from exc
+                finally:
+                    conn.execute("ROLLBACK")
             if not rows:
                 return
             yield from rows
@@ -1742,6 +1748,7 @@ class Repo:
             if only_connector_id is not None and self.meta().get("connectorId") != only_connector_id:
                 logger.info("local repo: %s now belongs to another connector; its files are left", self.dir)
                 return False
+            _e1_checked.discard(str(self.dir))  # a repository made again at this path is opened (and its schema version set) afresh
             try:
                 shutil.rmtree(self.dir)
                 with contextlib.suppress(OSError, StoreError):

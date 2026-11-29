@@ -573,3 +573,41 @@ def test_a_repair_pass_that_runs_out_of_its_share_resumes_where_it_stopped(base,
     monkeypatch.setattr(store, "_monotonic", lambda: next(ticks, 99))
     fixed = [repo.repair_objects(until=1) for _ in range(8)]
     assert sum(fixed) == 6 and all(n <= 1 for n in fixed)
+
+
+def test_a_collection_that_lands_between_the_horizon_and_the_page_does_not_leave_holes(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n"), e("b.py", "b1\n")])
+    repo.commit()
+    lease, g1 = repo.pin_lease(3600)
+    repo.store([e("a.py", "a2\n")])
+    repo.commit()
+    real = ManifestDB.snapshot_page
+
+    def collect_first(conn, g, after, page):
+        monkeypatch.setattr(ManifestDB, "snapshot_page", real)
+        repo.release_lease(lease)  # nothing holds g1 now: the collection takes the version of a.py that was live at it
+        repo.gc_history(repo._db())  # lands after the reader looked at the horizon
+        return real(conn, g, after, page)
+
+    monkeypatch.setattr(ManifestDB, "snapshot_page", staticmethod(collect_first))
+    got = {}
+    try:
+        for p, s, _size, _m in repo.snapshot_entries(g1):
+            got[p] = s
+    except store.StoreError as exc:
+        assert exc.reason == "generation_collected"  # refused later is fine
+    assert got == {"a.py": sha("a1\n"), "b.py": sha("b1\n")}  # what was yielded is the whole generation, never a page with a hole
+
+
+def test_a_repository_made_again_at_the_same_path_gets_its_own_generations(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n")])
+    repo.commit()
+    assert repo.destroy()
+    again = mk(base)
+    again.store([e("a.py", "a1\n")])
+    again.commit()
+    again.store([e("a.py", "a2\n")])
+    again.commit()
+    assert again.generation() == again.meta().get("generation") == 2
