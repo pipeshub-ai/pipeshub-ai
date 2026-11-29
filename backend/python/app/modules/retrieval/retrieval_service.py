@@ -41,7 +41,7 @@ from app.models.blocks import GroupType
 from app.models.entities import substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.retrieval import degraded_notice
+from app.modules.retrieval import degraded_notice, search_trace
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterResolver,
@@ -647,6 +647,7 @@ class RetrievalService:
 
         shadow_plan = _QueryPlan(dense=plan.dense, sparse=plan.sparse, collections=plan.collections)
 
+        @search_trace.isolated_call     # the comparator's own searches are not the traced search's
         async def run_scoped(flt: Any) -> list[dict[str, Any]]:  # noqa: ANN401
             token = _SHADOW_SCOPE_FILTER.set(flt)
             try:
@@ -850,6 +851,7 @@ class RetrievalService:
             formatted_results.append(formatted_result)
         return formatted_results
 
+    @search_trace.traced_call
     async def search_with_filters(
         self,
         queries: list[str],
@@ -967,6 +969,7 @@ class RetrievalService:
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
             use_containers = containers is not None
+            search_trace.note_path("container" if use_containers else "record_id", memo=remembered)
             # The connectors this search reached, on either path: what a notice may be about.
             notice_apps = await self._notice_apps(
                 await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
@@ -1151,6 +1154,7 @@ class RetrievalService:
                         search_results = replacement.results
                         accessible_virtual_id_to_record_id = replacement.accessible
                         replaced_by_record_ids = True
+                        search_trace.note_path("container_record_id")
                         narrow_access_memo.mark(memo_key)
                         self.logger.info(
                             "container search denied too much (user=%s org=%s); "
@@ -1179,6 +1183,8 @@ class RetrievalService:
                     published_via = await self._published_hits(
                         search_results, enumerated, published_via, scopes, org_id,
                     )
+                    if published_via:
+                        search_trace.note_access_check(published_via, published_via, via="publication")
                     accessible_virtual_id_to_record_id.update(
                         {vrid: enumerated[vrid] for vrid in published_via}
                     )
@@ -1804,6 +1810,7 @@ class RetrievalService:
             org_id, scope.caller_own is not None, len(own), len(scope.published), len(accessible), len(via),
         )
         return accessible, user, via
+    @search_trace.in_phase(search_trace.CANDIDATES)     # the deeper read's checks are not the page's
     async def _diversity_candidates(
         self,
         queries: list[str],
@@ -1867,6 +1874,7 @@ class RetrievalService:
                     # As for the page: the record-id search, with its own cut and check. Its hits replace the container search's, and so does its
                     # partial search: only what this search said joins the response.
                     candidate_plan.degraded, candidate_plan.degraded_reasons = False, set()
+                    search_trace.note_path("record_id")     # the candidates depend on the user's own record list (kept apart from the page's route)
                     found = await by_record_ids(depth, candidate_plan)
                     hits, accessible = found.results, found.accessible
         except Exception as exc:
@@ -2407,10 +2415,13 @@ class RetrievalService:
                 # with a full workspace that nothing matched.
                 attempt_degraded = True
                 accessible = {}
+                search_trace.note_access_check(returned_vids, (), unavailable=True)
                 log_failure(
                     self.logger, "container_search.verification_unavailable", exc,
                     include_error_text=False, vrid_count=len(returned_vids),
                 )
+            else:
+                search_trace.note_access_check(returned_vids, accessible)
             surviving = sum(
                 1
                 for result in search_results
@@ -2521,6 +2532,7 @@ class RetrievalService:
             return None
         return sum(counts)
 
+    @search_trace.traced_call
     async def search_lexical(
         self,
         queries: list[str],
@@ -2613,28 +2625,31 @@ class RetrievalService:
         }
         user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
         if containers is not None and returned and scopes:
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key, org_id, virtual_record_ids=returned, indexed_only=True,
                 connector_ids=(
                     frozenset(containers.scope_connector_ids)
                     if containers.scope_connector_ids is not None else None
                 ),
                 scopes=scopes,
-            )
+            ), returned)
             accessible = dict(check.records_by_vrid)
+            search_trace.note_access_check(returned, accessible)
         elif containers is not None:
             accessible = (
-                await self.graph_provider.filter_accessible_virtual_record_ids(
+                await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
                     list(returned),
                     user_id,
                     org_id,
                     trusted_app_ids=containers.app_ids_trusted,
                     trusted_group_ids=containers.record_group_ids_trusted,
                     scope_connector_ids=containers.scope_connector_ids,
-                )
+                ), returned)
                 if returned
                 else {}
             ) or {}
+            if returned:
+                search_trace.note_access_check(returned, accessible)
         else:
             # The enumerated map does not apply the access rules: every hit is
             # checked, as search_with_filters checks its hits.
@@ -2736,25 +2751,29 @@ class RetrievalService:
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
                 connector_ids=connector_ids, scopes=scopes,
-            )
-            return {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
-        check = await self.graph_provider.check_access(
+            ), hits)
+            permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
+            search_trace.note_access_check(hits, permitted)
+            return permitted
+        check = await search_trace.watch_check(self.graph_provider.check_access(
             user_key or "", org_id, node_ids=hits.values(),
             virtual_record_ids=hits.keys(), indexed_only=True,
             connector_ids=connector_ids,
-        )
+        ), hits, form="node", nodes=hits.values())
         # A placeholder is in node_ids so navigate can open it. It is not a
         # citation: a stub has no content, and a real copy of the same virtual
         # record id is the one to name.
         citable = check.node_ids - check.placeholder_ids
-        return {
+        permitted = {
             vrid: record_id if record_id in citable else check.records_by_vrid[vrid]
             for vrid, record_id in hits.items()
             if record_id in citable or vrid in check.records_by_vrid
         }
+        search_trace.note_access_check(hits, permitted, form="node", nodes=hits.values())
+        return permitted
 
     async def _published_hits(
         self,
@@ -2786,14 +2805,17 @@ class RetrievalService:
         caller = await self._get_user_cached(caller_user_id) if caller_user_id else None
         caller_key = (caller.get("_key") or caller.get("id")) if caller else None
         if not caller_key:
+            search_trace.note_access_check(permitted, (), via="caller", form="node", nodes=permitted.values())
             return {}
-        check = await self.graph_provider.check_access(
+        check = await search_trace.watch_check(self.graph_provider.check_access(
             caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
-        )
-        return {
+        ), permitted, via="caller", form="node", nodes=permitted.values())
+        kept = {
             vrid: rid for vrid, rid in permitted.items()
             if rid in check.node_ids or vrid in check.records_by_vrid
         }
+        search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
+        return kept
 
     async def _get_accessible_virtual_ids_task(
         self,
@@ -3090,6 +3112,7 @@ class RetrievalService:
             collections = await self._resolve_search_collections(org_id, user_id)
             if plan is not None:
                 plan.collections = collections
+        search_trace.note_path(collections=collections)
         failed_collections: list[str] = []
         degraded: list[str] = []
         search_results = await self._fan_out_searches(
