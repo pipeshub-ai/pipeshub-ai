@@ -446,7 +446,7 @@ class RecordReplayInterceptor:
 
     A call is matched by its canonical digest; the file keeps every response of a digest in the order they came, and
     `replay` gives them back in that order, one per call. In `replay` a call with no recording left, or one the file
-    cannot answer (a missing or unreadable response), raises `InterceptorRefusal`: a test that drifted from its
+    cannot answer (a missing or unreadable response, or a file of the wrong shape), raises `InterceptorRefusal`: a test that drifted from its
     recording must fail, not reach a provider. In `record` every call is passed on. Test-only: `record` rewrites its
     file on every call. Responses keep their usage in the recording and are replayed with none: a replayed call costs
     nothing."""
@@ -463,21 +463,27 @@ class RecordReplayInterceptor:
     async def intercept(self, call: ModelCall) -> ModelResponse | StructuredResponse | None:
         if self._mode == "record":
             return None
-        digest = call_digest(call)
-        seen = self._replayed.get(digest, 0)
-        occurrences = self._entries.get(digest) or []
-        if seen >= len(occurrences):
-            # A refusal, not a miss: a test that drifted from its recording fails and never reaches a provider.
-            raise InterceptorRefusal(f"no recording left for {call.kind} call {digest[:12]}")
-        self._replayed[digest] = seen + 1
+        digest = ""
         try:
+            digest = call_digest(call)
+            occurrences = self._entries.get(digest) or []
+            seen = self._replayed.get(digest, 0)
+            if seen >= len(occurrences):
+                # A refusal, not a miss: a test that drifted from its recording fails and never reaches a provider.
+                raise InterceptorRefusal(f"no recording left for {call.kind} call {digest[:12]}")
+            self._replayed[digest] = seen + 1
             recorded = occurrences[seen]["response"]
             if call.kind == "structured":
                 return StructuredResponse.model_validate(recorded).model_copy(update={"usage": TokenUsage()})
             return zero_usage(ModelResponse.model_validate(recorded))
-        except (KeyError, TypeError, ValueError) as exc:
+        except InterceptorRefusal:
+            raise
+        except Exception as exc:
             # Refused, not failed: any other interceptor error lets the provider answer, which a replay must never do.
-            raise InterceptorRefusal(f"unreadable recording for {call.kind} call {digest[:12]}") from exc
+            # From None: a validation error quotes the recorded response, and the refusal's chain is logged upstream.
+            raise InterceptorRefusal(
+                f"unreadable recording for {call.kind} call {digest[:12]} ({type(exc).__name__})"
+            ) from None
 
     async def observe(self, call: ModelCall, response: ModelResponse | StructuredResponse) -> None:
         if self._mode != "record":

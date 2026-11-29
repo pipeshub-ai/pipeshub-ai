@@ -44,6 +44,7 @@ from app.agents.agent_loop.model_call_interceptor import (
     using_model_call_interceptor,
     with_model_call_interceptor,
 )
+from app.utils import error_class
 from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
@@ -314,6 +315,38 @@ class TestReplayStaysClosed:
         with pytest.raises(InterceptorRefusal):
             await _events(InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp"))
         assert provider.asked == 0
+
+    @pytest.mark.parametrize("recording", ["not_a_list", "not_an_object"])
+    async def test_a_recording_of_the_wrong_shape_is_refused_and_never_reaches_a_provider(self, tmp_path: Path, recording: str) -> None:
+        path = tmp_path / "rec.json"
+        await self._recorded(path)
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        damaged = dict.fromkeys(entries, 1) if recording == "not_a_list" else list(entries.values())
+        path.write_text(json.dumps(damaged), encoding="utf-8")
+        provider = _Provider()
+        with pytest.raises(InterceptorRefusal):
+            await _events(InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp"))
+        assert provider.asked == 0
+
+    async def test_a_call_with_no_canonical_form_is_refused_in_replay(self, tmp_path: Path) -> None:
+        path = tmp_path / "rec.json"
+        await self._recorded(path)
+        provider = _Provider()
+        transport = InterceptingTransport(provider, RecordReplayInterceptor(path, mode="replay"), "fp")
+        with pytest.raises(InterceptorRefusal):
+            await transport.complete_structured(_msgs(), {"limit": float("nan")})     # NaN has no JSON form
+        assert provider.asked == 0
+
+    async def test_a_refusal_carries_no_recorded_text(self, tmp_path: Path) -> None:
+        path = tmp_path / "rec.json"
+        await self._recorded(path)
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        for occurrences in entries.values():
+            occurrences[0]["response"] = {"message": "recorded response text"}
+        path.write_text(json.dumps(entries), encoding="utf-8")
+        with pytest.raises(InterceptorRefusal) as refused:
+            await _events(InterceptingTransport(_Provider(), RecordReplayInterceptor(path, mode="replay"), "fp"))
+        assert "recorded response text" not in error_class._chain_text(refused.value)
 
     async def test_repeated_identical_calls_replay_in_the_order_they_were_recorded(self, tmp_path: Path) -> None:
         class Changing(_Provider):
