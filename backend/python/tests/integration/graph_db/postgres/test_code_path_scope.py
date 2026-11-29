@@ -264,3 +264,26 @@ async def test_the_keyset_page_seeks_past_the_cursor_instead_of_reading_the_org(
 
 async def test_unscoped_rows_written_after_the_settle_are_still_found(pg_provider) -> None:
     await world_of.unscoped_rows_after_the_settle_are_still_found(pg_provider, LOG, _strip)
+
+
+async def test_both_scoped_lookups_read_the_code_files_by_the_path_index(pg_provider) -> None:
+    """The scoped lookup and the one for rows without the scope both go through ``graph.code_files_by_path`` (the path's hash index, the key filters applied to what
+    it finds): the plan of its page statement, on 30,000 code files at 3,000 paths, is an index scan, not a scan of the org."""
+    import asyncpg
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'),
+            jsonb_build_object('filePath', 'src/' || (i % 3000) || '/main.py', 'connectorId', 'c', 'pad', repeat('x', 100)) FROM generate_series(1, 30000) i""", org)
+        await con.execute("ANALYZE graph.nodes")
+        for keys, vals in ((["connectorId"], ['"c"']), (["connectorId"], ["null"])):
+            plan = "\n".join(r[0] for r in await con.fetch("""EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) SELECT n.id FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'codeFiles' AND hashtext(n.doc->>'filePath') = hashtext($2) AND n.doc->>'filePath' IS NOT DISTINCT FROM $2
+                AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::jsonb[]) f(k, v) WHERE coalesce(n.doc->f.k, 'null'::jsonb) IS DISTINCT FROM f.v)
+                AND n.id > '' ORDER BY hashtext(n.doc->>'filePath'), n.id LIMIT 1000""", org, "src/7/main.py", keys, vals))
+            assert "Index" in plan and "Seq Scan" not in plan, (vals, plan)
+    finally:
+        await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await con.close()

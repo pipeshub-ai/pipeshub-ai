@@ -325,6 +325,6 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
     for org, world in worlds.items():
         with for_org(org, job="code-path-scope-test"):
             assert await migration.scope_ready(g, org)
-            # Named by the code group's id: the groups lost their repoKey in this setup, and the code files are what is checked.
-            found = {i: await records_at(g, org, connectors[org], world, world["groups"][i][1]) for i in (1, 2)}
+            # Named as a person names a repo ("acme/repo1", "repo2"): the groups have no repoKey in this setup (as a build that predates it writes them).
+            found = {i: await records_at(g, org, connectors[org], world, name) for i, name in ((1, "acme/repo1"), (2, "repo2"))}
         assert found == {1: [world["records"][1]], 2: [world["records"][2]]}, (org, found)
