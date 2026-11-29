@@ -102,6 +102,10 @@ class LibreOfficeCouldNotReadFileError(DocumentProcessingError):
     """LibreOffice ran but could not open or convert this particular file."""
 
 
+class LibreOfficeNotInstalledError(DocumentProcessingError):
+    """There is no ``libreoffice`` on this host (the native bundle, a from-source setup)."""
+
+
 @contextmanager
 def unreadable_file_as_parse_error(input_ext: str) -> Iterator[None]:
     """Report a file LibreOffice cannot read as a parse failure of that file.
@@ -204,7 +208,9 @@ class _Run:
     output: bytes | None
 
 
-async def _run_libreoffice(binary: bytes, input_ext: str, output_ext: str, stem: str = "input") -> _Run:
+async def _run_libreoffice(
+    binary: bytes, input_ext: str, output_ext: str, stem: str = "input", profile_dir: Path | None = None,
+) -> _Run:
     with tempfile.TemporaryDirectory() as temp_dir:
         input_path = os.path.join(temp_dir, f"{stem}.{input_ext}")
         output_path = os.path.join(temp_dir, f"{stem}.{output_ext}")
@@ -213,7 +219,8 @@ async def _run_libreoffice(binary: bytes, input_ext: str, output_ext: str, stem:
 
         # A private profile per conversion: runs that share the default profile
         # lock each other out, and the loser fails or exits having written nothing.
-        profile_url = Path(temp_dir, "lo-profile").as_uri()
+        # A caller that never runs two at once may keep one (*profile_dir*): creating it costs seconds.
+        profile_url = (profile_dir or Path(temp_dir, "lo-profile")).as_uri()
         async with conversion_slots.slot():
             convert_proc = await asyncio.create_subprocess_exec(
                 "libreoffice",
@@ -306,12 +313,19 @@ async def _probe_format(key: tuple[str, str], sample: tuple[str, str]) -> bool:
     return ok
 
 
-async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: str) -> bytes:
+async def convert_with_libreoffice(
+    binary: bytes, input_ext: str, output_ext: str, *, probe: bool = True, profile_dir: Path | None = None,
+) -> bytes:
     """Convert *binary* from *input_ext* to *output_ext* via headless LibreOffice.
 
     Runs the LibreOffice subprocess without blocking the calling event loop.
     Temp-file I/O runs on the default executor so it doesn't block the loop
     either.
+
+    *probe* False skips the known-good-file probe after a load failure, for a caller (a chat upload) that cannot
+    wait for two more LibreOffice runs and answers the same either way: the failure is then
+    ``LibreOfficeCouldNotReadFileError``. *profile_dir* reuses a LibreOffice profile; never pass one that two
+    conversions can use at once.
 
     Raises:
         UnsupportedFormatError: *input_ext* is a format LibreOffice cannot open
@@ -328,12 +342,12 @@ async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: st
 
     which_code, which_stderr = await _run_subprocess("which", "libreoffice")
     if which_code != 0:
-        raise DocumentProcessingError(
+        raise LibreOfficeNotInstalledError(
             "LibreOffice is not installed. Please install it using: sudo apt-get install libreoffice",
             details={"stderr": which_stderr.decode("utf-8", errors="replace")},
         )
 
-    run = await _run_libreoffice(binary, input_ext, output_ext)
+    run = await _run_libreoffice(binary, input_ext, output_ext, profile_dir=profile_dir)
     returncode = run.returncode
     details = {"exit_code": returncode, "stdout": run.stdout, "stderr": run.stderr}
     if returncode is not None and returncode < 0:
@@ -355,6 +369,8 @@ async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: st
     if not load_failed and (returncode != 0 or run.stderr.strip()):
         raise DocumentProcessingError(message, details=details)
 
+    if not probe:
+        raise LibreOfficeCouldNotReadFileError(message, details=details)
     can_convert = await _libreoffice_can_convert(input_ext, output_ext)
     if can_convert is None:
         raise DocumentProcessingError(

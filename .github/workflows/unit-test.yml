@@ -360,16 +360,18 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions run again with a report of their own, so a LibreOffice the
-      # runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
+      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
+            tests/unit/modules/parsers/real_files/test_chat_ppt.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=6'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml

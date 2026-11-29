@@ -381,7 +381,7 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/x-ppt", "zz-application/zz-winassoc-ppt"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="docling_docx",
            mime_kind="docling_docx", route=Route.PPT, libreoffice_from="ppt", docling_name_ext=".pptx",
-           legacy_parser=True, file_mime_map=True, upload=True),
+           legacy_parser=True, file_mime_map=True, upload=True, chat_max_bytes=25 * _MIB),
     _offer(key="xlsx", format="xlsx", extensions=("xlsx",), mimes=(_XLSX, f"{_XLSX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
            mime_kind="excel_load", route=Route.XLSX, reconcile=True, ooxml_container=True, legacy_parser=True,

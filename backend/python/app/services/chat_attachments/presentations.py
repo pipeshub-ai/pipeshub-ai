@@ -5,6 +5,8 @@ The query service must keep answering everyone else while a deck is read, so not
 * :func:`preflight` runs on the event loop before the bytes are stored. It reads the first bytes and the zip's central
   directory only (milliseconds whatever the size) and refuses what will never be read: a file that is not a deck, a
   password-protected one, one past the slide cap or the package bounds.
+* A legacy .ppt is first converted to .pptx by LibreOffice, one conversion at a time per process (each takes about
+  half a gigabyte), as a subprocess the deadline or a cancel kills.
 * :func:`read_presentation` reads the deck in a worker of ``_POOL``, a pool kept for decks, so a deck never queues
   another user's PDF and is never queued behind one. A gate in front of it bounds how long a deck waits for a worker,
   and the upload's deadline bounds the whole read: when either runs out, or the upload is cancelled, the worker is
@@ -17,14 +19,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
+import tempfile
 import time
 import weakref
 from concurrent.futures.process import BrokenProcessPool
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.config import file_types
 from app.modules.parsers import parse_pool
-from app.modules.parsers.encryption import has_encrypted_package
+from app.modules.parsers.encryption import ole_stream_names
 from app.modules.parsers.parse_pool import DedicatedPool, ParseWorkerError
 from app.modules.parsers.pptx.chat_presentation import (
     PresentationCaps,
@@ -34,6 +39,11 @@ from app.modules.parsers.pptx.chat_presentation import (
 )
 from app.modules.transformers.image_description import DEFAULT_MAX_IMAGES_PER_RECORD
 from app.services.resource_governor.kinds import ParseKind
+from app.utils.libreoffice_convert import (
+    LibreOfficeCouldNotReadFileError,
+    LibreOfficeNotInstalledError,
+    convert_with_libreoffice,
+)
 
 if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
@@ -66,6 +76,10 @@ _PARSE_KIND = ParseKind.TEXT
 # Same limits as the record copy of an attached image (``chatbot._RECORD_IMAGE_*``).
 _PICTURE_LONG_EDGE_PX = 2048
 _PICTURE_PART_BYTES = 1 * _MIB
+# LibreOffice conversions of chat decks at once in each query process; a conversion holds about 0.5 GB.
+_CONVERSIONS = 1
+# Left of the upload's deadline when a conversion must have ended, so the converted deck can still be read.
+_CONVERT_RESERVE_S = 5.0
 _ZIP_MAGIC = b"PK\x03\x04"
 _OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _MAX_ENTRIES = 10_000
@@ -149,59 +163,151 @@ def busy(file_name: str) -> str:
 
 def legacy_unsupported(file_name: str) -> str:
     return (
-        f"{file_name} is an older PowerPoint (.ppt) file, which can't be attached. "
+        f"{file_name} is an older PowerPoint (.ppt) file, which this server can't read. "
         "Save it as .pptx in PowerPoint and attach that."
     )
 
 
-def preflight(content: bytes, file_name: str, *, record_id: str) -> int:
-    """The deck's slide count; raises :class:`PresentationAttachmentError` for a deck that will never be read.
+def legacy_unreadable(file_name: str) -> str:
+    return (
+        f"Couldn't read {file_name}. It may be damaged or password-protected. "
+        "Open it in PowerPoint, save it as .pptx, and attach that."
+    )
 
-    On the event loop, before the bytes are stored: the first bytes and the zip directory only.
+
+def _legacy_facts(content: bytes) -> None:
+    """Refuse an OLE2 file that is not a readable, unencrypted PowerPoint 97-2003 deck, from its directory alone."""
+    streams = ole_stream_names(content)
+    if streams is None:
+        raise PresentationRefused("malformed")
+    # A password turns a .pptx into an OLE2 file holding an EncryptedPackage; a .ppt saved with one may also
+    # encrypt its properties into EncryptedSummary. A password that hides neither is LibreOffice's load failure.
+    if "EncryptedPackage" in streams or "EncryptedSummary" in streams:
+        raise PresentationRefused("encrypted")
+    if "PowerPoint Document" not in streams:
+        raise PresentationRefused("not_presentation")
+
+
+def preflight(content: bytes, file_name: str, *, record_id: str) -> int | None:
+    """The deck's slide count (None for a .ppt, whose slides are counted once converted); raises
+    :class:`PresentationAttachmentError` for a deck that will never be read.
+
+    On the event loop, before the bytes are stored: the first bytes and the zip or OLE2 directory only. The bytes
+    decide which reader runs, whatever the file is called.
     """
     started = time.monotonic()
     container = sniff(content)
+    slides: int | None = None
     try:
         if container == "ppt":
-            # A password turns a .pptx into an OLE2 file: say so rather than call it an old deck.
-            if has_encrypted_package(content):
-                raise PresentationRefused("encrypted")
-            raise PresentationAttachmentError(400, legacy_unsupported(file_name))
-        if container != "pptx":
+            _legacy_facts(content)
+        elif container == "pptx":
+            slides = package_facts(content, CAPS)
+        else:
             raise PresentationRefused("not_presentation")
-        slides = package_facts(content, CAPS)
     except PresentationRefused as refused:
-        _log_phase("preflight", record_id, started, len(content), outcome=refused.reason)
+        _log_phase("preflight", record_id, started, len(content), outcome=refused.reason, container=container)
         raise _refusal_message(file_name, refused) from refused
-    except PresentationAttachmentError:
-        _log_phase("preflight", record_id, started, len(content), outcome="legacy")
-        raise
-    _log_phase("preflight", record_id, started, len(content), outcome="ok", slides=slides)
+    _log_phase("preflight", record_id, started, len(content), outcome="ok", container=container, slides=slides)
     return slides
 
 
-# One gate per event loop: an asyncio semaphore belongs to the loop it is first used on.
-_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+# Gates per event loop: an asyncio semaphore belongs to the loop it is first used on.
+_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
 
 
-def _gate() -> asyncio.Semaphore:
+def _gate(name: str = "parse") -> asyncio.Semaphore:
+    gates = _gates.setdefault(asyncio.get_running_loop(), {})
+    if name not in gates:
+        gates[name] = asyncio.Semaphore(_POOL.workers if name == "parse" else _CONVERSIONS)
+    return gates[name]
+
+
+class _Profile:
+    """One LibreOffice profile for this process's chat conversions, which the gate runs one at a time.
+
+    Creating a profile costs a conversion seconds (4 s with one kept against 9 s fresh, measured), so it is kept,
+    and dropped after any conversion that did not end cleanly: a killed LibreOffice can leave it locked.
+    """
+
+    path: Path | None = None
+
+    @classmethod
+    def get(cls) -> Path:
+        if cls.path is None or not cls.path.exists():
+            cls.path = Path(tempfile.mkdtemp(prefix="pipeshub-chat-lo-"))
+        return cls.path
+
+    @classmethod
+    def drop(cls) -> None:
+        path, cls.path = cls.path, None
+        if path is not None:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, record_id: str) -> bytes:
+    """The .ppt as a .pptx, converted by LibreOffice before *deadline* (less the time reading it needs)."""
     loop = asyncio.get_running_loop()
-    gate = _gates.get(loop)
-    if gate is None:
-        gate = _gates[loop] = asyncio.Semaphore(_POOL.workers)
-    return gate
+    started = time.monotonic()
+    end = deadline - _CONVERT_RESERVE_S
+    gate = _gate("convert")
+    try:
+        async with asyncio.timeout_at(max(loop.time(), end - _CONVERT_RESERVE_S)):
+            await gate.acquire()
+    except TimeoutError as exc:
+        _log_phase("convert", record_id, started, len(content), outcome="busy")
+        raise PresentationAttachmentError(503, busy(file_name)) from exc
+    clean = False
+    try:
+        async with asyncio.timeout_at(end):
+            converted = await convert_with_libreoffice(
+                content, "ppt", "pptx", probe=False, profile_dir=_Profile.get(),
+            )
+        clean = True
+    except LibreOfficeNotInstalledError as exc:
+        clean = True
+        _log_phase("convert", record_id, started, len(content), outcome="not_installed")
+        raise PresentationAttachmentError(400, legacy_unsupported(file_name)) from exc
+    except LibreOfficeCouldNotReadFileError as exc:
+        _log_phase("convert", record_id, started, len(content), outcome="unreadable")
+        raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
+    except TimeoutError as exc:
+        _log_phase("convert", record_id, started, len(content), outcome="timed_out")
+        raise PresentationAttachmentError(422, too_slow(file_name)) from exc
+    except asyncio.CancelledError:
+        _log_phase("convert", record_id, started, len(content), outcome="cancelled")
+        raise
+    except Exception as exc:
+        _log_phase("convert", record_id, started, len(content), outcome="failed", error=type(exc).__name__)
+        raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
+    finally:
+        if not clean:
+            _Profile.drop()
+        gate.release()
+    _log_phase("convert", record_id, started, len(content), outcome="ok", converted_bytes=len(converted))
+    return converted
 
 
 async def read_presentation(
     content: bytes, file_name: str, *, deadline: float, record_id: str,
 ) -> BlocksContainer:
-    """The deck's blocks, read in a worker of the deck pool before *deadline* (the loop's clock).
+    """The deck's blocks, read in a worker of the deck pool before *deadline* (the loop's clock); a .ppt is converted
+    first.
 
-    Raises :class:`PresentationAttachmentError`. A cancelled call kills the worker reading the deck.
+    Raises :class:`PresentationAttachmentError`. A cancelled call kills the worker reading the deck, or LibreOffice.
     """
     from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 
     loop = asyncio.get_running_loop()
+    if sniff(content) == "ppt":
+        content = await _convert_legacy(content, file_name, deadline=deadline, record_id=record_id)
+        # The converted deck faces the same limits as one attached as .pptx.
+        if len(content) > CHAT_PRESENTATION_MAX_BYTES:
+            raise PresentationAttachmentError(422, too_heavy(file_name))
+        try:
+            package_facts(content, CAPS)
+        except PresentationRefused as refused:
+            raise _refusal_message(file_name, refused) from refused
     started = time.monotonic()
     gate = _gate()
     try:

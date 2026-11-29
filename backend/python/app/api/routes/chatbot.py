@@ -676,8 +676,9 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
-    if mime_lower in PRESENTATION_MIME_TYPES:
-        return "pptx"
+    for chat_type in file_types.chat_attachment_types():
+        if mime_lower in (mime.lower() for mime in chat_type.mimes):
+            return chat_type.extensions[0]
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -877,7 +878,7 @@ async def _upload_chat_attachments(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX, PPT), CSV, TSV, text, "
                         "Markdown, JPEG and PNG files."
                     ),
                 )

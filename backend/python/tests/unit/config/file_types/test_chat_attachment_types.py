@@ -13,13 +13,14 @@ from app.utils.attachment_mime_types import (
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
-def test_a_pptx_is_a_chat_attachment_of_up_to_25_megabytes() -> None:
-    assert [ft.key for ft in file_types.chat_attachment_types()] == ["pptx"]
-    assert file_types.chat_attachment_max_bytes() == {PPTX: 25 * 1024 * 1024, f"{PPTX}+xml": 25 * 1024 * 1024}
+def test_a_pptx_and_a_ppt_are_chat_attachments_of_up_to_25_megabytes() -> None:
+    assert [ft.key for ft in file_types.chat_attachment_types()] == ["pptx", "ppt"]
+    caps = file_types.chat_attachment_max_bytes()
+    assert caps[PPTX] == caps["application/vnd.ms-powerpoint"] == caps["application/x-mspowerpoint"] == 25 * 1024 * 1024
 
 
 def test_the_upload_route_accepts_the_registry_s_presentation_types() -> None:
-    assert frozenset({PPTX, f"{PPTX}+xml"}) == PRESENTATION_MIME_TYPES
+    assert {PPTX, f"{PPTX}+xml", "application/vnd.ms-powerpoint", "application/x-ppt"} <= PRESENTATION_MIME_TYPES
     assert PRESENTATION_MIME_TYPES <= SUPPORTED_ATTACHMENT_MIME_TYPES
 
 
