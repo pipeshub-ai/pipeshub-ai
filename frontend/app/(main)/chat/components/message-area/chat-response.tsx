@@ -692,7 +692,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
   // The saved row has none either, so the card under the trail stays where it is when that row takes over.
-  const streamingStatusToShow = questionPending
+  // Nor, for someone the chat is shared with, a run that waits on its owner's card: they see only that it waits on its
+  // owner (UXINT-5), never that it is at work.
+  const waitsOnOwner = isStreaming && isOwner === false && (interactionWaiting?.count ?? 0) > 0;
+  const streamingStatusToShow = questionPending || waitsOnOwner
     ? null
     : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
 
@@ -1293,8 +1296,9 @@ export const ChatResponse = React.memo(function ChatResponse({
               />
             )}
 
-            {/* No timeline to anchor on (a message saved before parts were kept): the interactions in order. */}
-            {!showTimeline && interactions.length > 0 ? (
+            {/* No timeline to anchor on (a message saved before parts were kept, or a shared viewer's run, whose steps
+                are the asker's): the interactions in order, and the line that the run waits on its owner. */}
+            {!showTimeline && (interactions.length > 0 || waitsOnOwner) ? (
               <Box mb="3">
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>

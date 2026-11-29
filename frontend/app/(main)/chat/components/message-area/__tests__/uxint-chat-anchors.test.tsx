@@ -170,6 +170,25 @@ describe('UXINT-5: waiting states', () => {
     expect(screen.queryAllByRole('button', { name: /Allow|Deny/ })).toEqual([]);
   });
 
+  it("UXW-3b: a shared viewer of a run waiting on its owner's card sees no 'Thinking…', only that it waits", () => {
+    // What a reader's stream carries: no step and no text, a status line, and the waiting count.
+    slot({
+      isStreaming: true,
+      isOwner: false,
+      interactionWaiting: { count: 1, paused: false },
+      currentStatusMessage: { id: 's', status: 'processing', message: 'Thinking…', timestamp: '' },
+    });
+    renderAnswer({ isStreaming: true, streamingParts: [], currentStatusMessage: { id: 's', status: 'processing', message: 'Thinking…', timestamp: '' } })
+    expect(screen.getByTestId('interaction-waiting-owner')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Thinking');
+  });
+
+  it('UXW-3c: once the run no longer waits, or for its owner, the status line is as before', () => {
+    slot({ isStreaming: true, isOwner: false, interactionWaiting: { count: 0, paused: false } });
+    renderAnswer({ isStreaming: true, streamingParts: [] });
+    expect(document.body.textContent).toContain('Thinking');
+  });
+
   it('UXW-4: a message sent while a card waits shows queued, until the run reads it', () => {
     slot({ isStreaming: true, queuedSteers: [{ messageSeq: 41, text: 'Call it uxint renamed' }], pendingApprovals: [approval('c2', { seq: 20, afterTurns: 2 })] });
     const parts = [tool('c2', 'Ticket A', RUN, 'awaiting_approval')];
