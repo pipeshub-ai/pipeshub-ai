@@ -58,17 +58,19 @@ async def test_a_team_update_moves_the_epoch_of_everyone_added_removed_or_given_
     graph.get_graph_user_keys_by_mongo_user_ids = AsyncMock(return_value={"gone": "k-gone", "new": "k-new", "moved": "k-moved"})
     graph.delete_team_member_edges = AsyncMock(return_value=["k-gone"])
     graph.batch_update_team_member_roles = AsyncMock(return_value=[{}])
-    graph.batch_create_edges = AsyncMock(return_value=True)
     graph.get_team_with_users = AsyncMock(return_value={"id": "team-1"})
     monkeypatch.setattr(routes, "get_services", AsyncMock(return_value={"graph_provider": graph, "logger": MagicMock()}))
     monkeypatch.setattr(routes, "_validate_owner_removal", AsyncMock())
     monkeypatch.setattr(routes, "_validate_and_filter_owner_updates", AsyncMock(return_value=([{"userId": "k-moved", "role": "WRITER"}], 1)))
 
     class _OneTransaction:
-        """The team's writes run in one graph transaction: here, the write once, on a stand-in for it."""
+        """The team's writes run in one graph transaction: here, the write once, on a stand-in for it. New members are
+        written through the store, as create_team writes them."""
 
         async def execute_idempotent_in_transaction(self, write: Callable[[object], Awaitable[None]], **_: object) -> None:
-            await write(MagicMock(txn="txn-1"))
+            store = MagicMock(txn="txn-1")
+            store.batch_create_edges = AsyncMock(return_value=True)
+            await write(store)
 
     monkeypatch.setattr(routes, "GraphDataStore", MagicMock(return_value=_OneTransaction()))
 
