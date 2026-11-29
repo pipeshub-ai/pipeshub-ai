@@ -157,6 +157,7 @@ from app.utils.table_row_memory import (
     offer_previous_rows,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
@@ -2663,7 +2664,7 @@ class EventProcessor:
                 if virtual_record_id and len(
                     await self.graph_provider.get_records_by_virtual_record_id(virtual_record_id)
                 ) > 1:
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
             elif checkpoint is not None:
                 # The same event again: keep the vrid its points are under instead of minting one.
                 virtual_record_id = embed_marker[EMBED_VRID]
@@ -2700,7 +2701,7 @@ class EventProcessor:
                         )
                         if len(records_with_vrid) > 1:
                             # N:1 case: multiple records share this vrid, isolate with new vrid
-                            virtual_record_id = str(uuid4())
+                            virtual_record_id = new_time_ordered_id()
                             abandoned_virtual_record_id = prev_virtual_record_id
                             self.logger.info(
                                 f"Multiple records ({len(records_with_vrid)}) share vrid {prev_virtual_record_id}, "
@@ -2716,10 +2717,10 @@ class EventProcessor:
                         self.logger.debug("No existing virtual_record_id for reconciliation type, treating as new")
                 else:
                     abandoned_virtual_record_id = virtual_record_id
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
 
             if virtual_record_id is None:
-                virtual_record_id = str(uuid4())
+                virtual_record_id = new_time_ordered_id()
 
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
@@ -2738,7 +2739,7 @@ class EventProcessor:
                             replace = not await blob_storage.get_reconciliation_metadata(swap_old_vrid, org_id)
                     if replace:
                         prev_virtual_record_id = swap_old_vrid
-                        virtual_record_id = str(uuid4())
+                        virtual_record_id = new_time_ordered_id()
                 if virtual_record_id != swap_old_vrid:
                     swap_new = True
                     # The old copy is released after the commit, not before the parse.

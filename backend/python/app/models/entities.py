@@ -10,6 +10,7 @@ from urllib.parse import quote
 from uuid import uuid4
 from pydantic import BaseModel, Field, PrivateAttr
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
@@ -320,7 +321,7 @@ class SourcePerson(BaseModel):
 
 class Record(BaseModel):
     # Core record properties
-    id: str = Field(description="Unique identifier for the record", default_factory=lambda: str(uuid4()))
+    id: str = Field(description="Unique identifier for the record", default_factory=new_time_ordered_id)
     org_id: str = Field(description="Unique identifier for the organization", default="")
     record_name: str = Field(description="Human-readable name for the record")
     record_type: RecordType = Field(description="Type/category of the record")
