@@ -78,12 +78,28 @@ async def test_a_spent_budget_cannot_be_revived_by_an_epoch(fleet) -> None:
     assert await store.get(KEY) is None
 
 
-async def test_a_provider_holds_redrive_does_revive_a_spent_budget(fleet) -> None:
-    """The one system revival: a hold names an episode, the key was the problem, and the budget gets its ordinary TTL back."""
+async def test_a_hold_revives_a_spent_budget_only_for_its_episode_or_its_window(fleet) -> None:
+    """The key was the problem in the episode the budget was spent in, and for the records the hold owes (it owes every
+    job it capped, those that failed just before it opened included). Another record of the same content, which no hold owes,
+    and another episode do not revive it; the ordinary TTL comes back on a revival."""
     store = PauseStore()
+    client = fleet.client()
+    # spent inside hold-1 by rec-a
     await store.put(KEY, PauseState(since_ms=1, charged=3, sends=3))
-    await store.finalize(KEY)
-    assert await store.new_epoch(KEY, "hold-1", max_epochs=1) is ResetResult.RESET
+    await store.finalize(KEY, "hold-1", "rec-a")
+    await store.finalize(KEY, "hold-2", "rec-z")  # a later refusal does not move the episode or the spender
+    assert await store.new_epoch(KEY, "", max_epochs=1, record="rec-a") is ResetResult.NO_EPOCH_LEFT, "no episode: no revival"
+    assert await store.new_epoch(KEY, "hold-2", max_epochs=1, record="rec-b") is ResetResult.NO_EPOCH_LEFT
+    assert await store.new_epoch(KEY, "hold-1", max_epochs=1, record="rec-b") is ResetResult.RESET
     state = await store.get(KEY)
     assert state is not None and (state.charged, state.sends, state.epochs, state.final) == (0, 0, 1, False)
-    assert 0 < await fleet.client().ttl(store._key(KEY)) <= PAUSE_TTL_SECONDS
+    assert 0 < await client.ttl(store._key(KEY)) <= PAUSE_TTL_SECONDS
+    # spent by rec-a while the key was not held: the hold that later owes rec-a revives it, a hold that owes another record
+    # of the same content does not
+    await store.reset(KEY, attempt=1)
+    await store.put(KEY, PauseState(since_ms=1, charged=3, sends=3))
+    await store.finalize(KEY, "", "rec-a")
+    assert await store.new_epoch(KEY, "hold-1", max_epochs=1, record="rec-b") is ResetResult.NO_EPOCH_LEFT
+    state = await store.get(KEY)
+    assert state is not None and (state.charged, state.sends, state.epochs, state.final) == (3, 3, 0, True)
+    assert await store.new_epoch(KEY, "hold-1", max_epochs=1, record="rec-a") is ResetResult.RESET

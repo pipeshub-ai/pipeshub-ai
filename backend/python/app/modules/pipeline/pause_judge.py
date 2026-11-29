@@ -156,7 +156,7 @@ class PauseJudge:
             # A hold owes this job a redrive whose reset has not happened yet: its charges were the key's, not its own.
             # The scope is indexed first, so the leader also finds the other jobs it owes, which do not wake by themselves.
             await self._store.note_owed_scope(prior.scope)
-            reset = await self._store.new_epoch(job.budget_key, episode, max_epochs=limits.recovery_epochs)
+            reset = await self._store.new_epoch(job.budget_key, episode, max_epochs=limits.recovery_epochs, record=job.state_key)
             if reset is not ResetResult.NO_EPOCH_LEFT:
                 await self._store.redrive_done(prior.scope, job.state_key)
             if reset is ResetResult.RESET:
@@ -196,13 +196,26 @@ class PauseJudge:
         except PauseStoreUnavailable:
             self._logger.warning("could not clear the pause budget of %s; it expires on its own", job.state_key)
 
-    async def finalize(self, job: StageJob) -> None:
-        """The revision ends FAILED by its budget: the budget is kept for the spent horizon (``SPENT_TTL_SECONDS``, sliding), so an
+    async def finalize(self, job: StageJob, scope: str = "") -> None:
+        """The revision ends FAILED by its budget (``scope``: its key, to record the hold in force; a later refusal passes none and
+        only refreshes the horizon): the budget is kept for the spent horizon (``SPENT_TTL_SECONDS``, sliding), so an
         automatic re-dispatch after the ordinary TTL still finds it spent. Never raises: a failed write leaves the ordinary TTL."""
         try:
-            await self._store.finalize(job.budget_key)
+            await self._store.finalize(job.budget_key, await self._hold_episode(scope), job.state_key)
         except PauseStoreUnavailable as exc:
             self._logger.warning("could not keep the spent pause budget of %s (%s); it keeps the ordinary TTL", job.state_key, exc)
+
+    async def _hold_episode(self, scope: str) -> str:
+        """The provider hold in force on the key ``scope`` (``pk:cls``), '' when it is not held or cannot be read."""
+        breaker = self._breaker()
+        pk, _, size_class = scope.rpartition(":")
+        if breaker is None or not pk or not size_class:
+            return ""
+        try:
+            hold = await breaker.hold(pk, size_class)
+        except FleetBreakerUnavailable:
+            return ""
+        return (hold or {}).get("episode", "")
 
     async def judge(self, job: StageJob, result: StageResult, *, attempt: int = 0) -> Judgement | None:
         """The verdict of one PAUSED outcome of run ``attempt``; None when the budget cannot be read (the job just pauses)."""
@@ -278,7 +291,7 @@ class PauseJudge:
             return (prior.due_ms - now) / 1000.0
         limits = await self.limits()
         if is_parked(prior, limits):
-            await self._store.new_epoch(job.budget_key, "", max_epochs=limits.recovery_epochs)
+            await self._store.new_epoch(job.budget_key, "", max_epochs=limits.recovery_epochs, record=job.state_key)
         return None
 
     async def _ask_hold(
@@ -311,7 +324,7 @@ class PauseJudge:
         try:
             await self._store.note_owed_scope(scope)
             reset = await self._store.new_epoch(
-                job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs
+                job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs, record=job.state_key
             )
             if reset is not ResetResult.NO_EPOCH_LEFT:
                 await self._store.redrive_done(scope, job.state_key)
@@ -375,7 +388,9 @@ class PauseJudge:
     async def new_epoch(self, job: StageJob, episode: str = "") -> ResetResult:
         """A recovery epoch for a job a hold redrives. Raises ``PauseStoreUnavailable``: a redrive must not go out
         with the old count, which the pre-run check would fail at once."""
-        return await self._store.new_epoch(job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs)
+        return await self._store.new_epoch(
+            job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs, record=job.state_key
+        )
 
     async def pending_redrives(self) -> dict[str, list[tuple[str, str]]]:
         return await self._store.pending_redrives()

@@ -138,36 +138,42 @@ if score and tonumber(score) == tonumber(ARGV[2]) then return redis.call('ZREM',
 return 0
 """
 
-# KEYS: hash  ARGV: episode, max epochs, ttl. A recovery epoch for a job a hold redrives or a provider parked: a fresh count of
+# KEYS: hash  ARGV: episode, max epochs, ttl, the state key of the record being redriven. A recovery epoch for a job a hold redrives or a provider parked: a fresh count of
 # charged sends, sends and trials, once per hold episode (a retry of the same reset, its redrive gone out but marking it done
 # failed, finds the episode recorded and leaves what a new run has counted since). Returns 0 with no budget, 2 when this
 # episode's reset was already done, 3 when the job has used its epochs or the budget is spent (``final``: nothing is reset;
-# a spent budget is started over by a user's reindex, never by a configuration change; a provider hold's redrive, which
-# names an episode, does revive it: the key was the problem, and its ordinary TTL comes back).
+# a spent budget is started over by a user's reindex, never by a configuration change; only the redrive of the hold
+# episode it was spent in revives it: the key was the problem then, and its ordinary TTL comes back).
 _NEW_EPOCH = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
 local final = redis.call('HGET', KEYS[1], 'final') == '1'
--- A spent budget is revived only by a provider hold's redrive (a hold episode): the key was the problem, not the document.
+-- A spent budget is revived only by the redrive of the hold episode it was spent in (``final_episode``), or of the record that
+-- spent it when that record is in the hold's window (a hold owes every job it capped, those that failed just before it opened
+-- included): the key was the problem then. One spent while the provider was healthy, and the same content under another
+-- record that no hold owes, stays spent.
 if final and ARGV[1] == '' then return 3 end
+if final and redis.call('HGET', KEYS[1], 'final_episode') ~= ARGV[1]
+    and redis.call('HGET', KEYS[1], 'final_state') ~= ARGV[4] then return 3 end
 if ARGV[1] ~= '' and redis.call('HGET', KEYS[1], 'reset_episode') == ARGV[1] then return 2 end
 local epochs = tonumber(redis.call('HGET', KEYS[1], 'epochs') or '0') or 0
 if epochs >= tonumber(ARGV[2]) then return 3 end
 redis.call('HSET', KEYS[1], 'charged', 0, 'sends', 0, 'trials', 0, 'epochs', epochs + 1, 'due_ms', 0)
 if final then
-  redis.call('HDEL', KEYS[1], 'final')
+  redis.call('HDEL', KEYS[1], 'final', 'final_episode', 'final_state')
   redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 end
 if ARGV[1] ~= '' then redis.call('HSET', KEYS[1], 'reset_episode', ARGV[1]) end
 return 1
 """
 
-# KEYS: hash  ARGV: ttl. The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
+# KEYS: hash  ARGV: ttl, hold episode, the state key of the record that spent it. The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
 # budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
 # (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset, a completion or a skip deletes the hash.
 # Returns 0 with no budget.
 _FINALIZE = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-redis.call('HSET', KEYS[1], 'final', '1')
+-- The episode is recorded once, when the budget is first spent; a later refusal only refreshes the TTL.
+if redis.call('HGET', KEYS[1], 'final') ~= '1' then redis.call('HSET', KEYS[1], 'final', '1', 'final_episode', ARGV[2], 'final_state', ARGV[3]) end
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
 return 1
 """
@@ -326,13 +332,14 @@ class PauseStore:
         """Delete the budget of a run that settled as ``attempt``, unless a later attempt has written it since."""
         return bool(await self._eval(_CLEAR, [self._key(state_key), self._runs_key(state_key)], attempt, run or str(attempt)))
 
-    async def new_epoch(self, state_key: str, episode: str = "", *, max_epochs: int = 0) -> ResetResult:
+    async def new_epoch(self, state_key: str, episode: str = "", *, max_epochs: int = 0, record: str = "") -> ResetResult:
         """Give a parked job a recovery epoch, once per hold ``episode`` (``_NEW_EPOCH``)."""
-        return ResetResult(int(await self._eval(_NEW_EPOCH, [self._key(state_key)], episode, max_epochs, PAUSE_TTL_SECONDS)))
+        return ResetResult(int(await self._eval(_NEW_EPOCH, [self._key(state_key)], episode, max_epochs, PAUSE_TTL_SECONDS, record)))
 
-    async def finalize(self, state_key: str) -> None:
-        """Keep a spent budget for ``SPENT_TTL_SECONDS`` from now (``_FINALIZE``)."""
-        await self._eval(_FINALIZE, [self._key(state_key)], SPENT_TTL_SECONDS)
+    async def finalize(self, state_key: str, episode: str = "", spender: str = "") -> None:
+        """Keep a spent budget for ``SPENT_TTL_SECONDS`` from now (``_FINALIZE``). ``episode`` is the provider hold in force
+        when it was spent ('' when the key was not held): only that hold's redrive may revive it."""
+        await self._eval(_FINALIZE, [self._key(state_key)], SPENT_TTL_SECONDS, episode, spender)
 
     async def set_due(self, state_key: str, due_ms: int) -> None:
         """No send of this job before ``due_ms`` (``_SET_DUE``)."""

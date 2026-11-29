@@ -507,7 +507,7 @@ class StageJobHandler:
             if judgement is not None and judgement.decision.verdict.is_fail:
                 # The budget is spent: a poison document, a lone job at the send cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
-                await self._pause.finalize(job)
+                await self._pause.finalize(job, judgement.scope)
                 await self._fail(job, stage, reason, attempt=attempt)
                 return
             verdict = judgement.decision.verdict if judgement is not None else None
