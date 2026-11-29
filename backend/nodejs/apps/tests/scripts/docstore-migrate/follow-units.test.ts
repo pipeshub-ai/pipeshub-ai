@@ -108,10 +108,15 @@ describe('follow: deleting a document and what the stream asks for', () => {
 
   it('drops the follower\'s marker collection, and does not mind when it is not there', async () => {
     const dropped: string[] = []
-    const rt = (fail: boolean) => ({ db: () => ({ collection: (n: string) => ({ drop: async () => (dropped.push(n), fail ? Promise.reject(new Error('ns not found')) : true) }) }) }) as never
-    await clearMarkers(rt(false))
-    await clearMarkers(rt(true))
+    const rt = (fail: boolean) => ({ db: () => ({ collection: (n: string) => ({ drop: async () => (dropped.push(n), fail ? Promise.reject(Object.assign(new Error('ns not found'), { codeName: 'NamespaceNotFound' })) : true) }) }) }) as never
+    expect(await clearMarkers(rt(false))).to.equal('')
+    expect(await clearMarkers(rt(true))).to.equal('')
     expect(dropped).to.deep.equal([MARKER_COLLECTION, MARKER_COLLECTION])
+  })
+
+  it('a marker collection that cannot be dropped is reported with how to remove it, never passed over', async () => {
+    const rt = { db: () => ({ collection: () => ({ drop: async () => Promise.reject(Object.assign(new Error('not authorized'), { codeName: 'Unauthorized' })) }) }) } as never
+    expect(await clearMarkers(rt)).to.contain('could not be removed (not authorized)').and.to.contain(`drop the ${MARKER_COLLECTION} collection by hand`)
   })
 
   it('cancelling a drain only moves a draining fence back to active', async () => {
