@@ -23,6 +23,14 @@ class ReplayProvider:
         total = self.db.execute("SELECT count(*) FROM files").fetchone()[0]
         self.max_rowid = self.db.execute(
             "SELECT max(rowid) FROM (SELECT rowid FROM files ORDER BY rowid LIMIT ?)", (files or total,)).fetchone()[0]
+        # The repo under test as its own table, keyed so a page is a seek: a subset is copied once, not filtered per page.
+        if self.max_rowid < total:
+            self.db.execute("CREATE TEMP TABLE sel(key TEXT PRIMARY KEY, record_id TEXT, doc TEXT) WITHOUT ROWID")
+            self.db.execute("INSERT INTO sel SELECT key, record_id, doc FROM blocks WHERE record_id IN "
+                            "(SELECT record_id FROM files WHERE rowid<=?)", (self.max_rowid,))
+            self._blocks = "sel"
+        else:
+            self._blocks = "blocks"
         self.edges_written = 0
         self.edge_digest = 0
         self.refs_updated = 0
@@ -36,9 +44,7 @@ class ReplayProvider:
 
     # -- reads the build makes
     async def count_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> int:
-        return self.db.execute(
-            "SELECT count(*) FROM blocks WHERE record_id IN (SELECT record_id FROM files WHERE rowid<=?)",
-            (self.max_rowid,)).fetchone()[0]
+        return self.db.execute(f"SELECT count(*) FROM {self._blocks}").fetchone()[0]
 
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *, raise_on_error=False):
         assert collection == CollectionNames.RECORDS.value
@@ -57,8 +63,7 @@ class ReplayProvider:
     async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None, sort_field=None,
                                       transaction=None, raise_on_error=False, after_key=None, return_fields=None):
         rows = self.db.execute(
-            "SELECT doc FROM blocks WHERE key>? AND record_id IN (SELECT record_id FROM files WHERE rowid<=?) "
-            "ORDER BY key LIMIT ?", (after_key or "", self.max_rowid, limit)).fetchall()
+            f"SELECT doc FROM {self._blocks} WHERE key>? ORDER BY key LIMIT ?", (after_key or "", limit)).fetchall()
         docs = [json.loads(d) for (d,) in rows]
         if return_fields:
             docs = [{f: d.get(f) for f in return_fields} for d in docs]

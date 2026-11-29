@@ -77,6 +77,36 @@ def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
     return [(b, f) for b, row in index.rows.items() if row.record_id in records for f in row.pending_edges]
 
 
+def _mentions(value: object, paths: set[str], blocks: set[str]) -> bool:
+    if isinstance(value, str):
+        return value in paths or value in blocks
+    if isinstance(value, dict):
+        return any(_mentions(k, paths, blocks) or _mentions(v, paths, blocks) for k, v in value.items())
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return any(_mentions(v, paths, blocks) for v in value)
+    return False
+
+
+def readers_of(bindings: MemoryBindingStore, index: SymbolIndex, skipped: set[str]) -> set[str]:
+    """Records whose stored bindings refer to a skipped file or to a block in it.
+
+    A skipped file has no bindings of its own, so a file resolving through it (a re-export, an inherited base) would
+    get edges a whole build does not: those files keep the edges they have too, and are reported.
+    """
+    paths = {index.file_by_record.get(r) or "" for r in skipped} - {""}
+    blocks = {b for r in skipped for b in index.blocks_by_record.get(r, ())}
+    out: set[str] = set()
+    for table in bindings.maps.values():
+        for file_path in list(table):
+            if file_path in paths:
+                continue
+            if _mentions(table.get(file_path), paths, blocks):
+                record = index.record_by_file.get(file_path)
+                if record:
+                    out.add(record)
+    return out - skipped
+
+
 def _forget_memos(index: SymbolIndex) -> None:
     """Per-unit memo tables the resolvers keep on the index (include scopes, namespaces, ...) depend on the facts loaded."""
     for key in [k for k in vars(index) if k.startswith("_")]:
@@ -268,7 +298,9 @@ async def build_partitioned_edges(
             and len(unknown) > eb._MAX_MISSING_FACTS_SHARE * len(with_blocks):
         raise eb.EdgeBuildAbortedError(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
-    chosen -= unknown | skipped
+    readers = readers_of(bindings, index, skipped) if skipped else set()
+    result.partial_readers = sorted(readers)
+    chosen -= unknown | skipped | readers
     result.facts_missing = len(unknown)
     now = int(time.time() * 1000)
     start = 0
@@ -311,12 +343,12 @@ async def build_partitioned_edges(
         if unit:
             unit.close()
 
-    chosen -= skipped          # a file skipped by a late unit keeps its old edges too
+    chosen -= skipped | readers   # a file skipped by a late unit keeps its old edges too
     if build_id is not None:                                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(
             graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms, fence)
-    result.skipped_files = sorted(skipped | unknown)
+    result.skipped_files = sorted(skipped | unknown | readers)
     return result
 
 

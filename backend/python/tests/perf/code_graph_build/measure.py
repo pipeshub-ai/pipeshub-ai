@@ -33,7 +33,7 @@ class Phases:
         while not self._stop:
             self.cur = rss_mb()
             self.peak = max(self.peak, self.cur)
-            time.sleep(0.05)
+            time.sleep(1.0)
 
     def wrap(self, owner, name, label, is_async):
         orig = getattr(owner, name)

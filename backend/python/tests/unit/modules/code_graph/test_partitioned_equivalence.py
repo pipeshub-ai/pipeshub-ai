@@ -158,6 +158,35 @@ async def test_a_file_whose_facts_exceed_a_unit_is_skipped_and_keeps_its_edges()
     result = await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID,
                                            facts_source=graph, batch_files=1, partition_files=1, budget=budget)
     assert result.skipped_files, "no file was big enough to skip: the world or the limit is wrong"
-    skipped_blocks = {f"blocks/{k}" for k, b in graph.blocks.items() if b["recordId"] in set(result.skipped_files)}
-    kept = {k for k in before if k[0] in skipped_blocks}
-    assert kept and kept <= set(edge_rows(graph)), "a skipped file lost the edges it had"
+    affected = set(result.skipped_files)              # the skipped files and the files that read them
+    assert set(result.partial_readers) <= affected
+    blocks = {f"blocks/{k}" for k, b in graph.blocks.items() if b["recordId"] in affected}
+    kept = {k for k in before if k[0] in blocks}
+    assert kept and kept <= set(edge_rows(graph)), "a skipped file, or a file reading it, lost the edges it had"
+
+
+@pytest.mark.asyncio
+async def test_files_that_read_a_skipped_file_through_any_binding_kind_are_found() -> None:
+    import random
+    from app.modules.code_graph import edge_builder as eb
+    from app.modules.code_graph.partitioned_build import MemoryBindingStore, readers_of
+    from .conftest import FakeGraphProvider
+    from .partition_worlds import GROUP_ID, ORG_ID, project
+
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS["py"](random.Random(7700)))
+    files = await eb._scan_repo_files(graph, ORG_ID, GROUP_ID)
+    index = await eb._index_blocks(graph, ORG_ID, GROUP_ID, files)
+    by_path = {path: record for record, path in index.file_by_record.items()}
+    skipped_path = next(iter(sorted(by_path)))
+    skipped_record = by_path[skipped_path]
+    a, b, c, d, e = sorted(set(by_path) - {skipped_path})[:5]
+    block = index.blocks_by_record[skipped_record][0]
+    store = MemoryBindingStore()
+    store.put(a, {"module_imports": {skipped_path}})
+    store.put(b, {"symbol_bindings": {"name": block}})
+    store.put(c, {"module_bindings": {"m": skipped_path}})
+    store.put(d, {"value_imports": {"v": (skipped_path, "x")}})
+    store.put(e, {"module_imports": {"some/other.py"}})
+    found = readers_of(store, index, {skipped_record})
+    assert found == {by_path[a], by_path[b], by_path[c], by_path[d]}

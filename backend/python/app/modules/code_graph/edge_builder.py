@@ -226,6 +226,8 @@ class EdgeBuildResult:
     duration_s: float = 0.0
     # Files a bounded build left alone (unreadable facts): they keep their edges and join the next selection.
     skipped_files: list[str] = field(default_factory=list)
+    # Of those, the files that only read a skipped one (they keep their edges so none is computed without its bindings).
+    partial_readers: list[str] = field(default_factory=list)
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
