@@ -420,11 +420,30 @@ Two checks keep a release from skipping a step:
   Argo CD cannot read the cluster and skip this check; a tag that names no release (a mirror's own tag, a digest
   alone) skips it too. `qdrant.storageGuard.checkRunningImage: false` turns it off.
 - **On every Qdrant start,** a `qdrant-storage-guard` init container (`files/qdrant-storage-guard.sh`, the same
-  script Compose runs) checks the pod's volume. It keeps the release that last opened the volume in
-  `/qdrant/storage/.pipeshub-qdrant-version` and refuses an image older than that release, or more than one minor
-  newer; the pod then stays in `Init:CrashLoopBackOff` and `kubectl logs <pod> -c qdrant-storage-guard` says why.
-  The StatefulSet updates one pod at a time and waits for it, so the other replicas keep serving on the release
-  they run. Set `qdrant.image` back to that release, or step as above, and the pod starts. A volume with
+  script Compose runs) checks the pod's volume. It keeps the release that last started on the volume in
+  `/qdrant/storage/.pipeshub-qdrant-version`, and the Qdrant container's readiness probe (the same script with
+  `--record-opened`, ready while `/readyz` answers 200) records in `/qdrant/storage/.pipeshub-qdrant-opened` the
+  release that finished opening it. The probe writes the record before it reports the pod ready, so once
+  `kubectl rollout status` returns, the release is recorded and the next step may start (except in recovery mode,
+  below, which reports ready and records nothing). The guard refuses an image older than the started release (an older patch
+  included), more than one minor newer, or one minor newer than a release that started and never became ready
+  (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
+  `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,
+  so the other replicas keep serving on the release they run.
+
+  To recover, set `qdrant.image` back to the release the message names (or step as above). With
+  `qdrant.orderedStartup: true` (ordered pod management) also delete the refused pod, not its PVC: the StatefulSet
+  keeps waiting for a pod that failed under the old template, and only a new pod picks up the restored one
+  ([StatefulSet forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback)).
+  If the refused template was applied without the `helm upgrade` check (a GitOps controller, `helm template`), the
+  StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
+  `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
+  volume itself.
+
+  Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
+  which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod
+  ready without opening the collections, so it records no finished open: the loop's next step is refused and its rollout waits until the
+  timeout. Turn recovery mode off and let the current release start normally and become ready before you step on. A volume with
   collections and no record predates the guard and is taken to be Qdrant 1.15, which only a 1.15 or 1.16 image may
   open. If a later release already opened it (for example a release upgraded before the guard existed), set
   `qdrant.storageGuard.unmarkedVersion` to that release; it is read only while the volume has no record.
@@ -439,17 +458,25 @@ From 1.19 Qdrant reads its on-disk structures through io_uring (`QDRANT__STORAGE
 runtime's default seccomp profile usually refuses the io_uring calls, and Qdrant then reads through mmap without a
 log line; under `hardened` the pod runs that default profile. To allow io_uring:
 
-1. Put `deployment/docker-compose/seccomp/qdrant-io-uring.json` (Docker's default profile plus `io_uring_setup`,
-   `io_uring_enter` and `io_uring_register`) on every node Qdrant may run on, under the kubelet's seccomp root:
-   usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. A node image or DaemonSet that lays down files, or the
+1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
+   `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
+   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, under the kubelet's
+   seccomp root: usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. Do not copy Compose's
+   `deployment/docker-compose/seccomp/qdrant-io-uring.json` instead: it is in Docker's format, whose
+   per-capability and per-architecture conditions containerd drops, so it would allow every call they gate. A node
+   image or DaemonSet that lays down files, or the
    [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), can do it; the
-   chart does not, since writing to the node takes a privileged pod.
-2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root).
+   chart does not, since writing to the node takes a privileged pod. `deployment/helm/tests/seccomp_oci.py`
+   regenerates the chart's files from Compose's.
+2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root). A
+   `qdrant.securityContext.seccompProfile` of your own wins over it: remove that, or make it `type: Localhost` with
+   this `localhostProfile` yourself.
 
 Only the Qdrant container gets the profile; the rest of its securityContext is unchanged, and Pod Security
 `restricted` allows a Localhost profile. A node without the file cannot start the pod (`CreateContainerError`), so
 pin Qdrant to prepared nodes with `qdrant.nodeSelector` if not every node has it. Some node images also turn
-io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); the profile does not change that.
+io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); neither this profile nor `Unconfined`
+changes that.
 `docs/deployment/vector-db-sizing.md` ("Disk and io_uring") shows how to check that Qdrant uses it.
 
 ### Vector storage settings

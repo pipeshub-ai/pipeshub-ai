@@ -62,7 +62,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
-              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS SANDBOX_DOCKER_IMAGE \
+              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
@@ -2030,6 +2030,8 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
   # The Qdrant release that last opened the volume; upgrade_qdrant_storage steps from it.
   QDRANT_STORAGE_VERSION="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+  # The operator's word for an unmarked volume's release (read by the storage guard and upgrade_qdrant_storage).
+  PIPESHUB_QDRANT_STORAGE_VERSION="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
 
   # Same for the private-address switch: dropping it on --reconfigure would let AI
   # model endpoints reach internal addresses again without anyone noticing.
@@ -2260,6 +2262,8 @@ $(optional_env_line QDRANT_MEMORY_RESERVATION "$QDRANT_MEMORY_RESERVATION" "2G")
 # The Qdrant release that last opened its volume. install.sh keeps it; it decides which
 # intermediate releases an upgrade walks through (Qdrant migrates one minor at a time).
 $(optional_env_line QDRANT_STORAGE_VERSION "$QDRANT_STORAGE_VERSION" "1.20.2")
+# Only for a volume with collections and no record of its own: the release that last opened it, if not 1.15.
+$(optional_env_line PIPESHUB_QDRANT_STORAGE_VERSION "$PIPESHUB_QDRANT_STORAGE_VERSION" "1.19.2")
 
 # ── Indexing concurrency ─────────────────────────────────────────────────────
 # Do not write MAX_CONCURRENT_* / EMBEDDING_*_CONCURRENCY here. Empty values
@@ -2974,6 +2978,12 @@ QDRANT_STEP_READY_SECS="${QDRANT_STEP_READY_SECS:-7200}"
 # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh) reads and rewrites it on every start; this installer
 # writes it before each release it runs on the volume.
 QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
+# The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
+# after each step). A release that started and never finished is opened again before anything newer.
+QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
+# An upgrade's point counts under the release it started from, kept on the volume until the pinned release has counted
+# the same, so a rerun after an interruption or a stopped comparison still compares against the original counts.
+QDRANT_BASELINE="/qdrant/storage/.pipeshub-qdrant-upgrade-baseline"
 # The release upgrade_qdrant_storage leaves the volume for; record_qdrant_storage_version checks Qdrant took it.
 QDRANT_TARGET_VERSION=""
 
@@ -2981,17 +2991,37 @@ qdrant_minor() { [[ "$1" =~ ^v?1\.([0-9]+)(\.|$) ]] && printf '%s' "${BASH_REMAT
 qdrant_image_version() { [[ "$1" =~ :v?(1\.[0-9]+(\.[0-9]+)?) ]] && printf '%s' "${BASH_REMATCH[1]}"; }
 qdrant_probe_name() { printf '%s-qdrant-upgrade' "$PROJECT_NAME"; }
 
-# Prints the volume's recorded release, nothing when it has none; fails only when the image cannot be run.
-qdrant_volume_marker() { # args: volume image
-  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-    -v "$1:/qdrant/storage:ro" --entrypoint sh "$2" -c '[ ! -f "$1" ] || head -n 1 "$1"' _ "$QDRANT_MARKER" \
-    | tr -d '[:space:]'
+# Whether a container's "<entrypoint JSON> <cmd JSON>" starts Qdrant itself, as Compose files from before the storage
+# guard did: ./qdrant (with or without arguments) or the image's own ./entrypoint.sh. Anything else (the guard, a shell,
+# a diagnostic override) is no evidence of which release opened the volume.
+qdrant_command_runs_qdrant() { # args: command
+  local start='"(\./|/qdrant/)(qdrant|entrypoint\.sh)"'
+  [[ "$1" =~ ^(null|\[\])\ \[$start ]] || [[ "$1" =~ ^\[$start ]]
 }
 
-qdrant_volume_write_marker() { # args: volume image version
+# A file of the volume, read, written (atomically) or removed in a throwaway container of the Qdrant image. A read
+# prints nothing for a missing file; each fails only when the image cannot be run.
+qdrant_volume_read() { # args: volume image path
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage:ro" --entrypoint sh "$2" -c '[ ! -f "$1" ] || cat "$1"' _ "$3"
+}
+
+qdrant_volume_write() { # args: volume image path content
   docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
     -v "$1:/qdrant/storage" --entrypoint sh "$2" -c 'printf "%s\n" "$1" >"$2.tmp" && mv -f "$2.tmp" "$2"' \
-    _ "$3" "$QDRANT_MARKER" >/dev/null
+    _ "$4" "$3" >/dev/null
+}
+
+qdrant_volume_remove() { # args: volume image path
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage" --entrypoint rm "$2" -f "$3" >/dev/null
+}
+
+# A release a file of the volume names (its first line), nothing when there is none.
+qdrant_volume_release() { # args: volume image path
+  local out
+  out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
+  printf '%s\n' "$out" | head -n 1 | tr -d '[:space:]'
 }
 
 stop_qdrant_probe() {
@@ -3043,7 +3073,7 @@ run_qdrant_step() { # args: volume version [image]
   probe="$(qdrant_probe_name)"
   stop_qdrant_probe
   info "Opening the Qdrant volume with Qdrant ${version}..."
-  qdrant_volume_write_marker "$volume" "$image" "$version" \
+  qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$version" \
     || die "Could not run ${image}. On an air-gapped host, docker load it first; the volume is unchanged."
   docker run -d --name "$probe" --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
     --ulimit nofile=50000:50000 --memory "${QDRANT_MEMORY_LIMIT:-6G}" \
@@ -3053,6 +3083,9 @@ run_qdrant_step() { # args: volume version [image]
     [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
     if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
       if (( $(qdrant_minor "$version") != 16 )) || ! qdrant_probe_has_rocksdb; then
+        # The caller counts on the probe still running; Qdrant ignores the record file.
+        qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$version" \
+          || die "Could not record on ${volume} that Qdrant ${version} finished opening it; run install.sh again."
         return 0
       fi
     fi
@@ -3070,8 +3103,8 @@ run_qdrant_step() { # args: volume version [image]
 # again, so a step's difference is shown and the walk goes on; a difference that is still there under the pinned
 # release stops the install.
 upgrade_qdrant_storage() {
-  local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src
-  local before after backup="" reply do_backup=true need free differed=""
+  local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src state command
+  local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)"
   [[ -n "$image" ]] || return 0
@@ -3081,13 +3114,31 @@ upgrade_qdrant_storage() {
   QDRANT_TARGET_VERSION="$target"
   volume_exists "$volume" || return 0
 
-  from="$(qdrant_volume_marker "$volume" "$image")" \
+  from="$(qdrant_volume_release "$volume" "$image" "$QDRANT_MARKER")" \
+    && opened="$(qdrant_volume_release "$volume" "$image" "$QDRANT_OPENED")" \
+    && baseline="$(qdrant_volume_read "$volume" "$image" "$QDRANT_BASELINE")" \
     || die "Could not run ${image} to read ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
   from_src="the volume's record"
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=qdrant" | head -1)"
   ran=""
-  [[ -n "$id" ]] && ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
+  if [[ -n "$id" ]]; then
+    # The container's image says which release opened the volume only if its command is Qdrant itself (an install
+    # from before the guard) and it was ever started. A guarded command writes the record before it execs Qdrant, so
+    # with no record on the volume it never opened it, whatever its state: Docker resets the exit code each time a
+    # restart policy starts the refused guard again, so the state cannot tell.
+    state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" || state=""
+    command="$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$id" 2>/dev/null)" || command=""
+    if [[ -n "$state" && "$state" != created ]] && qdrant_command_runs_qdrant "$command"; then
+      ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
+    fi
+  fi
+  # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
+  # guard reads too), then what this installer last recorded in .env.
+  if [[ -z "$from" ]]; then
+    from="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
+    from_src="PIPESHUB_QDRANT_STORAGE_VERSION"
+  fi
   if [[ -z "$from" ]]; then
     from="$(get_existing_val QDRANT_STORAGE_VERSION "")"
     from_src="QDRANT_STORAGE_VERSION in ${ENV_FILE}"
@@ -3100,7 +3151,7 @@ upgrade_qdrant_storage() {
     from="$QDRANT_UNRECORDED_VERSION"
     from_src="the release PipesHub shipped before it recorded one"
     warn "No record of the Qdrant release that last opened ${volume}; taking ${from}, the one PipesHub shipped."
-    warn "If it was a different release, set QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
+    warn "If it was a different release, set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
   fi
   from_minor="$(qdrant_minor "$from")"
   [[ -n "$from_minor" ]] || die "${from_src} names ${from}, which is not a Qdrant release (for example 1.15.5)."
@@ -3108,21 +3159,49 @@ upgrade_qdrant_storage() {
     warn "This project's Qdrant container runs ${ran}, older than ${from}, the release that last opened ${volume}."
     warn "If it ran on that volume, compare its point counts with what you indexed; Qdrant has no downgrade."
   fi
-  if (( from_minor > target_minor )); then
+  if (( from_minor > target_minor )) || {
+    (( from_minor == target_minor )) && [[ "$from" =~ \.([0-9]+)$ && "$target" =~ \.([0-9]+)$ ]] &&
+      (( ${from##*.} > ${target##*.} ))
+  }; then
     die "Qdrant ${from} last opened ${volume} (${from_src}); ${target} cannot open it (Qdrant has no downgrade). Pin ${from} or newer."
   fi
-  if (( target_minor - from_minor <= 1 )); then
-    # The guard in the qdrant command refuses a volume with collections and no record; give it the one found here.
-    [[ "$from_src" == "the volume's record" ]] || qdrant_volume_write_marker "$volume" "$image" "$from" \
-      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+  if [[ -n "$baseline" ]]; then
+    pending="An earlier upgrade of ${volume} has not yet confirmed its point counts under ${target}"
+  elif [[ "$from_src" == "the volume's record" && "$opened" != "$from" ]]; then
+    pending="Qdrant ${from} started on ${volume} but never finished opening it"
+  fi
+  # 1.16 is the release that moves the storage off RocksDB, after /readyz already answers; only run_qdrant_step waits
+  # for that, so a volume on 1.16 is walked even when the pinned release is the next minor.
+  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && (( from_minor != 16 || target_minor == 16 )); then
+    # The guard in the qdrant command refuses a volume with collections and no record, and the next minor after a start
+    # that never finished; give it the release found here, which is what the operator or PipesHub says opened it.
+    if [[ "$from_src" != "the volume's record" ]]; then
+      qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+        && qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$from" \
+        || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+    fi
     return 0
   fi
+  [[ -z "$pending" ]] || warn "${pending}: ${volume} is opened again from Qdrant ${from} before ${target} starts."
   (( from_minor >= 15 )) || die "Qdrant ${from} is older than this installer upgrades from (1.15); upgrade it to 1.15.5 by hand first."
 
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
   info "Stopping the app and Qdrant while the storage is upgraded..."
-  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 || true
+  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
+    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
+  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
+  # no running container of any project that mounts the volume.
+  stop_qdrant_probe
+  local holders
+  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=qdrant"
+                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=pipeshub-ai"
+                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
+  [[ -z "${holders// /}" ]] \
+    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
 
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
@@ -3140,22 +3219,44 @@ upgrade_qdrant_storage() {
     read -r reply
     [[ "${reply:-Y}" =~ ^[Nn] ]] && { do_backup=false; backup=""; }
   fi
+  # Agreed to go on: an unmarked volume gets the release this walk starts from, just before it is copied, so the copy
+  # says what it holds and, restored, its own record wins over .env. Not as a finished open: that release may be a
+  # guess (1.15.5), so the walk opens it again first, here and after a restore. Not before the prompts: a run stopped
+  # there must leave the volume unmarked, so PIPESHUB_QDRANT_STORAGE_VERSION can still name its release.
+  local marked_here=false
+  if [[ "$from_src" != "the volume's record" ]]; then
+    qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+    marked_here=true
+  fi
   if $do_backup; then
     info "Copying ${volume} to ${backup}..."
     if ! (umask 077; docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint tar \
         "qdrant/qdrant:v${from}" -C /qdrant/storage -cf - . >"$backup"); then
       rm -f "$backup"
+      ! $marked_here || qdrant_volume_remove "$volume" "$image" "$QDRANT_MARKER" \
+        || die "The copy of ${volume} failed, and the record of ${from} written on it could not be removed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
       die "The copy of ${volume} failed; nothing was changed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
     fi
     success "Qdrant volume copied to ${backup}"
-    info "To restore it: stop Qdrant, empty ${volume}, untar the copy into it (it records ${from} itself)."
+    info "To restore it: stop Qdrant, empty ${volume}, untar the copy into it (it records ${from} itself), and run install.sh again."
   fi
 
   run_qdrant_step "$volume" "$from" \
     || die "Qdrant ${from} (${from_src}) could not open ${volume} to count its points. If another release last opened it, write that release into ${QDRANT_MARKER} on the volume and run install.sh again."
-  before="$(qdrant_probe_counts)"
+  if [[ -n "$baseline" ]]; then
+    # The original counts: a rerun compares against them, not against what an interrupted upgrade left.
+    base_from="$(printf '%s\n' "$baseline" | head -n 1)"
+    before="$(printf '%s\n' "$baseline" | tail -n +2)"
+    from="${base_from:-$from}"
+    info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
+  else
+    before="$(qdrant_probe_counts)"
+    qdrant_volume_write "$volume" "$image" "$QDRANT_BASELINE" "${from}"$'\n'"${before}" \
+      || die "Could not record ${volume}'s point counts before upgrading it; nothing was upgraded. Run install.sh again."
+    info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
+  fi
   stop_qdrant_probe
-  info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
   local -a walk=()
   for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
     (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
@@ -3171,7 +3272,6 @@ upgrade_qdrant_storage() {
     fi
     after="$(qdrant_probe_counts)"
     stop_qdrant_probe
-    persist_env_var QDRANT_STORAGE_VERSION "$step"
     if [[ "$after" == "$before" ]]; then
       success "Qdrant storage opened by ${step}: $(printf '%s\n' "$after" | grep -c . || true) collections, point counts unchanged."
       continue
@@ -3186,6 +3286,12 @@ upgrade_qdrant_storage() {
     diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true
     warn "Continuing: the counts are compared again under ${target}, which is what PipesHub runs."
   done
+  # Before PipesHub writes again: a record left behind would compare the next run's counts with these old ones.
+  qdrant_volume_remove "$volume" "$image" "$QDRANT_BASELINE" \
+    || die "Could not clear the upgrade's count record on ${volume} (the counts matched); run install.sh again to finish."
+  # Only now, with the pinned release's counts confirmed: .env must never be ahead of the volume (a copy restored after
+  # a failed walk carries its own, older, record).
+  persist_env_var QDRANT_STORAGE_VERSION "$target"
   [[ -z "$differed" ]] || success "Qdrant ${target} counts the same points as ${from}; ${differed% } differed only on the way."
 }
 

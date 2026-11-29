@@ -229,6 +229,24 @@ class QdrantPodTest(unittest.TestCase):
         self.assertIn({"name": "storage", "mountPath": "/qdrant/storage"}, guard["volumeMounts"])
         self.assertIn({"name": "PIPESHUB_QDRANT_STORAGE_VERSION", "value": "1.19.2"}, guard["env"])
 
+    def test_the_guard_checks_the_storage_path_qdrant_opens(self) -> None:
+        sts = workload(helm("--set", "qdrant.env.QDRANT__STORAGE__STORAGE_PATH=/qdrant/storage/data"),
+                       "ci-pipeshub-ai-qdrant")
+        guard = container(sts, "qdrant-storage-guard", init=True)
+        self.assertIn({"name": "QDRANT__STORAGE__STORAGE_PATH", "value": "/qdrant/storage/data"}, guard["env"])
+
+    def test_without_an_override_the_guard_keeps_its_default_path(self) -> None:
+        guard = container(workload(helm(), "ci-pipeshub-ai-qdrant"), "qdrant-storage-guard", init=True)
+        self.assertNotIn("QDRANT__STORAGE__STORAGE_PATH", {e["name"] for e in guard.get("env") or []})
+
+    def test_readiness_records_that_the_release_finished_opening_the_volume(self) -> None:
+        probe = container(workload(helm(), "ci-pipeshub-ai-qdrant"), "qdrant")["readinessProbe"]
+        script = (CHART / "files" / "qdrant-storage-guard.sh").read_text(encoding="utf-8")
+        command = probe["exec"]["command"]
+        self.assertEqual(command[:2], ["/bin/sh", "-c"])
+        self.assertEqual(command[2].strip(), script.strip())
+        self.assertEqual(command[3:], ["qdrant-storage-guard", "--record-opened"])
+
 
 if __name__ == "__main__":
     unittest.main()
