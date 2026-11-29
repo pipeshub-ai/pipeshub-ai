@@ -2309,7 +2309,6 @@ async def _republish_stranded_records(
                         "connectorId": connector_id,
                         "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
                         "reason": CONNECTOR_OFF,
-                        "orgId": org_id,
                     },
                     sort_field="_key",
                     raise_on_error=False,
@@ -2317,7 +2316,12 @@ async def _republish_stranded_records(
                 )
                 if not page:
                     break
-                yield page
+                # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
+                # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
+                # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.
+                mine = [row for row in page if row.get("orgId") == org_id]
+                if mine:
+                    yield mine
                 after_key = page[-1].get("_key") or page[-1].get("id")
                 if len(page) < page_size or not after_key:
                     break
