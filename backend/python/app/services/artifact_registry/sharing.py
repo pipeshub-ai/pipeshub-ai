@@ -124,7 +124,7 @@ class ArtifactSharingService:
         to_delete: list[dict[str, str]] = []
         to_keep_for_chat: list[dict[str, Any]] = []
         for user_id in dict.fromkeys(user_ids):
-            user = await self._graph.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=actor.org_id)
             user_key = user and (user.get("_key") or user.get("id"))
             if not user_key:
                 continue
@@ -171,14 +171,14 @@ class ArtifactSharingService:
         return artifact_doc.get("name") or record.get("recordName") or ""
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
-        """Auth ``userId`` -> graph user key for each target other than the actor.
-        ``get_user_by_user_id`` is not org-scoped, so the org is checked here."""
+        """Auth ``userId`` -> graph user key for each target other than the actor, in the actor's org (a person in
+        two orgs has a node in each); the org is checked again here."""
         unique = [user_id for user_id in dict.fromkeys(user_ids) if user_id and user_id != actor.user_id]
         if len(unique) > MAX_SHARE_TARGETS:
             raise InvalidShareTargetError(f"At most {MAX_SHARE_TARGETS} users per request")
         targets: dict[str, str] = {}
         for user_id in unique:
-            user = await self._graph.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=actor.org_id)
             user_key = user and (user.get("_key") or user.get("id"))
             if not user_key or user.get("orgId") != actor.org_id:
                 raise InvalidShareTargetError(f"User not found: {user_id}")
@@ -202,7 +202,7 @@ class ArtifactSharingService:
         by the notification service and never undoes it."""
         if not self._notifications:
             return
-        sharer = await self._graph.get_user_by_user_id(actor.user_id) or {}
+        sharer = await self._graph.get_user_by_user_id(actor.user_id, org_id=actor.org_id) or {}
         sharer_name = sharer.get("fullName") or sharer.get("email") or "A teammate"
         await self._notifications.publish_notification(
             org_id=actor.org_id,

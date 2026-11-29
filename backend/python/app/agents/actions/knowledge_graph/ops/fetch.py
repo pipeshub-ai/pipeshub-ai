@@ -232,7 +232,7 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
     from app.harness.knowledge.scope_overlay import published_within_scope
     from app.utils.fetch_slack_thread import resolve_user_key
 
-    user_key = await resolve_user_key(context.graph_provider, context.user_id)
+    user_key = await resolve_user_key(context.graph_provider, context.user_id, context.org_id)
     if not user_key:
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)

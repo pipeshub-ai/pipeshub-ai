@@ -378,7 +378,7 @@ async def ids_outside_scope(
         return []
     from app.modules.retrieval.selection_scope import resolve_user_key
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return list(record_ids)
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, record_ids)
@@ -424,7 +424,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
 
         user_id = state.get("user_id", "")
         org_id = state.get("org_id", "")
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return None
@@ -542,7 +542,7 @@ async def list_selected_nodes(
     filters: dict = state.get("filters") or {}
     if not _has_selection(filters):
         return None
-    user_key = await resolve_user_key(graph_provider, user_id) or ""
+    user_key = await resolve_user_key(graph_provider, user_id, org_id) or ""
     selected = {
         key: [i for i in filters.get(key) or [] if isinstance(i, str) and i and i != _NO_KB_SENTINEL]
         for key in ("apps", "kb", *SELECTION_FILTER_KEYS)

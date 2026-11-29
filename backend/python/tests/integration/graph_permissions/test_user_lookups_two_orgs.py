@@ -1,0 +1,116 @@
+"""A person who belongs to two organizations has one user node in each, with the same userId. Every read that resolves the
+asking user (or a user named in the request) must take the node of the request's organization, on Neo4j and ArangoDB.
+
+The other organization's node is stored first, so a lookup by userId alone finds it. Each path below then answered with the
+wrong person record: the other organization's email, a key that holds none of this organization's grants, or "not a user of
+this org". (PostgreSQL reads every user in the ambient organization already, so it never had this flaw.)
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.api.routes.chatbot import _org_user_keys, _resolve_user_keys
+from app.core.org_context import for_org
+from app.models.entities import USER_EMAIL_PLACEHOLDER
+from app.modules.retrieval.selection_scope import resolve_user_key
+from app.services.artifact_registry.access import AccessPolicy
+from app.services.artifact_registry.gallery import ArtifactGalleryService
+from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.sharing import ArtifactSharingService
+from app.utils.cache_helpers import get_cached_user_info
+from app.utils.chat_helpers import accessible_node_ids
+from app.utils.pattern_match import _viewer_email_for
+
+from .fixture_graph import _node, app, bt, perm
+from .loaders import load_into_arango, load_into_neo4j
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(params=["arango", "neo4j"])
+def provider(request: pytest.FixtureRequest) -> object:
+    return request.getfixturevalue(f"{request.param}_provider")
+
+
+async def _world(provider, neo4j_settings, arango_settings) -> dict:
+    run = uuid.uuid4().hex[:8]
+    w = {"graph": provider, "org": f"org-here-{run}", "other": f"org-there-{run}", "person": f"p-{run}",
+         "here": f"here-{run}", "there": f"there-{run}", "kb": f"kb-{run}", "sharer": f"s-{run}"}
+    nodes = [
+        # Stored first: a lookup by userId alone returns this node.
+        _node("User", w["there"], orgId=w["other"], userId=w["person"], email=f"there-{run}@example.com", fullName="There",
+              isActive=True),
+        _node("User", w["here"], orgId=w["org"], userId=w["person"], email=f"here-{run}@example.com", fullName="Here",
+              isActive=True),
+        _node("User", f"sk-{run}", orgId=w["org"], userId=w["sharer"], email=f"s-{run}@example.com", fullName="Sharer",
+              isActive=True),
+        _node("Organization", w["org"], with_org=False, name="Here", accountType="enterprise", isActive=True),
+        _node("Organization", w["other"], with_org=False, name="There", accountType="enterprise", isActive=True),
+        app(w["kb"], f"KB {run}", connector="KB", app_group="Collections", orgId=w["org"]),
+    ]
+    edges = [
+        bt(w["here"], w["org"], entity_type="ORGANIZATION"), bt(w["there"], w["other"], entity_type="ORGANIZATION"),
+        perm(w["here"], w["kb"], role="OWNER"),
+    ]
+    if provider.__class__.__name__.startswith("Arango"):
+        await load_into_arango(arango_settings, nodes, edges)
+    else:
+        await load_into_neo4j(neo4j_settings, nodes, edges)
+    return w
+
+
+async def _answer(call: Awaitable[object]) -> object:
+    """The path's answer, or the error it raised, so one run names every wrong path."""
+    try:
+        return await call
+    except Exception as exc:
+        return repr(exc)
+
+
+async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
+    """What each path answered, and what it should, for the person asking in ``w["org"]``."""
+    graph, org, person, here = w["graph"], w["org"], w["person"], w["here"]
+    email = f"{here}@example.com"
+    actor = Actor(org_id=org, user_id=person)
+    linked = [{"webUrl": f"https://mail.example.com/?u={USER_EMAIL_PLACEHOLDER}"}]
+    user_info, _ = await get_cached_user_info(graph, person, org)
+    folder = await graph._validate_folder_creation(w["kb"], person, org_id=org)
+    upload = await graph._validate_upload_context(w["kb"], person, org)
+    sharer = Actor(org_id=org, user_id=w["sharer"])
+    return {
+        # search and chat scopes, chat attachments
+        "selection scope": (await _answer(resolve_user_key(graph, person, org)), here),
+        # artifacts: reading, the gallery, and naming whom to share with
+        "artifact access": (await _answer(AccessPolicy(graph).resolve_user_key(actor)), here),
+        "artifact gallery": (await _answer(ArtifactGalleryService(graph)._resolve_user_key(actor)), here),
+        "artifact share target": (await _answer(ArtifactSharingService(graph)._resolve_targets(sharer, [person])),
+                                  {person: here}),
+        # sharing a conversation's records: the grantor, and the people named
+        "conversation grantor": (await _answer(_resolve_user_keys(graph, org, [person])), [here]),
+        "conversation share target": (await _answer(_org_user_keys(graph, org, [person])), [here]),
+        # the viewer's email in mail links, and the cached user of a chat turn
+        "viewer email": (await _answer(_viewer_email_for(linked, graph, person, org, logging.getLogger(__name__))), email),
+        "cached user": (user_info["email"], email),
+        # the access check names this org's grants: the collection this org's node owns
+        "access check": (await _answer(accessible_node_ids(graph, {w["kb"]}, person, org)), {w["kb"]}),
+        # creating a folder in that collection
+        "folder creation": ((folder.get("valid"), folder.get("user_key")), (True, here)),
+        # uploading into it
+        "upload": ((upload.get("valid"), upload.get("user_key")), (True, here)),
+    }
+
+
+async def test_every_lookup_takes_the_persons_node_in_the_request_org(provider, neo4j_settings, arango_settings) -> None:
+    world = await _world(provider, neo4j_settings, arango_settings)
+    with for_org(world["org"], job="it"):
+        resolved = await _resolved(world)
+    wrong = {path: got for path, (got, want) in resolved.items() if got != want}
+    assert wrong == {}

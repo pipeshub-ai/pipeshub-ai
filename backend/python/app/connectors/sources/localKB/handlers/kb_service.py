@@ -1557,7 +1557,7 @@ class KnowledgeBaseService:
             name = name.strip()
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1620,7 +1620,7 @@ class KnowledgeBaseService:
             name = name.strip()
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):

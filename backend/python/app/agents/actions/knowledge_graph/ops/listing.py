@@ -386,7 +386,7 @@ async def plan_listing(
     parent_id: str | None = None
     parent_type: str | None = None
     if selection_search or any(key in filters for key in ALLOWED_FILTER_KEYS):
-        bound_user_key = await resolve_user_key(graph_provider, user_id)
+        bound_user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not bound_user_key:
             return False, "User not found."
     if selection_search:

@@ -499,7 +499,7 @@ class KnowledgeGraph:
 
         # Get user key
         try:
-            user_key = await _get_user_key(graph_provider, user_id)
+            user_key = await _get_user_key(graph_provider, user_id, org_id)
         except PermissionVerificationUnavailableError:
             return False, unavailable_message()
         if not user_key:
@@ -723,7 +723,7 @@ class KnowledgeGraph:
             idents = [record_id_shortener.resolve(i) for i in idents]
 
         try:
-            user_key = await _get_user_key(graph_provider, user_id)
+            user_key = await _get_user_key(graph_provider, user_id, org_id)
         except PermissionVerificationUnavailableError:
             return False, unavailable_message()
         if not user_key:
@@ -1878,10 +1878,10 @@ class KnowledgeGraph:
     # See ops/fetch.py for the execution logic.
 
 
-async def _get_user_key(graph_provider: Any, user_id: str) -> str | None:
-    """Resolve user_id → internal _key via graph provider. None: no such user.
+async def _get_user_key(graph_provider: Any, user_id: str, org_id: str) -> str | None:
+    """Resolve user_id → internal _key of the user in ``org_id`` via graph provider. None: no such user.
     Raises ``PermissionVerificationUnavailableError`` when the graph could not answer."""
-    return await resolve_user_key(graph_provider, user_id)
+    return await resolve_user_key(graph_provider, user_id, org_id)
 
 
 # ---------------------------------------------------------------------------

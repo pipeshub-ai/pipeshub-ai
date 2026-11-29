@@ -2467,7 +2467,7 @@ class StoragePatternMatch:
         filters = self.state.get("filters") or {}
         if not (has_selection(filters) or allowed_filters(filters)):
             return []
-        user_key = await resolve_user_key(graph_provider, user_id)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
         return (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
