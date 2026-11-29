@@ -41,6 +41,7 @@
 #   EN-30 engines on without gVisor say so
 #   EN-31 a launch turns engines on only once the broker reports healthy
 #   EN-32 a failed lookup of the proxy stops the run
+#   EN-33 a failed lookup of the app stops the run before engines are written on
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -159,6 +160,11 @@ if [[ "$1" == compose ]]; then
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
+      # FAIL_PS_FROM=<service>@<n>: that service's lookups fail from its n-th on.
+      if [[ "${FAIL_PS_FROM:-}" == "$svc@"* ]]; then
+        echo x >>"$STATE/ps-count.$svc"
+        (( $(wc -l <"$STATE/ps-count.$svc") < ${FAIL_PS_FROM#*@} )) || { echo "ps $svc failed" >&2; exit 1; }
+      fi
       # -a: stopped containers (STATE/stopped) too.
       [[ " $* " == *" -a"* ]] && awk -v s="$svc" '$1 == s {print $2}' "$STATE/stopped" 2>/dev/null
       awk -v s="$svc" '$1 == s {print $2}' "$STATE/running"; exit 0 ;;
@@ -1054,6 +1060,7 @@ eq "an unhealthy broker: the upgrade goes on" "$RC" "0"
 contains "naming the broker" "$OUT" "the sandbox broker did not become healthy within"
 eq "the app only ever ran with engines off" "$(sort -u "$STATE/app-starts")" "HARNESS_ENGINE_RUNS=false"
 contains "engines are off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
 contains "with the finish hint" "$OUT" "./install.sh --enable-engines turns them on"
 new_install broker-launch-fails repo
 upgrade_ready
@@ -1062,6 +1069,7 @@ run_install --upgrade --enable-engines --no-pull
 RUN_ENV=()
 lacks "a launch that fails: refused" "$RC" "0"
 contains "leaves engines off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
 lacks "and never says they are on" "$OUT" "Coding engines are on"
 
 echo "== EN-32 a failed lookup of the proxy stops the run instead of reading as nothing to recreate =="
@@ -1076,6 +1084,19 @@ contains "saying the state could not be read" "$OUT" "Could not read how docker-
 eq "engines stay off in .env" "$(same_env)" "same"
 lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
 lacks "no credential is printed" "$OUT" "apptoken"
+
+echo "== EN-33 a failed lookup of the app stops the run before engines are written on =="
+new_install app-lookup repo
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+for from in 1 2; do
+  rm -f "$STATE/ps-count.pipeshub-ai"
+  RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@$from")
+  run_install --enable-engines
+  RUN_ENV=()
+  lacks "lookup $from on: refused (non-zero exit)" "$RC" "0"
+  contains "lookup $from on: saying the state could not be read" "$OUT" "Could not read how pipeshub-ai was started"
+  eq "lookup $from on: .env unchanged" "$(same_env)" "same"
+done
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi

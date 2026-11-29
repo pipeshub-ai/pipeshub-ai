@@ -1248,8 +1248,18 @@ engines_compose_files() {
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
 
+# SERVICE's running container id, or nothing when it is not running. A lookup that fails is not "not running": the run
+# stops, since nothing after it can tell what the stack runs. Call it outside a command substitution, which would only
+# end the subshell: it sets ENGINES_CID.
+engines_container_id() { # args: service
+  ENGINES_CID="$(engines_compose ps -q "$1" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+  ENGINES_CID="${ENGINES_CID%%$'\n'*}"
+}
+
 engines_service_running() { # args: service
-  [[ -n "$(engines_compose ps -q "$1" 2>/dev/null | head -n 1)" ]]
+  engines_container_id "$1"
+  [[ -n "$ENGINES_CID" ]]
 }
 
 # A data store's container must keep the image it runs: when the files this run reads would give it another one (an
@@ -1295,12 +1305,11 @@ engines_app_env_differs() { # args: true|false
 
 # Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
 # Compared here and never printed, since the value can be a credential. Not running: nothing to recreate. A lookup
-# that fails is not "not running": the run stops, since it cannot tell how the container was started.
+# that fails stops the run (engines_container_id).
 engines_env_differs() { # args: service key value
   local cid env line val=""
-  cid="$(engines_compose ps -q "$1" 2>/dev/null)" \
-    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
-  cid="${cid%%$'\n'*}"
+  engines_container_id "$1"
+  cid="$ENGINES_CID"
   [[ -n "$cid" ]] || return 1
   env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
   while IFS= read -r line; do
@@ -2408,11 +2417,15 @@ if $ENGINES_ONLY; then
     _engines_plane_changed=true
   fi
 
+  # Read before the settings go on: a lookup that fails stops the run with .env as it was.
+  _engines_app_registry_differs=false
+  if engines_env_differs pipeshub-ai HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+    _engines_app_registry_differs=true
+  fi
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 
-  if engines_app_env_differs true \
-      || engines_env_differs pipeshub-ai HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+  if engines_app_env_differs true || $_engines_app_registry_differs; then
     info "Restarting the app with coding engines on..."
     engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
     if wait_service_healthy pipeshub-ai "$HEALTH_WAIT_SECS" 5; then
@@ -3405,7 +3418,7 @@ printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
-printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; broker) echo "sandbox broker" ;; docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; *) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
+printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in (migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; (broker) echo "sandbox broker" ;; (docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; (*) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
 # The engine images are checked just before the stack starts, so the state it starts with is printed at the end.
 if $ENGINES_REQUESTED; then
   printf "  %-22s %s\n" "Coding engines:" "requested; on once their images are ready (checked before the stack starts)"
@@ -3414,7 +3427,7 @@ elif [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)"
 fi
 printf "  %-22s %s\n" "Security profile:" "$([[ "${PIPESHUB_HARDENED:-false}" == true ]] && echo "hardened (PIPESHUB_HARDENED=true)" || echo "compatibility (PIPESHUB_HARDENED=false; PIPESHUB_HARDENED=true ./install.sh --upgrade to adopt)")"
 printf "  %-22s %s\n" "Local URL:"     "http://localhost:${APP_PORT}"
-printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in 127.0.0.1|localhost|::1) echo " (this machine only)" ;; *) echo " (every interface, plain HTTP)" ;; esac)"
+printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in (127.0.0.1|localhost|::1) echo " (this machine only)" ;; (*) echo " (every interface, plain HTTP)" ;; esac)"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
