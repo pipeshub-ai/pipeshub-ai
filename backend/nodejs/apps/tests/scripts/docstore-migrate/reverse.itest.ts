@@ -571,6 +571,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    it('a rollback that cannot read the move\'s job and keeps it open for a carrier says to run rollback again, not to end it', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-unread-held', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'move-job-read' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('run `rollback` again').and.not.to.contain('end it');
+        expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-unread-held']);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+      });
+    });
+
+    it('a rollback run again after two failed saves ends the move\'s job as rolled back', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-two-saves', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        // the release list's first save fails (the old phase is put back), the shrunk list is saved, then the job's own save fails
+        let n = 0;
+        const undo = failSaveOnce((p) => p.release?.pending.length === 1 && ++n === 2);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'release-record' })).finally(undo);
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('job record could not be finished').and.to.contain('run `rollback` again');
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+      });
+    });
+
     it('an online rollback names as pending exactly what its job keeps, when the shrunk list cannot be saved', async () => {
       const calls: string[] = [];
       await withCarriers([holding('qa-a', () => true, calls), holding('qa-b', () => false, calls)], async () => {

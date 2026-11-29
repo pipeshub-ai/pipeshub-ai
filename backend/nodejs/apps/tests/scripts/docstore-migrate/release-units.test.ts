@@ -167,15 +167,15 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
       expect(r.note).to.contain('every carrier let go (qa-a, qa-b)');
     });
 
-    it('when only the first save fails: the shrunk list is saved, and the job stays open for a rollback run again', async () => {
+    it('when only the first save fails: the shrunk list is saved, and the job stays open for a rollback run again, which ends it as rolled back', async () => {
       all.push(carrier('qa-a'), carrier('qa-b', true));
       const { js, saved } = job(1);
       attach(js);
       const r = await releaseAfterHandOver(rt, {});
       expect(r.left).to.equal(undefined);
       expect(r.open).to.equal(true);
-      expect(saved.map((p) => p.release)).to.deep.equal([
-        { pending: ['qa-b'], end: false },
+      expect(saved.map((p) => [p.release, p.phase])).to.deep.equal([
+        [{ pending: ['qa-b'], end: true }, 'rolled_back'],
       ]);
     });
   });

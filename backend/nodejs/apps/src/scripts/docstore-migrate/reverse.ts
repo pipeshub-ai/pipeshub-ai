@@ -470,7 +470,7 @@ export async function releaseAfterHandOver(
   const carriers = carriersFor().filter((c) => c.released !== undefined);
   if (carriers.length === 0) return { note: '', open: false };
   const names = carriers.map((c) => c.name);
-  // the online rollback ends its own job (and writes its phase with the record); the offline one ends a job only if it started it here
+  // the online rollback ends its own job (and writes its phase with the record); without one, the job this release holds ends with it
   let js = o.js;
   let end = Boolean(o.js);
   let unrecorded: string | undefined;
@@ -497,15 +497,20 @@ export async function releaseAfterHandOver(
         beforeSave,
       });
       js = a.js;
-      end = a.created;
-      if (!end) {
-        // a running job this rollback did not start (the move's): named, not ended
+      // after a hand-over a running job is the move's: it ends with the release, as rolled back (a rollback run again ends it too)
+      end = true;
+      if (!a.created) {
+        const before = {
+          release: js.progress.release,
+          phase: js.progress.phase,
+        };
         try {
           js.progress.release = { pending: names, end };
+          js.progress.phase = 'rolled_back';
           beforeSave();
           await js.checkpoint();
         } catch (e) {
-          js.progress.release = undefined;
+          Object.assign(js.progress, before);
           throw e;
         }
       }
@@ -532,6 +537,8 @@ export async function releaseAfterHandOver(
         };
   if (!js) return unheld();
   js.progress.release = { pending: failed.map((f) => f.name), end };
+  // a first save that failed put the old phase back: this one is what a rollback run again finishes the job with
+  js.progress.phase = o.phase ?? 'rolled_back';
   try {
     await js.checkpoint();
   } catch (e) {
@@ -705,6 +712,8 @@ async function releaseAndEndMove(
       js = await JobState.attach(rt, { releasing: true });
   } catch (e) {
     const r = await releaseAfterHandOver(rt, { failAt });
+    // a job it holds open for its carriers is ended by a rollback run again: ended by hand, that list would be lost
+    if (r.open) return r;
     return {
       ...r,
       note: `${r.note} The move's job could not be read (${errText(e)}): if \`status\` shows it running, end it and remove the follower's markers by hand.`,
