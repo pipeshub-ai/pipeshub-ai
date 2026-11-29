@@ -1525,7 +1525,9 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
     case "$*" in
       *" config --images qdrant"*) echo "${PINNED:-qdrant/qdrant:v1.20.2}" ;;
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
-      "ps -q "*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
+      "ps -q --filter name="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
+      "ps -q --filter label="*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
+      *" stop pipeshub-ai qdrant"*) [[ -z "${STOP_FAILS:-}" ]]; return ;;
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
@@ -1533,7 +1535,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
     return 0
   }
   qdrant_volume_read() { cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
-  qdrant_volume_write() { printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
+  qdrant_volume_write() { [[ "$2" == x ]] || echo "write $(basename "$3") $4" >>"$ORDER"; printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
   qdrant_volume_remove() { [[ -z "${FAIL_REMOVE:-}" ]] && rm -f "$QVOL/$(basename "$3")"; }
   # A step records its release before it opens the volume, and that it finished once it has (FAIL_STEP never does).
   run_qdrant_step() {
@@ -1623,9 +1625,25 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=created; CONTAINER_CMD='["./qdrant"]'; run "" "")"
   check "nor does one never started" "$out" "OK Qdrant storage opened by 1.16.3"
   for _state in running exited; do
-    out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE="$_state"; CONTAINER_CMD='["./qdrant"]'; run "" "")"
-    check_exact "a container that ran Qdrant itself ($_state) names it" "$(cat "$OPENED") $(cat "$RECORD") $(cat "$FINISHED")" " 1.19.2 1.19.2"
+    for _cmd in '["./qdrant"]' '["./entrypoint.sh"]'; do
+      out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE="$_state"; CONTAINER_CMD="$_cmd"; run "" "")"
+      check_exact "a container that ran Qdrant itself ($_state, $_cmd) names it" "$(cat "$OPENED") $(cat "$RECORD") $(cat "$FINISHED")" " 1.19.2 1.19.2"
+    done
   done
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_CMD='["infinity"]'; run "" "")"
+  check_exact "a container running something else does not name it" "$(head -1 "$OPENED")" "1.15.5"
+
+  out="$(PINNED=qdrant/qdrant:v1.17.1; run 1.16.3 "")"
+  check_exact "a volume on 1.16 is walked to 1.17, so its move off RocksDB is waited for" "$(tr '\n' ' ' <"$OPENED")" "1.16.3 1.17.1 "
+
+  out="$(STOP_FAILS=1; run 1.17.1 "")"
+  check "a failed compose stop stops the install" "$out" "DIE Could not stop PipesHub and Qdrant"
+  out="$(QDRANT_RUNNING=1; run 1.17.1 "")"
+  check "and so does a Qdrant still running after it" "$out" "DIE This project's Qdrant is still running"
+  check_exact "before the volume is copied or opened" "$(grep -c '^open' "$ORDER" || true)" "0"
+
+  out="$(run "" "")"
+  check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,4p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|write .pipeshub-qdrant-opened 1.15.5|open 1.15.5|"
 
   out="$(OVERRIDE=1.18.3; run "" "")"
   check_exact "an unmarked volume walks from the release PIPESHUB_QDRANT_STORAGE_VERSION names" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "

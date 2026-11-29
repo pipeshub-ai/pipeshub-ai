@@ -2991,6 +2991,14 @@ qdrant_minor() { [[ "$1" =~ ^v?1\.([0-9]+)(\.|$) ]] && printf '%s' "${BASH_REMAT
 qdrant_image_version() { [[ "$1" =~ :v?(1\.[0-9]+(\.[0-9]+)?) ]] && printf '%s' "${BASH_REMATCH[1]}"; }
 qdrant_probe_name() { printf '%s-qdrant-upgrade' "$PROJECT_NAME"; }
 
+# Whether a container's "<entrypoint JSON> <cmd JSON>" starts Qdrant itself, as Compose files from before the storage
+# guard did: ./qdrant (with or without arguments) or the image's own ./entrypoint.sh. Anything else (the guard, a shell,
+# a diagnostic override) is no evidence of which release opened the volume.
+qdrant_command_runs_qdrant() { # args: command
+  local start='"(\./|/qdrant/)(qdrant|entrypoint\.sh)"'
+  [[ "$1" =~ ^(null|\[\])\ \[$start ]] || [[ "$1" =~ ^\[$start ]]
+}
+
 # A file of the volume, read, written (atomically) or removed in a throwaway container of the Qdrant image. A read
 # prints nothing for a missing file; each fails only when the image cannot be run.
 qdrant_volume_read() { # args: volume image path
@@ -3121,7 +3129,7 @@ upgrade_qdrant_storage() {
     # restart policy starts the refused guard again, so the state cannot tell.
     state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" || state=""
     command="$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$id" 2>/dev/null)" || command=""
-    if [[ -n "$state" && "$state" != created && -n "$command" && "$command" != *qdrant-storage-guard* ]]; then
+    if [[ -n "$state" && "$state" != created ]] && qdrant_command_runs_qdrant "$command"; then
       ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
     fi
   fi
@@ -3162,7 +3170,9 @@ upgrade_qdrant_storage() {
   elif [[ "$from_src" == "the volume's record" && "$opened" != "$from" ]]; then
     pending="Qdrant ${from} started on ${volume} but never finished opening it"
   fi
-  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]]; then
+  # 1.16 is the release that moves the storage off RocksDB, after /readyz already answers; only run_qdrant_step waits
+  # for that, so a volume on 1.16 is walked even when the pinned release is the next minor.
+  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && (( from_minor != 16 || target_minor == 16 )); then
     # The guard in the qdrant command refuses a volume with collections and no record, and the next minor after a start
     # that never finished; give it the release found here, which is what the operator or PipesHub says opened it.
     if [[ "$from_src" != "the volume's record" ]]; then
@@ -3178,13 +3188,24 @@ upgrade_qdrant_storage() {
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
   info "Stopping the app and Qdrant while the storage is upgraded..."
-  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 || true
+  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
+    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
+  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=qdrant" 2>/dev/null)" ]] \
+    || die "This project's Qdrant is still running after docker compose stop; stop it and run install.sh again. Nothing was changed."
   # An interrupted run can leave its own probe running on the volume, which Compose does not manage; the copy below
   # must be of a volume nothing has open.
   stop_qdrant_probe
   [[ -z "$(docker ps -q --filter "name=^$(qdrant_probe_name)$" 2>/dev/null)" ]] \
     || die "$(qdrant_probe_name), left by an earlier run, still has ${volume} open; stop it (docker rm -f $(qdrant_probe_name)) and run install.sh again."
 
+  # An unmarked volume gets its release (what this walk starts from) before it is copied, so the copy says what it
+  # holds: restored after a failed walk, it is not taken for the release .env has moved on to by then.
+  if [[ "$from_src" != "the volume's record" ]]; then
+    qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+      && qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$from" \
+      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+  fi
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
   mkdir -p "$MONGO_BACKUP_DIR"

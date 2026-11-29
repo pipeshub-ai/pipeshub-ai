@@ -437,7 +437,11 @@ Two checks keep a release from skipping a step:
   If the refused template was applied without the `helm upgrade` check (a GitOps controller, `helm template`), the
   StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
   `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
-  volume itself. A volume with
+  volume itself.
+
+  Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`) reports the pod ready without opening the
+  collections, so it records no finished open: the loop's next step is refused and its rollout waits until the
+  timeout. Turn recovery mode off and let the current release start normally and become ready before you step on. A volume with
   collections and no record predates the guard and is taken to be Qdrant 1.15, which only a 1.15 or 1.16 image may
   open. If a later release already opened it (for example a release upgraded before the guard existed), set
   `qdrant.storageGuard.unmarkedVersion` to that release; it is read only while the volume has no record.
