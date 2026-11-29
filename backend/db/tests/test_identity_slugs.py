@@ -120,7 +120,8 @@ def _org_slugs_after_upgrade(cluster, name, slug):
 
 
 def test_the_upgrade_claims_the_slug_an_existing_organisation_chose(rdb):
-    """The backfill reads identity.orgs as the vetted owner: as the owner it reads no row (forced row security) and claims nothing."""
+    """The backfill reads identity.orgs as the schema's vetted owner, whose vetted_read sees every row, so an organisation's chosen
+    slug is claimed (as the owner alone, forced row security would hide every row and nothing would be claimed)."""
     cluster, name = rdb
     assert _org_slugs_after_upgrade(cluster, name, "chosen-before") == [(A, "chosen-before")]
 
