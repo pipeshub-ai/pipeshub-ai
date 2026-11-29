@@ -31,6 +31,12 @@ LOG = logging.getLogger("code-path-scope-arango")
 ARANGO_DB = f"code_path_scope_it_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
 
+@pytest.fixture(autouse=True)
+def _enforce_org_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's default mode: the backfill calls the store with no org under a system context, which only an org_optional method allows."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+
 @pytest.fixture
 async def arango() -> AsyncIterator[IGraphDBProvider]:
     try:

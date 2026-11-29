@@ -74,12 +74,17 @@ class FakeStore:
         return any(self.pending.get(o, 0) for o in self._orgs(org_id))
 
 
+def marked(store: FakeStore) -> set[str]:
+    return {k for k, v in store.points.items() if v.get("done") is True and k != migration.settled_key()}
+
+
 @pytest.mark.parametrize("orgs", [5, 200])
 async def test_nothing_pending_reads_the_code_files_once_whatever_the_org_count(orgs: int) -> None:
     store = FakeStore(orgs, external=orgs)
     assert await migration.run_code_path_scope_backfill(store, LOG) == 0
     assert store.file_reads <= 2, store.file_reads                      # one global pass, never one per org
-    assert set(store.points) == {migration.marker_key(o) for o in store.real}      # every real org marked; no external org
+    assert marked(store) == {migration.marker_key(o) for o in store.real}      # every real org marked; no external org
+    assert migration.settled_key() in store.points
 
 
 async def test_a_second_start_reads_nothing() -> None:
@@ -95,7 +100,7 @@ async def test_rows_pending_in_several_orgs_are_all_filled_and_the_orgs_marked(m
     store = FakeStore(10, external=2, pending={"org1": 7, "org4": 3, "org9": 10})
     assert await migration.run_code_path_scope_backfill(store, LOG) == 20
     assert not any(store.pending.values())
-    assert len(store.points) == 10
+    assert len(marked(store)) == 10
     store.file_reads = 0
     await migration.run_code_path_scope_backfill(store, LOG)
     assert store.file_reads == 0
@@ -110,7 +115,11 @@ async def test_an_org_the_global_pass_cannot_finish_stays_unmarked_and_the_other
         return True if org_id in (None, "org2") else await real(org_id=org_id)
     monkeypatch.setattr(store, "code_path_scope_pending", stuck)
     await migration.run_code_path_scope_backfill(store, LOG)
-    assert set(store.points) == {migration.marker_key(o) for o in ("org0", "org1", "org3")}
+    assert marked(store) == {migration.marker_key(o) for o in ("org0", "org1", "org3")}
+    assert migration.skipped_key("org2") in store.points and migration.settled_key() not in store.points
+    store.file_reads = 0
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert store.file_reads == 0          # the org with a row nothing can fill is not walked again at every start
 
 
 async def test_many_pending_rows_are_walked_by_key_pages_each_row_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,3 +130,43 @@ async def test_many_pending_rows_are_walked_by_key_pages_each_row_read_once(monk
     assert store.examined == 10_000, store.examined
     assert store.calls_with_cursor == 10_000 // 500 + 1          # the pages, and the call that finds the walk done
     assert store.file_reads <= 10_000 // 500 + 3
+
+
+async def test_a_new_org_is_marked_on_the_settled_marker_without_reading_the_code_files() -> None:
+    store = FakeStore(3, external=0)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    store.real.append("fresh")
+    store.file_reads = 0
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert store.file_reads == 0
+    assert migration.marker_key("fresh") in store.points
+
+
+def test_the_store_wide_calls_are_org_optional_on_every_provider() -> None:
+    """The global pass calls these with no org under a system context: in enforce mode only an ``org_optional`` method accepts that."""
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+    for cls in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+        for name in ("backfill_code_path_scope", "code_path_scope_pending"):
+            fn = getattr(cls, name)
+            assert getattr(getattr(fn, "__wrapped__", fn), "_org_optional", False), f"{cls.__name__}.{name}"
+
+
+async def test_the_global_pass_runs_in_enforce_mode_under_a_system_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An instrumented store (as every provider is) refuses an org-less call in enforce mode unless the method is org_optional."""
+    from app.core.org_context import instrument_org_methods, org_optional
+
+    class Instrumented(FakeStore):
+        @org_optional
+        async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: object = None) -> int:
+            return await super().backfill_code_path_scope(limit, org_id=org_id, cursor=cursor)
+
+        @org_optional
+        async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+            return await super().code_path_scope_pending(org_id=org_id)
+    instrument_org_methods(Instrumented)
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    store = Instrumented(4, external=0, pending={"org1": 3})
+    assert await migration.run_code_path_scope_backfill(store, LOG) == 3
+    assert len(marked(store)) == 4

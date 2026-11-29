@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
-from app.core.org_context import system
+from app.core.org_context import for_org, system
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import ScopeCursor
 
@@ -21,12 +21,24 @@ if TYPE_CHECKING:
 MARKER = "code-path-scope-v1"
 # A batch resumes after the last key the walk examined (ScopeCursor), so the walk reads each code file once.
 _BATCH = 5000
-_IDLE_PASSES = 100
+_IDLE_PASSES = 3
+
+
+class _Stalled(RuntimeError):
+    """A pass walked to the end and still found rows pending, again and again: the rows are ones the backfill cannot fill."""
 
 
 def marker_key(org_id: str) -> str:
     # A sync point key is unique across the store on Neo4j and ArangoDB.
     return f"{MARKER}/{org_id}"
+
+
+def settled_key() -> str:
+    return f"{MARKER}/settled"
+
+
+def skipped_key(org_id: str) -> str:
+    return f"{MARKER}/skipped/{org_id}"
 
 
 async def scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bool:
@@ -35,53 +47,81 @@ async def scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bool:
     return bool(point and point.get("done") is True)
 
 
+async def _point_exists(graph_provider: IGraphDBProvider, key: str) -> bool:
+    return bool(await graph_provider.get_sync_point(key, CollectionNames.SYNC_POINTS.value, raise_on_error=True))
+
+
 async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger: Logger) -> int:
     """Backfill every organisation and mark each once none of its rows is left. Returns how many rows were updated.
 
-    The cost follows the work, not the number of organisations: orgs already marked are skipped on a marker read, and the others are filled by
-    pages across all orgs (one pass over the code files, not one per org). When nothing is pending anywhere, the unmarked orgs are only marked.
-    An org the global pass cannot finish is checked on its own, stays unmarked (one WARNING), and the others are still marked.
-    Only real organisations are walked: an external organisation (a named entity or account of an org, ``parentOrgId``) holds no code files."""
+    The cost follows the work, not the number of organisations or code files:
+    - orgs already marked are skipped on a marker read, and an org recorded as skipped (rows the backfill cannot fill) is not tried again;
+    - once a pass has found nothing pending anywhere, a store-wide "settled" marker is written (every writer gives a row its scope as it writes
+      it, so no row lacks it afterwards): a later start marks a new org on that and reads no code file;
+    - otherwise the code files are walked once by key pages across all orgs, and the orgs marked when nothing is pending.
+    An org the global pass cannot finish is checked on its own and, if rows remain, recorded as skipped (one WARNING) so the next start does not
+    walk again; the others are still marked. Only real organisations are walked: an external organisation (a named entity or account of an org,
+    ``parentOrgId``) holds no code files."""
     total = 0
+    orgs: list[str] = []
     unmarked: list[str] = []
 
-    async def find_unmarked(org_id: str) -> None:
-        if not await scope_ready(graph_provider, org_id):
+    async def scan(org_id: str) -> None:
+        orgs.append(org_id)
+        if not await scope_ready(graph_provider, org_id) and not await _point_exists(graph_provider, skipped_key(org_id)):
             unmarked.append(org_id)
     # A failed org list raises: the run is then not taken as done.
-    await for_each_org(graph_provider, "code_path_scope_scan", find_unmarked, logger, raise_on_error=True)
+    await for_each_org(graph_provider, "code_path_scope_scan", scan, logger, raise_on_error=True)
     if not unmarked:
         return 0
+    # The store-wide marker lives with the first org (a sync point is kept per org on PostgreSQL); another first org just walks once more.
+    anchor = min(orgs)
 
-    idle, settled = 0, False
-    try:
-        with system("code_path_scope_backfill"):
-            cursor = ScopeCursor()
-            while True:
-                updated = await graph_provider.backfill_code_path_scope(_BATCH, cursor=cursor)
-                total += updated
-                if updated or not cursor.exhausted:
-                    idle = 0
-                    continue
-                # Walked to the end with nothing updated. A writer may have filled what a batch picked, or a row was written behind the cursor:
-                # done only when none is left, else walk again from the start.
-                if not await graph_provider.code_path_scope_pending():
-                    settled = True
-                    break
-                idle += 1
+    async def settled_marker(write: bool = False) -> bool:  # noqa: FBT001, FBT002
+        with for_org(anchor, job="code_path_scope_settled"):
+            if write:
+                await graph_provider.upsert_sync_point(settled_key(), {"orgId": anchor, "done": True}, CollectionNames.SYNC_POINTS.value)
+                return True
+            return await _point_exists(graph_provider, settled_key())
+    settled = await settled_marker()
+
+    stalled = False
+    if not settled:
+        idle = 0
+        try:
+            with system("code_path_scope_backfill"):
                 cursor = ScopeCursor()
-                if idle >= _IDLE_PASSES:
-                    raise RuntimeError("code path scope backfill made no progress; it runs again at the next start")
-    except Exception as exc:
-        # The class only: an exception's text can carry user data. Each org is then judged on its own below.
-        logger.warning("code_path_scope_backfill global pass stopped error=%s", type(exc).__name__)
+                while True:
+                    updated = await graph_provider.backfill_code_path_scope(_BATCH, cursor=cursor)
+                    total += updated
+                    if updated or not cursor.exhausted:
+                        idle = 0
+                        continue
+                    # Walked to the end with nothing updated. A writer may have filled what a batch picked, or a row was written behind the
+                    # cursor: done only when none is left, else walk again from the start, a few times at most.
+                    if not await graph_provider.code_path_scope_pending():
+                        settled = True
+                        break
+                    idle += 1
+                    cursor = ScopeCursor()
+                    if idle >= _IDLE_PASSES:
+                        raise _Stalled("code path scope backfill made no progress")
+        except Exception as exc:
+            stalled = isinstance(exc, _Stalled)          # a crash or an outage is not a stall: the org is tried again at the next start
+            # The class only: an exception's text can carry user data. Each org is then judged on its own below.
+            logger.warning("code_path_scope_backfill global pass stopped error=%s", type(exc).__name__)
+        if settled:
+            await settled_marker(write=True)
 
     # Nothing pending anywhere: every unmarked org is done, with no further read of the code files. Otherwise each is asked for itself.
     async def mark(org_id: str) -> None:
         if org_id not in unmarked_set:
             return
         if not settled and await graph_provider.code_path_scope_pending(org_id=org_id):
-            raise RuntimeError("code path scope rows remain; it runs again at the next start")
+            if stalled:
+                await graph_provider.upsert_sync_point(
+                    skipped_key(org_id), {"orgId": org_id, "done": False, "reason": "rows remain that the backfill cannot fill"}, CollectionNames.SYNC_POINTS.value)
+            raise RuntimeError("code path scope rows remain; the org stays unmarked (a skipped org is not tried again until its skipped sync point is removed)")
         await graph_provider.upsert_sync_point(marker_key(org_id), {"orgId": org_id, "done": True}, CollectionNames.SYNC_POINTS.value)
     unmarked_set = set(unmarked)
     failed = await for_each_org(graph_provider, "code_path_scope_mark", mark, logger, raise_on_error=True)

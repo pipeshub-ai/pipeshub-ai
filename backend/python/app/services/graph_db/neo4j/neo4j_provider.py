@@ -11040,6 +11040,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return int(results[0].get("updated") or 0) if results else 0
 
+    @org_optional
     async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Set connectorId/recordGroupId on code files and repoKey on record groups written before them; see the interface."""
         code_file = collection_to_label(CollectionNames.CODE_FILES.value)
@@ -11113,6 +11114,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return done + (int(groups[0].get("updated") or 0) if groups else 0)
 
+    @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         """Whether a row the backfill fills remains; see the interface."""
         code_file = collection_to_label(CollectionNames.CODE_FILES.value)

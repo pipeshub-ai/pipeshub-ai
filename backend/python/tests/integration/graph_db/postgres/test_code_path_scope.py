@@ -25,6 +25,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.pg_
 LOG = logging.getLogger("code-path-scope")
 
 
+@pytest.fixture(autouse=True)
+def _enforce_org_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's default mode: the backfill calls the store with no org under a system context, which only an org_optional method allows."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+
 async def _one_call(p, org: str, connector: str, world: dict, counter: world_of.RowCounter) -> int:
     before = counter.rows
     with ctx(org):
@@ -230,3 +236,27 @@ async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(pg_provi
 
 async def test_the_walk_resumes_after_the_last_key(pg_provider, monkeypatch) -> None:
     await world_of.keyed_walk_reads_each_code_file_once(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_keyset_page_seeks_past_the_cursor_instead_of_reading_the_org(pg_provider) -> None:
+    """A page past the cursor reads about its own rows: 30,000 unscoped code files, the page after the 29,900th, a few dozen buffers (a scan sorted by a
+    collation the primary key does not have read every page of the org)."""
+    import asyncpg
+
+    from app.services.graph_db.postgres.codegraph import CODE_FILE_SCOPE_PAGE_SQL
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'),
+            jsonb_build_object('filePath', 'src/' || i || '/main.py', 'pad', repeat('x', 200)) FROM generate_series(1, 30000) i""", org)
+        await con.execute("ANALYZE graph.nodes")
+        plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + CODE_FILE_SCOPE_PAGE_SQL.replace("/* pipeshub:graph.code_file_scope_page */", ""),
+                                                         org, "f029900", 100))
+    finally:
+        await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await con.close()
+    assert "Seq Scan" not in plan and "Sort" not in plan, plan
+    buffers = [int(x) for x in __import__("re").findall(r"shared hit=(\d+)", plan.split("Planning")[0])]
+    assert buffers and max(buffers) < 300, plan

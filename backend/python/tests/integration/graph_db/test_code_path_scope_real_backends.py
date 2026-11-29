@@ -31,6 +31,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 LOG = logging.getLogger("code-path-scope-real-backends")
 
 
+@pytest.fixture(autouse=True)
+def _enforce_org_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's default mode: the backfill calls the store with no org under a system context, which only an org_optional method allows."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+
 async def _neo4j_strip_scope(g: IGraphDBProvider, org: str) -> None:
     await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId = $org REMOVE c.connectorId, c.recordGroupId", {"org": org})
     await g.client.execute_query("MATCH (g:RecordGroup) WHERE g.orgId = $org REMOVE g.repoKey", {"org": org})

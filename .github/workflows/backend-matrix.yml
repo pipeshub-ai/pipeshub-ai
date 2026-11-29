@@ -49,6 +49,9 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/core/org_jobs.py'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.

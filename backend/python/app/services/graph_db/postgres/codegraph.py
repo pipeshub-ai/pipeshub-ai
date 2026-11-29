@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
-from app.core.org_context import current_or_system, current_org_id
+from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
@@ -289,6 +289,12 @@ async def _unheld_revisions(query: Callable[..., Awaitable[Any]], org: str, ids:
         SELECT g.v, g.rev FROM g WHERE g.newest < $4::bigint AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'virtualRecordId' = g.v AND (r.doc->>'contentRev' = g.rev OR (r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true'))) ORDER BY g.v, g.rev""",
                                               org, _STAGES, ids, updated_before_ms), None)
     return [(r["v"], r["rev"]) for r in rows]
+
+
+# The next page of an org's code files lacking ``connectorId``, past a key: the column's own collation for the compare and the order, so the primary key
+# (org_id, coll, id) serves both as an index scan (a test reads its plan).
+CODE_FILE_SCOPE_PAGE_SQL = """/* pipeshub:graph.code_file_scope_page */ SELECT id FROM graph.nodes
+    WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id > $2 ORDER BY id LIMIT $3"""
 
 
 class CodeGraphMixin(PgBase):
@@ -739,6 +745,7 @@ class CodeGraphMixin(PgBase):
             raise ValueError("org_id is not the bound org")
         return [None]
 
+    @org_optional
     async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         current_or_system()
         done = 0
@@ -784,8 +791,7 @@ class CodeGraphMixin(PgBase):
                 if cursor.org is not None and org < cursor.org:
                     continue
                 after = cursor.after if cursor.org == org else ""
-                ids = [r["id"] for r in await self._q(lambda tx, org=org, after=after, n=left: tx.fetch("""/* pipeshub:graph.code_file_scope_page */ SELECT id FROM graph.nodes
-                    WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id COLLATE "C" > $2 COLLATE "C" ORDER BY id COLLATE "C" LIMIT $3""", org, after, n), None)]
+                ids = [r["id"] for r in await self._q(lambda tx, org=org, after=after, n=left: tx.fetch(CODE_FILE_SCOPE_PAGE_SQL, org, after, n), None)]
                 if not ids:
                     continue
                 cursor.org, cursor.after = org, ids[-1]
@@ -800,6 +806,7 @@ class CodeGraphMixin(PgBase):
             cursor.exhausted = True
         return updated
 
+    @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         current_or_system()
         errors: list[tuple[str, Exception]] = []

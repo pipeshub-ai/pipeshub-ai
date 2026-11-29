@@ -106,9 +106,18 @@ class RowCounter:
         monkeypatch.setattr(self.g, "get_nodes_by_field_in", self._by_field_in)
 
 
-async def backfill(g: IGraphDBProvider, logger: Any) -> int:  # noqa: ANN401
-    """The start-up backfill, and forget what this process knew of the marker."""
+async def backfill(g: IGraphDBProvider, logger: Any, *, fresh: bool = True) -> int:  # noqa: ANN401
+    """The start-up backfill, and forget what this process knew of the marker. ``fresh`` first removes the store-wide "settled" marker, as a
+    store that still holds rows written before the scope is not settled; ``fresh=False`` is the next start of the same store."""
+    from app.core.org_context import for_org, system
+    from app.migrations import code_path_scope_migration as migration
     ops._SCOPED_ORGS.clear()
+    if fresh:
+        with system("code-path-scope-test"):
+            orgs = [str(o.get("_key") or o.get("id")) for o in await g.get_all_orgs(active=False) or [] if o.get("_key") or o.get("id")]
+        if orgs:
+            with for_org(min(orgs), job="code-path-scope-test"):
+                await g.remove_sync_point(migration.settled_key(), CollectionNames.SYNC_POINTS.value)
     return await run_code_path_scope_backfill(g, logger)
 
 
@@ -169,8 +178,9 @@ async def external_org_is_not_walked(g: IGraphDBProvider, logger: Any, strip: An
         assert await migration.scope_ready(g, org)
         files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
     assert all(f.get("connectorId") == connector for f in files), files
-    with for_org(org, job="code-path-scope-test"):
-        assert not await g.get_sync_point(migration.marker_key(external), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+    with for_org(external, job="code-path-scope-test"):          # PostgreSQL keeps a sync point in its own org's partition: look there
+        for key in (migration.marker_key(external), migration.skipped_key(external)):
+            assert not await g.get_sync_point(key, CollectionNames.SYNC_POINTS.value, raise_on_error=True)
 
 
 class CallCounter:
@@ -207,7 +217,7 @@ async def many_orgs_with_nothing_pending_cost_one_pass(g: IGraphDBProvider, logg
         with for_org(org, job="code-path-scope-test"):
             assert await migration.scope_ready(g, org)
     counter.calls = 0
-    await backfill(g, logger)
+    await backfill(g, logger, fresh=False)
     assert counter.calls == 0, counter.calls
 
 
@@ -230,7 +240,7 @@ async def several_orgs_are_filled_and_a_second_start_does_nothing(g: IGraphDBPro
             files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
         assert {(f.get("connectorId"), f.get("recordGroupId")) for f in files} == {(connector, code) for _, code in world["groups"]}, files
     counter = CallCounter(g, monkeypatch)
-    assert await backfill(g, logger) == 0
+    assert await backfill(g, logger, fresh=False) == 0
     assert counter.calls == 0, counter.calls
 
 
