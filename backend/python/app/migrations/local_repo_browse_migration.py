@@ -98,7 +98,7 @@ def _membership_events(org_id: str, rows: list[dict[str, Any]]) -> list[dict[str
         seen.add(vrid)
         events.append({
             "eventType": EventTypes.SYNC_VECTOR_MEMBERSHIP.value, "timestamp": now,
-            "payload": {"virtualRecordId": vrid, "orgId": org_id, "connectorId": row.get("connectorId"), "recordId": row["_key"]},
+            "payload": {"virtualRecordId": vrid, "orgId": org_id, "connectorId": row.get("connectorId")},
         })
     return events
 
@@ -165,7 +165,11 @@ async def _write_chunked(
         if events:
             if publish is None:
                 raise RuntimeError("no way to publish vector membership refreshes")
-            await publish(events)
+            results = await publish(events)
+            # A message the broker rejected is a False, not an exception: the edges are only written where absent, so a failed step
+            # sends the chunk again on the next start.
+            if isinstance(results, list) and not all(results):
+                raise RuntimeError(f"the broker rejected {sum(1 for ok in results if not ok)} of {len(results)} membership refreshes")
         index += len(rows)
         chunk = next_chunk_rows(len(rows), took, timeout, len(top) - index)
         if ceiling:

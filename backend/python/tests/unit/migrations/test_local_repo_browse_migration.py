@@ -257,3 +257,24 @@ def test_a_store_that_needs_a_key_gets_the_same_one_on_every_edge_it_writes() ->
 
 async def _noop() -> None:
     return None
+
+
+async def test_a_refresh_the_broker_rejects_fails_the_step_so_that_the_chunk_is_sent_again() -> None:
+    """``publish_events`` answers a rejected message with False and raises nothing; the group is flagged and the migration marked done only when
+    every refresh was accepted."""
+    rows = [{"_key": f"r{i}", "virtualRecordId": f"v{i}", "connectorId": "c"} for i in range(3)]
+
+    async def rejects_one(events: list) -> list[bool]:
+        return [True, False, True][: len(events)]
+
+    async def accepts(events: list) -> list[bool]:
+        return [True] * len(events)
+
+    with pytest.raises(RuntimeError, match="rejected 1 of 3"):
+        await migration._write_chunked(_store(), _provider(rows, [], 0), "org", rows, "root", rejects_one)
+    await migration._write_chunked(_store(), _provider(rows, [], 0), "org", rows, "root", accepts)
+
+
+def test_the_refresh_is_the_event_a_sync_publishes_for_a_moved_record() -> None:
+    [event] = migration._membership_events("org", [{"_key": "r1", "virtualRecordId": "v1", "connectorId": "c"}])
+    assert event["payload"] == {"virtualRecordId": "v1", "orgId": "org", "connectorId": "c"}

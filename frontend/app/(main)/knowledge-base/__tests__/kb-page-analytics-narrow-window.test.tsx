@@ -397,6 +397,18 @@ describe('Analytics in every window width and place', () => {
     }
   });
 
+  it('moving from one connector to the next, Analytics does not report on the one that was left while the next loads', async () => {
+    withCollections();
+    api.hub.loadFolderData.mockResolvedValue(engineeringContents([SPEC]));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByRole('row', { name: SPEC.name });
+    expect(screen.getByRole('button', { name: /Analytics/ })).toBeTruthy();
+    api.hub.loadFolderData.mockImplementation(() => new Promise(() => {}));
+    await act(async () => { nav.current!.setUrl('/knowledge-base?nodeType=app&nodeId=conn-1'); });
+    expect(screen.queryByRole('button', { name: /Analytics/ })).toBeNull();
+    expect(panel().open).toBe(false);
+  });
+
   it('All Records offers no Analytics', async () => {
     withCollections();
     openAt('/knowledge-base?view=all-records');

@@ -296,6 +296,21 @@ async def test_a_repository_is_not_a_second_folder_of_the_same_name_in_the_brows
     assert env.graph.records["shop/pkg/a.py"].shared_with_me_record_group_ids == []
 
 
+async def test_a_sync_leaves_an_existing_repository_group_as_the_migration_left_it(env):
+    """A group an earlier release wrote is not made access only by a sync: its unchanged top-level files would not be listed in the root group
+    that sync, so they would be listed nowhere. The browse migration flags it once they are listed, and no later sync clears the flag."""
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    group_id = "folder:c1:shop-code-repository"
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=False)
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is False
+    env.graph.groups.clear()
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=True)      # the migration has flagged it
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is True
+
+
 async def test_a_code_file_at_the_top_of_a_repository_that_is_the_root_is_also_listed_in_the_root_group(env):
     put(env.root, ".git/HEAD", "ref: refs/heads/main\n")
     put(env.root, "setup.py")

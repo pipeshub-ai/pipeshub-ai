@@ -123,3 +123,15 @@ def test_the_neo4j_index_a_record_group_is_walked_by_is_declared() -> None:
     p = object.__new__(Neo4jProvider)
     statements = " ".join(p._generate_performance_indexes())
     assert "record_org_group_id" in statements and "ON (n.orgId, n.recordGroupId, n.id)" in statements
+
+
+def test_a_cgroup_that_is_nearly_full_leaves_a_share_of_what_is_left_not_of_its_limit(tmp_path) -> None:
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemAvailable: {8 << 20} kB\n")
+    limit = tmp_path / "memory.max"
+    limit.write_text(str(2 << 30))
+    (tmp_path / "memory.current").write_text(str((2 << 30) - (64 << 20)))
+    assert process_memory_budget(meminfo=str(meminfo), cgroup_limits=(str(limit),)) == (64 << 20) // 64
+    # file cache the group can drop is not in use
+    (tmp_path / "memory.stat").write_text(f"anon 1\ninactive_file {1 << 30}\n")
+    assert process_memory_budget(meminfo=str(meminfo), cgroup_limits=(str(limit),)) == ((64 << 20) + (1 << 30)) // 64

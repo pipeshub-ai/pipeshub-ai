@@ -64,8 +64,28 @@ def measured_row_bytes(rows: list[dict[str, Any]], *, copies: int = 1) -> int:
     return max(deep_size(row) for row in rows) * max(1, copies)
 
 
+def _cgroup_in_use(limit_file: Path) -> int:
+    """What the cgroup holds that cannot be given back: its current usage less the file cache it can drop (0 when the usage is unreadable)."""
+    usage_name = {"memory.max": "memory.current", "memory.limit_in_bytes": "memory.usage_in_bytes"}.get(limit_file.name)
+    if usage_name is None:
+        return 0
+    try:
+        used = int((limit_file.parent / usage_name).read_text().strip())
+    except (OSError, ValueError):
+        return 0
+    try:
+        for line in (limit_file.parent / "memory.stat").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key in ("inactive_file", "total_inactive_file"):
+                used -= int(value)
+                break
+    except (OSError, ValueError):
+        pass
+    return max(0, used)
+
+
 def process_memory_budget(*, meminfo: str = "/proc/meminfo", cgroup_limits: tuple[str, ...] = _CGROUP_LIMITS) -> int:
-    """A share of the memory this process can still use, in bytes; 0 when it cannot be read."""
+    """A share of the memory this process can still use, in bytes (its cgroup's limit less what the group holds that cannot be dropped); 0 when it cannot be read."""
     available = 0
     try:
         for line in Path(meminfo).read_text().splitlines():
@@ -80,6 +100,7 @@ def process_memory_budget(*, meminfo: str = "/proc/meminfo", cgroup_limits: tupl
         except (OSError, ValueError):
             continue
         if limit > 0:
+            limit = max(0, limit - _cgroup_in_use(Path(path)))
             available = min(available, limit) if available else limit
     return available // _PROCESS_SHARE
 

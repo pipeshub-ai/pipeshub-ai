@@ -2111,7 +2111,9 @@ function KnowledgeBasePageContent() {
     () => collectionStatsTargetOf(tableData?.breadcrumbs, selectedKbId, tableData?.currentNode?.name),
     [selectedKbId, tableData?.breadcrumbs, tableData?.currentNode?.name],
   );
-  const showCollectionIndexingStatus = !isAllRecordsMode && !!nodeId && !!collectionStatsTarget;
+  // The table keeps the last node's data while the next one loads: the target is the open node's only once the table is that node's.
+  const tableIsOpenNode = !!nodeId && tableData?.currentNode?.id === nodeId;
+  const showCollectionIndexingStatus = !isAllRecordsMode && tableIsOpenNode && !!collectionStatsTarget;
 
   const softDeleteEnabled = useFeatureFlagsStore(selectSoftDeleteEnabled);
   const showRecentlyDeleted =

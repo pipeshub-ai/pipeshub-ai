@@ -355,8 +355,22 @@ class FolderConnector(BaseConnector):
         self._owner_permission = owner
         await self.data_entities_processor.on_new_record_groups([(group, [owner])])
 
+    async def _access_only_repo_groups(self, group_ids: list[str]) -> set[str]:
+        """The repository groups that carry access only. A group that exists is left as it is: it becomes access only when the browse migration
+        has listed its top-level code files in the root group, and a sync that set it earlier would hide the files that sync skips as
+        unchanged, while one that cleared it would undo the migration. A group this sync creates has no earlier files, so it is access only
+        from the start."""
+        flagged: set[str] = set()
+        async with self.data_store_provider.transaction() as tx:
+            for group_id in group_ids:
+                existing = await tx.get_record_group_by_external_id(connector_id=self.connector_id, external_id=group_id)
+                if existing is None or existing.access_only:
+                    flagged.add(group_id)
+        return flagged
+
     async def _repo_groups(self, repos: tuple[str, ...]) -> None:
         """One record group per git repository, owned like the root group: its code files are what the code graph is built from."""
+        access_only = await self._access_only_repo_groups([self._repo_group_id(repo) for repo in repos])
         groups = [(RecordGroup(
             org_id=self.data_entities_processor.org_id, name=repo or self.repo_name or self.root.name or str(self.root),
             external_group_id=self._repo_group_id(repo), connector_name=self.connector_name, connector_id=self.connector_id,
@@ -364,7 +378,8 @@ class FolderConnector(BaseConnector):
             # root group: a code repository with a parent is named after that parent.
             # It carries the code graph's grouping only, never a browse row: its files are listed in the folder tree under the root group,
             # so a repository does not show up as a second folder of the same name.
-            group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False, access_only=True,
+            group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False,
+            access_only=self._repo_group_id(repo) in access_only,
         ), [self._owner_permission]) for repo in repos]
         if groups:
             await self.data_entities_processor.on_new_record_groups(groups)
