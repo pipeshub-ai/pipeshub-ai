@@ -51,6 +51,7 @@ async def build_repo_edges(
     persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
     budget: BuildBudget | None = None,
     directory: str | None = None,
+    dry_run: bool = False,
 ) -> eb.EdgeBuildResult:
     if facts_source is None:     # no stored facts: the node residue is all there is. Still the bounded build, never a resident one.
         facts_source = NodeCodeFactsSource(graph_provider)
@@ -76,6 +77,6 @@ async def build_repo_edges(
             batch_files=64, partition_files=64, budget=budget, scratch=store, log=log, fence=fence,
             touched_record_ids=None if full_retry else touched_record_ids,
             deleted_names=deleted_names, prior_selection=prior,
-            prior_skipped=set(state.skipped) if state else set(), persist_selection=persist_selection, costs=costs)
+            prior_skipped=set(state.skipped) if state else set(), persist_selection=persist_selection, costs=costs, dry_run=dry_run)
     finally:
         store.close()

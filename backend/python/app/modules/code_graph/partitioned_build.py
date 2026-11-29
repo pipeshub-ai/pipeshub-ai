@@ -133,6 +133,7 @@ async def build_partitioned_edges(
     prior_skipped: set[str] = frozenset(),
     persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
     costs: BuildCosts | None = None,
+    dry_run: bool = False,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
 ) -> EdgeBuildResult:
@@ -234,7 +235,7 @@ async def build_partitioned_edges(
         chosen |= eb._under_changed_ts_configs(ts_configs, files.paths, touched, set(deleted_names))
     if not full:
         chosen |= (set(prior_selection or ()) | set(prior_skipped))
-    if persist_selection is not None:
+    if persist_selection is not None and not dry_run:
         if not full and costs is not None and prefer_full(len(chosen), costs):
             chosen, full = set(order), True       # past the measured crossover a full build is cheaper than this one
         await persist_selection(["*"] if full else sorted(chosen))
@@ -333,10 +334,11 @@ async def build_partitioned_edges(
             return b.tag_callback_calls(edges, b.called_field_records(edges))
 
         edges = await _in_thread(resolve)
-        for chunk in eb._chunks(edges):
-            await fence()
-            await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, now) for k, m in chunk])
-        await eb._write_external_refs(graph_provider, b, index, part, fence)
+        if not dry_run:
+            for chunk in eb._chunks(edges):
+                await fence()
+                await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, now) for k, m in chunk])
+            await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
         phase('partition', done=min(start, len(order)), edges=result.edges_written)
@@ -344,7 +346,7 @@ async def build_partitioned_edges(
             unit.close()
 
     chosen -= skipped | readers   # a file skipped by a late unit keeps its old edges too
-    if build_id is not None:                                      # phase 5
+    if build_id is not None and not dry_run:                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(
             graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms, fence)

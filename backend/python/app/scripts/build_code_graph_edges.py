@@ -48,10 +48,8 @@ from app.modules.code_graph.build_state import (  # noqa: E402
     graph_status,
     needs_full_build,
 )
-from app.modules.code_graph.edge_builder import (  # noqa: E402
-    EdgeBuildResult,
-    build_code_graph_edges,
-)
+from app.modules.code_graph.bounded_build import build_repo_edges  # noqa: E402
+from app.modules.code_graph.edge_builder import EdgeBuildResult  # noqa: E402
 from app.modules.code_graph.facts_source import BlobCodeFactsSource  # noqa: E402
 from app.modules.transformers.blob_storage import BlobStorage  # noqa: E402
 from app.services.graph_db.graph_db_provider_factory import (  # noqa: E402
@@ -150,7 +148,7 @@ async def _build(args: argparse.Namespace, config_service: ConfigurationService,
             else:
                 logger.info("Full build: owed, never built, or built by another code graph version")
 
-        result = await build_code_graph_edges(
+        result = await build_repo_edges(
             graph_provider=provider,
             org_id=args.org_id,
             record_group_id=args.record_group_id,
