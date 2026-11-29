@@ -174,11 +174,11 @@ export const AuthApi = {
     );
   },
 
-  /** Redeem the single-use code a browser SAML sign-in hands back on the success page. */
-  async exchangeSamlCode(code: string, codeVerifier?: string): Promise<SignInResponse> {
+  /** Redeem the single-use code a browser SAML sign-in left in this browser's HttpOnly cookie. */
+  async exchangeSamlCode(codeVerifier?: string): Promise<SignInResponse> {
     const { data } = await publicAuthClient.post<SignInResponse>(
       '/api/v1/saml/exchange',
-      codeVerifier ? { code, codeVerifier } : { code },
+      codeVerifier ? { codeVerifier } : {},
     );
     return data;
   },

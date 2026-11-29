@@ -24,7 +24,7 @@ vi.mock('@/lib/auth/hydrate-user', () => ({
   fetchAndSetCurrentUser: () => fetchAndSetCurrentUser(),
 }));
 vi.mock('@/app/(public)/api', () => ({
-  AuthApi: { exchangeSamlCode: (code: string, verifier?: string) => exchangeSamlCode(code, verifier) },
+  AuthApi: { exchangeSamlCode: (verifier?: string) => exchangeSamlCode(verifier) },
 }));
 vi.mock('@/app/components/ui/auth-guard', () => ({ LoadingScreen: () => <div>loading</div> }));
 vi.mock('@/app/(public)/auth/desktop-handoff-notice', () => ({ default: () => null }));
@@ -48,45 +48,33 @@ describe('SamlSsoSuccessPage (browser sign-in)', () => {
     cleanup();
   });
 
-  it('redeems the code with the stored verifier and signs the user in', async () => {
+  it('redeems the cookie code with the stored verifier and signs the user in', async () => {
     sessionStorage.setItem(SAML_WEB_VERIFIER_KEY, 'verifier-1');
     exchangeSamlCode.mockResolvedValue({ accessToken: 'at', refreshToken: 'rt' });
 
-    await renderPage('?code=abc');
+    await renderPage('');
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
-    expect(exchangeSamlCode).toHaveBeenCalledWith('abc', 'verifier-1');
+    expect(exchangeSamlCode).toHaveBeenCalledWith('verifier-1');
     expect(setTokens).toHaveBeenCalledWith('at', 'rt');
     expect(sessionStorage.getItem(SAML_WEB_VERIFIER_KEY)).toBeNull();
   });
 
-  it('redeems an IdP-initiated code without a stored verifier', async () => {
+  it('redeems an IdP-initiated cookie code without a stored verifier', async () => {
     exchangeSamlCode.mockResolvedValue({ accessToken: 'at', refreshToken: 'rt' });
-
-    await renderPage('?code=abc');
-
-    await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
-    expect(exchangeSamlCode).toHaveBeenCalledWith('abc', undefined);
-    expect(setTokens).toHaveBeenCalledWith('at', 'rt');
-    // The code is out of the address bar and history before it is redeemed.
-    expect(window.location.search).toBe('');
-  });
-
-  it('sends the user back to login when the code is missing', async () => {
-    sessionStorage.setItem(SAML_WEB_VERIFIER_KEY, 'verifier-1');
 
     await renderPage('');
 
-    await waitFor(() => expect(replace).toHaveBeenCalledWith('/login?error=saml_sso'));
-    expect(exchangeSamlCode).not.toHaveBeenCalled();
-    expect(setTokens).not.toHaveBeenCalled();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
+    expect(exchangeSamlCode).toHaveBeenCalledWith(undefined);
+    expect(setTokens).toHaveBeenCalledWith('at', 'rt');
   });
 
   it('sends the user back to login when the code is rejected', async () => {
     sessionStorage.setItem(SAML_WEB_VERIFIER_KEY, 'verifier-1');
     exchangeSamlCode.mockRejectedValue(new Error('401'));
 
-    await renderPage('?code=abc');
+    await renderPage('');
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/login?error=saml_sso'));
     expect(logout).toHaveBeenCalled();

@@ -49,20 +49,11 @@ export default function SamlSsoSuccessPage() {
 
     const run = async () => {
       const params = new URLSearchParams(window.location.search);
-      const code = params.get('code');
-      // The code leaves the address bar and history at once; it is redeemed from memory.
-      window.history.replaceState(window.history.state, '', window.location.pathname);
       const verifier = sessionStorage.getItem(SAML_WEB_VERIFIER_KEY);
       sessionStorage.removeItem(SAML_WEB_VERIFIER_KEY);
 
-      if (!code) {
-        logout();
-        router.replace('/login?error=saml_sso');
-        return;
-      }
-
+      // The one-time code is in an HttpOnly cookie only this browser holds; the exchange sends it.
       const { accessToken, refreshToken } = await AuthApi.exchangeSamlCode(
-        code,
         verifier ?? undefined,
       );
       if (!accessToken || !refreshToken) {

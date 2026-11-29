@@ -194,7 +194,7 @@ export function extractSamlUserDetails(
 
 const exchangeValidationSchema = z.object({
   body: z.object({
-    code: z.string().min(1),
+    code: z.string().min(1).optional(),
     codeVerifier: z.string().min(1).optional(),
   }),
   query: z.object({}),
@@ -220,11 +220,38 @@ export function responseInResponseTo(
   return value ? value : undefined;
 }
 
+/** The one-time code of a browser sign-in: HttpOnly, sent back only to the exchange route, for as long as the code lasts. */
+export const SAML_HANDOFF_COOKIE = 'pipeshub_saml_handoff';
+export const SAML_HANDOFF_COOKIE_PATH = '/api/v1/saml/exchange';
+const SAML_HANDOFF_COOKIE_MAX_AGE_MS = 120 * 1000;
+
+/** The handoff code in the request's cookies, or undefined. */
+export function handoffCookieOf(req: Request): string | undefined {
+  const header = req.headers.cookie;
+  if (typeof header !== 'string') return undefined;
+  for (const part of header.split(';')) {
+    const at = part.indexOf('=');
+    if (at > 0 && part.slice(0, at).trim() === SAML_HANDOFF_COOKIE) {
+      const value = part.slice(at + 1).trim();
+      return value === '' ? undefined : value;
+    }
+  }
+  return undefined;
+}
+
 export function createSamlRouter(container: Container) {
   const router = Router();
 
   // Read on each request, so a settings reload reaches this router.
   const appConfig = (): AppConfig => container.get<AppConfig>('AppConfig');
+
+  // Secure whenever the API is served over https; plain http (a local install) keeps working.
+  const handoffCookieOptions = (req: Request) => ({
+    httpOnly: true,
+    secure: /^https:/i.test(appConfig().authBackend) || req.secure,
+    sameSite: 'lax' as const,
+    path: SAML_HANDOFF_COOKIE_PATH,
+  });
   const samlController = (): SamlController =>
     container.get<SamlController>('SamlController');
   const sessionService = container.get<SessionService>('SessionService');
@@ -252,8 +279,10 @@ export function createSamlRouter(container: Container) {
       ? relayState.state
       : null;
   };
-  const successUrl = (params: Record<string, string>) =>
-    `${appConfig().frontendUrl}/auth/sign-in/samlSso/success?${new URLSearchParams(params).toString()}`;
+  const successUrl = (params: Record<string, string> = {}) => {
+    const query = new URLSearchParams(params).toString();
+    return `${appConfig().frontendUrl}/auth/sign-in/samlSso/success${query ? `?${query}` : ''}`;
+  };
   const samlErrorUrl = (req: AuthSessionRequest, code: string) => {
     const shown = samlErrorCode(code);
     const state = desktopState(req);
@@ -598,9 +627,18 @@ export function createSamlRouter(container: Container) {
           handoff.codeChallenge,
         );
         audit('auth.sign_in', { ...who, outcome: 'success' });
-        res.redirect(
-          successUrl(handoff.state ? { state: handoff.state, code } : { code }),
-        );
+        if (handoff.state) {
+          // The desktop app holds the PKCE verifier and gets the code by deep link.
+          res.redirect(successUrl({ state: handoff.state, code }));
+          return;
+        }
+        // A browser sign-in: the code goes only to this browser, in an HttpOnly
+        // cookie the exchange route reads, never in the address.
+        res.cookie(SAML_HANDOFF_COOKIE, code, {
+          ...handoffCookieOptions(req),
+          maxAge: SAML_HANDOFF_COOKIE_MAX_AGE_MS,
+        });
+        res.redirect(successUrl());
       } catch (error) {
         auditAuthRefusal('auth.sign_in', error, who);
         logger.error('SAML callback error', {
@@ -611,33 +649,50 @@ export function createSamlRouter(container: Container) {
     },
   );
 
-  // Unauthenticated by design: the code and PKCE verifier are the credential.
-  const exchangeHandoffCode = async (
-    req: AuthSessionRequest,
-    res: Response,
-    next: NextFunction,
-  ): Promise<void> => {
-    try {
-      const { code, codeVerifier } = req.body as {
-        code: string;
-        codeVerifier?: string;
-      };
-      res
-        .status(200)
-        .json(await samlDesktopHandoffService.redeem(code, codeVerifier));
-    } catch (error) {
-      next(error);
-    }
-  };
+  // Unauthenticated by design: the code (in this browser's cookie, or a body code with its PKCE verifier) is the credential.
+  const exchangeHandoffCode =
+    (readCookie: boolean) =>
+    async (
+      req: AuthSessionRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        const { code, codeVerifier } = req.body as {
+          code?: string;
+          codeVerifier?: string;
+        };
+        const cookieCode = readCookie ? handoffCookieOf(req) : undefined;
+        if (cookieCode) {
+          // Spent by this request whatever the outcome, so the cookie goes too.
+          res.clearCookie(SAML_HANDOFF_COOKIE, handoffCookieOptions(req));
+        }
+        const tokens = cookieCode
+          ? await samlDesktopHandoffService.redeem(
+              cookieCode,
+              codeVerifier,
+              true,
+            )
+          : await samlDesktopHandoffService.redeem(
+              code ?? '',
+              codeVerifier,
+              false,
+            );
+        res.status(200).json(tokens);
+      } catch (error) {
+        next(error);
+      }
+    };
   router.post(
     '/exchange',
     ValidationMiddleware.validate(exchangeValidationSchema),
-    exchangeHandoffCode,
+    exchangeHandoffCode(true),
   );
+  // The desktop app redeems the code its deep link carried, always with the PKCE verifier.
   router.post(
     '/desktop/exchange',
     ValidationMiddleware.validate(exchangeValidationSchema),
-    exchangeHandoffCode,
+    exchangeHandoffCode(false),
   );
 
   return router;

@@ -11,12 +11,16 @@ import { UnauthorizedError } from '../../../../libs/errors/http.errors';
 /**
  * Hands SAML sign-in tokens to the client that started the sign-in.
  *
- * The SAML assertion lands in the user's browser, so tokens must not travel in
- * cookies (readable by page scripts) or links. The redirect carries a
- * short-lived code, never the tokens. A sign-in that started on the PipesHub
- * login page also stores a PKCE challenge; redeeming then needs the verifier
- * from that tab. An IdP-initiated sign-in (Okta app tile) has no such start,
- * so the code alone is enough — still single-use and 120s.
+ * The SAML assertion lands in the user's browser, so tokens never travel in a
+ * link or a script-readable cookie. A browser sign-in gets a short-lived
+ * one-time code in an HttpOnly cookie, scoped to the exchange route, that only
+ * that browser sends back; the redirect carries no code. A sign-in started on
+ * the PipesHub login page also stores a PKCE challenge, so redeeming needs the
+ * verifier from that tab as well. The desktop app's sign-in runs in the
+ * system browser and gets its code by deep link, always with a PKCE challenge.
+ * A code sent in a request body (not the cookie) is accepted only with a
+ * verifier that matches its challenge. Every code is single-use and lasts
+ * 120 s.
  */
 
 const HANDOFF_TTL_SECONDS = 120;
@@ -65,11 +69,21 @@ export class SamlDesktopHandoffService {
     return code;
   }
 
+  /**
+   * `fromCookie`: the code came in the HttpOnly cookie the callback set. A code
+   * from a request body must have been issued with a PKCE challenge and comes
+   * with its verifier.
+   */
   async redeem(
     code: string,
     codeVerifier?: string,
+    fromCookie = false,
   ): Promise<SamlDesktopTokens> {
     if (!/^[0-9a-f]{64}$/.test(code)) {
+      throw new UnauthorizedError('Invalid or expired sign-in code');
+    }
+    // A code from outside the cookie is only good with its verifier; refused before the take, so it burns nothing.
+    if (!fromCookie && !codeVerifier) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
     }
     // One step: of two redeems of a code, only one gets its record. Taken before the verifier check, so a wrong guess burns a PKCE code.
@@ -77,6 +91,9 @@ export class SamlDesktopHandoffService {
       `${KEY_PREFIX}${code}`,
     );
     if (!record) {
+      throw new UnauthorizedError('Invalid or expired sign-in code');
+    }
+    if (!fromCookie && !record.codeChallenge) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
     }
     if (record.codeChallenge) {

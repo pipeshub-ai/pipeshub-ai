@@ -194,8 +194,10 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       res,
       sinon.stub(),
     );
-    // Tokens are never set as cookies; they go out only through the one-time handoff code.
-    expect(res.cookie.called).to.equal(false);
+    // Tokens are never set as cookies; the only cookie is the one-time handoff code.
+    for (const call of res.cookie.getCalls()) {
+      expect(call.args[0]).to.equal('pipeshub_saml_handoff');
+    }
     const issued = handoffIssue.firstCall?.args[0] as
       { accessToken: string; refreshToken: string } | undefined;
     return {
@@ -316,9 +318,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       const { redirect, token } = await callback('victim@orgb.com');
       expect(token?.orgId).to.equal(ORG_A);
       expect(handoffIssue.firstCall.args[1]).to.equal(CHALLENGE);
-      expect(redirect).to.equal(
-        'http://frontend/auth/sign-in/samlSso/success?code=one-time-code',
-      );
+      expect(redirect).to.equal('http://frontend/auth/sign-in/samlSso/success');
     });
 
     it('makes an SP-initiated sign-in without a challenge restart instead of issuing a code', async () => {
@@ -494,6 +494,16 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     app.use(express.urlencoded({ extended: true }));
     app.use(express.json());
     app.use('/api/v1/saml', createSamlRouter(container));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        res.status(err instanceof UnauthorizedError ? 401 : 500).json({});
+      },
+    );
     server = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
     });
@@ -506,6 +516,8 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  /** The handoff cookie the last callback set in the browser, as its Set-Cookie line. */
+  let browserCookie: string | undefined;
   const post = async (body: Record<string, string>) => {
     const res = await fetch(`${baseUrl}/api/v1/saml/signIn/callback`, {
       method: 'POST',
@@ -513,8 +525,40 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(body).toString(),
     });
+    browserCookie = res.headers
+      .getSetCookie()
+      .find((c) => c.startsWith('pipeshub_saml_handoff='));
     return new URL(res.headers.get('location') ?? '', 'http://x');
   };
+
+  /** Posts to the exchange route with `body`, and with `cookie` as a browser holding it would. */
+  const exchange = async (body: Record<string, string>, cookie?: string) => {
+    const res = await fetch(`${baseUrl}/api/v1/saml/exchange`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cookie ? { cookie: cookie.split(';')[0] } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return {
+      status: res.status,
+      tokens:
+        res.status === 200
+          ? ((await res.json()) as { accessToken: string })
+          : null,
+      setCookie: res.headers.getSetCookie(),
+    };
+  };
+
+  const idpInitiated = () =>
+    post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+      }),
+    });
 
   /** Starts a web sign-in and returns the ID of the AuthnRequest it sends to the IdP. */
   const startWebSignIn = async (): Promise<string> => {
@@ -543,7 +587,8 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     });
     const first = await post({ SAMLResponse: response });
     expect(first.pathname).to.equal('/auth/sign-in/samlSso/success');
-    expect(first.searchParams.get('code')).to.match(/^[0-9a-f]{64}$/);
+    expect(first.search).to.equal('');
+    expect(browserCookie).to.match(/^pipeshub_saml_handoff=[0-9a-f]{64};/);
     expect(issue.callCount).to.equal(1);
 
     const replayed = await post({ SAMLResponse: response });
@@ -569,8 +614,9 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       ),
     });
     expect(provisionUser.called).to.equal(false);
-    const tokens = await handoff.redeem(back.searchParams.get('code') ?? '');
-    expect(jwt.verify(tokens.accessToken, JWT_SECRET)).to.include({
+    expect(back.search).to.equal('');
+    const { tokens } = await exchange({}, browserCookie);
+    expect(jwt.verify(tokens?.accessToken ?? '', JWT_SECRET)).to.include({
       orgId: ORG_A,
     });
   });
@@ -589,14 +635,11 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: stripped,
     });
-    const code = back.searchParams.get('code') ?? '';
-    expect(code).to.match(/^[0-9a-f]{64}$/);
+    expect(back.search).to.equal('');
+    expect(browserCookie).to.match(/^pipeshub_saml_handoff=[0-9a-f]{64};/);
     expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
-    // Without the verifier of the browser that started it, the code redeems nothing, and is spent.
-    await handoff.redeem(code).then(
-      () => expect.fail('redeemed without the verifier'),
-      (err: unknown) => expect(err).to.be.instanceOf(UnauthorizedError),
-    );
+    // Without the verifier of the browser that started it, even its cookie redeems nothing.
+    expect((await exchange({}, browserCookie)).status).to.equal(401);
   });
 
   it('redeems an SP-initiated code with the verifier of the browser that started it', async () => {
@@ -609,11 +652,12 @@ describe('ee/auth/saml.routes with real signed responses', () => {
         inResponseTo: requestId,
       }),
     });
-    const tokens = await handoff.redeem(
-      back.searchParams.get('code') ?? '',
-      VERIFIER,
+    expect(back.search).to.equal('');
+    const { tokens } = await exchange(
+      { codeVerifier: VERIFIER },
+      browserCookie,
     );
-    expect(jwt.verify(tokens.accessToken, JWT_SECRET)).to.include({
+    expect(jwt.verify(tokens?.accessToken ?? '', JWT_SECRET)).to.include({
       orgId: ORG_A,
       userId: '64c0000000000000000000a1',
     });
@@ -631,13 +675,58 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    const code = back.searchParams.get('code') ?? '';
-    expect(code).to.match(/^[0-9a-f]{64}$/);
+    expect(back.search).to.equal('');
+    expect(browserCookie).to.match(/^pipeshub_saml_handoff=[0-9a-f]{64};/);
     expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
-    await handoff.redeem(code).then(
-      () => expect.fail('redeemed without the verifier'),
-      (err: unknown) => expect(err).to.be.instanceOf(UnauthorizedError),
+    expect((await exchange({}, browserCookie)).status).to.equal(401);
+  });
+
+  it('gives a second client holding only the success URL nothing to redeem', async () => {
+    const back = await idpInitiated();
+    const leaked = Object.fromEntries(back.searchParams);
+    expect((await exchange(leaked)).status).to.equal(401);
+    // The attempt spent nothing: the browser that followed the callback still signs in.
+    expect((await exchange({}, browserCookie)).status).to.equal(200);
+  });
+
+  it('finishes the sign-in in the browser that followed the callback, once', async () => {
+    await idpInitiated();
+    expect(browserCookie).to.include('HttpOnly');
+    expect(browserCookie).to.include('SameSite=Lax');
+    expect(browserCookie).to.include('Path=/api/v1/saml/exchange');
+    expect(browserCookie).to.include('Max-Age=120');
+    const first = await exchange({}, browserCookie);
+    expect(first.status).to.equal(200);
+    expect(jwt.verify(first.tokens?.accessToken ?? '', JWT_SECRET)).to.include({
+      orgId: ORG_A,
+    });
+    // The exchange clears the cookie, and a replay of it redeems nothing.
+    expect(first.setCookie.join()).to.match(
+      /pipeshub_saml_handoff=;.*Expires=Thu, 01 Jan 1970/,
     );
+    expect((await exchange({}, browserCookie)).status).to.equal(401);
+  });
+
+  it('leaves an SP-initiated response stripped of its request ID nothing to redeem without the verifier or the cookie', async () => {
+    await startWebSignIn();
+    const back = await idpInitiated();
+    // Without the request ID the code is unbound, so only the cookie keeps it to this browser.
+    expect(issue.firstCall.args[1]).to.equal(undefined);
+    const leaked = Object.fromEntries(back.searchParams);
+    expect((await exchange(leaked)).status).to.equal(401);
+    expect(
+      (await exchange({ ...leaked, codeVerifier: VERIFIER })).status,
+    ).to.equal(401);
+  });
+
+  it('refuses a body code with no verifier, and the refusal spends nothing', async () => {
+    await idpInitiated();
+    const code = /^pipeshub_saml_handoff=([0-9a-f]{64});/.exec(
+      browserCookie ?? '',
+    )?.[1];
+    expect(code).to.match(/^[0-9a-f]{64}$/);
+    expect((await exchange({ code: code ?? '' })).status).to.equal(401);
+    expect((await exchange({}, browserCookie)).status).to.equal(200);
   });
 
   it('refuses a response to a request this server never sent', async () => {
@@ -712,8 +801,8 @@ describe('ee/auth/SamlDesktopHandoffService redeem', () => {
     const service = new SamlDesktopHandoffService(slowCache());
     const code = await service.issue({ accessToken: 'a', refreshToken: 'r' });
     const results = await Promise.allSettled([
-      service.redeem(code),
-      service.redeem(code),
+      service.redeem(code, undefined, true),
+      service.redeem(code, undefined, true),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).to.have.length(1);
     const refused = results.find(

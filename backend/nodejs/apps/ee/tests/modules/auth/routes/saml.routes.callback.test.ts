@@ -191,9 +191,12 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       emailKey: 'email',
     },
   ) {
-    const res: any = { redirect: sinon.stub().returnsThis() };
+    const res: any = {
+      cookie: sinon.stub().returnsThis(),
+      redirect: sinon.stub().returnsThis(),
+    };
     await route('/signIn/callback')(
-      { user, samlIdp, body: {}, query: {}, headers: {} },
+      { user, samlIdp, body: {}, query: {}, headers: {}, secure: false },
       res,
       sinon.stub(),
     );
@@ -201,6 +204,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       { accessToken: string } | undefined;
     return {
       redirect: res.redirect.firstCall?.args[0] as string,
+      cookie: res.cookie.firstCall?.args as
+        [string, string, object] | undefined,
       token: issued
         ? (jwt.verify(issued.accessToken, JWT_SECRET) as {
             orgId: string;
@@ -235,16 +240,26 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         currentStep: 0,
         authConfig: SAML_ONLY,
       });
-      const { token, redirect } = await callback({
+      const { token, redirect, cookie } = await callback({
         email: 'ada@orga.com',
         orgId: ORG,
         inResponseTo: '_r1',
       });
       expect(token).to.include({ orgId: ORG, userId: MEMBER_ID });
       expect(handoff.issue.firstCall.args[1]).to.equal(CHALLENGE);
-      expect(redirect).to.equal(
-        'http://frontend/auth/sign-in/samlSso/success?code=one-time-code',
-      );
+      // The code goes to this browser only, in a cookie the exchange route reads, never in the address.
+      expect(redirect).to.equal('http://frontend/auth/sign-in/samlSso/success');
+      expect(cookie).to.deep.equal([
+        'pipeshub_saml_handoff',
+        'one-time-code',
+        {
+          httpOnly: true,
+          secure: false,
+          sameSite: 'lax',
+          path: '/api/v1/saml/exchange',
+          maxAge: 120000,
+        },
+      ]);
       expect(sessionService.createSession.called).to.equal(false);
     });
 
@@ -312,7 +327,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         currentStep: 0,
         authConfig: SAML_ONLY,
       });
-      const { redirect, token } = await callback({
+      const { redirect, token, cookie } = await callback({
         email: 'ada@orga.com',
         orgId: ORG,
         inResponseTo: '_d',
@@ -322,6 +337,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       expect(redirect).to.equal(
         `http://frontend/auth/sign-in/samlSso/success?state=${DESKTOP_STATE}&code=one-time-code`,
       );
+      // The desktop app redeems by deep link with its verifier; no browser cookie.
+      expect(cookie).to.equal(undefined);
     });
 
     it('restarts when its sign-in session has ended', async () => {
@@ -684,11 +701,11 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         const res: any = { status: sinon.stub().returns({ json }) };
         const next = sinon.stub();
         await route(path)(
-          { body: { code: 'c', codeVerifier: 'v' } },
+          { body: { code: 'c', codeVerifier: 'v' }, headers: {} },
           res,
           next,
         );
-        expect(handoff.redeem.firstCall.args).to.deep.equal(['c', 'v']);
+        expect(handoff.redeem.firstCall.args).to.deep.equal(['c', 'v', false]);
         expect(res.status.firstCall.args[0]).to.equal(200);
         expect(json.firstCall.args[0]).to.deep.equal({
           accessToken: 'a',
@@ -697,7 +714,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
 
         const refusal = new Error('code already used');
         handoff.redeem.rejects(refusal);
-        await route(path)({ body: { code: 'c' } }, res, next);
+        await route(path)({ body: { code: 'c' }, headers: {} }, res, next);
         expect(next.firstCall.args[0]).to.equal(refusal);
       });
     }

@@ -36921,9 +36921,13 @@ paths:
         server sent and not yet answered; one that names none is an IdP-initiated sign-in. The
         email is the attribute the admin configured, and nothing else.
 
-        Always answers with a redirect. On success it is to
-        `/auth/sign-in/samlSso/success?code=...` (with `state` for a desktop sign-in), where the
-        one-time code is redeemed at `/saml/exchange`. When a further sign-in step remains,
+        Always answers with a redirect. On success in a browser it is to
+        `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
+        in the `pipeshub_saml_handoff` cookie (HttpOnly, SameSite=Lax, Secure when the API is
+        served over https, path `/api/v1/saml/exchange`, 120 seconds), which only this browser
+        holds and `/saml/exchange` redeems. A desktop sign-in instead gets
+        `/auth/sign-in/samlSso/success?state=...&code=...`, whose code the app redeems at
+        `/saml/desktop/exchange` with its PKCE verifier. When a further sign-in step remains,
         nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
         with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
         `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
@@ -36942,7 +36946,9 @@ paths:
                 RelayState: { type: string }
       responses:
         '302':
-          description: Redirect to the success page with a one-time code, or to the login page with `saml_error`
+          description: |
+            Redirect to the success page (setting the `pipeshub_saml_handoff` cookie, or with the
+            code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
             SAML single sign-on is not available: the install's licence key does not cover SSO
@@ -36956,21 +36962,30 @@ paths:
         - User Account
       summary: Redeem a SAML sign-in code
       description: |
-        Redeems the one-time code a SAML sign-in handed to the browser for its access and
-        refresh tokens. A code lasts 120 seconds and is redeemed once, in one step: of two
-        concurrent redeems only one gets the tokens. A sign-in started from the web app needs
+        Redeems the one-time code a SAML sign-in left in this browser's
+        `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
+        A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
+        only one gets the tokens. A sign-in started from the web app also needs
         `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
-        redeems without one. A failed attempt spends the code.
+        redeems with the cookie alone. A failed redeem of the cookie spends the code.
+
+        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
+        sign-in was started with; a body code without one is refused and spends nothing.
       operationId: samlExchange
       security: []
+      parameters:
+        - in: cookie
+          name: pipeshub_saml_handoff
+          required: false
+          description: The one-time code the sign-in callback set in this browser
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
       requestBody:
-        description: The one-time code, and the PKCE verifier of a sign-in started from the web app
-        required: true
+        description: The PKCE verifier of a sign-in started from the web app
+        required: false
         content:
           application/json:
             schema:
               type: object
-              required: [code]
               properties:
                 code: { type: string, pattern: '^[0-9a-f]{64}$' }
                 codeVerifier: { type: string }
@@ -36992,7 +37007,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: The code is unknown, used or expired, or the verifier does not match
+          description: |
+            No cookie or body code; the code is unknown, used or expired; a body code came
+            without its verifier; or the verifier does not match
           content:
             application/json:
               schema:
@@ -37010,7 +37027,9 @@ paths:
         - User Account
       summary: Redeem a desktop SAML sign-in code
       description: |
-        The same as `/saml/exchange`, for the desktop app, which always sends `codeVerifier`.
+        Redeems the one-time code a desktop sign-in handed to the app by deep link, with the
+        PKCE verifier the app started it with. It reads no cookie. The code lasts 120 seconds
+        and is redeemed once.
       operationId: samlDesktopExchange
       security: []
       requestBody:
