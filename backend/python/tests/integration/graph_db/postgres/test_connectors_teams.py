@@ -107,13 +107,22 @@ async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(p
             await member(here, "here", userId="uid-me")
             await app(here, "mineLimited", ts=3, accessLimit="CREATOR", permissionModel="APP_LEVEL")
             await app(here, "orgWide", ts=2, accessLimit="ORG", created_by="uid-you", permissionModel="APP_LEVEL")
-            await app(here, "theirsLimited", ts=1, accessLimit="CREATOR", created_by="uid-you", permissionModel="APP_LEVEL")
+            await app(here, "theirsLimited", ts=1, accessLimit="CREATOR", created_by="uid-you", permissionModel="APP_LEVEL", type="CONFLUENCE")
+            for key in ("mineLimited", "orgWide", "theirsLimited"):
+                await here.nodes("records", rec(f"r-{key}", connectorId=key, virtualRecordId=f"v-{key}", indexingStatus="COMPLETED",
+                                                origin="CONNECTOR", recordType="FILE"))
+                await here.child(("apps", key), ("records", f"r-{key}"))
 
             rows, _ = await pg_provider.get_filtered_connector_instances("apps", "orgAppRelation", here.org, "uid-me", scope="team")
             assert [r["_key"] for r in rows] == ["mineLimited", "orgWide"]
             context = await pg_provider.get_entity_access_context("uid-me", here.org)
             assert context["user_key"] == "here"
             assert {a["id"] for a in context["apps"]} == {"mineLimited", "orgWide"}
+            # search and the record check: the same gate, on this org's node
+            assert set(await pg_provider.get_accessible_virtual_record_ids("uid-me", here.org, raise_on_error=True)) == {"v-mineLimited", "v-orgWide"}
+            assert set(await pg_provider.get_accessible_connector_types("uid-me", here.org)) == {"SLACK"}
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-orgWide") is not None
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-theirsLimited") is None
     finally:
         for o in (here.org, there.org):
             with org_ctx(o):
