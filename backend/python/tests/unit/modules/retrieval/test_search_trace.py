@@ -8,7 +8,7 @@ enumeration may over-admit). The contract tested here:
 * a task started with an emptied context, the code inside ``isolated()`` and the shadow comparator record nothing;
 * a check that could not run is ``unavailable``, not a denial; the delegated caller's narrowing is applied to ``granted``;
 * source diversity's candidate checks are kept apart from the page's, and its record-id read is a route change;
-* every hit-admission ``check_access`` call site in ``retrieval_service.py`` has a note (a static check).
+* every hit-admission ``check_access`` call site in ``retrieval_service.py`` is watched and has its own note (a static check).
 * not recording: the notes do nothing, keep nothing, and the search answers as it did.
 """
 
@@ -408,11 +408,36 @@ def _later_in_block(fn: ast.AST, target: ast.AST) -> list[ast.AST]:
     return []
 
 
+_BLOCKS = ("body", "orelse", "finalbody", "handlers")
+
+
+def _statement_of(fn: ast.AST, target: ast.AST) -> ast.AST:
+    """The innermost statement of ``fn`` that holds ``target``."""
+    found: ast.AST = fn
+    for node in _own(fn):
+        if isinstance(node, ast.stmt) and any(n is target for n in _expression_nodes(node)):
+            found = node
+    return found
+
+
+def _expression_nodes(stmt: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of ``stmt`` itself, not those of the blocks it holds (an ``if``'s test, not its body)."""
+    for name, value in ast.iter_fields(stmt):
+        if name in _BLOCKS:
+            continue
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, ast.AST) and not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                yield child
+                yield from _own(child)
+
+
 def _noted_on_its_success_path(fn: ast.AST, call: ast.Call) -> bool:
     """A ``note_access_check`` statement runs after ``call`` whenever ``call`` returns: it is a plain statement among the
     ones that follow it, and nothing before it can leave (a ``return``, ``raise``, ``break`` or ``continue``, even under an
     ``if``) or makes another admission call (whose note it would be). A note under an ``if``, in a nested function or
-    after a way out does not count."""
+    after a way out does not count, nor does one after a statement that makes a second admission call beside ``call``."""
+    if any(_attr(n) in _ADMISSION and n is not call for n in _expression_nodes(_statement_of(fn, call))):
+        return False
     for stmt in _later_in_block(fn, call):
         if isinstance(stmt, ast.Expr) and _attr(stmt.value) == "note_access_check":
             return True
@@ -422,42 +447,14 @@ def _noted_on_its_success_path(fn: ast.AST, call: ast.Call) -> bool:
     return False
 
 
-_ENTRY = "search_with_filters"
-
-
-def _reachable(tree: ast.Module, entry: str = _ENTRY) -> set[str]:
-    """Names of ``entry`` and every function it reaches in the module (``self.f(...)`` or ``f(...)``), nested ones included."""
-    functions: dict[str, list[ast.AST]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions.setdefault(node.name, []).append(node)
-    seen, todo = set(), [entry]
-    while todo:
-        name = todo.pop()
-        if name in seen or name not in functions:
-            continue
-        seen.add(name)
-        for fn in functions[name]:
-            for node in ast.walk(fn):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
-                    todo.append(node.name)
-                elif isinstance(node, ast.Call):
-                    callee = node.func
-                    if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name) and callee.value.id == "self":
-                        todo.append(callee.attr)
-                    elif isinstance(callee, ast.Name):
-                        todo.append(callee.id)
-    return seen
-
-
 def _unrecorded_sites(tree: ast.Module) -> tuple[int, list[tuple[str, int, str, str]]]:
-    """(sites found, offenders) over the hit-admission calls the search reaches: each must be awaited through
-    ``watch_check`` and followed on its success path by its own note."""
-    reached = _reachable(tree)
+    """(sites found, offenders) over every hit-admission call in the module: each must be awaited through
+    ``watch_check`` and followed on its success path by its own note. Every site counts, whichever entry reaches it
+    (``search_with_filters``, ``search_lexical``, a helper)."""
     parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
     offenders, seen = [], 0
     for path, fn, call in _admission_sites(tree):
-        if path[-2:] == _SHADOW or path[-1] not in reached:
+        if path[-2:] == _SHADOW:
             continue
         seen += 1
         parent = parents.get(id(call))
@@ -469,33 +466,32 @@ def _unrecorded_sites(tree: ast.Module) -> tuple[int, list[tuple[str, int, str, 
 
 
 def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
-    """Each hit-admission graph call that ``search_with_filters`` reaches in ``retrieval_service.py`` is awaited through
-    ``watch_check`` (so a check that raises is traced) and is followed, on its success path in its own function, by a
-    ``note_access_check`` of its answer. A new call that does not fails here: add both, or allow it by function path in
-    ``_SHADOW``'s place with a reason. However many sites the module has, the search must reach at least one."""
+    """Each hit-admission graph call in ``retrieval_service.py`` is awaited through ``watch_check`` (so a check that raises
+    is traced) and is followed, on its success path in its own function, by a ``note_access_check`` of its answer. A new
+    call that does not fails here: add both, or allow it by function path in ``_SHADOW``'s place with a reason. However
+    many search paths the module has, it has at least one such call."""
     seen, offenders = _unrecorded_sites(ast.parse(pathlib.Path(mod.__file__).read_text()))
     assert seen >= 1, "the scan found no hit-admission call: it no longer matches the module"
     assert offenders == []
 
 
-def test_the_static_check_finds_an_unrecorded_site_in_a_helper_the_search_reaches() -> None:
+def test_the_static_check_finds_an_unrecorded_site_in_any_function_of_the_module() -> None:
     tree = ast.parse(
         "class S:\n"
         "    async def search_with_filters(self):\n"
-        "        await self._recorded()\n"
-        "        return await self._planted()\n"
-        "    async def _recorded(self):\n"
         "        out = await search_trace.watch_check(self.graph_provider.check_access())\n"
         "        search_trace.note_access_check([], [])\n"
         "        return out\n"
-        "    async def _planted(self):\n"
+        "    async def search_lexical(self):\n"
         "        return await search_trace.watch_check(self.graph_provider.check_access())\n"
-        "    async def _never_called(self):\n"
-        "        return await self.graph_provider.check_access()\n"
+        "    async def _helper(self):\n"
+        "        return await self.graph_provider.filter_accessible_virtual_record_ids()\n"
     )
     seen, offenders = _unrecorded_sites(tree)
-    assert seen == 2
-    assert [(path, note) for path, _line, _watched, note in offenders] == [("_planted", "no note")]
+    assert seen == 3
+    assert [(path, watched, note) for path, _line, watched, note in offenders] == [
+        ("search_lexical", "watched", "no note"), ("_helper", "not watched", "no note"),
+    ]
 
 
 @pytest.mark.parametrize(("body", "noted"), [
@@ -514,6 +510,17 @@ def test_the_static_check_counts_only_a_note_on_the_success_path(body: str, note
     tree = ast.parse("async def f(self):\n" + body)
     ((_path, fn, call),) = list(_admission_sites(tree))
     assert _noted_on_its_success_path(fn, call) is noted
+
+
+def test_two_checks_in_one_statement_do_not_share_a_note() -> None:
+    tree = ast.parse(
+        "async def f(self):\n"
+        "    a, b = await asyncio.gather(self.graph_provider.check_access(), self.graph_provider.check_access())\n"
+        "    search_trace.note_access_check([], [])\n"
+    )
+    first, second = list(_admission_sites(tree))
+    assert not _noted_on_its_success_path(first[1], first[2])
+    assert not _noted_on_its_success_path(second[1], second[2])
 
 
 def test_the_static_check_pairs_one_note_with_one_call() -> None:
