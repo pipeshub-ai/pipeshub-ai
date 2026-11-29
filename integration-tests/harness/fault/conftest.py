@@ -24,7 +24,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--fault-artifacts", default=None, help="directory for logs and result files (default: a pytest tmp dir)")
     parser.addoption(
         "--port-base", type=int, default=None,
-        help="host ports from here up (mongo, redis, kafka, node, ...) and a compose project of its own",
+        help="host ports from here up (mongo, redis, kafka, node, ...; keep them below the ephemeral range, 32768) "
+        "and a compose project of its own",
     )
 
 
