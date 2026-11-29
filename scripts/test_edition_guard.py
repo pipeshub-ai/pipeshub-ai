@@ -251,6 +251,15 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(**{\"name\": \"app.ee.harness\"})")),
             ("backend/python/app/x.py", ("mod = __import__(**{\"name\": \"app.ee.harness\"})",)),
             ("backend/python/app/x.py", ("mod = __import__(\"models\", **{\"globals\": None, \"level\": 2})",)),
+            # Starred lists at any depth, repetition and format_map of constants.
+            ("backend/python/app/x.py", ("mod = __import__(\"app\", globals(), None, [*[\"ee\"]])",)),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module((\"app.\" * 1) + \"ee.harness\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(1 * \"app.ee.\" + \"harness\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.{name}\".format_map({\"name\": \"harness\"}))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(*[*[\"app.ee.harness\"]])")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join(*[[\"app\", \"ee\", \"harness\"]]))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join([*[\"app\", \"ee\"], \"harness\"]))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module((\"app.\" * 1) + \"ee.\" + name)")),
             # f-string format specs and conversions of constants.
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"{'app.ee.harness':s}\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{'harness'!s:>{7}}\")")),
@@ -346,6 +355,15 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const m = require('\\56\\56/billing/secret');",)),
             (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join('',));",)),
             (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(",  "  '', // no separator", "));")),
+            # Spreads inside an array, and .concat of constants on strings and arrays.
+            (self.BRIDGE, ("const m = require([...['../', 'billing/secret']].join(''));",)),
+            (self.BRIDGE, ("const m = require(['../', ...['billing/secret']].join(''));",)),
+            (self.BRIDGE, ("const m = require([...'../', 'billing/secret'].join(''));",)),
+            (self.BRIDGE, ("const m = require('..'.concat('/billing/secret'));",)),
+            (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(''.concat('')));",)),
+            (self.BRIDGE, ("const m = require(['../'].concat(['billing/', 'secret']).join(''));",)),
+            (self.BRIDGE, ("const m = require(('.' + '.').concat('/billing', '/secret',));",)),
+            ("backend/nodejs/apps/src/config.ts", ("const m = require('./'.concat('ee/modules/billing/secret'));",)),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
@@ -360,6 +378,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("const parts = Array.from(items);", "const m = import(`./${name}`);"),
             ("const m = require('./license-\\", "codec');"),
             ("const m = require('\\056/license-codec');",),
+            ("const m = require('./'.concat('license-codec'));",),
+            ("const m = require([...['./license-', 'codec']].join(''));",),
+            ("const m = require('./license-codec', { paths: [here] });",),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
