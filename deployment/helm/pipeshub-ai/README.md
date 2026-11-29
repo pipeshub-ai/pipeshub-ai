@@ -443,7 +443,10 @@ Two checks keep a release from skipping a step:
   Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
   which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod
   ready without opening the collections, so it records no finished open: the loop's next step is refused and its rollout waits until the
-  timeout. Turn recovery mode off and let the current release start normally and become ready before you step on. A volume with
+  timeout. `QDRANT_ALLOW_RECOVERY_MODE: "true"` suppresses the record even when Qdrant starts normally, because the probe
+  cannot tell a normal start from one the entrypoint switched to recovery. So while it is set, no release is ever
+  recorded as finished and the next minor step is always refused. Before you step on, remove both settings, let the
+  current release start and become ready, and confirm that `/qdrant/storage/.pipeshub-qdrant-opened` names it. A volume with
   collections and no record predates the guard and is taken to be Qdrant 1.15, which only a 1.15 or 1.16 image may
   open. If a later release already opened it (for example a release upgraded before the guard existed), set
   `qdrant.storageGuard.unmarkedVersion` to that release; it is read only while the volume has no record.
