@@ -262,6 +262,38 @@ class PythonImportsAreParsed(unittest.TestCase):
         self.assertTrue(error.startswith("backend/python/app/x.py:1:"), error)
 
 
+class ScriptImportsAreReadWhole(unittest.TestCase):
+    """Script files are read whole, so a specifier on the line after ``require(`` is judged, and reported once."""
+
+    BRIDGE = "backend/nodejs/apps/src/ee/modules/license/bridge.ts"
+
+    def test_a_closed_import_fails_however_it_is_written(self) -> None:
+        for path, lines in (
+            (self.BRIDGE, ("const m = require(", "  '../billing/secret'", ");")),
+            (self.BRIDGE, ("const m = require ('../billing/secret');",)),
+            (self.BRIDGE, ("const lazy = await import(", "  '../billing/secret'", ");")),
+            (self.BRIDGE, ("import {", "  secret,", "} from", "  '../billing/secret';")),
+            ("backend/nodejs/apps/src/x.ts", ("const m = require(", "  '@/ee/billing'", ");")),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
+
+    def test_open_imports_pass_however_they_are_written(self) -> None:
+        for lines in (
+            ("const m = require(", "  './license-codec'", ");"),
+            ("import {", "  checkLicense,", "} from", "  './license-codec';"),
+            ("const m = require ('../../../modules/auth/x');",),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
+
+    def test_the_error_is_at_the_first_added_line_of_the_import(self) -> None:
+        changed = f"+++ b/{self.BRIDGE}\n@@ -1,0 +2,1 @@\n+  '../billing/secret'\n"
+        source = "const m = require(\n  '../billing/secret'\n);\n"
+        (error,) = edition_guard.check([], changed, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{self.BRIDGE}:2:"), error)
+
+
 class Licence(unittest.TestCase):
     def test_a_proprietary_licence_marker_fails_in_any_file(self) -> None:
         for path in ("backend/python/app/x.py", "frontend/x.ts", "README.md"):

@@ -208,6 +208,29 @@ def _open_script_import(path: str, text: str) -> bool:
         for spec in targets
     )
 
+
+# A script import over the whole file: the specifier may sit on a later line, and ``require (`` may have a space.
+_SCRIPT_ANY_IMPORT = re.compile(
+    r"""(?:\bfrom\s+|^[ \t]*import\s+|\b(?:require|import)\s*\(\s*)["']((?:@/|\.{1,2}/)[^"']*)["']""", re.M
+)
+
+
+def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
+    """The (first, last) line of every script import in ``source`` that names a closed ee/ target: an ``@/ee/`` alias,
+    or a relative specifier that resolves under an ee/ directory no open root admits. None when there is no source."""
+    if source is None:
+        return None
+    spans = []
+    for match in _SCRIPT_ANY_IMPORT.finditer(source):
+        spec = match.group(1)
+        if spec.startswith("@/"):
+            closed = spec.startswith("@/ee/")
+        else:
+            closed = _closed_ee_target(posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)))
+        if closed:
+            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, match.end(1)) + 1))
+    return spans
+
 PYTHON_SOURCES = (".py", ".pyi")
 SCRIPT_SOURCES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 PYTHON_IMPORTS = (
@@ -324,6 +347,12 @@ def check(
         parsed[path] = None if spans is None else {
             min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
         }
+    # Script files read whole too, so a specifier on the line after ``require(`` is still judged.
+    for path in (p for p in added_at if p.endswith(SCRIPT_SOURCES)):
+        spans = _closed_script_imports(path, read(path))
+        parsed[path] = None if spans is None else {
+            min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
+        }
     for path in added_paths:
         if any(pattern.search(path) for pattern in EDITION_PATHS) and not _open_ee_path(path):
             report.errors.append(f"{path}: an edition-only path; it belongs in that edition's repository")
@@ -338,8 +367,10 @@ def check(
             python_import = line.number in closed
         else:  # unparsable: the line alone
             python_import = any(p.search(line.text) for p in PYTHON_IMPORTS) and not _open_python_import(line.text)
-        script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
-            any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
+        script_import = (
+            any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text))
+            or (any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text))
+            or (line.path.endswith(SCRIPT_SOURCES) and closed is not None and line.number in closed)
         )
         if line.path.endswith(PYTHON_SOURCES) and python_import:
             report.errors.append(f"{where}: imports an edition package; use an extension point instead")
