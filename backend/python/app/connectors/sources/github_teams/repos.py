@@ -162,6 +162,10 @@ class ReposSync:
         Returns False when the code could not be brought up to date."""
         c = self.c
         owner, name = repo.owner.login, repo.name
+        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        if not self._exclude_patterns_usable(repo):
+            return False
         branch = self.branch_for(repo)
         if not branch:
             self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
@@ -263,6 +267,25 @@ class ReposSync:
                 "%s: %s linguist-generated/vendored rule(s) from .gitattributes", repo.full_name, len(rules.rules)
             )
         return rules
+
+    def _exclude_patterns_usable(self, repo: GhObject) -> bool:
+        """False, before anything is read or written, when an Exclude Paths entry cannot be compiled.
+
+        Ignoring such an entry would index what the admin excluded, so the repository fails until it is fixed. An entry
+        saved before the matcher was exact keeps its old meaning and is named once, as a warning.
+        """
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for %s is not matched exactly as git would (%s); it keeps its old meaning. "
+                "Rewrite it to apply git's rules.", pattern, repo.full_name, why,
+            )
+        invalid = self._policy.invalid_patterns
+        if invalid:
+            self.logger.error(
+                "Code of %s not synced, existing records kept: Exclude path %s cannot be read. Fix or remove it.",
+                repo.full_name, "; ".join(f"{pattern!r} ({why})" for pattern, why in invalid),
+            )
+        return not invalid
 
     def _keeps_file(self, path: str) -> bool:
         return self._policy.keeps_file(path)

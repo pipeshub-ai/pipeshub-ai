@@ -434,3 +434,25 @@ class TestBranchPicker:
 
         assert [o.id for o in resp.options] == ["main", "mainline"]
         assert all(call.args[0] != c.data_source.get_project for call in c.runtime.ds_call.await_args_list)
+
+
+class TestUncompilableExcludeEntry:
+    """An Exclude Paths entry that cannot be compiled stops the project before any read or write (R3-8)."""
+
+    async def test_nothing_is_walked_and_the_stored_code_is_kept(self) -> None:
+        c, repos = _routed(None, (None, None, None))
+        c.sync_filters = FilterCollection.model_validate({"filters": [{
+            "key": SyncFilterKey.EXCLUDE_PATHS.value, "type": "list", "operator": "in", "value": ["[z-a]/x"],
+        }]})
+        c.note_sync_problem = MagicMock()
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.runtime.ds_call.assert_not_awaited()  # no branch lookup either: nothing is read before the entry is fixed
+        repos._load_linguist_exclusions.assert_not_awaited()
+        repos._get_code_repo_checkpoint.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        assert "[z-a]/x" in c.note_sync_problem.call_args.args[0]

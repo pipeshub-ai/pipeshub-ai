@@ -117,6 +117,22 @@ class ReposSync:
         """Sync code repository using incremental compare when a checkpoint exists,
         falling back to a full sync when the compare fails."""
         c = self.c
+        # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
+                pattern, project_path, why,
+            )
+        if self._policy.invalid_patterns:
+            # Ignoring an entry the admin wrote would index what was excluded: nothing is read or written until it is fixed.
+            c.note_sync_problem(
+                f"code of project {project_path}: Exclude path "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in self._policy.invalid_patterns)
+                + " cannot be read; existing records kept"
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return
         chosen_branch = code_branch(c.sync_filters)
         branch = chosen_branch or default_branch
         if branch is None:

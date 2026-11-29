@@ -11,6 +11,7 @@ from app.connectors.core.registry.filters import (
     OptionSourceType,
     SyncFilterKey,
 )
+from app.modules.parsers.code_parser.path_match import refusal
 
 
 def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool, bool]:
@@ -55,6 +56,44 @@ def sync_filters_changed_beyond_branch(old: dict | None, new: dict | None) -> bo
         return filters
 
     return without_branch(old) != without_branch(new)
+
+
+def code_filters_need_full_sync(old_config: dict | None, new_config: dict | None) -> bool:
+    """Whether saving ``new_config`` over ``old_config`` makes the next sync a full one.
+
+    One decision for every route that writes filters: a first save of sync filters, a change of any sync filter other
+    than the branch, and a change of the code indexing switches all re-walk the repositories, whose prune then removes
+    what the new filters no longer keep.
+    """
+    old_filters = (old_config or {}).get("filters") or {}
+    new_filters = (new_config or {}).get("filters") or {}
+    old_sync, new_sync = old_filters.get("sync") or {}, new_filters.get("sync") or {}
+    return (
+        sync_filters_changed_beyond_branch(old_sync, new_sync)
+        or (not old_sync and bool(new_sync))
+        or code_indexing_filters_changed(old_filters.get("indexing"), new_filters.get("indexing"))
+    )
+
+
+def exclude_path_problems(sync_values: object, stored_sync_values: object = None) -> list[str]:
+    """Why the Exclude Paths entries a save adds cannot be saved: one message naming every entry and construct.
+
+    An entry already saved keeps working as it did (it may use a construct git reads differently); only entries
+    outside the stored list are held to the exact grammar of ``path_match``.
+    """
+    def values(source: object) -> list[str]:
+        entry = source.get(SyncFilterKey.EXCLUDE_PATHS.value) if isinstance(source, dict) else None
+        raw = entry.get("value") if isinstance(entry, dict) else None
+        return [str(v).strip() for v in (raw if isinstance(raw, list) else [raw]) if v is not None and str(v).strip()]
+
+    stored = set(values(stored_sync_values))
+    bad = [f"{v!r}: {why}" for v in values(sync_values) if v not in stored and (why := refusal(v)) is not None]
+    if not bad:
+        return []
+    return [
+        "Exclude Paths entries not accepted (git reads these differently from this connector, so they would not "
+        "exclude what you expect): " + "; ".join(bad)
+    ]
 
 
 def exclude_paths_filter_field() -> FilterField:
