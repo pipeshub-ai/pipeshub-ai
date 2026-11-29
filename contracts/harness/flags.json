@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": "written with PIPESHUB_ENGINES, and only by the paths that ask for coding engines or turn them off (the wizard's engines answer, PIPESHUB_ENGINES=on, --enable-engines, --disable-engines): a new request writes true only after the engine images are built and the sandbox broker is healthy, and false (or nothing yet) when they cannot run; a --reconfigure of an install running them keeps true; a run that asks for neither keeps the value .env has, and with none the default (false) holds. Each path's writes are pinned by deployment/docker-compose/tests/engines_installer_test.sh"
+        "installSh": "written with PIPESHUB_ENGINES, and only by install.sh's coding-engine steps: the wizard's .env rewrite (engines_env_block), engines_prepare_for_launch and engines_check_broker_after_launch around a launch that asked for engines, and the --enable-engines / --disable-engines steps; which value each writes is in those functions. A run that takes none of them keeps the value .env has, and with none the default (false) holds"
       },
       "parser": "env_flag"
     },
