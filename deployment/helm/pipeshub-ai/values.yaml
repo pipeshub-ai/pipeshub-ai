@@ -1300,8 +1300,9 @@ qdrant:
     checkRunningImage: true
   # io_uring for Qdrant's on-disk reads (Qdrant 1.19+). The container runtime's default seccomp profile
   # usually refuses the io_uring syscalls, and Qdrant then reads through mmap without saying so. Name a
-  # Localhost seccomp profile that allows them, for example qdrant-io-uring.json after copying
-  # deployment/docker-compose/seccomp/qdrant-io-uring.json into the kubelet's seccomp root
+  # Localhost seccomp profile that allows them, for example qdrant-io-uring.json after copying this chart's
+  # seccomp/qdrant-io-uring-amd64.json or seccomp/qdrant-io-uring-arm64.json (the node's architecture, in
+  # the OCI format the runtime reads; not Compose's Docker-format file) into the kubelet's seccomp root
   # (/var/lib/kubelet/seccomp/) on every node Qdrant may run on; the Qdrant container then runs under it.
   # A node without the file cannot start the pod. Empty keeps the pod's profile (README "Qdrant and io_uring").
   ioUring:

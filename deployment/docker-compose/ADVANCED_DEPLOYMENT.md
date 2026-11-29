@@ -337,11 +337,20 @@ guard:
   `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
 - records the image on a volume without collections.
 
+The watcher checks `/readyz` every 5 seconds, so the finished record can trail readiness by that much. Before you
+stop a Qdrant you started to step a volume by hand, wait until it is written:
+`docker compose -p <project> exec qdrant cat /qdrant/storage/.pipeshub-qdrant-opened` names the running release.
+Stopping earlier loses nothing, but the next minor is refused until that release has started again and become
+ready. `./install.sh` writes the record itself after each step it runs.
+
 `./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
 
-1. Takes the volume's release from its record, then from `QDRANT_STORAGE_VERSION` in `.env`, then from the image of
-   the project's existing `qdrant` container (only if it ran Qdrant: not one the guard refused, or one never
-   started), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again first.
+1. Takes the volume's release from its record; without one, from `PIPESHUB_QDRANT_STORAGE_VERSION` (what you say
+   opened it, the same setting the guard reads), then `QDRANT_STORAGE_VERSION` in `.env` (what the installer last
+   recorded), then the image of the project's existing `qdrant` container (only if its command is Qdrant itself, an
+   install from before the guard, and it was ever started; a guarded container with no record on the volume never
+   opened it), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again
+   first, and an image older than the recorded release (an older patch included) stops the install.
 2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
    `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
    pinned one, in a throwaway container with no network, each until every collection has loaded. The volume

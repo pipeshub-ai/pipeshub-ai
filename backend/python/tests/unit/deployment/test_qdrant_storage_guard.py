@@ -14,11 +14,15 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 
 from tests.cohesion.compose_files import load_compose
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 REPO = Path(__file__).resolve().parents[5]
 CHART = REPO / "deployment" / "helm" / "pipeshub-ai"
@@ -198,11 +202,12 @@ class _Readyz:
         import http.server
         import threading
 
-        code = status
+        self.status = status
+        readyz = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                self.send_response(code if self.path == "/readyz" else 404)
+                self.send_response(readyz.status if self.path == "/readyz" else 404)
                 self.end_headers()
 
             def log_message(self, *args: object) -> None:
@@ -216,10 +221,26 @@ class _Readyz:
         self.server.shutdown()
 
 
-def _record_opened(storage: Path, port: str) -> subprocess.CompletedProcess[str]:
+def _record_opened(storage: Path, port: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["sh", str(GUARD), "--record-opened"], capture_output=True, text=True, check=False,
                           timeout=20, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
-                                           "QDRANT__SERVICE__HTTP_PORT": port})
+                                           "QDRANT__SERVICE__HTTP_PORT": port, **env})
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_recovery_mode_is_ready_but_not_a_finished_open(tmp_path: Path) -> None:
+    """Recovery mode loads dummy shards and still answers /readyz: the pod is ready, the migration did not happen."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.16.3\n")
+    (storage / OPENED).write_text("1.15.5\n")
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port, QDRANT__STORAGE__RECOVERY_MODE="maintenance")
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage, OPENED) == "1.15.5"
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
@@ -255,23 +276,43 @@ def test_a_qdrant_that_is_not_ready_records_nothing_and_is_not_ready(tmp_path: P
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
 def test_a_start_records_its_release_as_finished_once_qdrant_is_ready(tmp_path: Path) -> None:
-    """The watcher the guard leaves beside Qdrant writes the finished-open record when /readyz answers."""
+    """The watcher the guard leaves beside Qdrant keeps probing while /readyz says not yet, and writes the finished
+    record once it answers 200. The fake Qdrant runs until the test has seen that, so a slow runner cannot race it."""
+    import time
+
     work = _qdrant_dir(tmp_path, "1.20.2")
-    (work / "qdrant").write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "qdrant 1.20.2"; exit 0; fi\nsleep 3\n')
+    stop = tmp_path / "stop"
+    (work / "qdrant").write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "qdrant 1.20.2"; exit 0; fi\n'
+                                 f'i=0; while [ ! -e "{stop}" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n')
     storage = tmp_path / "storage"
     (storage / "collections" / "records").mkdir(parents=True)
     (storage / MARKER).write_text("1.19.2\n")
     (storage / OPENED).write_text("1.19.2\n")
-    ready = _Readyz(200)
+
+    def wait_for(predicate: Callable[[], bool], seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return predicate()
+
+    readyz = _Readyz(503)
+    guard = subprocess.Popen(["sh", str(GUARD), "./qdrant"], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+                                             "QDRANT__SERVICE__HTTP_PORT": readyz.port,
+                                             "PIPESHUB_QDRANT_OPENED_POLL_SECS": "0.1"})
     try:
-        out = subprocess.run(["sh", str(GUARD), "./qdrant"], cwd=work, capture_output=True, text=True, check=False,
-                             timeout=30, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
-                                              "QDRANT__SERVICE__HTTP_PORT": ready.port,
-                                              "PIPESHUB_QDRANT_OPENED_POLL_SECS": "0.2"})
+        assert wait_for(lambda: _recorded(storage) == "1.20.2", 10), "the guard did not record the start"
+        time.sleep(0.5)  # several probes answered 503
+        assert _recorded(storage, OPENED) == "1.19.2"
+        readyz.status = 200
+        assert wait_for(lambda: _recorded(storage, OPENED) == "1.20.2", 10), "no finished record after /readyz said 200"
     finally:
-        ready.close()
-    assert out.returncode == 0, out.stderr
-    assert _recorded(storage) == "1.20.2" and _recorded(storage, OPENED) == "1.20.2"
+        stop.touch()
+        guard.communicate(timeout=30)
+        readyz.close()
+    assert guard.returncode == 0
 
 
 # --- the copies every start path runs ---------------------------------------------------------------------------

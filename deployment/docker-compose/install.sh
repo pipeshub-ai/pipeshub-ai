@@ -62,7 +62,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
-              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS SANDBOX_DOCKER_IMAGE \
+              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
@@ -2030,6 +2030,8 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
   # The Qdrant release that last opened the volume; upgrade_qdrant_storage steps from it.
   QDRANT_STORAGE_VERSION="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+  # The operator's word for an unmarked volume's release (read by the storage guard and upgrade_qdrant_storage).
+  PIPESHUB_QDRANT_STORAGE_VERSION="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
 
   # Same for the private-address switch: dropping it on --reconfigure would let AI
   # model endpoints reach internal addresses again without anyone noticing.
@@ -2260,6 +2262,8 @@ $(optional_env_line QDRANT_MEMORY_RESERVATION "$QDRANT_MEMORY_RESERVATION" "2G")
 # The Qdrant release that last opened its volume. install.sh keeps it; it decides which
 # intermediate releases an upgrade walks through (Qdrant migrates one minor at a time).
 $(optional_env_line QDRANT_STORAGE_VERSION "$QDRANT_STORAGE_VERSION" "1.20.2")
+# Only for a volume with collections and no record of its own: the release that last opened it, if not 1.15.
+$(optional_env_line PIPESHUB_QDRANT_STORAGE_VERSION "$PIPESHUB_QDRANT_STORAGE_VERSION" "1.19.2")
 
 # ── Indexing concurrency ─────────────────────────────────────────────────────
 # Do not write MAX_CONCURRENT_* / EMBEDDING_*_CONCURRENCY here. Empty values
@@ -3091,7 +3095,7 @@ run_qdrant_step() { # args: volume version [image]
 # again, so a step's difference is shown and the walk goes on; a difference that is still there under the pinned
 # release stops the install.
 upgrade_qdrant_storage() {
-  local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src state
+  local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src state command
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)"
@@ -3111,13 +3115,21 @@ upgrade_qdrant_storage() {
     --filter "label=com.docker.compose.service=qdrant" | head -1)"
   ran=""
   if [[ -n "$id" ]]; then
-    # The container's image says which release opened the volume only if that container ran Qdrant: one the storage
-    # guard refused (exit 78, or restarting on it), or one never started, is what `docker compose up` just created.
-    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id" 2>/dev/null)" || state=""
-    case "$state" in
-      "" | created\ * | restarting\ * | *\ 78) ;;
-      *) ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")" ;;
-    esac
+    # The container's image says which release opened the volume only if its command is Qdrant itself (an install
+    # from before the guard) and it was ever started. A guarded command writes the record before it execs Qdrant, so
+    # with no record on the volume it never opened it, whatever its state: Docker resets the exit code each time a
+    # restart policy starts the refused guard again, so the state cannot tell.
+    state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" || state=""
+    command="$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$id" 2>/dev/null)" || command=""
+    if [[ -n "$state" && "$state" != created && -n "$command" && "$command" != *qdrant-storage-guard* ]]; then
+      ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
+    fi
+  fi
+  # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
+  # guard reads too), then what this installer last recorded in .env.
+  if [[ -z "$from" ]]; then
+    from="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
+    from_src="PIPESHUB_QDRANT_STORAGE_VERSION"
   fi
   if [[ -z "$from" ]]; then
     from="$(get_existing_val QDRANT_STORAGE_VERSION "")"
@@ -3131,7 +3143,7 @@ upgrade_qdrant_storage() {
     from="$QDRANT_UNRECORDED_VERSION"
     from_src="the release PipesHub shipped before it recorded one"
     warn "No record of the Qdrant release that last opened ${volume}; taking ${from}, the one PipesHub shipped."
-    warn "If it was a different release, set QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
+    warn "If it was a different release, set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
   fi
   from_minor="$(qdrant_minor "$from")"
   [[ -n "$from_minor" ]] || die "${from_src} names ${from}, which is not a Qdrant release (for example 1.15.5)."
@@ -3139,7 +3151,10 @@ upgrade_qdrant_storage() {
     warn "This project's Qdrant container runs ${ran}, older than ${from}, the release that last opened ${volume}."
     warn "If it ran on that volume, compare its point counts with what you indexed; Qdrant has no downgrade."
   fi
-  if (( from_minor > target_minor )); then
+  if (( from_minor > target_minor )) || {
+    (( from_minor == target_minor )) && [[ "$from" =~ \.([0-9]+)$ && "$target" =~ \.([0-9]+)$ ]] &&
+      (( ${from##*.} > ${target##*.} ))
+  }; then
     die "Qdrant ${from} last opened ${volume} (${from_src}); ${target} cannot open it (Qdrant has no downgrade). Pin ${from} or newer."
   fi
   if [[ -n "$baseline" ]]; then
@@ -3164,6 +3179,11 @@ upgrade_qdrant_storage() {
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
   info "Stopping the app and Qdrant while the storage is upgraded..."
   "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 || true
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage; the copy below
+  # must be of a volume nothing has open.
+  stop_qdrant_probe
+  [[ -z "$(docker ps -q --filter "name=^$(qdrant_probe_name)$" 2>/dev/null)" ]] \
+    || die "$(qdrant_probe_name), left by an earlier run, still has ${volume} open; stop it (docker rm -f $(qdrant_probe_name)) and run install.sh again."
 
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
@@ -3237,8 +3257,9 @@ upgrade_qdrant_storage() {
     diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true
     warn "Continuing: the counts are compared again under ${target}, which is what PipesHub runs."
   done
+  # Before PipesHub writes again: a record left behind would compare the next run's counts with these old ones.
   qdrant_volume_remove "$volume" "$image" "$QDRANT_BASELINE" \
-    || warn "Could not clear the upgrade's count record on ${volume}; the next install.sh compares the counts again."
+    || die "Could not clear the upgrade's count record on ${volume} (the counts matched); run install.sh again to finish."
   [[ -z "$differed" ]] || success "Qdrant ${target} counts the same points as ${from}; ${differed% } differed only on the way."
 }
 

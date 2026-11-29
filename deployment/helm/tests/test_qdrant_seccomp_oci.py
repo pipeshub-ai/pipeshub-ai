@@ -52,5 +52,16 @@ class OciProfileTest(unittest.TestCase):
         self.assertEqual(resolve(profile, "amd64", frozenset({"CAP_SYS_ADMIN"}))["syscalls"], [])
 
 
+class ChartDocsTest(unittest.TestCase):
+    def test_the_chart_tells_operators_to_copy_its_oci_profiles_not_composes(self) -> None:
+        chart = target("amd64").parents[1]
+        for doc in (chart / "values.yaml", chart / "README.md"):
+            text = doc.read_text(encoding="utf-8")
+            with self.subTest(doc=doc.name):
+                self.assertIn("seccomp/qdrant-io-uring-amd64.json", text)
+                self.assertIn("seccomp/qdrant-io-uring-arm64.json", text)
+        self.assertNotIn("deployment/docker-compose/seccomp/qdrant-io-uring.json", (chart / "values.yaml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

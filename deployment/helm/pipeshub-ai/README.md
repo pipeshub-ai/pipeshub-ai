@@ -423,7 +423,8 @@ Two checks keep a release from skipping a step:
   script Compose runs) checks the pod's volume. It keeps the release that last started on the volume in
   `/qdrant/storage/.pipeshub-qdrant-version`, and the Qdrant container's readiness probe (the same script with
   `--record-opened`, ready while `/readyz` answers 200) records in `/qdrant/storage/.pipeshub-qdrant-opened` the
-  release that finished opening it. The guard refuses an image older than the started release (an older patch
+  release that finished opening it. The probe writes the record before it reports the pod ready, so once
+  `kubectl rollout status` returns, the release is recorded and the next step may start. The guard refuses an image older than the started release (an older patch
   included), more than one minor newer, or one minor newer than a release that started and never became ready
   (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
   `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,
