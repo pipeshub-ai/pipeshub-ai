@@ -252,7 +252,8 @@ class StageResult(BaseModel):
     reason: str | None = None
     retry_after_s: float | None = Field(default=None, ge=0)
     record_view: RecordView | None = None
-    # Kept with the stage's state on COMPLETED (see StageState.output).
+    # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED, where a
+    # stage that ``ResumesPaused`` resumes from it on the next wake.
     output: str | None = None
     # What a PAUSED outcome says about the model call behind it, for the pause budget
     # (``pause_budget``). Not stored: none of it reaches a record or a stage state.

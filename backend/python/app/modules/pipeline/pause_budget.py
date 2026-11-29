@@ -77,7 +77,7 @@ def _positive_int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class PauseState:
-    """The persisted counters of one job's pauses (``messaging:pause:{vrid:rev:stage}``)."""
+    """The persisted state of one job's pauses (``messaging:pause:{vrid:rev:stage}``): its counters and its last note."""
 
     since_ms: int
     charged: int = 0
@@ -87,6 +87,30 @@ class PauseState:
     ledger_at_since: int = 0
     # The key whose hold ledger this wall excludes (``<pk>:<cls>``), learned from the first pause that names one.
     scope: str = ""
+    # What the last pause waited for when it was not the model provider (``PauseNote``); empty means the model, which is
+    # also what a budget written before this field existed reads as.
+    waited_for: str = ""
+    # The output the last pause already had, and the fingerprint it is valid for (``PauseNote``).
+    kept_fingerprint: str = ""
+    kept_output: str = ""
+
+    def kept_for(self, fingerprint: str) -> str | None:
+        """The output the last pause kept, when it is still valid for a run with ``fingerprint``."""
+        return self.kept_output if self.kept_output and self.kept_fingerprint == fingerprint else None
+
+
+@dataclass(frozen=True)
+class PauseNote:
+    """What one PAUSED outcome knew beyond its counts, kept with the budget so the next wake still knows it.
+
+    A job refused at the wall is refused before it runs, so the reason it fails with can only name the dependency
+    if the pause before it stored that. And a stage whose expensive step already succeeded (a model call) before a
+    later one paused (a store lookup) keeps that step's output, so the next wake resumes from it instead of paying
+    for it again."""
+
+    waited_for: str = ""
+    kept_fingerprint: str = ""
+    kept_output: str = ""
 
 
 class Verdict(str, Enum):

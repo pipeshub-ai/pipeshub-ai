@@ -1527,3 +1527,121 @@ class TestStageOutcomeOnEndLine:
         await h.handler.on_message_abandoned(message, reason="terminal error", attempts=1)
         assert timeline.facts.get("stage_outcome") == ("failed" if ran else None)
         timing.end_record(timeline, token, outcome="failed", logger=logging.getLogger("t.consumer"))
+
+
+# --- a store outage behind a paid model call: the reason it fails with, and the work it keeps ---------------------------
+
+_STORE = "vector or graph database"
+
+
+def _store_pause(output: str | None = "kept-classification") -> StageResult:
+    return StageResult(
+        outcome=StageOutcome.PAUSED, reason="Entity resolution deferred: lookup could not run", sent=False,
+        waited_for=_STORE, output=output,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_store_outage_that_reaches_the_wall_fails_naming_the_store(fleet: FleetRedis) -> None:
+    """The wake that crosses 24 h is refused before it runs (``PauseJudge.spent``): its reason comes from the note the
+    last pause stored, not from the model."""
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _store_pause(output=None)
+    elapsed_h = 0
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    while True:
+        h.clock.advance(3_600_000)
+        elapsed_h += 1
+        try:
+            await h.deliver(job)
+        except StagePaused:
+            assert elapsed_h < 24
+            continue
+        except StageFailed as failed:
+            assert str(failed).startswith(f"The {_STORE} was unavailable for 24 h"), str(failed)
+            assert "model" not in str(failed).lower()
+            break
+    runs_before_the_wall = h.stage.runs
+    assert elapsed_h == 24 and runs_before_the_wall == 24
+
+
+@pytest.mark.asyncio
+async def test_a_paused_output_is_resumed_on_the_next_wake_instead_of_run_again(fleet: FleetRedis) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    resume = AsyncMock(return_value=StageResult(outcome=StageOutcome.COMPLETED, output="kept-classification"))
+    h.stage.resume_paused = resume  # type: ignore[attr-defined]
+    h.clock.advance(60_000)
+    await h.deliver(job)
+    assert h.stage.runs == 1
+    assert resume.await_args is not None and resume.await_args.args[2] == "kept-classification"
+    assert h.state(job).status is ProgressStatus.COMPLETED
+    assert await h.pause_state(job) is None  # a completion clears the budget, and the kept output with it
+
+
+@pytest.mark.asyncio
+async def test_a_kept_output_is_not_used_once_the_fingerprint_changed(fleet: FleetRedis) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    h.stage.resume_paused = AsyncMock()  # type: ignore[attr-defined]
+    h.stage.config = "model-b"  # another model: the kept classification is not this run's
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(60_000)
+    await h.deliver(job)
+    assert h.stage.runs == 2 and h.stage.resume_paused.await_count == 0  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_forced_run_starts_over_without_the_kept_output(fleet: FleetRedis) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    h.stage.resume_paused = AsyncMock()  # type: ignore[attr-defined]
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2 and h.stage.resume_paused.await_count == 0  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_output_the_stage_cannot_use_runs_the_stage(fleet: FleetRedis) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    h.stage.resume_paused = AsyncMock(return_value=None)  # type: ignore[attr-defined]
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(60_000)
+    await h.deliver(job)
+    assert h.stage.runs == 2 and h.stage.resume_paused.await_count == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_the_pause_note_is_replaced_by_each_pause_and_left_by_other_commits(fleet: FleetRedis) -> None:
+    from app.modules.pipeline.pause_budget import PauseNote
+
+    store, key = PauseStore(), "vr-note:rev:classify"
+    common = {"sends": 0, "charged": 0, "trials": 0, "since_ms": 1, "ledger_at_since": 0}
+    await store.apply(key, attempt=1, note=PauseNote(waited_for=_STORE, kept_fingerprint="fp", kept_output="o"), **common)
+    kept = await store.apply(key, attempt=2, create=False, **common)  # a run that did not pause
+    assert kept is not None and (kept.waited_for, kept.kept_for("fp"), kept.kept_for("other")) == (_STORE, "o", None)
+    cleared = await store.apply(key, attempt=3, note=PauseNote(), **common)  # a model pause: nothing kept
+    assert cleared is not None and (cleared.waited_for, cleared.kept_output) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_a_budget_written_before_the_note_existed_reads_as_a_model_pause(fleet: FleetRedis) -> None:
+    store, key = PauseStore(), "vr-old:rev:classify"
+    await store.put(key, PauseState(since_ms=5, sends=2))
+    state = await store.get(key)
+    assert state is not None and (state.sends, state.waited_for, state.kept_for("fp")) == (2, "", None)

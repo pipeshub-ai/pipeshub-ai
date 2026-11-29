@@ -326,7 +326,7 @@ class StageJobHandler:
             else:
                 with llm_job(job.state_key, allowance=allowance) as trace:
                     async with asyncio.timeout(stage.budget_s) as budget:
-                        result = await stage.run(job, io)
+                        result = await self._run_or_resume(job, stage, io, prior, fingerprint)
         except TimeoutError:
             if budget is not None and budget.expired():  # not a shorter timeout raised inside the stage
                 note(timeout_s=stage.budget_s)
@@ -352,6 +352,20 @@ class StageJobHandler:
         await self._apply(
             job, stage, result, fingerprint, attempt=run_attempt, was_paused=state.status is ProgressStatus.PAUSED
         )
+
+    async def _run_or_resume(
+        self, job: StageJob, stage: Stage[Any], io: StageIO, prior: PauseState | None, fingerprint: str
+    ) -> StageResult:
+        """The stage's run, or its ``resume_paused`` from the output its last pause kept for this fingerprint. A forced
+        run starts over; a stage that cannot use the kept output (it returns None) runs from the start."""
+        kept = prior.kept_for(fingerprint) if prior is not None and not job.force else None
+        resume = getattr(stage, "resume_paused", None)
+        if kept is not None and resume is not None:
+            result = await resume(job, io, kept)
+            if result is not None:
+                note(stage_resumed=True)
+                return result
+        return await stage.run(job, io)
 
     async def _budget_before_run(
         self, job: StageJob, state: StageState
@@ -469,7 +483,11 @@ class StageJobHandler:
             note(stage_outcome=outcome.value)
             raise StageRetry(result.reason or f"stage {job.stage} asked to retry")
         elif outcome is StageOutcome.PAUSED:
-            judgement = await self._pause.judge(job, result, attempt=attempt) if self._pause is not None else None
+            judgement = (
+                await self._pause.judge(job, result, attempt=attempt, fingerprint=fingerprint)
+                if self._pause is not None
+                else None
+            )
             if judgement is not None and judgement.decision.verdict.is_fail:
                 # The budget is spent: a poison document, a lone job at the absolute cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
