@@ -750,13 +750,13 @@ async def test_a_folder_with_more_stubs_than_a_window_reads_and_asks_a_window_at
     checked: list[int] = []
     real_run, real_admitted = ArangoHTTPProvider._kh_v3_run, ArangoHTTPProvider._kh_v3_admitted
 
-    async def run_spy(self, name, bind, *a, **k):
+    async def run_spy(self, name, bind, *a, **k) -> object:
         out = await real_run(self, name, bind, *a, **k)
         if name == "open_stubs":
             statements.append((bind["kh_n"], len(out)))
         return out
 
-    async def admitted_spy(self, ids, **k):
+    async def admitted_spy(self, ids, **k) -> object:
         ids = list(ids)
         checked.append(len(ids))
         return await real_admitted(self, ids, **k)
@@ -833,12 +833,12 @@ async def test_an_arangodb_browse_costs_no_more_statements_and_checks_than_its_b
         http = layer._provider.http_client
         real_execute, real_check = http.execute_aql, ArangoHTTPProvider.check_access
 
-        async def execute_spy(*a, _real=real_execute, **k):
-            calls["statements"] += 1
+        async def execute_spy(*a, _real=real_execute, _calls=calls, **k) -> object:
+            _calls["statements"] += 1
             return await _real(*a, **k)
 
-        async def check_spy(self, *a, _real=real_check, **k):
-            calls["checks"] += 1
+        async def check_spy(self, *a, _real=real_check, _calls=calls, **k) -> object:
+            _calls["checks"] += 1
             return await _real(self, *a, **k)
 
         await layer.preload([world])

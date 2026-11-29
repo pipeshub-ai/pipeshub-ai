@@ -143,11 +143,11 @@ async def test_a_folder_with_many_placeholder_children_is_read_and_asked_about_a
     keys = [f"s{i:03d}" for i in range(stubs)]
     asked: list[list[str]] = []
 
-    async def run(name, bind, *_a, **_k):
+    async def run(name, bind, *_a, **_k) -> list[str]:
         assert name == "open_stubs" and bind["kh_n"] == 4
         return [f"records/{k}" for k in keys if k > bind["kh_after"]][:bind["kh_n"]]
 
-    async def admitted(ids, **_k):
+    async def admitted(ids, **_k) -> frozenset[str]:
         asked.append(list(ids))
         return frozenset(k for k in ids if int(k[1:]) % 2 == 0)
 
