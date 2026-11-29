@@ -36,8 +36,8 @@ whether durable agent runs are on, and why not.
 
 Coding engines need one more operator switch, `HARNESS_ENGINE_RUNS=true`, which is off by default. On Compose,
 `./install.sh --enable-engines` turns them on, on a new install or an existing one: it tries to install gVisor on a
-Linux Docker Engine it can administer (root or sudo), moves code execution to the sandbox broker (`SANDBOX_MODE=broker`, the shipped default,
-`backend/python/app/utils/env_flags.py`), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
+Linux Docker Engine it can administer (root or sudo), moves code execution to the sandbox broker
+(`SANDBOX_MODE=broker`; Compose starts the app with `docker` when it is unset), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
 `PIPESHUB_ENGINES=on` to `.env`, and restarts the broker and its proxies, then the app. It refuses an app image
 without the sandbox broker, an install whose app would restart with the harness off and an unhealthy broker, and a
 second run changes nothing. Engines go on even when gVisor could not be installed (no root, Docker Desktop, a failed
