@@ -791,22 +791,25 @@ async def test_a_repository_listed_for_the_first_time_is_priced_as_the_largest_t
     assert repos.git._units(repos.git.key_of(99)) == 100_000
 
 
-async def test_a_chunk_killed_at_its_deadline_teaches_its_rate_to_the_sync(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R5-2: the killed fetch's bytes over its run are a real rate. The observer reaches the sync's rates (and nothing else is
-    learned from a kill: no ease-back, no first byte)."""
+async def test_a_chunk_killed_at_its_deadline_prices_its_own_retry_and_is_not_learned(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R5-2 / R6-1: the killed fetch's bytes over its run are a real rate. It lengthens the retry of that chunk (the second
+    fetch is given the time the rate needs) and is not a sample of the account's history (nothing else is learned from a
+    kill either: no ease-back, no first byte)."""
     from app.connectors.core.base.content_cache import content_fetch
     from app.connectors.core.base.content_cache.git_spawn import RunResult
 
     real = content_fetch.run_git
+    deadlines: list[float] = []
 
     async def killed(args: Sequence[str], **kw: object) -> RunResult:
         if "fetch" not in args:  # ``init`` and the reads are real; only the transport is killed
             return await real(args, **kw)  # type: ignore[arg-type]
+        deadlines.append(float(kw["deadline_s"]))  # type: ignore[arg-type]
         return RunResult(1, b"", "", False, True, 0, "deadline", 10_000_000, elapsed_s=60.0, first_progress_s=0.5)
 
     monkeypatch.setattr(content_fetch, "run_git", killed)
     repos, _ = rig.repos()
     repos.git.rates.observe("blob_mean_bytes", 1000.0)  # 2,000 files of ~1 kB: expected about 2 MB, the kill had 10 MB
     await repos._full_sync(rig.repo(), rig.head())
-    assert repos.git.rates.to_dict().get("run_bps"), "a chunk killed at its deadline taught nothing"
-    assert repos.git.rates.estimate("run_bps", 0) == pytest.approx(10_000_000 / 60.0)
+    assert len(deadlines) >= 2 and deadlines[1] > deadlines[0], f"the retry was not given the time the kill's rate needs: {deadlines}"
+    assert "run_bps" not in repos.git.rates.to_dict(), "a kill reached the account's history"
