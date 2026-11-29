@@ -347,3 +347,20 @@ async def test_settling_without_a_build_leaves_the_skipped_files_alone() -> None
     point = _point(graph)
     assert point["edgeBuildSkipped"] == ["rec-big"] and point["edgeBuildStatus"] == "partial"
     assert point["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_each_build_gets_a_higher_generation_than_the_last_and_edges_carry_it() -> None:
+    """Edge writes are ordered by this counter, not by a clock (a lapsed owner holds a lower one)."""
+    runner, graph = _runner(OWED | {"edgeBuildGeneration": 7})
+    seen = []
+
+    async def build(**kw) -> EdgeBuildResult:
+        seen.append(kw["state"].generation)
+        return EdgeBuildResult()
+
+    await _run(runner, build)
+    assert seen == [8] and _point(graph)["edgeBuildGeneration"] == 8
+    _point(graph)["edgeBuildPending"], _point(graph)["edgeBuildRequestId"] = True, "r9"
+    await _run(runner, build)
+    assert seen == [8, 9]

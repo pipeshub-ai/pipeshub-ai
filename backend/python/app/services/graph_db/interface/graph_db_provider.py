@@ -1280,7 +1280,7 @@ class IGraphDBProvider(ABC):
         two relation types (or two constraints) between the same pair coexist.
 
         ``keep_newer`` leaves an existing edge as it is when its numeric
-        ``updatedAtTimestamp`` is greater than the incoming edge's: a writer
+        ``buildGeneration`` (a counter, not a clock) is greater than the incoming edge's: a writer
         that lost its lease and writes late must not replace what the next
         owner wrote (an edge that does not exist yet is created either way).
 

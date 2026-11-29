@@ -45,10 +45,10 @@ async def _all_edges(repo: _Repo) -> dict[tuple, tuple]:
     return out
 
 
-async def _bounded(repo: _Repo, touched: set[str] | None = None):  # noqa: ANN202
+async def _bounded(repo: _Repo, touched: set[str] | None = None, generation: int = 5):  # noqa: ANN202
     return await build_partitioned_edges(
         graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs,
-        batch_files=1, partition_files=1, touched_record_ids=touched)
+        batch_files=1, partition_files=1, touched_record_ids=touched, generation=generation)
 
 
 async def test_older_than_deletes_only_edges_written_before_it(repo: _Repo) -> None:
@@ -76,7 +76,7 @@ async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(repo: _Re
     bounded = await _all_edges(repo)
     assert bounded, "the world writes cross-file edges"
     result = await build_code_graph_edges(
-        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs)
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs, generation=6)
     assert result.edges_removed == 0, "the whole build removed an edge the bounded build had written wrongly"
     assert await _all_edges(repo) == bounded
 
@@ -119,7 +119,7 @@ async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(r
     await _bounded(repo, touched={rid})
     incremental = await _all_edges(repo)
     await build_code_graph_edges(
-        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs)
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs, generation=6)
     assert await _all_edges(repo) == incremental
     assert CollectionNames.BLOCKS.value == BLOCKS
 
@@ -140,7 +140,7 @@ async def _edge_docs(repo: _Repo) -> list[dict]:
 def _as_lapsed(edge: dict, when: int) -> dict:
     doc = {f: edge.get(f) for f in ("_from", "_to", "relationshipType", "constraintName", "orgId", "recordGroupId", "source",
                                      "confidence", "resolution", "line", "context") if edge.get(f) is not None}
-    doc.update(buildId="lapsed-owner-A", updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
+    doc.update(buildId="lapsed-owner-A", buildGeneration=4, updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
     return doc
 
 
@@ -154,7 +154,7 @@ async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(rep
     after = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _edge_docs(repo)}
     assert set(after) == set(stored)
     for key, edge in after.items():
-        assert edge["buildId"] == stored[key]["buildId"] and edge["updatedAtTimestamp"] == stored[key]["updatedAtTimestamp"], key
+        assert edge["buildId"] == stored[key]["buildId"] and edge["buildGeneration"] == stored[key]["buildGeneration"], key
     # Without the condition the same write replaces them: the condition is what protects (the control of this test).
     await repo.graph.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()])
     assert {e["buildId"] for e in await _edge_docs(repo)} == {"lapsed-owner-A"}
@@ -192,7 +192,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
 
     repo.graph.delete_edges_by_source_keys = inject
     try:
-        await _bounded(repo)
+        await _bounded(repo, generation=6)
     finally:
         repo.graph.delete_edges_by_source_keys = real
     assert fired, "the hook never ran: the build wrote no final pass"

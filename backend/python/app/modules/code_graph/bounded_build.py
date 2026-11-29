@@ -62,6 +62,7 @@ async def build_repo_edges(
     budget: BuildBudget | None = None,
     directory: str | None = None,
     dry_run: bool = False,
+    generation: int | None = None,
 ) -> eb.EdgeBuildResult:
     if facts_source is None:     # no stored facts: the node residue is all there is. Still the bounded build, never a resident one.
         facts_source = NodeCodeFactsSource(graph_provider)
@@ -76,6 +77,7 @@ async def build_repo_edges(
     prior = None if full_retry or selection is None else set(selection)
     costs = BuildCosts(state.full_duration_ms, state.incremental_duration_ms, state.incremental_records) if state else None
     touched = None if full_retry else touched_record_ids
+    generation = (state.generation if state is not None else 0) if generation is None else generation
     skipped = set(state.skipped) if state else set()
     if needed <= reservation:
         # It fits: the build that has always run, at its own speed. Watched while it loads, before it writes.
@@ -89,7 +91,7 @@ async def build_repo_edges(
             return await eb.build_code_graph_edges(
                 graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
                 touched_record_ids=touched, deleted_names=deleted_names, dry_run=dry_run, log=log, fence=fence,
-                prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard)
+                prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard, generation=generation)
         except WorkingSetExceeded as exc:
             (log or eb.logger).info("Code graph build for %s: %s; building it bounded instead", record_group_id, exc)
             release_memory(0)
@@ -110,7 +112,7 @@ async def build_repo_edges(
             graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
             batch_files=64, partition_files=64, budget=budget, scratch=store, log=log, fence=fence,
             touched_record_ids=touched, deleted_names=deleted_names, prior_selection=prior, prior_skipped=skipped,
-            persist_selection=persist_selection, costs=costs, dry_run=dry_run)
+            persist_selection=persist_selection, costs=costs, dry_run=dry_run, generation=generation)
     except (sqlite3.OperationalError, OSError) as exc:
         if _disk_is_full(exc):      # the volume filled while the build wrote its tables: nothing was deleted, try again later
             raise ScratchDiskUnavailable(f"the scratch volume {folder} filled up during the build: {exc}") from exc

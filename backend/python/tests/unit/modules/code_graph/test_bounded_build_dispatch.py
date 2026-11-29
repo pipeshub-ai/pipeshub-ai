@@ -117,3 +117,14 @@ async def test_the_in_process_build_keeps_its_selection_and_a_retry_takes_the_un
     state = BuildState(last_build=1, pending=True, requested_at=1, selection=("r002",), skipped=("r001",))
     await _build(graph, _budget(4096), tmp_path, touched_record_ids={"r000"}, persist_selection=persist, state=state)
     assert saved and {"r000", "r001", "r002"} <= set(saved[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
+async def test_the_edges_a_build_writes_carry_its_generation(tmp_path, monkeypatch, bounded) -> None:
+    graph = FakeGraphProvider()
+    await project(graph, FILES)
+    if bounded:
+        monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 1 << 30)
+    await _build(graph, _budget(4096), tmp_path, generation=42)
+    assert graph.code_edges() and {e["buildGeneration"] for e in graph.code_edges()} == {42}

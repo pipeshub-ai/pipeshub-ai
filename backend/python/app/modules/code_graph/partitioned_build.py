@@ -201,6 +201,7 @@ async def build_partitioned_edges(
     dry_run: bool = False,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
+    generation: int = 0,
 ) -> EdgeBuildResult:
     """Full build when ``selection`` is None, else the given records (taken once by the caller, before this runs).
 
@@ -280,7 +281,7 @@ async def build_partitioned_edges(
 
     def unit_builder(unit_store: ScratchStore | None) -> eb._Builder:
         b = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs,
-                        store=scratch if not shared else None, shared=tuple(shared) or None)
+                        store=scratch if not shared else None, shared=tuple(shared) or None, generation=generation)
         if not shared:
             shared.extend((b.imports, b._by_record_name, b.re_exports))
             repo_globals.apply(b.imports)

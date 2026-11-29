@@ -483,7 +483,7 @@ class CodeGraphMixin(PgBase):
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(graph.edges.doc || (
                 SELECT s.doc - 'createdAtTimestamp' FROM src s WHERE s.fcoll = graph.edges.from_coll AND s.fi = graph.edges.from_id
                 AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)
-              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'updatedAtTimestamp')::numeric, 0) <= coalesce((excluded.doc->>'updatedAtTimestamp')::numeric, 0)""",
+              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'buildGeneration')::numeric, 0) <= coalesce((excluded.doc->>'buildGeneration')::numeric, 0)""",
                                                   org, _LINKS, _j(rows), list(_LINK_ENDS), keep_newer), transaction, write=True)
         return True
 

@@ -121,6 +121,8 @@ class BuildState(NamedTuple):
     full_duration_ms: int | None = None
     incremental_duration_ms: int | None = None
     incremental_records: int | None = None
+    # Handed out by ``begin``, one more than the last build's: a later owner of the lease always holds a higher one.
+    generation: int = 0
 
 
 class PendingBuild(NamedTuple):
@@ -256,7 +258,7 @@ _STATE_FIELDS = (
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
-    "edgeBuildIncRecords",
+    "edgeBuildIncRecords", "edgeBuildGeneration",
 )
 
 
@@ -287,6 +289,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildFullDurationMs")),
         _ms_or_none(row.get("edgeBuildIncDurationMs")),
         _ms_or_none(row.get("edgeBuildIncRecords")),
+        _ms_or_none(row.get("edgeBuildGeneration")) or 0,
     )
 
 
@@ -371,9 +374,13 @@ class BuildStateStore:
     async def begin(self, org_id: str, connector_id: str, record_group_id: str,
                     lease_token: str) -> BuildState:
         """Claim the state for this build's lease and return what it starts from."""
+        before = await self.read_or_empty(org_id, record_group_id)
+        # Only the holder of the repo's lease gets here, so the counter needs no compare-and-set: the next owner reads
+        # what this one wrote.
         await self._upsert(org_id, connector_id, record_group_id, {
             "edgeBuildStatus": BuildOutcome.BUILDING.value,
             "edgeBuildLeaseToken": lease_token,
+            "edgeBuildGeneration": before.generation + 1,
         })
         return await self.read_or_empty(org_id, record_group_id)
 

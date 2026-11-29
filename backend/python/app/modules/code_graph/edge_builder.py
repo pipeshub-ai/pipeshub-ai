@@ -517,13 +517,16 @@ class _UnionSet:
 class _Builder:
     def __init__(self, index: SymbolIndex, org_id: str, record_group_id: str,
                  log: logging.Logger, repo_paths: set[str] | None = None,
-                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None, generation: int = 0) -> None:
         self.index = index
         self.org_id = org_id
         self.record_group_id = record_group_id
         self.log = log
         self.result = EdgeBuildResult()
         self.build_id = uuid.uuid4().hex
+        # The repo's build generation (a counter the sync point hands each build, higher for a later owner): what an
+        # edge write is ordered by, so a lapsed owner never replaces a later owner's edge, whatever the clocks say.
+        self.generation = generation
         # (from, to, relation) -> (confidence, resolution, line). The edge
         # documents are built per write chunk: a full dict per edge held at once
         # was most of a large build's heap (SC-1).
@@ -697,6 +700,7 @@ class _Builder:
             "createdAtTimestamp": now,
             "updatedAtTimestamp": now,
             "buildId": self.build_id,
+            "buildGeneration": self.generation,
         }
 
     @staticmethod
@@ -2953,6 +2957,7 @@ async def build_code_graph_edges(
     persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
     costs: BuildCosts | None = None,
     guard: Callable[[str], None] | None = None,
+    generation: int = 0,
 ) -> EdgeBuildResult:
     """Resolve and write the repo's cross-file edges.
 
@@ -2991,7 +2996,7 @@ async def build_code_graph_edges(
     index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
     guard("blocks indexed")
     ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
-    builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
+    builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
     # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
     # files would otherwise vote alone and bind a Go import the whole build does not).
@@ -3089,7 +3094,7 @@ async def build_code_graph_edges(
         result = replace(builder.result, pending_edges_seen=0, ambiguous_skipped=0,
                          edges_by_type={}, external_refs=0, unresolved=0,
                          files_reresolved=len(reresolve))
-        builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
+        builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
         repo_globals.apply(builder.imports)
         builder.result = result
         builder.track_unloaded(reresolve, loaded)

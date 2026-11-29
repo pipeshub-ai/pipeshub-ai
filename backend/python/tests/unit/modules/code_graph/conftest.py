@@ -200,7 +200,7 @@ class FakeGraphProvider:
         for edge in edges:
             key = (edge["_from"], edge["_to"], edge["relationshipType"])
             if key in index:
-                if keep_newer and (index[key].get("updatedAtTimestamp") or 0) > (edge.get("updatedAtTimestamp") or 0):
+                if keep_newer and (index[key].get("buildGeneration") or 0) > (edge.get("buildGeneration") or 0):
                     continue
                 index[key].update(edge)
             else:

@@ -47,9 +47,9 @@ async def _repo(pg_db):  # noqa: ANN001, ANN202
     return p, group, connector, record_ids, blobs
 
 
-async def _bounded(p, group, blobs, touched=None):  # noqa: ANN001, ANN202
+async def _bounded(p, group, blobs, touched=None, generation=5):  # noqa: ANN001, ANN202
     return await build_partitioned_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs,
-                                         batch_files=1, partition_files=1, touched_record_ids=touched)
+                                         batch_files=1, partition_files=1, touched_record_ids=touched, generation=generation)
 
 
 async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(pg_db) -> None:
@@ -57,7 +57,7 @@ async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(pg_db) ->
     await _bounded(p, group, blobs)
     bounded = await _edges(p, record_ids)
     assert bounded, "the world writes cross-file edges"
-    result = await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs)
+    result = await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs, generation=6)
     assert result.edges_removed == 0
     assert await _edges(p, record_ids) == bounded
 
@@ -76,7 +76,7 @@ async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(p
         block_containers=container)
     await _bounded(p, group, blobs, touched={rid})
     incremental = await _edges(p, record_ids)
-    await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs)
+    await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs, generation=6)
     assert await _edges(p, record_ids) == incremental
 
 
@@ -94,7 +94,7 @@ async def _docs(p: OrgBound, record_ids: dict[str, str]) -> list[dict]:
 def _as_lapsed(edge: dict, when: int) -> dict:
     doc = {f: edge.get(f) for f in ("_from", "_to", "relationshipType", "constraintName", "orgId", "recordGroupId", "source",
                                      "confidence", "resolution", "line", "context") if edge.get(f) is not None}
-    doc.update(buildId="lapsed-owner-A", updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
+    doc.update(buildId="lapsed-owner-A", buildGeneration=4, updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
     return doc
 
 
@@ -110,7 +110,7 @@ async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(pg_
     after = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _docs(p, record_ids)}
     assert set(after) == set(stored)
     for key, edge in after.items():
-        assert edge["buildId"] == stored[key]["buildId"] and edge["updatedAtTimestamp"] == stored[key]["updatedAtTimestamp"], key
+        assert edge["buildId"] == stored[key]["buildId"] and edge["buildGeneration"] == stored[key]["buildGeneration"], key
     await p.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()])        # the control: no condition
     assert {e["buildId"] for e in await _docs(p, record_ids)} == {"lapsed-owner-A"}
 
@@ -146,7 +146,7 @@ async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_o
 
     p.delete_edges_by_source_keys = inject
     try:
-        await _bounded(p, group, blobs)
+        await _bounded(p, group, blobs, generation=6)
     finally:
         p.delete_edges_by_source_keys = real
     assert fired
