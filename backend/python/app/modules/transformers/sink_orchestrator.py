@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from app.config.constants.arangodb import (
@@ -140,6 +141,14 @@ def sink_only_end_fields(record_id: str, virtual_record_id: str | None) -> dict[
         "isDirty": False,
         "firstQueuedAt": None,
     }
+
+@dataclass(frozen=True)
+class _IdentityReads:
+    """Graph reads started before the vectors are written, for the identity points written after them."""
+
+    group: "asyncio.Future[Any] | None"
+    people: "asyncio.Future[Any]"
+
 
 class SinkOrchestrator(Transformer):
     def __init__(
@@ -299,7 +308,8 @@ class SinkOrchestrator(Transformer):
         if not skip_blob:
             ctx.settings[STORED_REV] = self._content_rev(ctx, record_doc)
             # One read of the settings picks the layout and mints the run; nothing below reads it again.
-            ctx.settings[STORED_WRITE] = mint_stored_write(await artifact_settings(self.config_service))
+            with stage("kv.artifact_settings"):
+                ctx.settings[STORED_WRITE] = mint_stored_write(await artifact_settings(self.config_service))
             attempt = current_attempt()
             # The loaded blocks were described before the interrupted run stored them.
             if attempt is None or not attempt.resume:
@@ -314,7 +324,8 @@ class SinkOrchestrator(Transformer):
                 written = await self._write_artifacts(ctx, record_doc)
             if written is not None:
                 # Right after the set, before vectors and COMPLETED: the pointer must not wait on them.
-                await self._flip_revision_pointer(ctx.record, written, ctx.settings[STORED_WRITE].run)
+                with stage("graph.pointer"):
+                    await self._flip_revision_pointer(ctx.record, written, ctx.settings[STORED_WRITE].run)
 
         if not skip_blob and ctx.settings.get(PARSE_NOW):
             await self._mark_parse_now_stored(ctx, record_doc, required=store_only)
@@ -323,7 +334,8 @@ class SinkOrchestrator(Transformer):
             return
 
         if skip_vector_store:
-            await self._project_properties(ctx, record_doc)
+            with stage("graph.project"):
+                await self._project_properties(ctx, record_doc)
             end_fields = sink_only_end_fields(record_id, record.virtual_record_id)
             swap_run = keep_old_copy.current_swap(record_id, record.virtual_record_id)
             if swap_run is not None:
@@ -350,8 +362,15 @@ class SinkOrchestrator(Transformer):
             connector, org, kb = self._activity_labels(record)
             if skip_blob:
                 await self._rewrite_recorded_points(ctx)
-            result = await self.vector_store.apply(ctx)
+            # The reads the identity points need do not depend on the vectors: they overlap the embedding.
+            reads = self._start_identity_reads(record)
+            try:
+                result = await self.vector_store.apply(ctx)
+            except BaseException:
+                self._cancel_identity_reads(reads)
+                raise
             if result is False:
+                self._cancel_identity_reads(reads)
                 record_service_activity("indexing_service", "document_indexed", connector=connector, status="failed", org=org, kb=kb, mimetype=record.mime_type or "none")
                 raise IndexingError(
                     message=f"Vector store did not index record {record_id}",
@@ -365,7 +384,7 @@ class SinkOrchestrator(Transformer):
             # back because the index holds another weight precision (``PrecisionFlip``) must leave the record
             # unfinished, so that the event is run again, and not "already indexed" and acknowledged without them.
             with stage("entities.identity"):
-                await self._sync_record_identity_entities(ctx)
+                await self._sync_record_identity_entities(ctx, reads)
             self.logger.debug(f"Saving reconciliation metadata for record {record_id}")
             with stage("graph.status"):
                 # A cleanup that moved the epoch after the last batch was confirmed drops these points: not marked indexed then.
@@ -388,9 +407,11 @@ class SinkOrchestrator(Transformer):
             # its COMPLETED write stored: a run that failed after that write leaves no entry, and its
             # redelivery runs again. A call of its own; a failure only weakens the replay guard.
             if ctx.indexed_at_ms is not None:
-                await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
+                with stage("graph.replay_note"):
+                    await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
-        await self._project_properties(ctx, record_doc)
+        with stage("graph.project"):
+            await self._project_properties(ctx, record_doc)
 
     async def _remove_identity_entities(self, ctx: TransformContext) -> None:
         """The record's own entity point, taken out again when the record turned out to be deleted while it was indexed."""
@@ -502,7 +523,29 @@ class SinkOrchestrator(Transformer):
         if run := current_run():
             run.stored = True
 
-    async def _sync_record_identity_entities(self, ctx: TransformContext) -> None:
+    def _start_identity_reads(self, record: Record) -> "_IdentityReads | None":
+        """Start the graph reads of ``_sync_record_identity_entities`` (the record's group, the people it names) as tasks, to be
+        awaited once the vectors are written. Reads only: cancelling them has no effect on any store."""
+        if not self.entity_vector_store:
+            return None
+        group = (
+            asyncio.ensure_future(self.graph_provider.get_record_group_by_id(record.record_group_id))
+            if record.record_group_id else None
+        )
+        people = asyncio.ensure_future(self.graph_provider.get_record_people(record.id, record.org_id))
+        return _IdentityReads(group=group, people=people)
+
+    @staticmethod
+    def _cancel_identity_reads(reads: "_IdentityReads | None") -> None:
+        if reads is None:
+            return
+        for task in (reads.group, reads.people):
+            if task is not None and not task.done():
+                task.cancel()
+            elif task is not None and not task.cancelled():
+                task.exception()  # read, so an unused failed read does not log "never retrieved"
+
+    async def _sync_record_identity_entities(self, ctx: TransformContext, reads: "_IdentityReads | None" = None) -> None:
         """Write the record's own entity points, its title and its record group
         (a Jira project, a Drive folder), in one batch.
 
@@ -526,7 +569,11 @@ class SinkOrchestrator(Transformer):
             ))
         if record.record_group_id:
             try:
-                group_doc = await self.graph_provider.get_record_group_by_id(record.record_group_id)
+                with stage("entities.group_read"):
+                    group_doc = await (
+                        reads.group if reads is not None and reads.group is not None
+                        else self.graph_provider.get_record_group_by_id(record.record_group_id)
+                    )
             except Exception as exc:
                 group_doc = None
                 self.logger.warning(
@@ -539,7 +586,8 @@ class SinkOrchestrator(Transformer):
                 ))
         if entities:
             try:
-                outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=False)
+                with stage("entities.upsert"):
+                    outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=False)
                 if outcome.failed:
                     self.logger.warning(
                         "Entity points for record %s not written (%d of %d)", record.id, outcome.failed, len(entities),
@@ -550,11 +598,13 @@ class SinkOrchestrator(Transformer):
                 self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, exc)
         await self._sync_record_linked_entities(
             record.id, record.org_id, record.connector_id, record.record_group_id, record.record_type,
+            people=reads.people if reads is not None else None,
         )
 
     async def _sync_record_linked_entities(
         self, record_id: str, org_id: str, connector_id: str | None, record_group_id: str | None,
         record_type: str | None,
+        people: "asyncio.Future[Any] | None" = None,
     ) -> int:
         """A point for each member the record names and for the CRM account it
         belongs to (KG-13), merged so each keeps every connector and group it
@@ -575,7 +625,8 @@ class SinkOrchestrator(Transformer):
         failed = 0
         for entity_type, lookup in lookups:
             try:
-                nodes = await lookup(record_id, org_id)
+                with stage("entities.linked_read"):
+                    nodes = await (people if people is not None and entity_type is EntityType.PERSON else lookup(record_id, org_id))
             except Exception as exc:
                 self.logger.warning("%s lookup failed for record %s (non-fatal): %s", entity_type.value, record_id, exc)
                 failed += 1

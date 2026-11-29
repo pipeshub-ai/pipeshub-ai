@@ -285,6 +285,7 @@ async def main() -> None:
     for p in patches:
         p.stop()
     await qdrant.delete_collection(collection)
+    await qdrant.delete_collection(f"entities_{run}")
     await qdrant.disconnect()
 
 

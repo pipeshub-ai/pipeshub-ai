@@ -1112,9 +1112,11 @@ class _PointLog:
     recorded set, changed in part): the set is then left unrecorded.
     """
 
-    __slots__ = ("wrote", "carried", "recordable", "tokens")
+    __slots__ = ("wrote", "carried", "recordable", "tokens", "present_at")
 
     def __init__(self) -> None:
+        # When the orphan check last read this record and found it (monotonic), for the membership resync that follows it.
+        self.present_at: float | None = None
         # Every epoch token this run accepted a batch under, by collection (checked once more right before the record is marked indexed).
         self.tokens: dict[str, set[str]] = {}
         self.wrote: set[str] = set()
@@ -1365,6 +1367,7 @@ def _unknown_clock_seconds() -> float:
 
 
 _WITNESS_MAX_AGE_SECONDS = 5.0
+_PRESENCE_REUSE_SECONDS = 2.0
 INT8_INTENT = "int8-w"
 
 
@@ -1683,8 +1686,9 @@ class VectorStore(Transformer):
             titles=titles,
             member_blocks=member_blocks,
         )
-        await self._heal_lost_points(
-            record, await self._sweep_stray_points(record, record.block_containers), log, titles, member_blocks)
+        with stage("vector.stray_sweep"):
+            swept = await self._sweep_stray_points(record, record.block_containers)
+        await self._heal_lost_points(record, swept, log, titles, member_blocks)
         return indexed
 
     async def _move_points_to_new_ids(
@@ -2341,7 +2345,13 @@ class VectorStore(Transformer):
 
         A lookup failure returns False: not knowing is not the same as knowing it
         is gone, and the caller uses this to decide whether deleting is allowed.
+
+        The orphan check that runs just before the resync has read the record and found it; that answer, at most
+        ``_PRESENCE_REUSE_SECONDS`` old and from this same run, is used instead of a second read of the same node.
         """
+        log = _POINTED.get()
+        if log is not None and log.present_at is not None and time.monotonic() - log.present_at < _PRESENCE_REUSE_SECONDS:
+            return False
         try:
             return (
                 await self.graph_provider.get_document(
@@ -2533,10 +2543,14 @@ class VectorStore(Transformer):
         record: Optional["Record"] = None,
     ) -> None:
         """Remove embeddings when the record was deleted and no MD5 duplicate remains."""
+        started = time.monotonic()
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
         if record_doc is not None:
+            log = _POINTED.get()
+            if log is not None:
+                log.present_at = started
             return
 
         md5_checksum = record.md5_hash if record is not None else None
@@ -3180,7 +3194,9 @@ class VectorStore(Transformer):
         return found
 
     async def _write_embed_marker(self, record_id: str, fields: dict[str, Any]) -> None:
-        if not await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields):
+        with stage("graph.embed_marker"):
+            written = await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields)
+        if not written:
             raise IndexingError(
                 f"Could not record the embedding progress of record {record_id}",
                 details={"record_id": record_id},
@@ -3513,7 +3529,8 @@ class VectorStore(Transformer):
         if titles is None:
             titles = table_titles(blocks, block_groups)
 
-        tokens = await self._bind_membership(virtual_record_id, record)
+        with stage("graph.membership"):
+            tokens = await self._bind_membership(virtual_record_id, record)
         progress = current_progress()
 
         async def embed_section(docs: list[Document]) -> None:
