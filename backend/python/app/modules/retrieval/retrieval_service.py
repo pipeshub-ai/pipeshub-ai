@@ -1183,8 +1183,6 @@ class RetrievalService:
                     published_via = await self._published_hits(
                         search_results, enumerated, published_via, scopes, org_id,
                     )
-                    if published_via:
-                        search_trace.note_access_check(published_via, published_via, via="publication")
                     accessible_virtual_id_to_record_id.update(
                         {vrid: enumerated[vrid] for vrid in published_via}
                     )
@@ -2402,20 +2400,19 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await self.graph_provider.check_access(
+                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
                     user_key or "",
                     org_id,
                     virtual_record_ids=returned_vids,
                     indexed_only=True,
                     connector_ids=scope_connector_ids,
                     scopes=scopes,
-                )).records_by_vrid
+                ), returned_vids)).records_by_vrid
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
                 attempt_degraded = True
                 accessible = {}
-                search_trace.note_access_check(returned_vids, (), unavailable=True)
                 log_failure(
                     self.logger, "container_search.verification_unavailable", exc,
                     include_error_text=False, vrid_count=len(returned_vids),
@@ -2576,6 +2573,7 @@ class RetrievalService:
                 filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
                 filters["apps"] = sorted(selection.connector_ids)
         containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
+        search_trace.note_path("container" if containers is not None else "record_id")
         if (containers is not None and containers.is_empty) or (containers is None and not accessible):
             return LexicalSearchResult.nothing(len(queries))
         permission_filter = await self._permission_filter(
@@ -2603,8 +2601,10 @@ class RetrievalService:
         failed_collections = searched_collections = 0
         degraded: list[str] = []
         if requests:
+            collections = await self._resolve_search_collections(org_id, user_id)
+            search_trace.note_path(collections=collections)
             per_collection, failed_collections = await self._lexical_fan_out(
-                await self._resolve_search_collections(org_id, user_id), requests, limit, degraded=degraded,
+                collections, requests, limit, degraded=degraded,
             )
             searched_collections = len(per_collection) + failed_collections
             for j, i in enumerate(sent):
@@ -2791,9 +2791,16 @@ class RetrievalService:
         hit_vrids = {(r.get("metadata") or {}).get("virtualRecordId") for r in search_results if isinstance(r, dict)}
         hits = {vrid: pub for vrid, pub in published_via.items() if vrid in hit_vrids and vrid in enumerated}
         if not scopes or not hits:
+            if hits:
+                search_trace.note_access_check(hits, hits, via="publication")
             return hits
-        inside = await within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits])
-        return {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
+        inside = await search_trace.watch_check(
+            within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits]),
+            hits, via="publication",
+        )
+        admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
+        search_trace.note_access_check(hits, admitted, via="publication")
+        return admitted
 
     async def _within_caller_access(
         self, permitted: dict[str, str], caller_user_id: str | None, org_id: str,
@@ -2802,10 +2809,19 @@ class RetrievalService:
         access too, by the same one access check: the creator's clearance never opens a record to its caller."""
         if not permitted:
             return permitted
-        caller = await self._get_user_cached(caller_user_id) if caller_user_id else None
+        caller = (
+            await search_trace.watch_check(
+                self._get_user_cached(caller_user_id), permitted, via="caller", form="node", nodes=permitted.values(),
+                issued=False,
+            )
+            if caller_user_id else None
+        )
         caller_key = (caller.get("_key") or caller.get("id")) if caller else None
         if not caller_key:
-            search_trace.note_access_check(permitted, (), via="caller", form="node", nodes=permitted.values())
+            # No graph user to ask about: nothing is sent, and the caller is denied everything.
+            search_trace.note_access_check(
+                permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
+            )
             return {}
         check = await search_trace.watch_check(self.graph_provider.check_access(
             caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,

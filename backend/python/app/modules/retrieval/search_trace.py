@@ -51,12 +51,15 @@ class AccessOutcome:
 
     ``unavailable``: the check could not run (the graph did not answer), which is not the same as every id denied.
     ``via``: ``"check"`` (the graph's access check), ``"caller"`` (the check of the caller an agent runs for: it can
-    only narrow what the first check granted) or ``"publication"`` (hits a publication admits without a check).
+    only narrow what the first check granted) or ``"publication"`` (the hits only a publication discloses: no access
+    check; with a scope on the turn, only those whose place lies inside it are granted).
     ``phase``: ``"page"`` or ``"candidates"``.
     ``form`` and ``nodes`` record the call as it was issued: ``form`` is ``"vrid"`` (asked by virtual record id alone) or
     ``"node"`` (asked by record node as well, ``nodes`` being the record node ids passed). The two forms decide by
     different keys and can answer differently for the same id, so a reader of the trace needs to know which was used.
     Nothing is derived from them here.
+    ``issued``: ``False`` when the outcome was decided without a check being sent: the caller an agent runs for could not
+    be resolved to a graph user (everything asked is denied), or that lookup itself failed (``unavailable``).
     """
 
     asked: frozenset[str]
@@ -66,6 +69,7 @@ class AccessOutcome:
     phase: Phase = PAGE
     form: Form = "vrid"
     nodes: frozenset[str] = frozenset()
+    issued: bool = True
 
 
 @dataclass
@@ -96,10 +100,16 @@ class CallTrace:
         """The ids the page's checks asked about."""
         return self._asked(self._ran(PAGE))
 
+    def _admitted(self, phase: str) -> frozenset[str]:
+        # A caller check that could not run admits none of what it was asked: the search does not serve those ids.
+        rows = [c for c in self.checks if c.phase == phase and (not c.unavailable or c.via == "caller")]
+        return self._granted(rows)
+
     @property
     def granted(self) -> frozenset[str]:
-        """The ids the page's checks admitted: granted by a check or a publication and not denied to the caller."""
-        return self._granted(self._ran(PAGE))
+        """The ids the page's checks admitted: granted by a check or a publication and not denied to the caller (a caller
+        check that could not run denies what it was asked)."""
+        return self._admitted(PAGE)
 
     @property
     def candidates_asked(self) -> frozenset[str]:
@@ -107,7 +117,7 @@ class CallTrace:
 
     @property
     def candidates_granted(self) -> frozenset[str]:
-        return self._granted(self._ran(CANDIDATES))
+        return self._admitted(CANDIDATES)
 
     @property
     def unavailable(self) -> bool:
@@ -119,6 +129,9 @@ class CallTrace:
 class SearchTrace:
     calls: list[CallTrace] = field(default_factory=list)
     closed: bool = False  # set when ``recording()`` ends, whatever context ends it
+    # The recording and call this one was opened inside: resumed where this one was closed from another context.
+    outer: SearchTrace | None = field(default=None, repr=False, compare=False)
+    outer_call: CallTrace | None = field(default=None, repr=False, compare=False)
 
     @property
     def last(self) -> CallTrace | None:
@@ -131,10 +144,18 @@ _phase: ContextVar[Phase] = ContextVar("search_trace_phase", default=PAGE)
 
 
 def _live() -> SearchTrace | None:
-    """The recorder of this context, unless its ``recording()`` has ended (a recording closed from another context
-    cannot be reset where it was entered; its recorder stays set there, and is inert)."""
+    """The recorder of this context, unless its ``recording()`` has ended. A recording closed from another context cannot
+    be reset where it was entered, so its recorder stays set there: this context then goes back to the recording (and the
+    call) it was opened inside, as the reset would have done, and points its own variables at them."""
     trace = _recorder.get()
-    return None if trace is None or trace.closed else trace
+    if trace is None or not trace.closed:
+        return trace
+    call = None
+    while trace is not None and trace.closed:
+        trace, call = trace.outer, trace.outer_call
+    _recorder.set(trace)
+    _call.set(call if trace is not None else None)
+    return trace
 
 
 def _restore(var: ContextVar, token: Token) -> None:
@@ -153,7 +174,7 @@ def active() -> bool:
 @contextlib.contextmanager
 def recording() -> Iterator[SearchTrace]:
     """Trace the searches made in this block (and in the tasks they spawn); the context is as it was after it."""
-    trace = SearchTrace()
+    trace = SearchTrace(outer=_live(), outer_call=_call.get())
     rec_token, call_token = _recorder.set(trace), _call.set(None)
     try:
         yield trace
@@ -253,6 +274,7 @@ def _current() -> CallTrace | None:
 
 async def watch_check(
     check: Awaitable[_T], asked: Iterable[str], *, via: Via = "check", form: Form = "vrid", nodes: Iterable[str] = (),
+    issued: bool = True,
 ) -> _T:
     """Await an access check; one that raises is noted as ``unavailable`` (it could not run) and the error goes on. The caller
     notes the answer. Nothing is noted when nothing was asked."""
@@ -263,16 +285,16 @@ async def watch_check(
     except Exception:
         ids = frozenset(asked)
         if ids:
-            note_access_check(ids, (), unavailable=True, via=via, form=form, nodes=nodes)
+            note_access_check(ids, (), unavailable=True, via=via, form=form, nodes=nodes, issued=issued)
         raise
 
 
 def note_access_check(
     asked: Iterable[str], granted: Iterable[str], *, unavailable: bool = False, via: Via = "check",
-    form: Form = "vrid", nodes: Iterable[str] = (),
+    form: Form = "vrid", nodes: Iterable[str] = (), issued: bool = True,
 ) -> None:
-    """One access check, as issued: the ids asked and granted, and its ``form`` and ``nodes`` (see ``AccessOutcome``).
-    ``unavailable``: it could not run (``granted`` is then empty)."""
+    """One access check, as issued: the ids asked and granted, and its ``form``, ``nodes`` and ``issued`` (see
+    ``AccessOutcome``). ``unavailable``: it could not run (``granted`` is then empty)."""
     if _live() is None:
         return
     mine = _current()
@@ -280,7 +302,7 @@ def note_access_check(
         ids = frozenset(asked)
         mine.checks.append(AccessOutcome(
             asked=ids, granted=frozenset(granted) & ids, unavailable=unavailable, via=via, phase=_phase.get(),
-            form=form, nodes=frozenset(nodes),
+            form=form, nodes=frozenset(nodes), issued=issued,
         ))
 
 

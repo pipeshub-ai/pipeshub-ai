@@ -68,15 +68,42 @@ async def test_hits_a_publication_admits_are_noted_as_such(world: World) -> None
     assert set(returned) <= call.granted
 
 
-async def test_an_unresolvable_callers_check_is_recorded_as_all_denied(world: World) -> None:  # noqa: F811
-    """No graph user for the caller: ``_within_caller_access`` returns nothing, and the trace says the caller was denied all."""
+async def test_an_unresolvable_caller_is_recorded_as_a_denial_no_check_was_sent_for(world: World) -> None:  # noqa: F811
+    """No graph user for the caller: ``_within_caller_access`` sends no check and returns nothing; the trace says the
+    caller was denied all, without a check being issued."""
     world.own["creator"] = {"v-secret": "r-secret"}
+    world.own["bob"] = {"v-secret": "r-secret"}     # enumerated for Bob, so the creator's hit reaches the caller gate
     world.graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, **_: {"_key": user_id} if user_id == "creator" else None)
 
     with search_trace.recording() as trace:
         _, returned, _ = await world.search("creator", caller_user_id="bob")
 
-    assert returned == {} and trace.last.granted == frozenset()
+    call = trace.last
+    assert returned == {} and call.granted == frozenset()
+    caller = [c for c in call.checks if c.via == "caller"]
+    assert len(caller) == 1 and not caller[0].issued and not caller[0].unavailable
+    assert caller[0].asked == {"v-secret"} and caller[0].granted == frozenset()
+    assert all(c.issued for c in call.checks if c.via != "caller")
+
+
+async def test_a_failed_caller_lookup_is_unavailable_and_admits_nothing(world: World) -> None:  # noqa: F811
+    world.own["creator"] = {"v-shared": "r-shared"}
+    world.own["bob"] = {"v-shared": "r-shared"}
+
+    async def user(user_id: str, **_: object) -> dict[str, str]:
+        if user_id == "bob":
+            raise ConnectionError("graph down")
+        return {"_key": user_id, "id": user_id}
+
+    world.graph.get_user_by_user_id = AsyncMock(side_effect=user)
+    with search_trace.recording() as trace:
+        _, returned, _ = await world.search("creator", caller_user_id="bob")
+
+    call = trace.last
+    assert returned == {}
+    (caller,) = [c for c in call.checks if c.via == "caller"]
+    assert caller.unavailable and not caller.issued and caller.asked == {"v-shared"}
+    assert call.granted == frozenset(), "the creator's grant is not admitted when the caller could not be looked up"
 
 
 async def test_a_failed_caller_check_is_unavailable(world: World) -> None:  # noqa: F811
@@ -91,8 +118,49 @@ async def test_a_failed_caller_check_is_unavailable(world: World) -> None:  # no
 
     world.graph.check_access = AsyncMock(side_effect=check)
     with search_trace.recording() as trace:
-        await world.search("creator", caller_user_id="bob")
+        _, returned, _ = await world.search("creator", caller_user_id="bob")
 
     call = trace.last
     assert call.unavailable and [c.via for c in call.checks if c.unavailable] == ["caller"]
-    assert call.checks[-1].form == "node" and call.granted <= {"v-shared"}
+    assert call.checks[-1].form == "node" and call.checks[-1].issued
+    assert returned == {} and call.granted == frozenset(), "the creator could read it; the caller's check did not run"
+
+
+def _published() -> tuple[list[dict], dict[str, str], dict[str, object]]:
+    hits = [{"metadata": {"virtualRecordId": v}} for v in KB_RECORDS]
+    return hits, dict(KB_RECORDS), {v: object() for v in KB_RECORDS}
+
+
+async def test_a_scoped_publication_records_what_it_was_asked_and_what_the_scope_kept(world: World) -> None:  # noqa: F811
+    hits, enumerated, via = _published()
+    inside = AsyncMock(return_value={"r-pub-1"})
+    with patch("app.harness.knowledge.scope_overlay.within_scopes_by_place", inside), search_trace.recording() as trace:
+        admitted = await world.service._published_hits(hits, enumerated, via, [object()], "org")
+
+    (row,) = trace.last.checks
+    assert set(admitted) == {"v-pub-1"}
+    assert row.via == "publication" and row.asked == set(KB_RECORDS) and row.granted == {"v-pub-1"}
+    assert trace.last.granted == {"v-pub-1"}
+
+
+async def test_a_failed_scoped_publication_check_is_unavailable(world: World) -> None:  # noqa: F811
+    hits, enumerated, via = _published()
+    failing = AsyncMock(side_effect=PermissionVerificationUnavailableError("graph down"))
+    with (
+        patch("app.harness.knowledge.scope_overlay.within_scopes_by_place", failing),
+        search_trace.recording() as trace,
+        pytest.raises(PermissionVerificationUnavailableError),
+    ):
+        await world.service._published_hits(hits, enumerated, via, [object()], "org")
+
+    (row,) = trace.last.checks
+    assert row.via == "publication" and row.unavailable and row.asked == set(KB_RECORDS)
+    assert trace.last.granted == frozenset()
+
+
+async def test_an_unscoped_publication_grants_every_published_hit(world: World) -> None:  # noqa: F811
+    hits, enumerated, via = _published()
+    with search_trace.recording() as trace:
+        admitted = await world.service._published_hits(hits, enumerated, via, [], "org")
+    (row,) = trace.last.checks
+    assert set(admitted) == row.asked == row.granted == set(KB_RECORDS)

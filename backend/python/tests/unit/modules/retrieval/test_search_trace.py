@@ -41,6 +41,9 @@ HAS_CALLER_CHECK = hasattr(mod.RetrievalService, "_within_caller_access")
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv("SEARCH_NARROW_ACCESS_FALLBACK", raising=False)
     monkeypatch.delenv("FUSION_RECORD_CUT", raising=False)
+    # The diversity tests need the default pool (wider than every limit used here) to reach the candidate read.
+    for knob in ("SEARCH_DIVERSITY_POOL", "SEARCH_DIVERSITY_WINDOW", "SEARCH_DIVERSITY_PER_SOURCE"):
+        monkeypatch.delenv(knob, raising=False)
     mod._user_cache.clear()
     mod.narrow_access_memo.clear()
     with patch("app.agents.actions.knowledge_graph.location.resolve_ancestor_locations", AsyncMock(return_value={})):
@@ -234,8 +237,13 @@ def _svc_spy(
     inner = graph.check_access.side_effect
 
     async def spy(user_key: str, org_id: str, **kw: object) -> object:
+        vrids, nodes = list(kw.get("virtual_record_ids") or ()), list(kw.get("node_ids") or ())
         res = await inner(user_key, org_id, **kw)
-        calls.append({"vrids": frozenset(kw.get("virtual_record_ids") or ()), "granted": frozenset(res.records_by_vrid)})
+        granted = set(res.records_by_vrid) & set(vrids)
+        if nodes:  # asked by record node as well (the record-id hit check): a citable node admits its id
+            citable = res.node_ids - res.placeholder_ids
+            granted |= {v for v, n in zip(vrids, nodes, strict=True) if n in citable}
+        calls.append({"vrids": frozenset(vrids), "granted": frozenset(granted)})
         return res
 
     graph.check_access.side_effect = spy
@@ -297,6 +305,7 @@ async def test_every_hit_admission_check_is_traced_over_generated_worlds(seed: i
                 admission = [c for c in calls if c["vrids"]]
                 assert call is not None
                 assert [c.asked for c in call.checks] == [c["vrids"] for c in admission]
+                assert [c.granted for c in call.checks] == [c["granted"] for c in admission], "the trace's grants are the graph's"
                 assert call.path in {"container", "container_record_id", "record_id"} and call.collections == ("records",)
                 assert {h["metadata"]["virtualRecordId"] for h in out.get("searchResults", [])} <= call.granted | call.candidates_granted
                 if diversity and call.candidates_asked:
@@ -344,27 +353,94 @@ async def test_search_lexical_is_traced_like_a_search() -> None:
         out = await svc.search_lexical(["q"], "alice", fx.ORG, limit=10)
 
     assert len(trace.calls) == 1 and trace.calls[0].checks
+    assert trace.calls[0].path == "record_id" and trace.calls[0].collections == ("records",)
     returned = {h.virtual_record_id for hits in out.hits for h in hits}
     assert returned <= trace.calls[0].granted and trace.calls[0].asked == frozenset().union(*(c["vrids"] for c in calls))
 
 
-def test_every_hit_admission_check_access_call_site_has_a_note() -> None:
-    """A new ``check_access`` call in a function of ``retrieval_service.py`` that notes nothing fails here: add the note, or
-    allow the function by name below with a reason."""
+_ADMISSION = {"check_access", "filter_accessible_virtual_record_ids"}
+_SHADOW = ("_submit_shadow", "check")   # the shadow comparator's own check: isolated by design
+
+
+def _attr(node: ast.AST) -> str | None:
+    return getattr(node.func, "attr", None) if isinstance(node, ast.Call) else None
+
+
+def _own(fn: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of ``fn`` outside any function nested in it."""
+    for child in ast.iter_child_nodes(fn):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield child
+            yield from _own(child)
+
+
+def _admission_sites(tree: ast.Module) -> Iterator[tuple[tuple[str, ...], ast.AST, ast.Call]]:
+    """(function path, function, call) for every hit-admission graph call, attributed to its innermost function."""
+    def walk(node: ast.AST, path: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], ast.AST, ast.Call]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inner = (*path, child.name)
+                for n in _own(child):
+                    if _attr(n) in _ADMISSION:
+                        yield inner, child, n
+                yield from walk(child, inner)
+            else:
+                yield from walk(child, path)
+    yield from walk(tree, ())
+
+
+def _later_in_block(fn: ast.AST, target: ast.AST) -> list[ast.AST]:
+    """The statements that run after the one holding ``target`` in its block (and a ``try``'s ``else`` after its body)."""
+    for node in [fn, *_own(fn)]:
+        for name in ("body", "orelse", "finalbody", "handlers"):
+            block = getattr(node, name, None)
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block):
+                if any(n is target for n in [stmt, *_own(stmt)]):
+                    nested = _later_in_block(stmt, target) if stmt is not target else []
+                    if nested:
+                        return nested
+                    after = list(block[i + 1:])
+                    if isinstance(node, ast.Try) and name == "body":
+                        after = list(node.orelse) + after
+                    return after
+    return []
+
+
+def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
+    """Each hit-admission graph call in ``retrieval_service.py`` is awaited through ``watch_check`` (so a check that raises
+    is traced) and is followed, in its own function and block, by a ``note_access_check`` of its answer. A new call that
+    does not fails here: add both, or allow it by function path in ``_SHADOW``'s place with a reason."""
     tree = ast.parse(pathlib.Path(mod.__file__).read_text())
-    allow = {"check"}  # the shadow comparator's own check, inside _submit_shadow: isolated by design
-    offenders = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+    offenders, seen = [], 0
+    for path, fn, call in _admission_sites(tree):
+        if path[-2:] == _SHADOW:
             continue
-        calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "check_access"]
-        notes = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "note_access_check"]
-        nested = {id(n) for sub in ast.walk(fn) if sub is not fn and isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  for n in ast.walk(sub)}
-        own = [n for n in calls if id(n) not in nested]
-        if own and len(notes) < len(own) and fn.name not in allow:
-            offenders.append((fn.name, fn.lineno, len(own), len(notes)))
+        seen += 1
+        parent = parents.get(id(call))
+        watched = _attr(parent) == "watch_check" and parent.args and parent.args[0] is call
+        later = [n for stmt in _later_in_block(fn, call) for n in [stmt, *_own(stmt)]]
+        noted = any(_attr(n) == "note_access_check" for n in later)
+        if not (watched and noted):
+            offenders.append((".".join(path), call.lineno, "watched" if watched else "not watched", "noted" if noted else "no note"))
+    assert seen >= 6, "the scan found too few call sites: it no longer matches the module"
     assert offenders == []
+
+
+def test_the_static_check_catches_a_note_only_in_a_nested_function() -> None:
+    src = """
+async def f(self):
+    def cb():
+        note_access_check([], [])
+    out = await self.graph_provider.check_access("u", "o")
+    return out
+"""
+    tree = ast.parse(src)
+    ((_path, fn, call),) = list(_admission_sites(tree))
+    later = [n for stmt in _later_in_block(fn, call) for n in [stmt, *_own(stmt)]]
+    assert not any(_attr(n) == "note_access_check" for n in later)
 
 
 # ---- the delegated caller and published hits are OSS-only paths (see test_search_trace_publications.py) -----------------
@@ -551,6 +627,57 @@ def test_a_recording_closed_from_another_context_does_not_switch_off_the_closing
     assert still is True and trace_b.calls[0].asked == {"x"}
 
 
+def test_an_inner_recording_closed_from_another_context_resumes_the_outer_one_where_it_was_entered() -> None:
+    a = contextvars.copy_context()
+    outer_cm, inner_cm = search_trace.recording(), search_trace.recording()
+
+    def enter() -> tuple[search_trace.SearchTrace, search_trace.CallTrace, search_trace.SearchTrace]:
+        outer = outer_cm.__enter__()
+        scope = search_trace._call_scope()
+        mine = scope.__enter__()
+        return outer, mine, inner_cm.__enter__()
+
+    outer, mine, inner = a.run(enter)
+
+    def in_b() -> tuple[bool, search_trace.SearchTrace]:
+        with search_trace.recording() as trace_b:
+            inner_cm.__exit__(None, None, None)
+            search_trace.note_access_check(["b"], ["b"])
+        return search_trace.active(), trace_b
+
+    b_active_after, trace_b = contextvars.copy_context().run(in_b)
+    assert inner.closed and not outer.closed
+    assert [c.asked for call in trace_b.calls for c in call.checks] == [{"b"}], "the closing context keeps its own binding"
+    assert b_active_after is False
+
+    a.run(search_trace.note_access_check, ["a"], ["a"])
+    assert a.run(search_trace.active) is True
+    assert [c.asked for c in mine.checks] == [{"a"}], "the note goes to the outer recording's call, as before the inner one"
+    assert outer.calls == [mine] and inner.calls == []
+    a.run(outer_cm.__exit__, None, None, None)
+    assert a.run(search_trace.active) is False
+
+
+async def test_a_container_check_that_raises_any_error_is_traced_once() -> None:
+    corpus, readable = _world(0.75, seed=41, records=200)
+    svc, graph = _svc(corpus, readable)
+    graph.check_access.side_effect = RuntimeError("boom")
+    with search_trace.recording() as trace:
+        out = await svc.search_with_filters(["q"], "alice", fx.ORG, limit=4)
+    (row,) = trace.last.checks
+    assert row.unavailable and row.asked and row.granted == frozenset()
+    assert not out.get("searchResults")
+
+
+async def test_a_container_check_that_is_unavailable_is_traced_once() -> None:
+    corpus, readable = _world(0.75, seed=41, records=200)
+    svc, graph = _svc(corpus, readable)
+    graph.check_access.side_effect = PermissionVerificationUnavailableError("graph down")
+    with search_trace.recording() as trace:
+        await svc.search_with_filters(["q"], "alice", fx.ORG, limit=4)
+    assert [c.unavailable for c in trace.last.checks] == [True]
+
+
 def test_a_phase_closed_from_another_context_leaves_this_contexts_phase_alone() -> None:
     a = contextvars.copy_context()
     cm = search_trace.phase(search_trace.CANDIDATES)
@@ -587,6 +714,8 @@ async def test_each_lexical_search_is_a_call_of_its_own_and_notes_each_branch() 
         await svc_cont.search_lexical(["q"], "alice", fx.ORG, limit=10)
 
     assert len(trace.calls) == 3, "each lexical search is its own traced call"
+    assert [c.path for c in trace.calls] == ["record_id", "container", "container"]
+    assert all(c.collections == ("records",) for c in trace.calls)
     assert [c.checks[0].form for c in trace.calls] == ["node", "vrid", "vrid"]
     assert all(c.granted <= readable and c.granted for c in trace.calls)
 
