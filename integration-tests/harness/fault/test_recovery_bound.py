@@ -258,13 +258,14 @@ def test_ops1_1_crash_at_claim_commit_is_recovered_within_the_bound(
         first = claims_of(claimed.run_id, claimed.session_id, base)
         fences = [c["data"]["fence"] for c in first]
         # The crashed claim is fence 1. A single Node restarting slower than the leases may already have swept and
-        # re-claimed it by this first read: later claims are then recoveries, in order, and the bound below holds them.
-        assert fences == list(range(1, len(fences) + 1)), first
+        # re-claimed it by this first read (fence 2); finish(claims=2) below refuses a third.
+        assert fences in ([1], [1, 2]), first
         committed_at = _ts(first[0]) * 1000
         # A restart slower than the leases finds the attempt already swept: its lease cleared, the fence still 1.
         orphan = ready["run"] if ready["run"]["fence"] == 1 and ready["run"]["leaseExpiresAt"] is not None else None
+        # The killed attempt died inside its commit and never logged; a recovery already in the journal has.
         logged = [r for r in node_records(fault_stack, claimed) if r.event == "run.claimed" and claimed.run_id in r.text]
-        assert logged == [], [r.text for r in logged]
+        assert len(logged) == len(fences) - 1, [r.text for r in logged]
 
         seen_before_lapse: list[int | None] = []
 
