@@ -1,0 +1,372 @@
+"""Versioned rows (E1): what a snapshot reads, the rows a superseded version leaves, leases, collection, query plans, and the rollback to the
+earlier release (a frozen copy of it) with its detection and re-derivation."""
+
+# ruff: noqa: ANN201, ANN202, ANN001, S603
+from __future__ import annotations
+
+import hashlib
+import random
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from app.connectors.sources.local_repo import manifest_db, store
+from app.connectors.sources.local_repo.manifest_db import ManifestDB
+from tests.support.old_release_e1 import store as old
+
+KEY = "repo-key-0001"
+SUPPORT = Path(__file__).resolve().parents[5] / "tests" / "support" / "old_release_e1"
+PINNED = {
+    "store.py": "5ad26c6aeea755410027bd8ca0edd79c738d7a829766a6960d620f0181b51dec",
+    "manifest_db.py": "f2b7690d6842032a78e61f2d3a7c5e8261d7cec78f1c7e8a395ff67b8fdc2aae",
+    "budget.py": "622ea6de4a27da48e2fdbcfcc39857855e039493c257e0cef0885b3a9f350407",
+    "code_rule.py": "89e05998a47bd48ff241844d2e1d8c8ed475660e246f28da6670f93112945af6",
+    "scan.py": "1b499b9e9d73380576715bee601534667499603e6e1e972d5fa4ce87a0dc80e7",
+}
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def e(path, text):
+    return {"path": path, "sha256": sha(text), "content": text}
+
+
+@pytest.fixture
+def base(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    store._e1_checked.clear()
+    return tmp_path
+
+
+def mk(base):
+    repo = store.Repo("org1", "user1", KEY, base=base)
+    repo.save_meta(name="x")
+    return repo
+
+
+def read_at(repo, g):
+    return {p: (s, size) for p, s, size, _m in repo.snapshot_entries(g, page=2)}
+
+
+def test_the_frozen_earlier_release_is_the_earlier_release():
+    import hashlib as h
+
+    for name, digest in PINNED.items():
+        assert h.sha256((SUPPORT / name).read_bytes()).hexdigest() == digest, f"{name} changed: the frozen copy must not be edited"
+
+
+# ---- what a snapshot reads (TC-1, TC-2, TC-3) --------------------------------------------------------------------------------------------
+def test_a_snapshot_reads_what_was_committed_at_its_generation(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n"), e("b.py", "b1\n"), e("c.py", "c1\n")])
+    repo.commit()
+    lease, g1 = repo.pin_lease(3600)  # a reader of g1: without a lease or a cursor nothing holds the old versions once they are superseded
+    repo.store([e("a.py", "a2\n"), e("n.py", "n1\n")])  # a replacement and a new file, staged
+    repo.diff([], False, ["b.py"])  # a removal
+    assert read_at(repo, g1) == {"a.py": (sha("a1\n"), 3), "b.py": (sha("b1\n"), 3), "c.py": (sha("c1\n"), 3)}  # unpublished work changes nothing
+    repo.commit()
+    g2 = repo.generation()
+    assert g2 == g1 + 1
+    assert read_at(repo, g1) == {"a.py": (sha("a1\n"), 3), "b.py": (sha("b1\n"), 3), "c.py": (sha("c1\n"), 3)}
+    assert read_at(repo, g2) == {"a.py": (sha("a2\n"), 3), "c.py": (sha("c1\n"), 3), "n.py": (sha("n1\n"), 3)}
+
+
+@pytest.mark.parametrize("seed", [8086, 1979, 424242, 77])
+def test_staging_and_removal_do_not_change_a_pinned_snapshot_whatever_the_page_position(base, seed):
+    rng = random.Random(seed)
+    repo = mk(base)
+    names = [f"d{i % 5}/f{i:03d}.py" for i in range(40)]
+    repo.store([e(n, f"v1 {n}\n") for n in names])
+    repo.commit()
+    lease, g = repo.pin_lease(3600)
+    expected = {n: (sha(f"v1 {n}\n"), len(f"v1 {n}\n")) for n in names}
+    P, Q = rng.sample(names, 2)
+    steps = [lambda: repo.store([e(P, "replacement of P\n")]), lambda: repo.diff([], False, [Q]), lambda: repo.store([e(Q, "Q is back, other bytes\n")]),
+             lambda: repo.commit()]
+    seen = {}
+    it = repo.snapshot_entries(g, page=3)
+    pending = list(steps)
+    for n, (path, s, size, _m) in enumerate(it):
+        seen[path] = (s, size)
+        if pending and rng.random() < 0.4:
+            pending.pop(0)()  # in order: stage P, remove Q, re-upload Q, commit; the seed decides where between pages each lands  # a push lands between pages, at a position the seed chose
+    for step in pending:
+        step()
+    assert seen == expected  # the pinned generation read every path once, at its bytes, whatever landed between the pages
+    repo.commit()
+    after = read_at(repo, repo.generation())
+    assert after[P] == (sha("replacement of P\n"), 17) and after[Q][0] == sha("Q is back, other bytes\n")
+
+
+def test_every_statement_judges_the_current_row_when_a_path_has_two_versions(base):
+    repo = mk(base)
+    repo.store([e("a.py", "one\n")])
+    repo.commit()
+    repo.store([e("a.py", "two2\n")])  # the committed version moves to history; files keeps today's meaning (one current row)
+    with repo._db().read() as conn:
+        assert ManifestDB.row(conn, "a.py")[:2] == (sha("two2\n"), 5)
+        assert ManifestDB.counters(conn) == ManifestDB.recount(conn) == (1, 5)
+        assert conn.execute("SELECT sha, died FROM history WHERE path = 'a.py'").fetchall() == [(sha("one\n"), None)]
+    assert repo.manifest() == {"a.py": [sha("two2\n"), 5]} and repo.staged_bytes("a.py") == b"two2\n"
+    repo.store([e("a.py", "three\n")])  # a second upload before the commit leaves the history row alone
+    with repo._db().read() as conn:
+        assert conn.execute("SELECT sha, died FROM history WHERE path = 'a.py'").fetchall() == [(sha("one\n"), None)]
+
+
+def test_a_removal_then_a_re_upload_keeps_the_committed_version_for_the_snapshot(base):
+    repo = mk(base)
+    repo.store([e("q.py", "q1\n")])
+    repo.commit()
+    lease, g = repo.pin_lease(3600)
+    repo.diff([], False, ["q.py"])
+    repo.store([e("q.py", "q2\n")])
+    assert read_at(repo, g) == {"q.py": (sha("q1\n"), 3)}
+    repo.commit()
+    assert read_at(repo, g) == {"q.py": (sha("q1\n"), 3)} and read_at(repo, repo.generation()) == {"q.py": (sha("q2\n"), 3)}
+
+
+def test_a_snapshot_page_with_two_rows_for_one_path_stops_the_reader(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a\n")])
+    repo.commit()
+    with repo._db().tx() as conn:  # rows that are wrong: the same path live twice at one generation
+        conn.execute("INSERT INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES ('a.py', ?, 1, 0, 0, 0, NULL)", (sha("x"),))
+    with pytest.raises(store.StoreError) as exc:
+        list(repo.snapshot_entries(repo.generation()))
+    assert exc.value.reason == "snapshot_duplicate"
+
+
+def test_a_missing_row_is_not_part_of_a_snapshot_as_its_file_is_not_in_the_tree(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a\n"), e("b.py", "b\n")])
+    repo.commit()
+    (repo.current_tree() / "b.py").unlink()
+    repo.commit()  # the build finds the file gone: the row becomes missing
+    assert set(read_at(repo, repo.generation())) == {"a.py"}
+
+
+# ---- the commit is one transaction -------------------------------------------------------------------------------------------------
+def test_the_commit_writes_generation_epoch_and_rows_together_and_meta_comes_from_the_database(base):
+    repo = mk(base)
+    repo.store([e("a.py", "def f():\n    return 1\n")])
+    repo.commit()
+    meta = repo.meta()
+    assert meta["generation"] == 1 and meta["codeChangedAt"] > 0 and meta["pendingCodeChange"] is False
+    assert store.read_json_object(repo.dir / "repo.json").get("generation", 0) == 0  # repo.json no longer carries it
+    with repo._db().read() as conn:
+        assert ManifestDB.get_meta(conn, "e1_epoch") == ManifestDB.get_meta(conn, "committed_epoch") == "1"
+
+
+# ---- leases, horizon, collection (TC-6, TC-7) ---------------------------------------------------------------------------------------------
+def test_a_lease_cannot_be_renewed_after_it_expired_and_a_live_one_holds_history(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "1\n")])
+    repo.commit()
+    lease, g = repo.pin_lease(60)
+    repo.store([e("a.py", "2\n")])
+    repo.commit()
+    repo.store([e("a.py", "3\n")])
+    repo.commit()
+    with repo._db().read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 2 and repo.horizon(conn) == g  # the lease holds every version it may read
+    assert read_at(repo, g) == {"a.py": (sha("1\n"), 2)}
+    assert repo.renew_lease(lease, 60) is True
+    clock = [time.time() + 3600]
+    monkeypatch.setattr(store.time, "time", lambda: clock[0])
+    assert repo.renew_lease(lease, 60) is False  # expired: what it read may be collected
+    repo.release_lease(lease)
+    repo.commit()
+    with repo._db().read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 0  # nothing holds the old versions now
+        assert conn.execute("SELECT COUNT(*) FROM gc_candidates").fetchone()[0] == 0  # and their objects were removed
+
+
+def test_history_the_next_delta_needs_is_kept_by_a_sync_cursor(base):
+    repo = mk(base)
+    repo.store([e("a.py", "1\n")])
+    repo.commit()
+    repo.set_cursor("conn-1", repo.generation(), "fp")
+    for text in ("2\n", "3\n", "4\n"):
+        repo.store([e("a.py", text)])
+        repo.commit()
+    with repo._db().read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 3 and repo.horizon(conn) == 1
+    repo.drop_cursor("conn-1")
+    repo.janitor()
+    with repo._db().read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 0
+
+
+def test_committed_objects_are_kept_after_a_commit_and_collected_when_the_last_version_goes(base):
+    repo = mk(base)
+    repo.store([e("a.py", "keep me\n")])
+    repo.commit()
+    assert repo._object(sha("keep me\n")).is_file()  # the snapshot reads it
+    repo.store([e("a.py", "new\n")])
+    repo.commit()
+    assert repo._object(sha("new\n")).is_file() and not repo._object(sha("keep me\n")).exists()  # no lease, no cursor: the old version was collected
+
+
+def test_the_commit_does_not_scan_the_object_folders(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e(f"f{i}.py", f"{i}\n") for i in range(20)])
+    repo.commit()
+    repo.store([e("f0.py", "changed\n")])
+    scans = []
+    real = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: (scans.append(self), real(self))[1] if "objects" in str(self) else real(self))
+    repo.commit()
+    assert not [p for p in scans if "objects" in str(p)]
+
+
+def test_repair_makes_an_object_that_is_gone_from_the_tree_file(base):
+    repo = mk(base)
+    repo.store([e("a.py", "bytes\n")])
+    repo.commit()
+    repo._object(sha("bytes\n")).unlink()
+    assert repo.repair_objects() == 1 and repo._object(sha("bytes\n")).read_bytes() == b"bytes\n"
+    (repo.current_tree() / "a.py").write_text("other!\n")  # a tree file that no longer matches its row is not copied over
+    repo._object(sha("bytes\n")).unlink()
+    repo.repair_objects()
+    with repo._db().read() as conn:
+        assert ManifestDB.row(conn, "a.py")[3] == manifest_db.MISSING
+
+
+# ---- query plans (TC-26) -------------------------------------------------------------------------------------------------------------
+def test_no_statement_of_the_versioned_rows_scans_a_table(base):
+    repo = mk(base)
+    repo.store([e(f"d{i % 7}/f{i}.py", f"{i}\n") for i in range(300)])
+    repo.commit()
+    for i in range(0, 300, 3):
+        repo.store([e(f"d{i % 7}/f{i}.py", f"changed {i}\n")])
+    repo.commit()
+    statements = {
+        "delta read of rows": ("SELECT path FROM files WHERE born > ? AND born <= ?", (1, 2)),
+        "delta read of removals": ("SELECT path FROM history WHERE died > ? AND died <= ?", (1, 2)),
+        "history collection": ("DELETE FROM history WHERE died IS NOT NULL AND died <= ?", (1,)),
+        "closing pending versions": ("UPDATE history SET died = ? WHERE died IS NULL", (3,)),
+        "candidate check, current rows": ("SELECT 1 FROM files WHERE sha = ? LIMIT 1", ("x",)),
+        "candidate check, history": ("SELECT 1 FROM history WHERE sha = ? LIMIT 1", ("x",)),
+        "a folder's .gitignore": ("SELECT sha FROM files WHERE path = ? AND state = 0 UNION ALL SELECT sha FROM history WHERE path = ? AND born <= 1", ("a/.gitignore", "a/.gitignore")),
+        "snapshot page": ("SELECT path FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 UNION ALL SELECT path FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 ORDER BY path LIMIT 10", (1, "")),
+    }
+    with repo._db().read() as conn:
+        conn.execute("ANALYZE")
+        for name, (sql, args) in statements.items():
+            plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args))
+            assert "SCAN" not in plan.replace("SCAN CONSTANT ROW", ""), f"{name}: {plan}"
+
+
+# ---- rollback to the earlier release (TC-4, TC-21) ------------------------------------------------------------------------------------------
+def reopen(base):
+    store._e1_checked.clear()  # a new process
+    return store.Repo("org1", "user1", KEY, base=base)
+
+
+def earlier(base):
+    return old.Repo("org1", "user1", KEY, base=base)
+
+
+def all_generations_read_once(repo):
+    for g in range(0, repo.generation() + 1):
+        list(repo.snapshot_entries(g))  # raises on two rows for one path
+
+
+def test_a_commit_queued_by_the_new_code_and_finished_by_the_earlier_one_is_detected_and_rederived(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.cc", "v1\n"), e("b.cc", "b\n"), e("c.cc", "c\n")])
+    repo.commit()
+    g_before = repo.generation()
+    repo.store([e("a.cc", "v2\n")])  # history: a v1, died NULL
+    monkeypatch.setattr(store.Repo, "_start_build", lambda self: None)  # queued, not built
+    status = repo.request_commit()
+    monkeypatch.undo()
+    # the roll-back: the earlier code's janitor finishes the build the new code queued
+    prior = earlier(base)
+    prior.commit_status()
+    assert prior.wait_commit(status["epoch"], 60)
+    with repo._db().read() as conn:  # what the detection must catch: change_seq did not move
+        assert ManifestDB.get_meta(conn, "change_seq") == ManifestDB.get_meta(conn, "e1_seq")
+        assert ManifestDB.get_meta(conn, "committed_epoch") != ManifestDB.get_meta(conn, "e1_epoch")
+    again = reopen(base)
+    again.manifest()  # first open of the new process
+    g_after = again.generation()
+    assert g_after > g_before + 0 and g_after > int(store.read_json_object(again.dir / "repo.json").get("generation", 0))
+    all_generations_read_once(again)  # no path is ever read twice
+    assert read_at(again, g_after) == {"a.cc": (sha("v2\n"), 3), "b.cc": (sha("b\n"), 2), "c.cc": (sha("c\n"), 2)}
+    with again._db().read() as conn:
+        assert ManifestDB.get_meta(conn, "full_sync_reason") == "earlier_writer"
+        assert conn.execute("SELECT COUNT(*) FROM history WHERE died IS NULL").fetchone()[0] == 0
+    assert (again.current_tree() / "a.cc").read_text() == "v2\n"
+
+
+def test_a_rollback_with_a_removal_pending_publishes_nothing_again_and_generations_never_repeat(base):
+    repo = mk(base)
+    repo.store([e("a.cc", "a1\n"), e("b.cc", "b1\n"), e("c.cc", "c1\n")])
+    repo.commit()
+    for text in ("a2\n", "a3\n", "a4\n"):
+        repo.store([e("a.cc", text)])
+        repo.commit()
+    repo.diff([], False, ["b.cc"])  # a removal the new code has not committed
+    seen = repo.generation()
+    repo.set_cursor("conn-1", seen, "fp")
+    lease, _ = repo.pin_lease(3600)
+    prior = earlier(base)  # the rollback: the earlier code re-uploads a file and commits once
+    prior.store([{"path": "a.cc", "sha256": sha("a5\n"), "content": "a5\n"}])
+    prior.commit()
+    again = reopen(base)
+    again.manifest()
+    assert again.generation() > seen  # a new generation: the number the cursor read does not name another content
+    assert set(read_at(again, again.generation())) == {"a.cc", "c.cc"}  # the removed file is not published again
+    all_generations_read_once(again)
+    with again._db().read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pins").fetchone()[0] == 0 and conn.execute("SELECT COUNT(*) FROM sync_cursor").fetchone()[0] == 0
+        assert ManifestDB.counters(conn) == ManifestDB.recount(conn)
+    assert again.renew_lease(lease, 60) is False  # a lease from before the re-derivation is refused
+    again.store([e("a.cc", "a6\n")])
+    again.commit()
+    assert again.generation() == read_gen_after(again)
+
+
+def read_gen_after(repo):
+    return repo.generation()
+
+
+def test_an_open_with_no_earlier_writer_changes_nothing(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a\n")])
+    repo.commit()
+    g = repo.generation()
+    again = reopen(base)
+    again.manifest()
+    assert again.generation() == g
+    with again._db().read() as conn:
+        assert ManifestDB.get_meta(conn, "full_sync_reason") is None
+
+
+def test_a_database_the_earlier_release_made_is_adopted(base):
+    prior = earlier(base)
+    prior.save_meta(name="x")
+    prior.store([{"path": "a.py", "sha256": sha("a\n"), "content": "a\n"}])
+    prior.commit()
+    repo = reopen(base)
+    assert repo.generation() == 1 and repo.meta()["generation"] == 1
+    assert read_at(repo, 1) == {"a.py": (sha("a\n"), 2)}  # the committed rows are born at the current generation
+    repo.repair_objects()
+    assert repo._object(sha("a\n")).is_file()  # and the objects the earlier release removed are made again
+    with repo._db().read() as conn:
+        assert ManifestDB.get_meta(conn, "full_sync_reason") is None
+
+
+def test_a_database_of_a_newer_release_is_not_touched(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a\n")])
+    with repo._db().tx() as conn:
+        ManifestDB.set_meta(conn, "schema_version", 99)
+    with pytest.raises(store.StoreError) as exc:
+        reopen(base).manifest()
+    assert exc.value.reason == "state_unreadable"

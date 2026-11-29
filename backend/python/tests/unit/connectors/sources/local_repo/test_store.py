@@ -152,7 +152,7 @@ def test_a_write_is_all_or_nothing_per_file_and_leaves_no_temporary_in_the_tree(
     push(repo, **{"a.py": "two\n"})
     assert repo.staged_bytes("a.py") == b"two\n"
     repo.commit()
-    assert not [p for p in repo.objects.rglob("*") if p.is_file()]  # published: nothing is left staged
+    assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha("two\n")}  # published: the committed bytes are kept, the replaced staged bytes are gone
     assert (repo.tree / "a.py").read_text() == "two\n" and [p.name for p in repo.tree.iterdir()] == ["a.py"]
 
 
@@ -225,7 +225,7 @@ def test_nothing_reaches_the_tree_before_a_commit_and_an_interrupted_upload_leav
     (repo.tree / "stray.py").write_text("s = 1\n")
     repo.commit()
     assert sorted(str(p.relative_to(repo.tree)) for p in repo.tree.rglob("*")) == ["keep.py"]
-    assert not any(p.is_file() for p in repo.objects.rglob("*"))
+    assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha("k = 1\n")}  # what is committed keeps its object (the versioned rows read it); what was dropped lost its object
 
 
 def test_a_replacement_or_deletion_changes_the_committed_tree_only_at_the_commit(repo):
@@ -309,16 +309,16 @@ def test_a_retried_commit_after_a_failed_move_still_asks_for_a_graph_build(repo,
 
 def test_a_commit_whose_metadata_write_fails_after_the_switch_still_asks_for_a_graph_build_when_repeated(repo, monkeypatch):
     push(repo, **{"a.py": "v = 1\n"})
-    real = repo._write_json
+    real = store.Repo._mark_committed
     calls = []
 
-    def write(name, data):  # noqa: ANN202
-        if name == "repo.json" and repo.current_tree().name != "g000000" and not calls:
+    def mark(self, *a, **k):  # noqa: ANN202
+        if not calls:
             calls.append(1)
-            raise OSError("no space")  # the generation has been switched; the metadata write is what fails
-        return real(name, data)
+            raise OSError("no space")  # the generation has been switched; the transaction that records it is what fails
+        return real(self, *a, **k)
 
-    monkeypatch.setattr(repo, "_write_json", write)
+    monkeypatch.setattr(store.Repo, "_mark_committed", mark)
     with pytest.raises(OSError):
         repo.commit()
     assert repo.meta()["pendingCodeChange"] == repo.current_tree().name and not repo.meta().get("codeChangedAt")  # switched, not finished

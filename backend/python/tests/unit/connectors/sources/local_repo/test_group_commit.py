@@ -63,4 +63,6 @@ def test_a_process_killed_before_the_durability_point_leaves_no_committed_row(tm
     assert orphans  # the killed batch left its objects, which no row names
     repo.commit()  # the next commit publishes the five and removes what no staged row names
     assert sorted(p.name for p in repo.current_tree().iterdir()) == [f"f{i}.py" for i in range(5)]
-    assert not [p for p in repo.objects.rglob("*") if p.is_file()]
+    assert {sha(f"{i}\n") for i in range(5)} <= {p.name for p in repo.objects.rglob("*") if p.is_file()}  # the committed files keep their objects
+    repo.janitor()  # the commit does not scan the object folders; the slow sweep removes what no row names
+    assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha(f"{i}\n") for i in range(5)}
