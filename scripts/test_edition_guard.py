@@ -313,6 +313,29 @@ class PythonImportsAreParsed(unittest.TestCase):
                 with mock.patch.object(edition_guard, "eval", create=True, side_effect=Evaluated):
                     self.assertIsNone(edition_guard._literal_name(node))
 
+    def test_chr_and_ord_of_a_bounded_int_fold(self) -> None:
+        for source, value in (("chr(97) + \"pp.ee.harness\"", "app.ee.harness"), ("chr(ord(\"a\"))", "a")):
+            with self.subTest(source=source):
+                self.assertEqual(edition_guard._literal_name(ast.parse(source, mode="eval").body), value)
+        self.assertIsNone(edition_guard._literal_name(ast.parse("chr(5000)", mode="eval").body))
+
+    def test_a_name_built_only_from_constants_that_cannot_be_read_fails(self) -> None:
+        """Refused for safety, too large, or outside the whitelist: with no run-time part it is unjudgeable, and fails."""
+        for name in ("\"{0[0]}\".format([\"app.ee.harness\"])", "(\"{0\" + \"[0]}\").format([\"app.ee.harness\"])",
+                     "\"app\" if True else \"b\"", "2 ** 3", "chr(97) * 5000", "\"%999999999s\" % \"a\"",
+                     "\"app.ee.harness\".__add__(\"\")", "\"app.ee.{}\".format()"):
+            for call in (f"importlib.import_module({name})", f"__import__({name})"):
+                with self.subTest(call=call):
+                    (error,) = edition_guard.check([], diff("backend/python/app/x.py", "import importlib", call)).errors
+                    self.assertIn(edition_guard.UNJUDGEABLE_ERROR, error)
+
+    def test_a_name_with_a_run_time_part_is_left_to_review(self) -> None:
+        for name in ("name", "\"app.\" + name", "getattr(module, \"name\")", "\"a\".__class__", "settings.MODULE",
+                     "\"{}\".format(name)", "f\"app.{name}\"", "names[0]", "chr(code) + \"pp\""):
+            with self.subTest(name=name):
+                lines = ("import importlib", f"importlib.import_module({name})")
+                self.assertEqual(edition_guard.check([], diff("backend/python/app/x.py", *lines)).errors, [])
+
     def test_the_whitelist_refuses_values_too_large_to_name_a_module(self) -> None:
         for source in ("\"a\" * 4096 * 4096", "\"%999999999s\" % \"a\"", "\"{:>999999999}\".format(\"a\")",
                        "f\"{'a':>999999999}\"", "\"{0.__class__}\".format(\"a\")", "\"{:{}}\".format(\"a\", \"99999999\")",
@@ -434,6 +457,16 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("require(`../${'billing/secret'.toUpperCase().toLowerCase()}`);",)),
             (self.BRIDGE, ("require('..'[0] + './billing/secret');",)),
             (self.BRIDGE, ("require(('..'.repeat(2).slice(0, 2)) + '/billing/secret', { paths: [here] });",)),
+            # substring() with no arguments; replace/replaceAll ignore extra arguments; integral number literals.
+            (self.BRIDGE, ("require('../billing/secret'.substring());",)),
+            (self.BRIDGE, ("require('x../billing/secret'.replace('x', '', 'z'));",)),
+            (self.BRIDGE, ("require('x../billing/secret'.replaceAll('x', '', 'z'));",)),
+            (self.BRIDGE, ("require(['./', '../billing/secret'][0x1]);",)),
+            (self.BRIDGE, ("require(['./', '../billing/secret'][0b1]);",)),
+            (self.BRIDGE, ("require('.'.repeat(0x2) + '/billing/secret');",)),
+            (self.BRIDGE, ("require('.'.repeat(0o2) + '/billing/secret');",)),
+            (self.BRIDGE, ("require('.'.repeat(2.0) + '/billing/secret');",)),
+            (self.BRIDGE, ("require('.'.repeat(2e0) + '/billing/secret');",)),
             # Spreads inside an array, and .concat of constants on strings and arrays.
             (self.BRIDGE, ("const m = require([...['../', 'billing/secret']].join(''));",)),
             (self.BRIDGE, ("const m = require(['../', ...['billing/secret']].join(''));",)),
@@ -465,11 +498,32 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             # Outside the subset: a run-time value or another API is left to review.
             ("const m = require('../billing/'.concat(name));",),
             ("const m = require(path.join('..', 'billing', 'secret'));",),
-            ("const m = require('a'.repeat(5000));",),
             ("import { x } from './license-codec'", "[1, 2].forEach(run);"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
+
+    def test_a_specifier_built_only_from_constants_that_cannot_be_read_fails(self) -> None:
+        """Outside the subset (another method, a fraction, a refused size) with no run-time part: unjudgeable, fails."""
+        for spec in ("['../billing/secret'].at(0)", "['../billing/secret'].at(-1)", "''.padStart(2, '.') + '/billing/secret'",
+                     "['../billing/secret'].toString()", "'./license-codec'.at(0)", "'a'.repeat(5000)", "1.5",
+                     "`./a${`b${'c'.at(0)}`}`", "true", "'x'.normalize()"):
+            for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
+                with self.subTest(call=call):
+                    (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
+                    self.assertIn(edition_guard.UNJUDGEABLE_ERROR, error)
+
+    def test_a_specifier_with_a_run_time_part_is_left_to_review(self) -> None:
+        for line in ("const m = require(path.join('..', 'billing'));", "const m = require('../billing/'.concat(name));",
+                     "const m = require(`../${name}`);", "const m = require(`./a${`b${c}`}`);",
+                     "const m = require(/x/.source);", "const x = obj.require(['a'].at(0));",
+                     "const xs = Array.from([1, 2].keys());", "const m = require(config.module);",
+                     "const m = require(\"./license-codec\", { paths: [here] });",
+                     # No literal at all: prose in a comment, or a method that happens to be named import.
+                     "// require() at call time, so tests can replace it", "// ts-node emits for `await import(...)`",
+                     "  async import(): Promise<Definition> {"):
+            with self.subTest(line=line):
+                self.assertEqual(edition_guard.check([], diff(self.BRIDGE, line)).errors, [])
 
     def test_an_import_of_an_open_directory_itself_passes(self) -> None:
         path = "backend/nodejs/apps/src/config.ts"
@@ -775,7 +829,9 @@ class EnterpriseHeader(unittest.TestCase):
     def test_a_format_error_does_not_stop_the_scan(self) -> None:
         path = "backend/python/app/x.py"
         lines = ("import importlib", "a = importlib.import_module(\"app.ee.{}\".format())", "from app.ee.harness import edition")
-        self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1)
+        unjudgeable, closed = edition_guard.check([], diff(path, *lines)).errors
+        self.assertIn(edition_guard.UNJUDGEABLE_ERROR, unjudgeable)
+        self.assertIn("imports an edition package", closed)
 
     def test_a_diff_that_only_deletes_the_header_fails(self) -> None:
         changed = f"+++ b/{self.ROOT_FILE}\n@@ -1 +0,0 @@\n-{HEADER}\n"
