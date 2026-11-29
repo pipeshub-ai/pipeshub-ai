@@ -213,11 +213,13 @@ export function startupWarnings(view: LicenseStatusView, now: Date): string[] {
   if (grace !== null) {
     const keeps = `The upgrade grace keeps company-wide connectors copying access from their sources until ${grace.endsAt}`;
     const key =
-      grace.key === 'startsLater'
+      grace.key === 'startsLater' && grace.keyIncludesSync
         ? `The installed license key starts at ${grace.keyDate ?? ''}. ${keeps}; if the grace ends first, they are limited to their creators until the key starts.`
-        : grace.key === 'ended'
-          ? `The license key ended at ${grace.keyDate ?? ''}. ${keeps}; after that they are limited to their creators until a new key is installed.`
-          : `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`;
+        : grace.key === 'startsLater'
+          ? `The installed license key starts at ${grace.keyDate ?? ''} but does not include copying access from sources. ${keeps}; after that they are limited to their creators, even once the key starts.`
+          : grace.key === 'ended'
+            ? `The license key ended at ${grace.keyDate ?? ''}. ${keeps}; after that they are limited to their creators until a new key is installed.`
+            : `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`;
     warnings.push(key);
   }
   return warnings;

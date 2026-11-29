@@ -310,6 +310,15 @@ describe('license notice: what every signed-in user may read', () => {
       expect(
         (await licenseNotice(store, ADMIN, NOW)).upgradeGrace?.keyIncludesSync,
       ).to.equal(false);
+      const [noSyncWarning] = startupWarnings(
+        await licenseStatus(store, NOW),
+        NOW,
+      );
+      expect(noSyncWarning).to.contain(
+        'does not include copying access from sources',
+      );
+      expect(noSyncWarning).to.contain('even once the key starts');
+      expect(noSyncWarning).not.to.contain('until the key starts');
       install({
         startDate: at(UPGRADE_GRACE_DAYS),
         issuedAt: at(-1),
