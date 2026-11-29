@@ -1424,7 +1424,21 @@ class Repo:
                 measured = float(ManifestDB.get_meta(conn, "sync_seconds_per_file", "0") or 0)
                 diff_s, diff_n = float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0), float(ManifestDB.get_meta(conn, "diff_entries", "0") or 0)
             per_file = measured or (diff_s / diff_n * 20 if diff_n else per_file)
-        return max(60.0, 3 * per_file * files / 10)  # the longest silent stretch is a tenth of the sync's work; the lease covers three of them
+        gap = 0.0
+        if db is not None:
+            with db.read() as conn:
+                gap = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+        # the longest silent stretch is a tenth of the sync's work, the lease covers three of them, and never less than twice a gap a lease was lost in
+        return max(60.0, 3 * per_file * files / 10, 2 * gap)
+
+    def note_lease_gap(self, seconds: float) -> None:
+        """A lease was lost after this long without a renewal getting through: the next lease must outlast it, or a sync whose phase always runs that
+        long would fail every time."""
+        db = self._db()
+        if db is not None:
+            with db.tx() as conn:
+                kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+                ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
 
     def note_sync_cost(self, seconds: float) -> None:
         """Remember what a sync cost per file, so the next lease is sized from it."""
@@ -1466,7 +1480,7 @@ class Repo:
         try:
             shard = os.open(sha[:2], os.O_RDONLY | dirflag | nofollow, dir_fd=root)
             try:
-                fd = os.open(sha, os.O_RDONLY | nofollow, dir_fd=shard)
+                fd = os.open(sha, os.O_RDONLY | os.O_NONBLOCK | nofollow, dir_fd=shard)  # a FIFO in its place must not block the open
             finally:
                 os.close(shard)
         except OSError as exc:
@@ -1477,7 +1491,13 @@ class Repo:
         if not stat.S_ISREG(st.st_mode) or st.st_dev != os.stat(self.objects).st_dev or (size is not None and st.st_size != size):
             os.close(fd)
             raise StoreError("object_missing")
+        os.set_blocking(fd, True)
         return fd
+
+    def report_damaged_object(self, sha: str) -> None:
+        """An object whose bytes are not its sha: take it away, so the repair pass finds the committed row without its object and makes it again from
+        the verified tree file (or marks the row missing, and the diff asks for it). It is never served again meanwhile."""
+        self._object(sha).unlink(missing_ok=True)
 
     def repair_objects(self, scan: int = 1000, until: float | None = None) -> int:
         """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.

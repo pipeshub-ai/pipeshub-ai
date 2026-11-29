@@ -197,3 +197,144 @@ def test_the_object_reader_checks_what_it_opens(world):
     shard.symlink_to(moved)  # a link in the place of the folder
     with pytest.raises(store.StoreError):
         world.open_object(sha("abc\n"), 4)
+
+
+# ---- fixes from QA round 1 -----------------------------------------------------------------------------------------------------------------
+import os
+import time
+
+from app.connectors.sources.local_repo import snapshot_walk
+
+RULE_LINES = ["node_modules/", "*.lock", "*.png", ".DS_Store", "build/", "/vendor/", "/coverage/", "*.min.js", "docs/", "*.so/", "tmp", "/top.log", "a/b",
+              "!keep.lock", "!docs/*.png", "*.[ch]", "a/**/c", "*/x", "?.tmp", "-gen/", "out/*.o"]
+NAMES = ["src", "lib", "a", "b", "c", "x", "node_modules", "build", "docs", "keep.lock", "y.lock", "z.png", "t.min.js", "tmp", "vendor", "top.log", "q.c", "?.tmp",
+         "-gen", "out", "m.o", ".DS_Store", "plain.py"]
+
+
+@pytest.mark.parametrize("seed", [11, 22, 33, "fresh"])  # "fresh" is a new seed on every run, printed; a literal id keeps pytest-xdist workers in agreement
+def test_the_compiled_decision_equals_the_stack_for_stacks_with_plain_and_general_layers(seed):
+    """Plain layers from sets, general ones (a pushed .gitignore with negations and globs) by the matcher: the same verdict as ``IgnoreStack.ignored``."""
+    seed = int.from_bytes(os.urandom(3), "big") if seed == "fresh" else seed
+    print("seed", seed)
+    rng = random.Random(seed)
+    for _ in range(40):
+        stack = scan.IgnoreStack()
+        for _layer in range(rng.randint(1, 4)):
+            lines = rng.sample(RULE_LINES, rng.randint(1, 6))
+            base = rng.choice(["", "", "a", "a/b"])
+            stack = stack.extended(base, scan.parse_ignore(lines))
+        stack = stack.extended("", scan.parse_ignore(rng.sample(RULE_LINES, rng.randint(0, 3))))  # the user's patterns last
+        compiled = snapshot_walk._Compiled(stack.layers, {})  # noqa: SLF001
+        for _p in range(150):
+            path = "/".join(rng.choice(NAMES) for _ in range(rng.randint(1, 5)))
+            for is_dir in (False, True):
+                assert compiled.ignored(path, is_dir) == stack.ignored(path, is_dir), (path, is_dir, [(b, len(r)) for b, r in stack.layers])
+
+
+async def test_a_damaged_object_of_the_right_size_is_never_indexed_as_the_rows_bytes_and_is_made_again(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n", "b.py": "y = 2\n"})
+    obj = world._object(sha("x = 1\n"))
+    obj.unlink()
+    obj.write_text("x = 9\n")  # same size, other bytes
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    assert "a.py" not in graph.records and "b.py" in graph.records  # not created from bytes that are not the row's
+    assert not obj.exists()  # the object was taken away, so it is not read again
+    world.repair_objects()  # the repair pass makes it again from the tree file, after checking its sha
+    assert obj.read_text() == "x = 1\n"
+    await c.run_sync()
+    assert graph.records["a.py"].external_revision_id == sha("x = 1\n")
+
+
+async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch):
+    push(world, **{"a.py": "x = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    obj = world._object(sha("x = 1\n"))
+    obj.unlink()
+    obj.write_text("x = 9\n")
+    with pytest.raises(Exception) as exc:  # noqa: PT011
+        await c.stream_record(graph.records["a.py"])
+    assert "not found" in str(exc.value).lower() or "unavailable" in str(exc.value).lower()
+
+
+def test_an_object_that_is_a_fifo_does_not_block_the_open(world):
+    push(world, **{"a.py": "abc\n"})
+    obj = world._object(sha("abc\n"))
+    obj.unlink()
+    os.mkfifo(obj)
+    started = time.monotonic()
+    with pytest.raises(store.StoreError):
+        world.open_object(sha("abc\n"), 4)
+    assert time.monotonic() - started < 5
+
+
+async def test_a_lost_lease_records_its_gap_so_the_next_lease_is_longer(world, monkeypatch):
+    push(world, **{"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    c, graph = connector()
+    await c.run_sync()
+    world.diff([], False, ["b.py"])
+    world.commit()
+    first = world.lease_seconds()
+    monkeypatch.setattr(store.Repo, "renew_lease", lambda self, lease_id, seconds: False)
+    real_take = type(c)._take_lease
+
+    async def take(self):
+        await real_take(self)
+        self._lease["ok_at"] -= 500  # the last renewal that got through is 500 s old when the delete checks
+    monkeypatch.setattr(type(c), "_take_lease", take)
+    with pytest.raises(scan.WalkFailed):
+        await c.run_sync()
+    assert world.lease_seconds() >= max(first, 1000)  # twice the gap it was lost in
+
+
+# ---- the tree-seam tests of test_connector.py, in snapshot mode ------------------------------------------------------------------------------
+async def test_a_snapshot_sync_reads_one_generation_while_a_commit_lands(world, monkeypatch):
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    from tests.unit.connectors.sources.local_repo.test_connector import push_uncommitted
+
+    push(world, **{"a.py": "v = 1\n", "b.py": "w = 1\n", "c.py": "z = 1\n"})
+    push_uncommitted(world, **{"a.py": "v = 2\n", "d.py": "n = 1\n"})
+    c, graph = connector()
+    real = snapshot_walk.entries
+    landed = []
+
+    def entries(*a, **k):
+        for i, entry in enumerate(real(*a, **k)):
+            yield entry
+            if i == 0:
+                landed.append(world.commit())
+
+    with patch.object(snapshot_walk, "entries", entries):
+        await c.run_sync()
+    assert landed and sorted(r for r in graph.records if r.endswith(".py")) == ["a.py", "b.py", "c.py"]
+    assert graph.records["a.py"].external_revision_id == sha("v = 1\n")
+    await c.run_sync()
+    assert graph.records["a.py"].external_revision_id == sha("v = 2\n") and "d.py" in graph.records
+
+
+async def test_a_snapshot_full_sync_keeps_the_links_of_a_committed_file_it_could_not_read(world, monkeypatch):
+    from tests.unit.connectors.sources.local_folder.harness import full_sync_unlinks
+
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    push(world, **{"src/app.py": "def run():\n    return 1\n", "lib/util.py": "u = 1\n", "gone.py": "g = 1\n"})
+    c, graph = connector()
+    await c.run_sync()
+    assert set(graph.records) == {"src", "src/app.py", "lib", "lib/util.py", "gone.py"}
+    world.diff([], False, ["gone.py"])
+    world.commit()
+    util_sha = world.manifest()["lib/util.py"][0]
+    real = store.Repo.open_object
+
+    def flaky(self, s, size=None):
+        if s == util_sha:
+            raise store.StoreError("object_missing")
+        return real(self, s, size)
+
+    with patch.object(store.Repo, "open_object", flaky):
+        unlinked = await full_sync_unlinks(c, graph)
+    assert "gone.py" in graph.deleted and "gone.py" not in graph.records
+    assert unlinked & {"lib", "lib/util.py"} == set()  # committed and still stored: unreadable this run is not gone

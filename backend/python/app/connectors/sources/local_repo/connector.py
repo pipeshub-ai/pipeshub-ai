@@ -96,15 +96,22 @@ class LocalRepoConnector(FolderConnector):
         repo = self._repo()
         seconds = await asyncio.to_thread(repo.lease_seconds)
         lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
-        self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False}
+        self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False, "ok_at": time.time()}
         self._lease["task"] = asyncio.create_task(self._keep_lease())
 
     async def _keep_lease(self) -> None:
         lease = self._lease
         while lease is not None and not lease["lost"]:
             await asyncio.sleep(max(lease["seconds"] / 3, 0.05))
-            if not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
-                lease["lost"] = True  # expired before the renewal: what was read may have been collected
+            if await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
+                lease["ok_at"] = time.time()
+            else:
+                await self._lease_lost(lease)
+
+    async def _lease_lost(self, lease: dict[str, Any]) -> None:
+        """Expired before a renewal got through: what was read may have been collected. The gap is kept, so the next lease outlasts it."""
+        lease["lost"] = True
+        await asyncio.to_thread(self._repo().note_lease_gap, time.time() - lease["ok_at"])
 
     async def _release_lease(self) -> None:
         lease, self._lease = getattr(self, "_lease", None), None
@@ -118,7 +125,8 @@ class LocalRepoConnector(FolderConnector):
         if lease is None:
             return
         if lease["lost"] or not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
-            lease["lost"] = True
+            if not lease["lost"]:
+                await self._lease_lost(lease)
             raise scan.WalkFailed("the sync's lease on its generation ran out; nothing was deleted, and the next sync reads the whole repository again")
 
     def _list_entries(self, sync_filters: Any) -> list[scan.Entry]:  # noqa: ANN401
@@ -139,6 +147,41 @@ class LocalRepoConnector(FolderConnector):
         out = [e for e in snapshot_walk.entries(rows, read_gitignore, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
                if _ext_allowed(e.rel, sync_filters)]
         return out
+
+    def _row_of(self, rel: str) -> tuple[str, int, int] | None:
+        lease = getattr(self, "_lease", None)
+        repo = self._repo()
+        g = lease["g"] if lease is not None else repo.generation()
+        return repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))  # noqa: SLF001 - ids are in safe_name form
+
+    def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
+        sha, binary = super()._inspect(entry)
+        if self._reads_snapshots() and entry.sha and sha != entry.sha:
+            # The object is not the bytes its row names: it is never indexed as them. The file is unreadable this run (its record, if it has one,
+            # stays), and the object is taken away so the repair pass makes it again from the verified tree file or marks the row missing.
+            self._repo().report_damaged_object(entry.sha)
+            raise scan.PathRefused("the stored bytes are not what their row says")
+        return sha, binary
+
+    def _open_for_reading(self, rel: str) -> int:
+        """A content read in snapshot mode is checked against the row's sha before a byte is served (files up to 16 MiB; the bytes are read once to check them)."""
+        fd = self._open_fd(rel)
+        if not self._reads_snapshots():
+            return fd
+        try:
+            row = self._row_of(rel)
+            if row is not None and row[1] <= self.VERIFY_BYTES:
+                digest = scan.sha256_fd(os.dup(fd))
+                os.lseek(fd, 0, os.SEEK_SET)
+                if digest != row[0]:
+                    self._repo().report_damaged_object(row[0])
+                    raise scan.PathRefused("the stored bytes are not what their row says")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    VERIFY_BYTES = 16 * 1024 * 1024
 
     def _open_fd(self, rel: str) -> int:
         """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""

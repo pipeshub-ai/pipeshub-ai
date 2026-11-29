@@ -376,6 +376,10 @@ class FolderConnector(BaseConnector):
         """An open descriptor of the file at ``rel`` (``scan.PathRefused`` when it cannot be read); a connector that does not read a tree overrides it."""
         return scan.safe_open(self.root, rel, self.MAX_LINKS)
 
+    def _open_for_reading(self, rel: str) -> int:
+        """The descriptor a content read gets; a connector that can check what it opens against a record of it overrides it."""
+        return self._open_fd(rel)
+
     async def _before_delete(self) -> None:
         """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
 
@@ -604,7 +608,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = self._open_fd(cand)
+                fd = self._open_for_reading(cand)
                 break
             except scan.PathRefused as exc:
                 last = exc
