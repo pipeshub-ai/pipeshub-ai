@@ -154,7 +154,7 @@ network and nothing on the host but Docker: it reads which images the app image'
 image's own Python (`docker run --pull=never --network none`, so the app image must be loaded first), looks for them
 under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from that
 registry when they are missing here) and builds nothing. Only building a missing image needs more on the host:
-`engine-build.sh` runs there with `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
+`engine-build.sh` runs there with `curl`, `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
 registry.npmjs.org, and the installer names the first one missing before it changes anything. A clone of the
 repository is used for the build only when its allowlist pins exactly the images the app image names.
 gVisor's download needs a route out, so on an air-gapped host install it by hand first

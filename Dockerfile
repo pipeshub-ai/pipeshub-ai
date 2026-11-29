@@ -178,6 +178,8 @@ COPY backend/python/harness_engines/ /app/python/harness_engines/
 # could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and
 # pipeshub/ into the repository layout engine-build.sh reads.
 COPY deployment/sandbox-images/ /app/engine-src/deployment/sandbox-images/
+# .dockerignore drops Dockerfiles and *.md everywhere: fail here, not at the first --enable-engines, if it drops one.
+RUN sh /app/engine-src/deployment/sandbox-images/check-build-files.sh /app/python/harness_engines
 
 # Bytecode for the app's own code, built here: the code is root-owned and the services run as uid 1000, so none can
 # write __pycache__, and every process compiled every module it imports on every start. That cost each service its

@@ -73,7 +73,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -111,12 +111,16 @@ COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
 _saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
-# A .env value without the quotes around it, as Compose and `. .env` read KEY="value" and KEY='value'.
+# A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
+# one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
-  case "$1" in
-    \"*\") local v="${1#\"}"; printf '%s' "${v%\"}" ;;
-    \'*\') local v="${1#\'}"; printf '%s' "${v%\'}" ;;
-    *)     printf '%s' "$1" ;;
+  local v="$1"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; printf '%s' "${v%%\"*}" ;;
+    \'*\'*) v="${v#\'}"; printf '%s' "${v%%\'*}" ;;
+    *)
+      v="${v%%[[:space:]]#*}"
+      printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
@@ -209,14 +213,15 @@ Options:
       --install-gvisor Install gVisor without asking, also under --yes (it edits
                        /etc/docker/daemon.json and reloads Docker; --yes alone never does)
       --enable-engines Turn coding engines (Codex, OpenCode) on. On an existing install it
-                       changes only what engines need: installs gVisor on a Linux Docker
-                       Engine (and the bzip2/tar it unpacks with), moves code execution to
+                       changes only what engines need: tries to install gVisor on a Linux Docker
+                       Engine (and the bzip2/tar it unpacks with; without it engine runs are
+                       refused, and the summary says so), moves code execution to
                        the sandbox broker, builds the engine images, sets
                        HARNESS_ENGINE_RUNS=true and PIPESHUB_ENGINES=on in .env, and restarts
                        the broker, its proxies and then the app. A second run changes nothing.
                        The images are the ones the app image's own allowlist names (read with
-                       its python: no pull, no network). Building a missing one needs python3,
-                       tar, sha256sum and access to github.com, pypi.org and registry.npmjs.org;
+                       its python: no pull, no network). Building a missing one needs curl,
+                       python3, tar, sha256sum and access to github.com, pypi.org and registry.npmjs.org;
                        with them loaded (air-gapped), or served by HARNESS_ENGINE_IMAGE_REGISTRY,
                        it needs none. Combine with --upgrade to do both in one run
       --disable-engines
@@ -586,10 +591,11 @@ secure_secret_key() { # args: hardened(true|false); reads and may set SECRET_KEY
 # --reconfigure to preserve secrets that were already used to initialise
 # database volumes — regenerating them would break authentication.
 
+# A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
   if [[ -f "$ENV_FILE" ]]; then
-    val="$(grep -E "^${key}=" "$ENV_FILE" | cut -d'=' -f2-)"
+    val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
@@ -597,7 +603,7 @@ get_existing_val() {
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
   local val
-  val="$(_unquote "$(get_existing_val "$1" "" | tail -n 1)")"
+  val="$(_unquote "$(get_existing_val "$1" "")")"
   printf '%s' "${val:-${2:-}}"
 }
 
@@ -1243,11 +1249,12 @@ engines_service_running() { # args: service
 }
 
 # A data store's container must keep the image it runs: when the files this run reads would give it another one (an
-# override left out, a pin changed), stop before any `up`, so nothing can recreate it on that image.
+# override left out, a pin changed), stop before any `up`, so nothing can recreate it on that image. A stopped one
+# counts too (-a): the combined upgrade's `up` would start it on the new image.
 check_stateful_images() {
   local svc cid running want
   for svc in "${STATEFUL_SERVICES[@]}"; do
-    cid="$(engines_compose ps -q "$svc" 2>/dev/null | head -n 1)"
+    cid="$(engines_compose ps -aq "$svc" 2>/dev/null | head -n 1)"
     [[ -n "$cid" ]] || continue
     running="$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null)" || continue
     want="$(engines_compose config --images "$svc" 2>/dev/null | head -n 1)" || want=""
@@ -1280,6 +1287,19 @@ engines_app_env_differs() { # args: true|false
   [[ "$env" == *$'\n'"HARNESS_ENGINE_RUNS=$1"$'\n'* ]] || return 0
   if [[ "$1" == true && "$env" != *$'\n'"SANDBOX_MODE=broker"$'\n'* ]]; then return 0; fi
   return 1
+}
+
+# Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
+# Compared here and never printed, since the value can be a credential. Not running: nothing to recreate.
+engines_env_differs() { # args: service key value
+  local cid env line val=""
+  cid="$(engines_compose ps -q "$1" 2>/dev/null | head -n 1)"
+  [[ -n "$cid" ]] || return 1
+  env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    [[ "$line" == "$2="* ]] && val="${line#*=}"
+  done <<< "$env"
+  [[ "$val" != "$3" ]]
 }
 
 # The broker reaches Docker only through the proxy, and --no-deps waits for nothing, so each one is started and
@@ -1378,7 +1398,7 @@ engines_build_host_gap() {
 # (which carries them from engine-build-files on) into ENGINES_SRC_DIR, in the repository's layout engine-build.sh reads
 # from its own ../.. (the allowlist and the pipeshub/ package). Nothing is downloaded, so the files are the release's
 # own, verified with the image; docker cp keeps codex/tools the symlink to opencode/tools it is.
-engines_copy_source() { # args: app image
+engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but a build file is missing)
   local image="$1" id cid tmp ok=true
   id="$(docker image inspect "$image" --format '{{.Id}}' 2>/dev/null || true)"
   [[ -n "$id" ]] || return 1
@@ -1396,6 +1416,12 @@ engines_copy_source() { # args: app image
   docker rm -f "$cid" >/dev/null 2>&1 || true
   if ! $ok || [[ ! -f "${tmp}/src/deployment/sandbox-images/engine-build.sh" ]]; then
     rm -rf "$tmp"; return 1
+  fi
+  # An image whose build dropped some of them (a .dockerignore pattern) would fail half-way through a build.
+  if [[ ! -f "${tmp}/src/deployment/sandbox-images/check-build-files.sh" ]] \
+      || ! sh "${tmp}/src/deployment/sandbox-images/check-build-files.sh" "${tmp}/src/backend/python/harness_engines" \
+        "${ENGINE_KINDS[@]}" </dev/null; then
+    rm -rf "$tmp"; return 2
   fi
   printf '%s\n' "$id" >"${tmp}/src/SOURCE_IMAGE"
   rm -rf "$ENGINES_SRC_DIR"
@@ -1478,7 +1504,13 @@ engines_ensure_images() { # args: [build]
     return 1
   fi
   if [[ -z "$src" ]]; then
-    engines_copy_source "$image" || { ENGINES_FAIL="could not copy the engine build files out of ${image}"; return 1; }
+    engines_copy_source "$image" || rc=$?
+    if (( rc == 2 )); then
+      ENGINES_FAIL="${image} lacks some of the engine build files (listed above), so the engine images cannot be built from it; build them on a host with a clone of the repository at the release the app runs and docker load them here (air-gapped-install.md)"
+      return 1
+    elif (( rc != 0 )); then
+      ENGINES_FAIL="could not copy the engine build files out of ${image}"; return 1
+    fi
     src="$ENGINES_SRC_DIR"
   fi
   while IFS= read -r img; do
@@ -1539,13 +1571,37 @@ engines_gvisor_line() { # args: gvisor_state
   esac
 }
 
+# A run that asked for engines and ends before the stack starts leaves them off in .env: say how to finish.
+engines_pending_hint() {
+  if $ENGINES_REQUESTED && [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" != true ]]; then
+    info "Coding engines are off in ${ENV_FILE} until their images are ready: start PipesHub, then run ./install.sh --enable-engines."
+  fi
+}
+
+# Engine settings go on even when gVisor could not be installed (its download failed, no root, Docker Desktop): say so
+# where it is seen, since every engine run is then refused until gVisor is there.
+engines_warn_without_gvisor() {
+  case "$GVISOR_STATE" in present|present:unfiltered) return 0 ;; esac
+  [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-}" == true ]] && return 0
+  warn "Coding engines are on, but gVisor is $(engines_gvisor_line "$GVISOR_STATE")."
+}
+
 # --upgrade --enable-engines and a fresh install that turns them on: the images before the stack starts. A failure
 # does not stop the install: the stack starts with engines off in .env, and the line says how to finish.
 engines_prepare_for_launch() { # args: [build] when the app image is built from this checkout next
+  # The move to the broker fell back to SANDBOX_MODE=docker (migrate_sandbox_to_broker): engines would have no sandbox.
+  if [[ "${SANDBOX_MODE:-}" != broker ]]; then
+    warn "Coding engines: the sandbox broker is not running code on this install (SANDBOX_MODE=${SANDBOX_MODE:-}, see the broker lines above), and engines run only in its sandboxes."
+    engines_set_env HARNESS_ENGINE_RUNS false
+    engines_set_env PIPESHUB_ENGINES off
+    warn "PipesHub starts with coding engines off; once the broker is healthy, ./install.sh --enable-engines turns them on."
+    return 0
+  fi
   if engines_ensure_images "${1:-}"; then
     success "Engine images ready: $(printf '%s' "$ENGINE_IMAGES" | tr '\n' ' ')"
     engines_set_env HARNESS_ENGINE_RUNS true
     engines_set_env PIPESHUB_ENGINES on
+    engines_warn_without_gvisor
   else
     warn "Coding engines: ${ENGINES_FAIL}."
     engines_set_env HARNESS_ENGINE_RUNS false
@@ -2287,8 +2343,8 @@ if $ENGINES_ONLY; then
   SANDBOX_PLAN=broker
   COMPOSE_PROFILES="$(derive_compose_profiles)"
   export COMPOSE_PROFILES
+  _engines_broker_line="The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s; coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
   if ! $_engines_plane_changed; then
-    _engines_broker_line="The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s; coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
     for _svc in "${ENGINES_PLANE_SERVICES[@]}"; do
       engines_service_running "$_svc" && continue
       info "Starting the sandbox broker and its proxies..."
@@ -2300,15 +2356,30 @@ if $ENGINES_ONLY; then
     $_engines_plane_changed || wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
   fi
   engines_set_env COMPOSE_PROFILES "$COMPOSE_PROFILES"
-  # The proxy dropped the app's credential with the move (SEC-A-04): recreate it from the new .env.
-  if $_engines_migrated; then
-    engines_compose up -d --no-deps docker-socket-proxy || die "Could not restart docker-socket-proxy (output above)."
+  # The proxy dropped the app's credential with the move (SEC-A-04): recreate it from the new .env. The running proxy
+  # is what counts: a run that stopped after writing SANDBOX_MODE=broker left it holding the old credential.
+  if $_engines_migrated || engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
+    engines_compose up -d --no-deps docker-socket-proxy \
+      || die "Could not restart docker-socket-proxy (output above); it may still admit the app's old Docker API credential. Coding engines stay off; re-run ./install.sh --enable-engines."
+    if engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
+      die "docker-socket-proxy still runs with the app's Docker API credential after its restart; coding engines stay off. Check DOCKER_PROXY_TOKEN in the compose files this run reads (${COMPOSE_FILES_SHOWN}), then re-run."
+    fi
+    _engines_plane_changed=true
+  fi
+  # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
+  # it starts: a changed value restarts the broker here and the app below.
+  if engines_env_differs sandbox-broker HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+    info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
+    engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
+    wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
+    _engines_plane_changed=true
   fi
 
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 
-  if engines_app_env_differs true; then
+  if engines_app_env_differs true \
+      || engines_env_differs pipeshub-ai HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
     info "Restarting the app with coding engines on..."
     engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
     if wait_service_healthy pipeshub-ai "$HEALTH_WAIT_SECS" 5; then
@@ -2330,6 +2401,7 @@ if $ENGINES_ONLY; then
   else
     success "Coding engines are on."
   fi
+  engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
   exit 0
 fi
@@ -2599,6 +2671,11 @@ if ! ${SKIP_WIZARD:-false}; then
     warn "Coding engines: ${_engines_reason}. They are turned off in the new .env."
   fi
   [[ "$ENGINES_WRITE" == on ]] && ENGINES_REQUESTED=true
+  # On is written only once the images are ready (engines_prepare_for_launch, before the stack starts): until then a
+  # new choice stays pending, so an .env written without a launch (--print-env-only, a declined launch) has them off.
+  # An install that already ran them keeps its lines.
+  ENGINES_ENV_BLOCK="$ENGINES_WRITE"
+  if [[ "$ENGINES_WRITE" == on ]] && ! engines_previously_on; then ENGINES_ENV_BLOCK=""; fi
 
   case "$GRAPH_DB" in
     arango*) DATA_STORE="arangodb" ;;
@@ -2968,7 +3045,7 @@ PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=
 # idle until an org admin turns on Agent harness in Labs (off by default). false: no harness process, route, Labs
 # flag or UI, and the install runs as a release without it.
 AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED}
-$(engines_env_block "$ENGINES_WRITE")
+$(engines_env_block "$ENGINES_ENV_BLOCK")
 
 # ── Security profile ─────────────────────────────────────────────────────────
 # ADR-OPS-07. true: the hardened defaults (stores require credentials, a weak SECRET_KEY is refused, the CSP is
@@ -3340,6 +3417,7 @@ if $FLAG_PRINT_ENV_ONLY; then
   printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
     "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"
   success "Done (--print-env-only mode; not launching)."
+  engines_pending_hint
   if $FLAG_ROTATE_SIGNING_SECRETS; then
     warn "ROTATE_SIGNING_SECRETS is set. Recreate the app container so secrets rotate:"
     warn "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --env-file ${ENV_FILE} up -d --force-recreate --no-deps pipeshub-ai"
@@ -3354,7 +3432,7 @@ if ! $FLAG_YES && ! $FLAG_UPGRADE && ! $FLAG_ROTATE_SIGNING_SECRETS; then
   read -r _launch_reply
   case "${_launch_reply:-Y}" in
     [Yy]*|"") ;;
-    *) info "Aborted. Edit .env if needed, then re-run install.sh."; exit 0 ;;
+    *) info "Aborted. Edit .env if needed, then re-run install.sh."; engines_pending_hint; exit 0 ;;
   esac
 fi
 
@@ -3834,11 +3912,15 @@ pin_release_image() { # args: label image_ref mode check(true|false)
   printf '%s\n' "$pinned"
 }
 
+# The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
+# the exported value to .env's, so a stale one would pull and launch the previous pin.
 env_file_set() { # args: key value; replaces the key's line in .env or appends it, mode 600
   local key="$1" val="$2" tmp
   tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
   { grep -vE "^${key}=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE"
+  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
+  printf -v "$key" '%s' "$val"
+  export "${key?}"
 }
 
 # Check the pulled images and pin their digests in .env. A run that did not

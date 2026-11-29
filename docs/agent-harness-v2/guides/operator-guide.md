@@ -51,7 +51,7 @@ network), under the names the worker runs (`{registry}/{name}` with `HARNESS_ENG
 when missing). It builds the missing ones from a clone of the repository whose allowlist pins exactly those images,
 or else from the build files the app image carries (images from this release on, capability `engine-build-files`),
 copied into `.engines-src/`, so nothing unverified is downloaded; anything else is refused before a setting changes.
-Building needs `python3`, `sha256sum`, `tar` and access to github.com (the pinned engine releases), pypi.org and
+Building needs `curl`, `python3`, `sha256sum`, `tar` and access to github.com (the pinned engine releases), pypi.org and
 registry.npmjs.org; with the images loaded it needs none of them. It refuses while the app it would restart has the
 harness off (`AGENT_HARNESS_WORKER_ENABLED`, in `.env` or exported; `PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade
 --enable-engines` turns both on) or the sandbox broker is unhealthy. When a new install or an upgrade cannot get the

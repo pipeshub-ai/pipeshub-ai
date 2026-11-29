@@ -32,6 +32,13 @@
 #   EN-21 the harness the restart would run must be on
 #   EN-22 an unhealthy sandbox broker stops the run before engines are turned on
 #   EN-23 an exported HARNESS_ENGINE_RUNS does not override the installer's choice
+#   EN-24 an app image that lacks some engine build files is refused; .dockerignore keeps them
+#   EN-25 a launch whose move to the broker falls back to docker leaves engines off
+#   EN-26 a proxy an earlier run left with the app's credential is recreated before engines go on
+#   EN-27 a changed HARNESS_ENGINE_IMAGE_REGISTRY restarts the broker (checked healthy) and the app
+#   EN-28 --upgrade --enable-engines reads the allowlist from the app image it launches, not the previous pin
+#   EN-29 a stopped data store is guarded too
+#   EN-30 engines on without gVisor say so
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -90,13 +97,21 @@ EOF
 
 # The app image's files the installer reads: the allowlist, pipeshub/ and the engine build files.
 make_app_fs() { # args: dir [opencode image] [codex image]
-  local src="$1/app/engine-src/deployment/sandbox-images"
+  local src="$1/app/engine-src/deployment/sandbox-images" name
   write_engine_build "$src/engine-build.sh"
-  mkdir -p "$src/opencode/tools" "$src/codex" "$1/app/python/harness_engines/pipeshub"
+  cp "$COMPOSE_DIR/../sandbox-images/check-build-files.sh" "$src/"
+  mkdir -p "$src/opencode/tools/licenses" "$src/opencode/licenses" "$src/opencode/relay" "$src/codex/licenses" \
+    "$1/app/python/harness_engines/pipeshub"
   echo tool >"$src/opencode/tools/requirements.lock"
+  echo notice >"$src/opencode/tools/licenses/NOTICE.md"
   ln -s ../opencode/tools "$src/codex/tools"
+  printf 'FROM scratch\nCOPY tools/licenses/ /l/\n' >"$src/opencode/Dockerfile"
+  printf 'FROM scratch\n' >"$src/codex/Dockerfile"
+  echo notice >"$src/opencode/licenses/NOTICE.md"
+  echo notice >"$src/codex/licenses/NOTICE.md"
+  echo relay >"$src/opencode/relay/pxh-relay.c"
   allowlist_json "${2:-}" "${3:-}" >"$1/app/python/harness_engines/allowlist.json"
-  echo ph >"$1/app/python/harness_engines/pipeshub/ph.py"
+  for name in ph.py AGENTS.md VERSION install.sh; do echo "$name" >"$1/app/python/harness_engines/pipeshub/$name"; done
   echo nope >"$1/app/python/harness_engines/release.py"
 }
 
@@ -117,6 +132,13 @@ envval() { # args: key envfile default
   v="$(grep -E "^$1=" "$2" | tail -1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/')"
   printf '%s' "${v:-$3}"
 }
+# The image the compose files this call reads give a service: docker-compose.site.yml's pin when it is read.
+config_image() { # args: service
+  if $site && [[ -n "$(awk -v s="$1" '$1 == s {print $2}' "$STATE/config_images.site" 2>/dev/null)" ]]; then
+    awk -v s="$1" '$1 == s {print $2}' "$STATE/config_images.site"; return
+  fi
+  awk -v s="$1" '$1 == s {print $2}' "$STATE/config_images"
+}
 envfile=""; site=false
 if [[ "$1" == compose ]]; then
   shift
@@ -134,28 +156,33 @@ if [[ "$1" == compose ]]; then
     version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
     ps)
       svc="${*: -1}"
+      # -a: stopped containers (STATE/stopped) too.
+      [[ " $* " == *" -a"* ]] && awk -v s="$svc" '$1 == s {print $2}' "$STATE/stopped" 2>/dev/null
       awk -v s="$svc" '$1 == s {print $2}' "$STATE/running"; exit 0 ;;
     config)
-      svc="${*: -1}"
-      if $site && [[ -n "$(awk -v s="$svc" '$1 == s {print $2}' "$STATE/config_images.site" 2>/dev/null)" ]]; then
-        awk -v s="$svc" '$1 == s {print $2}' "$STATE/config_images.site"; exit 0
-      fi
-      awk -v s="$svc" '$1 == s {print $2}' "$STATE/config_images"; exit 0 ;;
+      config_image "${*: -1}"; exit 0 ;;
     up)
       svcs=()
       for a in "${@:2}"; do [[ "$a" == -* ]] || svcs+=("$a"); done
       # A bare `up` starts every service the files define.
       (( ${#svcs[@]} > 0 )) || while read -r a _; do svcs+=("$a"); done <"$STATE/config_images"
       for a in "${svcs[@]}"; do
+        [[ ",${FAIL_UP:-}," != *",$a,"* ]] || { echo "up $a failed" >&2; exit 1; }
         cid="c-$a"
         awk -v s="$a" '$1 != s' "$STATE/running" >"$STATE/running.tmp"; mv "$STATE/running.tmp" "$STATE/running"
         echo "$a $cid" >>"$STATE/running"
-        awk -v s="$a" '$1 == s {print $2}' "$STATE/config_images" >"$STATE/cimage.$cid"
-        if [[ "$a" == pipeshub-ai ]]; then
-          printf 'HARNESS_ENGINE_RUNS=%s\nSANDBOX_MODE=%s\nAGENT_HARNESS_WORKER_ENABLED=%s\n' \
-            "$(envval HARNESS_ENGINE_RUNS "$envfile" false)" "$(envval SANDBOX_MODE "$envfile" docker)" \
-            "$(envval AGENT_HARNESS_WORKER_ENABLED "$envfile" true)" >"$STATE/cenv.$cid"
-        fi
+        config_image "$a" >"$STATE/cimage.$cid"
+        case "$a" in
+          pipeshub-ai)
+            printf 'HARNESS_ENGINE_RUNS=%s\nSANDBOX_MODE=%s\nAGENT_HARNESS_WORKER_ENABLED=%s\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' \
+              "$(envval HARNESS_ENGINE_RUNS "$envfile" false)" "$(envval SANDBOX_MODE "$envfile" docker)" \
+              "$(envval AGENT_HARNESS_WORKER_ENABLED "$envfile" true)" \
+              "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
+          sandbox-broker)
+            printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
+          docker-socket-proxy)
+            printf 'DOCKER_PROXY_TOKEN=%s\n' "$(envval DOCKER_PROXY_TOKEN "$envfile" "")" >"$STATE/cenv.$cid" ;;
+        esac
       done
       exit 0 ;;
     *) exit 0 ;;
@@ -371,6 +398,7 @@ eq "no compose call names docker-compose.yml alone" "$(compose_calls | grep -c -
 lacks "no data store is started or recreated" "$(ups)" "mongodb"
 contains "the summary says engines are on" "$OUT" "Coding engines:  on (HARNESS_ENGINE_RUNS=true)"
 contains "the summary names gVisor" "$OUT" "gVisor (runsc) registered with Docker"
+lacks "and warns of no missing gVisor" "$OUT" "but gVisor is"
 contains "the allowlist is read with the app image's own python, no pull, no network" "$(cat "$DOCKER_LOG")" \
   "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
 eq "no docker run may pull" "$(grep -c '^IMPLICIT-PULL' "$DOCKER_LOG")" "0"
@@ -571,7 +599,8 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 
 echo "== EN-12 the helpers =="
 (
-  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block; do
+  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
+      _unquote get_existing_val env_unquoted; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
   all="sandbox-broker,secret-key-file,agent-harness"
@@ -589,6 +618,15 @@ echo "== EN-12 the helpers =="
     contains "gVisor skip line for ${state#skip:}" "$line" "not installed"
     eq "one line for ${state#skip:}" "$(printf '%s\n' "$line" | wc -l | tr -d ' ')" "1"
   done
+  # .env read as Compose reads it: a key's last line, quotes and comments off.
+  ENV_FILE="$TMP_ROOT/dup.env"
+  printf 'K=a\nK=b\nE=x\nE=\nC="a.yml:b.yml" # site\nU=a.yml:b.yml # site\nS=\x27x y\x27 #c\nH=a#b\n' >"$ENV_FILE"
+  eq "a key written twice is its last line" "$(get_existing_val K "")" "b"
+  eq "a final empty assignment stays empty" "$(get_existing_val E "")$(env_unquoted E)" ""
+  eq "a quoted value with a comment after it" "$(env_unquoted C)" "a.yml:b.yml"
+  eq "an unquoted value with a comment after it" "$(env_unquoted U)" "a.yml:b.yml"
+  eq "a single-quoted value with a comment after it" "$(env_unquoted S)" "x y"
+  eq "a # inside a value is kept" "$(env_unquoted H)" "a#b"
   eq "no engine lines unless engines were turned on or off" "$(engines_env_block "")" ""
   eq "on lines" "$(engines_env_block on | grep -v '^#' | tr '\n' ' ')" "PIPESHUB_ENGINES=on HARNESS_ENGINE_RUNS=true "
   # bzip2/tar: installed with the package manager, or one line naming them.
@@ -623,7 +661,10 @@ rm -f "$WORK/.env"
 RUN_ENV=(PIPESHUB_ENGINES=on)
 run_install --yes --print-env-only
 RUN_ENV=()
-eq "PIPESHUB_ENGINES=on makes the default on" "$(grep -E '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env" | tr '\n' ' ')" "PIPESHUB_ENGINES=on HARNESS_ENGINE_RUNS=true "
+contains "PIPESHUB_ENGINES=on makes the default on" "$OUT" "requested; on once their images are ready"
+eq "but nothing launches, so no engine key is written before the images are ready" "$(grep -cE '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env")" "0"
+contains "and it says how to finish" "$OUT" "start PipesHub, then run ./install.sh --enable-engines"
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
 run_install --reconfigure --yes --print-env-only
 eq "--reconfigure keeps engines on" "$(grep -E '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env" | tr '\n' ' ')" "PIPESHUB_ENGINES=on HARNESS_ENGINE_RUNS=true "
 rm -f "$WORK/.env"*
@@ -796,6 +837,7 @@ echo "COMPOSE_FILE=docker-compose.yml:docker-compose.site.yml" >>"$WORK/.env"
 run_install --upgrade --enable-engines --no-pull
 eq "with COMPOSE_FILE naming it: exits 0" "$RC" "0"
 eq "every compose call reads the saved files and the overrides" "$(compose_calls | grep -vc -- '-f docker-compose.yml -f docker-compose.site.yml -f docker-compose.custom.yml')" "0"
+eq "and the store keeps the image the site file pins" "$(cat "$STATE/cimage.c-qdrant")" "qdrant/qdrant:v1.20.2"
 new_install upgrade-plain repo
 upgrade_ready
 sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"
@@ -854,6 +896,137 @@ RUN_ENV=()
 eq "disable with HARNESS_ENGINE_RUNS=true exported exits 0" "$RC" "0"
 contains "the app restarts with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
 contains "and .env says so" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+
+echo "== EN-24 an app image that lacks some engine build files =="
+new_install partial-files curl
+rm -f "$APP_IMAGE_FS/app/engine-src/deployment/sandbox-images/codex/Dockerfile" \
+  "$APP_IMAGE_FS/app/python/harness_engines/pipeshub/AGENTS.md"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+run_install --enable-engines
+lacks "refused (non-zero exit)" "$RC" "0"
+contains "naming the missing Dockerfile" "$OUT" "codex/Dockerfile"
+contains "and pipeshub/AGENTS.md" "$OUT" "pipeshub/AGENTS.md"
+contains "saying the image cannot build them" "$OUT" "lacks some of the engine build files"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+eq ".env is unchanged" "$(same_env)" "same"
+eq "the incomplete copy is not kept" "$( [[ ! -e "$WORK/.engines-src" ]] && echo none)" "none"
+REPO_ROOT="$(cd "$COMPOSE_DIR/../.." && pwd)"
+if sh "$REPO_ROOT/deployment/sandbox-images/check-build-files.sh" "$REPO_ROOT/backend/python/harness_engines" >/dev/null 2>&1; then
+  pass "the checkout holds every build file of every engine with an image directory"
+else
+  fail "the checkout holds every build file of every engine with an image directory"
+fi
+# Docker applies the last matching .dockerignore line: each exception must follow the patterns that drop its files.
+_drop="$(grep -nxE '\*\*/(\*\.md|Dockerfile\*|LICENSE\*|README\*)' "$REPO_ROOT/.dockerignore" | tail -n 1 | cut -d: -f1)"
+for _pat in '!deployment/sandbox-images/*/Dockerfile' '!deployment/sandbox-images/*/licenses/**' \
+    '!deployment/sandbox-images/opencode/tools/licenses/**' '!backend/python/harness_engines/pipeshub/AGENTS.md'; do
+  _n="$(grep -nxF -- "$_pat" "$REPO_ROOT/.dockerignore" | tail -n 1 | cut -d: -f1)"
+  if [[ -n "$_n" && -n "$_drop" ]] && (( _n > _drop )); then pass ".dockerignore keeps $_pat"; else fail ".dockerignore keeps $_pat"; fi
+done
+contains "the app image build runs the check" "$(cat "$REPO_ROOT/Dockerfile")" \
+  "RUN sh /app/engine-src/deployment/sandbox-images/check-build-files.sh /app/python/harness_engines"
+
+echo "== EN-25 a launch whose move to the broker falls back to docker leaves engines off =="
+new_install migrate-fails repo
+upgrade_ready
+sed -i.bak -e 's/^SANDBOX_MODE=broker$/SANDBOX_MODE=docker/' -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=graph-neo4j,sandbox/' \
+  -e 's/^DOCKER_PROXY_TOKEN=$/DOCKER_PROXY_TOKEN=apptoken/' "$WORK/.env" && rm -f "$WORK/.env.bak"
+awk '$1 != "sandbox-broker" && $1 != "egress-proxy"' "$STATE/running" >"$STATE/r" && mv "$STATE/r" "$STATE/running"
+printf 'HARNESS_ENGINE_RUNS=false\nSANDBOX_MODE=docker\n' >"$STATE/cenv.c-pipeshub-ai"
+RUN_ENV=(BROKER_HEALTH=unhealthy)
+run_install --upgrade --enable-engines --no-pull
+RUN_ENV=()
+eq "the upgrade goes on" "$RC" "0"
+contains "code execution stays on docker" "$(cat "$WORK/.env")" $'\nSANDBOX_MODE=docker'
+contains "engines stay off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+contains "the app starts with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
+contains "naming the broker as the reason" "$OUT" "the sandbox broker is not running code on this install"
+eq "and builds nothing" "$(cat "$BUILD_LOG")" ""
+lacks "and never says they are on" "$OUT" "on (HARNESS_ENGINE_RUNS=true)"
+
+echo "== EN-26 a proxy left with the app's credential by an earlier run is recreated first =="
+new_install proxy-retry repo
+# An earlier run wrote SANDBOX_MODE=broker and cleared DOCKER_PROXY_TOKEN, then could not recreate the proxy.
+printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+RUN_ENV=(FAIL_UP=docker-socket-proxy)
+run_install --enable-engines
+RUN_ENV=()
+lacks "the proxy cannot be recreated: refused" "$RC" "0"
+contains "saying it may still admit the old credential" "$OUT" "may still admit the app's old Docker API credential"
+eq "engines stay off in .env" "$(same_env)" "same"
+lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+: >"$DOCKER_LOG"
+run_install --enable-engines
+eq "a retry exits 0" "$RC" "0"
+eq "it recreates the proxy, then the app" "$(ups | tr '\n' '|')" "-d --no-deps docker-socket-proxy|-d --no-deps pipeshub-ai|"
+eq "the proxy runs without the app's credential" "$(cat "$STATE/cenv.c-docker-socket-proxy")" "DOCKER_PROXY_TOKEN="
+lacks "no credential is printed" "$OUT" "apptoken"
+
+echo "== EN-27 a changed HARNESS_ENGINE_IMAGE_REGISTRY restarts the broker and the app =="
+REG2="registry.new:5000/pxh"
+new_install registry-change curl
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
+  >"$STATE/cenv.c-pipeshub-ai"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
+RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
+run_install --enable-engines
+eq "exits 0" "$RC" "0"
+eq "the broker restarts, then the app" "$(ups | tr '\n' '|')" "-d --no-deps sandbox-broker|-d --no-deps pipeshub-ai|"
+contains "the broker allows the new names" "$(cat "$STATE/cenv.c-sandbox-broker")" "HARNESS_ENGINE_IMAGE_REGISTRY=$REG2"
+contains "the app asks for them" "$(app_env)" "HARNESS_ENGINE_IMAGE_REGISTRY=$REG2"
+: >"$DOCKER_LOG"
+run_install --enable-engines
+RUN_ENV=()
+eq "a second run restarts nothing" "$(ups)" ""
+new_install registry-sick curl
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
+printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
+run_install --enable-engines
+RUN_ENV=()
+eq "with a healthy broker the new registry turns engines on" "$RC" "0"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=old\n' >"$STATE/cenv.c-sandbox-broker"
+: >"$DOCKER_LOG"
+RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org" BROKER_HEALTH=unhealthy)
+run_install --enable-engines
+RUN_ENV=()
+lacks "a broker that is unhealthy after its restart: refused" "$RC" "0"
+lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+
+echo "== EN-28 --upgrade --enable-engines reads the allowlist from the app image it launches =="
+new_install pin-sync repo
+upgrade_ready
+echo "PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.3.0@sha256:0ld" >>"$WORK/.env"
+run_install --upgrade --enable-engines --no-pull
+eq "exits 0" "$RC" "0"
+lacks "the previous pin is neither read nor launched" "$(cat "$DOCKER_LOG")" "sha256:0ld"
+contains "the allowlist comes from the image the new pin names" "$(cat "$DOCKER_LOG")" \
+  "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
+
+echo "== EN-29 a stopped data store is guarded too =="
+new_install stopped-store repo
+upgrade_ready
+awk '$1 != "qdrant"' "$STATE/running" >"$STATE/r" && mv "$STATE/r" "$STATE/running"
+echo "qdrant c-qdrant" >"$STATE/stopped"
+sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+run_install --upgrade --enable-engines --no-pull
+lacks "refused (non-zero exit)" "$RC" "0"
+contains "naming the stopped store" "$OUT" "qdrant runs qdrant/qdrant:v1.20.2"
+eq "before any up" "$(ups)" ""
+eq "or any write to .env" "$(same_env)" "same"
+
+echo "== EN-30 engines on without gVisor say so =="
+new_install no-gvisor repo
+RUN_ENV=('RUNTIMES_JSON={"runc":{"path":"runc"}}' PIPESHUB_GVISOR=skip)
+run_install --enable-engines
+RUN_ENV=()
+eq "exits 0" "$RC" "0"
+contains "with a warning that engine runs are refused" "$OUT" "Coding engines are on, but gVisor is not installed"
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi
