@@ -589,7 +589,8 @@ class CodeGraphMixin(PgBase):
         return [f"{r['coll']}/{r['key']}" for r in rows]
 
     async def delete_edges_by_source_keys(self, source_keys: list[str], edge_collection: str, filters: dict[str, Any] | None = None,
-                                          transaction: str | None = None, exclude: dict[str, Any] | None = None) -> int:
+                                          transaction: str | None = None, exclude: dict[str, Any] | None = None,
+                                          older_than: dict[str, int] | None = None) -> int:
         org = current_org_id()
         if not source_keys:
             return 0
@@ -597,6 +598,8 @@ class CodeGraphMixin(PgBase):
         keys, vals, ins = _filters(filters)
         ex_keys = [_field(k) for k in (exclude or {})]
         ex_vals = [_j(v) for v in (exclude or {}).values()]      # a missing property keeps the edge
+        old_keys = [_field(k) for k in (older_than or {})]
+        old_vals = [int(v) for v in (older_than or {}).values()]
         pcolls, kind = _edge_scope(edge_collection)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_source_keys */ WITH d AS (DELETE FROM graph.edges e
             USING unnest($3::text[], $4::text[]) s(c, i) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_id = s.i AND (s.c = '' OR e.from_coll = s.c)
@@ -604,7 +607,8 @@ class CodeGraphMixin(PgBase):
             AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = e.doc->f.key))
             AND NOT (cardinality($9::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($9::text[], $10::text[]) x(k, v) WHERE e.doc->x.k = x.v::jsonb))
-            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals), transaction, write=True) or 0)
+            AND NOT EXISTS (SELECT 1 FROM unnest($11::text[], $12::bigint[]) o(k, v) WHERE (e.doc->>o.k)::bigint >= o.v)
+            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals, old_keys, old_vals), transaction, write=True) or 0)
 
     async def delete_edges_touching_nodes(self, node_keys: list[str], node_collection: str, edge_collection: str, transaction: str | None = None) -> int:
         org = current_org_id()

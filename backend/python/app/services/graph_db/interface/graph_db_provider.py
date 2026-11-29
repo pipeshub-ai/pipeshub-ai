@@ -2160,11 +2160,14 @@ class IGraphDBProvider(ABC):
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         """Delete filtered edges originating from any requested node.
 
         ``exclude`` keeps the edges whose field holds that value; an edge
-        without the field is not kept.
+        without the field is not kept. ``older_than`` deletes only edges whose
+        numeric field is below the given value (an edge without the field
+        qualifies): a delete that must not reach edges a newer build wrote.
         """
         pass
 

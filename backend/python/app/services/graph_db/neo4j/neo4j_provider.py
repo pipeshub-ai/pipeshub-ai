@@ -4521,6 +4521,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         if not source_keys:
             return 0
@@ -4532,6 +4533,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 # `<>` on a missing property is null, which would keep the edge.
                 conditions.append(f"(rel.{field} IS NULL OR rel.{field} <> $exclude_{field})")
                 parameters[f"exclude_{field}"] = value
+            for field, value in (older_than or {}).items():
+                conditions.append(f"(rel.{field} IS NULL OR rel.{field} < $older_{field})")
+                parameters[f"older_{field}"] = value
             parameters["source_ids"] = source_ids
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             query = f"""

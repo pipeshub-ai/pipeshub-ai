@@ -5748,6 +5748,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         if not source_keys:
             return 0
@@ -5761,6 +5762,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         for field_name, value in (exclude or {}).items():
             parameter = f"exclude_{field_name}"
             conditions.append(f"edge.{field_name} != @{parameter}")
+            bind_vars[parameter] = value
+        for field_name, value in (older_than or {}).items():
+            parameter = f"older_{field_name}"
+            conditions.append(f"(edge.{field_name} == null OR edge.{field_name} < @{parameter})")
             bind_vars[parameter] = value
         query = f"""
         FOR edge IN {edge_collection}

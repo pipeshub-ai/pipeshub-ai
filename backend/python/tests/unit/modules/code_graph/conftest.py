@@ -108,7 +108,7 @@ class FakeGraphProvider:
         })
 
     async def delete_edges_by_source_keys(
-        self, source_keys, edge_collection, filters=None, transaction=None, exclude=None,
+        self, source_keys, edge_collection, filters=None, transaction=None, exclude=None, older_than=None,
     ) -> int:
         sources = set(source_keys)
         keep, removed = [], 0
@@ -120,6 +120,7 @@ class FakeGraphProvider:
                     for field, value in (filters or {}).items()
                 )
                 and not any(edge.get(field) == value for field, value in (exclude or {}).items())
+                and all(edge.get(field) is None or edge[field] < value for field, value in (older_than or {}).items())
             )
             if matches:
                 removed += 1

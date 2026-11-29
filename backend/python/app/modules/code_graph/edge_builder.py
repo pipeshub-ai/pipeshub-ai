@@ -224,6 +224,8 @@ class EdgeBuildResult:
     # Blocks whose externalRefs this build rewrote: only those whose list changed.
     external_refs_written: int = 0
     duration_s: float = 0.0
+    # Files a bounded build left alone (unreadable facts): they keep their edges and join the next selection.
+    skipped_files: list[str] = field(default_factory=list)
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
@@ -3413,7 +3415,8 @@ async def _records_pointing_into(
 
 async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
                                  record_group_id: str, source_keys: list[str],
-                                 build_id: str) -> int:
+                                 build_id: str, written_before: int | None = None,
+                                 fence: Callable[[], Awaitable[None]] | None = None) -> int:
     """Remove the code_graph edges sourced by the re-resolved files that this
     build (``build_id``) did not write.
 
@@ -3425,6 +3428,8 @@ async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
 
     removed = 0
     for chunk in _chunks(source_keys, 2000):
+        if fence is not None:
+            await fence()
         removed += await graph_provider.delete_edges_by_source_keys(
             source_keys=chunk,
             edge_collection=CollectionNames.RECORD_LINKS.value,
@@ -3434,5 +3439,7 @@ async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
                 "recordGroupId": record_group_id,
             },
             exclude={"buildId": build_id},
+            # An owner whose lease lapsed mid-pass must not remove what the next owner has written since.
+            **({"older_than": {"updatedAtTimestamp": written_before}} if written_before is not None else {}),
         )
     return removed

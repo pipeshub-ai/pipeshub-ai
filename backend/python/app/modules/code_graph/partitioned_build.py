@@ -89,6 +89,12 @@ async def build_partitioned_edges(
     scratch: ScratchStore | None = None,
     scratch_factory: Callable[[], ScratchStore] | None = None,
     budget: BuildBudget | None = None,
+    touched_record_ids: set[str] | None = None,
+    deleted_names: set[str] = frozenset(),
+    prior_selection: set[str] | None = None,
+    prior_skipped: set[str] = frozenset(),
+    persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
+    max_persisted_selection: int = 50_000,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
 ) -> EdgeBuildResult:
@@ -125,6 +131,8 @@ async def build_partitioned_edges(
     del pairs
     phase('blocks indexed', blocks=len(index.rows), files=len(order))
     chosen = set(order) if selection is None else set(selection)
+    full = selection is None and touched_record_ids is None
+    started_ms = int(time.time() * 1000)
     build_id = None
     result = eb.EdgeBuildResult(blocks=len(index.rows), files_total=len(order))
 
@@ -139,11 +147,13 @@ async def build_partitioned_edges(
             repo_globals.apply(b.imports)
         return b
 
+    unreadable: set[str] = set()   # files whose stored facts could not be read: they keep the edges they have
+
     async def facts_for(records: set[str]) -> dict[str, object]:
         """Load the records' full facts into the index; returns the rows to put back afterwards."""
         keep = {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
-        await eb._load_facts(facts_source, index, org_id, {r for r in records if r in index.blocks_by_record},
-                             eb.EdgeBuildResult(), log)
+        unreadable.update(await eb._load_facts(
+            facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
         return keep
 
     def restore(keep: dict[str, object]) -> None:
@@ -156,6 +166,27 @@ async def build_partitioned_edges(
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
     repo_globals.apply(probe.imports)
     shared.extend((probe.imports, probe._by_record_name))
+
+    if touched_record_ids is not None and selection is None:
+        # Taken once, from the previous build's edges, before any write; kept durably so a retry can take the union.
+        touched = set(touched_record_ids)
+        changed = await eb._names_changed_by(graph_provider, index, org_id, touched) | set(deleted_names)
+        chosen = await asyncio.to_thread(eb._select_reresolve_set, index, touched, changed)
+        if touched:
+            chosen |= await eb._records_pointing_into(graph_provider, index, org_id, record_group_id, touched)
+        dropped = await eb._type_imports_dropped(graph_provider, index, probe.imports, touched)
+        chosen = await asyncio.to_thread(eb._with_impl_partners, index, chosen, touched, changed, dropped)
+        chosen |= eb._under_changed_ts_configs(ts_configs, files.paths, touched, set(deleted_names))
+    if not full:
+        chosen |= (set(prior_selection or ()) | set(prior_skipped))
+    if persist_selection is not None:
+        too_big = len(chosen) > max_persisted_selection
+        if too_big:
+            chosen, full = set(order), True       # a selection this size is rebuilt in full rather than kept
+        await persist_selection(["*"] if full else sorted(chosen))
+    result.files_touched = len(touched_record_ids or ())
+    result.files_reresolved = len(chosen)
+    skipped: set[str] = set()
 
     phase('repo globals taken')
     async def unit_files(default: int) -> int:
@@ -187,6 +218,15 @@ async def build_partitioned_edges(
         if unit:
             unit.close()
 
+    # Decided before the first write: a store that cannot serve a fifth of the files is presumed down.
+    with_blocks = chosen & set(order)
+    unknown = unreadable & chosen
+    if unknown and len(unknown) >= eb._MIN_MISSING_FACTS_TO_ABORT \
+            and len(unknown) > eb._MAX_MISSING_FACTS_SHARE * len(with_blocks):
+        raise eb.EdgeBuildAbortedError(
+            f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
+    chosen -= unknown
+    result.facts_missing = len(unknown)
     now = int(time.time() * 1000)
     start = 0
     while start < len(order):                                      # phase 4
@@ -227,5 +267,7 @@ async def build_partitioned_edges(
     if build_id is not None:                                      # phase 5
         await fence()
         result.edges_removed = await eb._delete_previous_edges(
-            graph_provider, org_id, record_group_id, eb._source_keys_for(index, chosen), build_id)
+            graph_provider, org_id, record_group_id, eb._source_keys_for(index, chosen), build_id,
+            written_before=started_ms, fence=fence)
+    result.skipped_files = sorted(skipped | unknown)
     return result
