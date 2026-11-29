@@ -594,3 +594,11 @@ async def test_a_minified_body_under_dist_is_left_out_but_a_long_line_elsewhere_
     assert type(recs.get("dist/app.js")).__name__ != "CodeFileRecord"
     assert type(recs["dist/tool.js"]).__name__ == "CodeFileRecord" and type(recs["build/config/gen.py"]).__name__ == "CodeFileRecord"
     assert type(recs["src/data.js"]).__name__ == "CodeFileRecord"
+
+
+def test_a_head_read_that_failed_does_not_make_an_admitted_file_generated():
+    from app.connectors.sources.local_repo import code_rule
+
+    for rel in ("dist/tool.js", "build/config/gen.py", "src/app.py"):
+        assert code_rule.decide(rel, lambda: None)[0] is True, rel  # the file is kept; the read fails visibly later
+    assert code_rule.decide("gen/x.py", lambda: None)[0] is False  # a look-alike name that cannot be read stays out
