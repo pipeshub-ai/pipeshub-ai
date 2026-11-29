@@ -241,8 +241,7 @@ def test_no_statement_of_the_versioned_rows_scans_a_table(base):
     repo = mk(base)
     repo.store([e(f"d{i % 7}/f{i}.py", f"{i}\n") for i in range(300)])
     repo.commit()
-    for i in range(0, 300, 3):
-        repo.store([e(f"d{i % 7}/f{i}.py", f"changed {i}\n")])
+    repo.store([e(f"d{i % 7}/f{i}.py", f"changed {i}\n") for i in range(0, 300, 3)])
     repo.commit()
     statements = {
         "delta read of rows": ("SELECT path FROM files WHERE born > ? AND born <= ?", (1, 2)),
@@ -370,3 +369,136 @@ def test_a_database_of_a_newer_release_is_not_touched(base):
     with pytest.raises(store.StoreError) as exc:
         reopen(base).manifest()
     assert exc.value.reason == "state_unreadable"
+
+
+# ---- fixes from QA round 1 -----------------------------------------------------------------------------------------------------------------
+def tree_of(repo):
+    t = repo.current_tree()
+    return {str(f.relative_to(t)): hashlib.sha256(f.read_bytes()).hexdigest() for f in t.rglob("*") if f.is_file()}
+
+
+def snapshot_of(repo, g):
+    return {p: s for p, s, _size, _m in repo.snapshot_entries(g, page=3)}
+
+
+def test_a_push_that_lands_while_a_commit_builds_leaves_the_new_generations_snapshot_equal_to_its_tree(base, monkeypatch):
+    import threading
+
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n"), e("b.py", "b1\n"), e("c.py", "c1\n")])
+    repo.commit()
+    repo.store([e("b.py", "b2\n")])
+    real = store.Repo._build_generation
+    built, release = threading.Event(), threading.Event()
+
+    def hold_after_the_rows_were_read(self, db, progress=None):
+        out = real(self, db, progress)
+        built.set()
+        assert release.wait(60)
+        return out
+
+    monkeypatch.setattr(store.Repo, "_build_generation", hold_after_the_rows_were_read)
+    status = repo.request_commit()
+    assert built.wait(30)
+    repo.store([e("a.py", "a2\n")])  # a push that lands after the build read its rows: a.py is replaced, c.py removed
+    repo.diff([], False, ["c.py"])
+    release.set()
+    assert repo.wait_commit(status["epoch"], 60)
+    monkeypatch.undo()
+    g = repo.generation()
+    assert tree_of(repo) == {"a.py": sha("a1\n"), "b.py": sha("b2\n"), "c.py": sha("c1\n")}  # what the build placed
+    assert snapshot_of(repo, g) == tree_of(repo)  # and the snapshot of that generation says the same: a.py and c.py are not dropped
+    repo.commit()  # the next commit publishes the push
+    assert snapshot_of(repo, repo.generation()) == tree_of(repo) == {"a.py": sha("a2\n"), "b.py": sha("b2\n")}
+
+
+def test_a_path_uploaded_again_during_its_own_build_is_read_at_the_version_the_build_served(base, monkeypatch):
+    import threading
+
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n")])
+    repo.commit()
+    repo.store([e("a.py", "a2\n")])
+    real = store.Repo._build_generation
+    built, release = threading.Event(), threading.Event()
+
+    def hold(self, db, progress=None):
+        out = real(self, db, progress)
+        built.set()
+        assert release.wait(60)
+        return out
+
+    monkeypatch.setattr(store.Repo, "_build_generation", hold)
+    status = repo.request_commit()
+    assert built.wait(30)
+    repo.store([e("a.py", "a3\n")])  # the row the build placed (a2) is replaced before it is marked
+    release.set()
+    assert repo.wait_commit(status["epoch"], 60)
+    monkeypatch.undo()
+    assert tree_of(repo) == {"a.py": sha("a2\n")} and snapshot_of(repo, repo.generation()) == {"a.py": sha("a2\n")}
+    repo.commit()
+    assert snapshot_of(repo, repo.generation()) == tree_of(repo) == {"a.py": sha("a3\n")}
+
+
+def test_a_path_the_earlier_release_uploaded_and_did_not_commit_is_in_the_rederived_generation_as_the_tree_serves_it(base):
+    repo = mk(base)
+    repo.store([e(f"f{i}.py", f"v1 {i}\n") for i in range(6)])
+    repo.commit()
+    prior = earlier(base)
+    prior.store([{"path": "f1.py", "sha256": sha("v2 1\n"), "content": "v2 1\n"}])  # staged by the earlier release, not committed
+    again = reopen(base)
+    again.manifest()
+    assert snapshot_of(again, again.generation()) == tree_of(again)  # the re-derived generation equals what is served
+    assert snapshot_of(again, again.generation())["f1.py"] == sha("v1 1\n")
+    again.commit()
+    assert snapshot_of(again, again.generation())["f1.py"] == sha("v2 1\n") == tree_of(again)["f1.py"]
+
+
+def test_two_rows_for_one_path_are_refused_across_a_page_boundary(base):
+    repo = mk(base)
+    repo.store([e(f"p{i}.py", f"{i}\n") for i in range(4)])
+    repo.commit()
+    with repo._db().tx() as conn:
+        conn.execute("INSERT INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES ('p2.py', ?, 1, 0, 0, 0, NULL)", (sha("x"),))
+    for page in (1, 2, 3, 5):
+        with pytest.raises(store.StoreError):
+            list(repo.snapshot_entries(repo.generation(), page=page))
+
+
+def test_the_repair_pass_looks_at_a_bounded_number_of_rows_from_a_cursor(base):
+    repo = mk(base)
+    repo.store([e(f"f{i}.py", f"{i}\n") for i in range(5)])
+    repo.commit()
+    for i in range(5):
+        repo._object(sha(f"{i}\n")).unlink()
+    assert [repo.repair_objects(scan=2), repo.repair_objects(scan=2), repo.repair_objects(scan=2)] == [2, 2, 1]  # 2 + 2 + 1, then it wraps
+    assert repo.repair_objects(scan=2) == 0
+
+
+def test_the_object_sweep_moves_on_from_a_cursor_and_holds_no_lock_between_folders(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "keep\n")])
+    repo.commit()
+    orphans = [f"orphan {i}\n" for i in range(12)]
+    for text in orphans:  # objects no batch ever named, in different folders
+        obj = repo._object(sha(text))
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        obj.write_text(text)
+    locks = []
+    real = store.Repo._take_build_lock
+    monkeypatch.setattr(store.Repo, "_take_build_lock", lambda self: (locks.append(1), real(self))[1])
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(store, "_monotonic", lambda: next(ticks))
+    first = repo._sweep_objects(until=4)  # time for about three folders
+    with repo._db().read() as conn:
+        cursor = ManifestDB.get_meta(conn, "sweep_cursor")
+    assert 0 < first < 12 and cursor
+    fd = real(repo)  # no lock is held between passes (or folders)
+    assert fd is not None
+    import os
+
+    os.close(fd)
+    total = first
+    for _ in range(40):
+        total += repo._sweep_objects(until=next(ticks) + 4)
+    assert total == 12 and repo._object(sha("keep\n")).is_file()  # every orphan went, the committed object stayed

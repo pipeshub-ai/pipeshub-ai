@@ -175,13 +175,13 @@ class ManifestDB:
 
         The committed rows born by ``g``, and the versions in ``history`` that were live at ``g`` (born by it, not yet died, or died after it). A
         staged or missing row is never part of a snapshot. Two rows for one path in a page mean the rows are wrong, and the caller must not go on."""
+        # One row more than the page: two rows for one path are adjacent in this order, and a pair split by the page's edge is caught by it.
         rows = conn.execute(
             "SELECT path, sha, size, mtime_ns FROM files WHERE state = 0 AND born <= ?1 AND path > ?2 "
             "UNION ALL SELECT path, sha, size, mtime_ns FROM history WHERE born <= ?1 AND (died IS NULL OR died > ?1) AND path > ?2 "
-            "ORDER BY path LIMIT ?3", (g, after, limit)).fetchall()
-        seen: set[str] = set()
-        for row in rows:
-            if row[0] in seen:
-                raise ValueError(f"two rows for {row[0]!r} at generation {g}")
-            seen.add(row[0])
+            "ORDER BY path LIMIT ?3", (g, after, limit + 1)).fetchall()
+        for first, second in zip(rows, rows[1:]):
+            if first[0] == second[0]:
+                raise ValueError(f"two rows for {first[0]!r} at generation {g}")
+        rows = rows[:limit]
         return [(r[0], r[1], int(r[2]), int(r[3])) for r in rows]

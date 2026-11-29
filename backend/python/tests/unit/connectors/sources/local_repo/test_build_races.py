@@ -80,7 +80,9 @@ def test_a_build_whose_object_vanished_is_repeated_not_failed(repo, monkeypatch)
         if not calls:
             calls.append(1)
             self.diff([], False, ["b.py"])  # the row goes while the build reads its snapshot
-            raise store.StoreError("staged_bytes_missing")
+            error = store.StoreError("staged_bytes_missing")
+            error.path, error.sha = "b.py", sha("1\n")  # the row it named, which the diff has just removed
+            raise error
         return real(self, db, progress)
 
     monkeypatch.setattr(store.Repo, "_build_generation", losing)
@@ -248,3 +250,66 @@ def test_a_summary_left_stale_by_a_crash_is_rebuilt_at_start(repo):
     assert repo.budget().held != good
     store.janitor_all(base, revalidate=True)
     assert repo.budget().held == good
+
+
+def test_a_build_is_repeated_as_often_as_rows_keep_changing_under_it_and_fails_only_for_bytes_that_were_lost(repo, monkeypatch):
+    repo.store([e("a.py", "v0\n")])
+    real = store.Repo._build_generation
+    calls = []
+
+    def churn(self, db, progress=None):
+        n = len(calls)
+        if n < 6:  # six builds in a row lose their object to a push that replaced the row
+            calls.append(n)
+            named = sha(f"v{n}\n")
+            self.store([e("a.py", f"v{n + 1}\n")])
+            error = store.StoreError("staged_bytes_missing")
+            error.path, error.sha = "a.py", named
+            raise error
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", churn)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 120)  # no fixed count of attempts: every repeat followed a row that was gone
+    assert repo.commit_status()["state"] == "idle" and tree_map(repo)["a.py"] == b"v6\n"
+
+
+def test_bytes_that_are_lost_while_their_row_is_still_staged_fail_the_build_at_once(repo, monkeypatch):
+    repo.store([e("a.py", "v0\n")])
+    attempts = []
+    real = store.Repo._build_generation
+
+    def lose(self, db, progress=None):
+        attempts.append(1)
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", lose)
+    repo._object(sha("v0\n")).unlink()
+    status = repo.request_commit()
+    with pytest.raises(store.StoreError) as exc:
+        repo.wait_commit(status["epoch"], 60)
+    assert exc.value.reason == "staged_bytes_missing" and len(attempts) == 1
+
+
+def test_a_build_waits_for_the_build_lock_a_diff_or_janitor_holds_instead_of_giving_up(repo):
+    repo.store([e("a.py", "1\n")])
+    fd = repo._take_build_lock()  # what a diff's probe, a janitor or another process's build holds
+    assert fd is not None
+    status = repo.request_commit()
+    time.sleep(0.4)
+    assert repo.commit_status()["committedEpoch"] == 0 and repo.commit_status()["state"] != "failed"  # waiting, not exited
+    import os
+
+    os.close(fd)
+    assert repo.wait_commit(status["epoch"], 60)
+    assert tree_map(repo) == {"a.py": b"1\n"}
+
+
+def test_the_janitor_leaves_a_repository_whose_commit_is_waiting_for_its_build(repo, gate):
+    started, release = gate
+    repo.store([e("a.py", "1\n")])
+    status = repo.request_commit()
+    assert started.wait(30)
+    assert repo.janitor() == {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}  # it did not take the build lock or the repository lock
+    release.set()
+    assert repo.wait_commit(status["epoch"], 120)

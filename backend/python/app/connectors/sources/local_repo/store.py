@@ -499,25 +499,51 @@ class Repo:
         every committed row is born at it, every version still pending in ``history`` died at it, every lease is deleted (their renewal is refused,
         and a sync that held one fails without deleting anything), the counters are recounted, ``committedAt`` and ``codeChangedAt`` take the larger
         of the two stores, and a full sync is asked for (the delta a cursor could give is not to be trusted)."""
-        with self._lock, db.tx() as conn:
-            g = max(ManifestDB.generation(conn), int(stored.get("generation", 0))) + 1
-            conn.execute("UPDATE files SET born = ? WHERE state = ?", (g, COMMITTED))
-            conn.execute("UPDATE history SET died = ? WHERE died IS NULL", (g,))
-            conn.execute("DELETE FROM pins")
-            conn.execute("DELETE FROM sync_cursor")  # a cursor's generation no longer names what it read
-            count, total = ManifestDB.recount(conn)
-            ManifestDB.set_meta(conn, "file_count", count)
-            ManifestDB.set_meta(conn, "total_bytes", total)
-            for key, name in (("committedAt", "c_committed_at"), ("codeChangedAt", "c_code_changed_at")):
-                kept = int(json.loads(ManifestDB.get_meta(conn, name, "0") or 0))
-                ManifestDB.set_meta(conn, name, json.dumps(max(kept, int(stored.get(key, 0) or 0))))
-            if stored.get("pendingCodeChange"):
-                ManifestDB.set_meta(conn, "c_pending_code_change", json.dumps(stored["pendingCodeChange"]))
-            ManifestDB.set_meta(conn, "c_generation", json.dumps(g))
-            ManifestDB.set_meta(conn, "full_sync_reason", "earlier_writer")
-            ManifestDB.set_meta(conn, "e1_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
-            ManifestDB.set_meta(conn, "e1_epoch", ManifestDB.get_meta(conn, "committed_epoch", "0"))
-            ManifestDB.set_meta(conn, "e1_repo_generation", int(stored.get("generation", 0)))
+        with self._lock:
+            # What the tree serves is what the new generation must equal. A path the earlier release uploaded again and did not commit is a
+            # staged (or missing) row over a committed version it never kept: its served version is read from the tree and kept in history.
+            served: list[tuple[str, str, int, int]] = []
+            current = self.current_tree()
+            with db.read() as conn:
+                others = [r[0] for r in conn.execute("SELECT path FROM files WHERE state != ?", (COMMITTED,))]
+            for path in others:
+                src = current / path if current else None
+                if src is not None and src.is_file() and not src.is_symlink():
+                    data = src.read_bytes()
+                    digest = hashlib.sha256(data).hexdigest()
+                    obj = self._object(digest)
+                    if not obj.is_file():
+                        obj.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            os.link(src, obj)
+                        except OSError:
+                            _clone_or_copy(src, obj)
+                    served.append((path, digest, len(data), src.stat().st_mtime_ns))
+            with db.tx() as conn:
+                self._rederive_rows(conn, stored, served)
+
+    def _rederive_rows(self, conn: sqlite3.Connection, stored: dict[str, Any], served: list[tuple[str, str, int, int]]) -> None:
+        g = max(ManifestDB.generation(conn), int(stored.get("generation", 0))) + 1
+        conn.execute("UPDATE files SET born = ? WHERE state = ?", (g, COMMITTED))
+        conn.execute("UPDATE history SET died = ? WHERE died IS NULL", (g,))  # what was pending before the rollback is over
+        for path, digest, size, mtime in served:  # and what the tree serves with no committed row to say so is read from history at g
+            conn.execute("INSERT OR REPLACE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                         (path, digest, size, budget.physical(size), mtime, g))
+        conn.execute("DELETE FROM pins")
+        conn.execute("DELETE FROM sync_cursor")  # a cursor's generation no longer names what it read
+        count, total = ManifestDB.recount(conn)
+        ManifestDB.set_meta(conn, "file_count", count)
+        ManifestDB.set_meta(conn, "total_bytes", total)
+        for key, name in (("committedAt", "c_committed_at"), ("codeChangedAt", "c_code_changed_at")):
+            kept = int(json.loads(ManifestDB.get_meta(conn, name, "0") or 0))
+            ManifestDB.set_meta(conn, name, json.dumps(max(kept, int(stored.get(key, 0) or 0))))
+        if stored.get("pendingCodeChange"):
+            ManifestDB.set_meta(conn, "c_pending_code_change", json.dumps(stored["pendingCodeChange"]))
+        ManifestDB.set_meta(conn, "c_generation", json.dumps(g))
+        ManifestDB.set_meta(conn, "full_sync_reason", "earlier_writer")
+        ManifestDB.set_meta(conn, "e1_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
+        ManifestDB.set_meta(conn, "e1_epoch", ManifestDB.get_meta(conn, "committed_epoch", "0"))
+        ManifestDB.set_meta(conn, "e1_repo_generation", int(stored.get("generation", 0)))
 
     def _take_in_legacy(self, db: ManifestDB, legacy: Path) -> None:
         """Make the database authoritative over ``files.json``, importing it first when the database has not seen this exact file.
@@ -884,6 +910,14 @@ class Repo:
             raise StoreError(status["reason"] or "commit_failed")
         return False
 
+    @staticmethod
+    def _row_still_staged(db: ManifestDB, path: str | None, sha: str | None) -> bool:
+        if path is None or sha is None:
+            return True  # not told which row: do not guess that it went
+        with db.read() as conn:
+            row = ManifestDB.row(conn, path)
+        return row is not None and row[0] == sha and row[3] == STAGED
+
     def _take_build_lock(self) -> int | None:
         """The build lock of this repository (a non-blocking ``flock``): held for as long as a build runs, so the janitor of another process can tell a
         live build from a dead one's leftovers. None when another process is building."""
@@ -895,14 +929,32 @@ class Repo:
             os.close(fd)
             return None
 
+    def _wait_build_lock(self, db: ManifestDB) -> int | None:
+        """Take the build lock, waiting while a diff, a janitor or another process's build holds it (each holds it briefly or builds what this
+        one would), and give up only when no commit is pending any more."""
+        while True:
+            fd = self._take_build_lock()
+            if fd is not None:
+                return fd
+            with db.read() as conn:
+                if int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) <= int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0):
+                    return None
+            time.sleep(0.05)
+
+    def _commit_pending(self) -> bool:
+        db = ManifestDB(self.dir / "manifest.db")
+        if not db.exists():
+            return False
+        with db.read() as conn:
+            return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+
     def _run_builds(self, run: _Build) -> None:
         db = self._db()
-        lock_fd = self._take_build_lock()
-        if lock_fd is None:  # another process is building this repository: its build publishes the rows, this one has nothing to do
+        lock_fd = self._wait_build_lock(db)
+        if lock_fd is None:  # nothing left to build: whoever held the lock published it
             run.done.set()
             return
         try:
-            retries = 0
             while True:
                 with db.read() as conn:
                     requested, done = int(ManifestDB.get_meta(conn, "commit_epoch", "0")), int(ManifestDB.get_meta(conn, "committed_epoch", "0"))
@@ -911,10 +963,11 @@ class Repo:
                 try:
                     self._build_epoch(db, requested)
                 except StoreError as exc:
-                    # A row deleted while the build ran took its object with it: the next snapshot no longer names it. Only a repeat is a failure.
-                    if exc.reason != "staged_bytes_missing" or retries >= 3:
+                    # A row deleted or replaced while the build ran took its object with it: the next snapshot no longer names it, so the build is
+                    # repeated. It is repeated only when a fresh read shows the failing row is gone or is another version; a row that is still
+                    # staged at that sha with no object is bytes that were lost, and that is a failure to report.
+                    if exc.reason != "staged_bytes_missing" or self._row_still_staged(db, getattr(exc, "path", None), getattr(exc, "sha", None)):
                         raise
-                    retries += 1
         except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             logger.error("local repo: commit of %s failed: %s", self.dir, exc, exc_info=True)
@@ -948,7 +1001,7 @@ class Repo:
             if changed or carried:
                 updates["codeChangedAt"] = updates["committedAt"]  # the code graph owes a build after this commit
             updates["pendingCodeChange"] = False
-            self._mark_committed(db, built, lost, generation=updates["generation"], fields=updates, epoch=epoch)  # one transaction
+            self._mark_committed(db, built, lost, generation=updates["generation"], fields=updates, epoch=epoch, snapshot_paths=self._built_paths)  # one transaction
             self._retire_old_generations(new_name)
 
     @staticmethod
@@ -1054,7 +1107,9 @@ class Repo:
                     if state == STAGED:
                         src = self._object(sha)
                         if not src.is_file() or src.is_symlink():
-                            raise StoreError("staged_bytes_missing")
+                            missing = StoreError("staged_bytes_missing")
+                            missing.path, missing.sha = path, sha  # which row, so a retry can check whether it is still the one that is staged
+                            raise missing
                         if self._place(src, dest, own_inode=True):
                             copies.append(Path(dest))
                         built.append((path, sha))
@@ -1090,7 +1145,7 @@ class Repo:
         return name, built, lost
 
     def _mark_committed(self, db: ManifestDB, built: list[tuple[str, str]], lost: list[str], *, generation: int | None = None,
-                        fields: dict[str, Any] | None = None, epoch: int | None = None) -> None:
+                        fields: dict[str, Any] | None = None, epoch: int | None = None, snapshot_paths: set[str] | None = None) -> None:
         """Rows become committed only now, after their link was made and the generation switched, and only if the row is still the one that was
         built (compare-and-set on path, sha and state), **in one transaction with everything else the commit decides**: the versions it supersedes
         die at the new generation, its ``generation``, ``committedAt`` and ``codeChangedAt`` and the epoch are written. A crash leaves all of it or
@@ -1098,9 +1153,26 @@ class Repo:
         with self._lock:
             with db.tx() as conn:
                 born = generation if generation is not None else ManifestDB.generation(conn)
-                conn.executemany("UPDATE files SET state = ?, born = ? WHERE path = ? AND sha = ? AND state = ?", [(COMMITTED, born, p, sha, STAGED) for p, sha in built])
+                beaten = []  # built rows whose path was uploaded again while the build ran: the compare-and-set did not take them
+                for p, sha in built:
+                    if conn.execute("UPDATE files SET state = ?, born = ? WHERE path = ? AND sha = ? AND state = ?", (COMMITTED, born, p, sha, STAGED)).rowcount == 0:
+                        beaten.append((p, sha))
                 conn.executemany("UPDATE files SET state = ? WHERE path = ? AND state = ?", [(MISSING, p, COMMITTED) for p in lost])
-                conn.execute("UPDATE history SET died = ? WHERE died IS NULL", (born,))
+                # The version a beaten path was built at is what the tree serves at this generation: keep it readable, pending, like any version
+                # a later upload supersedes (the next commit closes it).
+                for p, sha in beaten:
+                    obj = self._object(sha)
+                    st = obj.stat() if obj.is_file() else None
+                    if st is not None:
+                        conn.execute("INSERT OR IGNORE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                                     (p, sha, st.st_size, st.st_blocks * 512, st.st_mtime_ns, born))
+                # Close only the versions THIS commit superseded: a path it built (its new version is the one that became served), or a path that was
+                # already gone when the build read its rows. A version superseded by a push that landed after the snapshot stays pending, because
+                # the replacement is not part of this generation: the tree still serves the old one.
+                built_paths = {p for p, _ in built}
+                for p, b in conn.execute("SELECT path, born FROM history WHERE died IS NULL AND born < ?", (born,)).fetchall():
+                    if snapshot_paths is None or p in built_paths or p not in snapshot_paths:
+                        conn.execute("UPDATE history SET died = ? WHERE path = ? AND born = ?", (born, p, b))
                 for key, value in (fields or {}).items():
                     ManifestDB.set_meta(conn, COMMIT_FIELDS[key], json.dumps(value))
                 if epoch is not None:
@@ -1113,21 +1185,6 @@ class Repo:
             self.gc_history(db)
             self._process_candidates(db, in_build=True)
 
-    def _remove_objects(self, *, keep: set[str]) -> int:
-        """Remove staged objects no staged row names; returns how many. Best effort: nothing depends on it, and a leftover is removed by the next
-        commit or by the janitor."""
-        removed = 0
-        if not self.objects.is_dir():
-            return removed
-        for shard in self.objects.iterdir():
-            for obj in shard.iterdir():
-                if obj.name not in keep:
-                    obj.unlink(missing_ok=True)
-                    removed += 1
-            with contextlib.suppress(OSError):
-                shard.rmdir()
-        return removed
-
     def janitor(self) -> dict[str, int]:
         """Clear what a crash or a restart left: half-built generations, staged objects no row names, generations no sync reads, old temporary files.
 
@@ -1135,22 +1192,15 @@ class Repo:
         generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
         from the database (``commit_status``)."""
         out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
+        if self._db() is None or self._commit_pending():
+            return out  # a commit is waiting for its build: the janitor leaves the repository to it and comes back
         with self._lock:
-            if self._db() is None:
-                return out
-            fd = self._take_build_lock()  # held while the janitor works: no build starts, and none runs, in any process
+            fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
             try:
                 if fd is not None:  # with a build running, its half-built generation and the objects its snapshot names are left to it
                     for stale in self.generations.glob(".build-*") if self.generations.is_dir() else ():
                         shutil.rmtree(stale, ignore_errors=True)
                         out["builds"] += 1
-                    db = self._db()
-                    with db.read() as conn:
-                        referenced = {sha for (sha,) in conn.execute("SELECT sha FROM files UNION SELECT sha FROM history")}
-                    out["objects"] = self._remove_objects(keep=referenced)  # a slow sweep for what no batch ever named (a killed one's objects)
-                    self.gc_history(db)
-                    self._process_candidates(db, in_build=True)
-                    self.repair_objects()
                 current = self.current_tree()
                 if current is not None:
                     before = {p.name for p in self.generations.iterdir()}
@@ -1162,9 +1212,19 @@ class Repo:
                         if time.time() - leftover.stat().st_mtime > 3600:
                             leftover.unlink()
                             out["temporary"] += 1
+                if fd is not None:  # bounded work: the history that nothing reads, and the objects named in the candidates table
+                    db = self._db()
+                    self.gc_history(db)
+                    self._process_candidates(db, in_build=True)
             finally:
                 if fd is not None:
                     os.close(fd)
+        # The two slow stages take their locks a piece at a time and remember where they stopped (a cursor in the database), so no pass is
+        # O(the repository) and a commit never waits for a whole sweep.
+        limit = _monotonic() + JANITOR_MIN_SLICE_SECONDS
+        out["objects"] = self._sweep_objects(limit)
+        if not self._commit_pending() and _monotonic() < limit:
+            self.repair_objects()
         self.commit_status()  # a build a dead process left unfinished is started again
         return out
 
@@ -1306,11 +1366,50 @@ class Repo:
             yield from rows
             after = rows[-1][0]
 
-    def repair_objects(self, limit: int = 200) -> int:
+    def _sweep_objects(self, until: float) -> int:
+        """Remove objects no row names, one object folder at a time from where the last pass stopped, until ``until`` (a ``time.monotonic`` value).
+
+        Each folder is swept under the repository lock and the build lock and then let go. An object is judged by an indexed look-up of its sha, not
+        by a set of every sha of the repository, and nothing lists the whole object tree. These are the objects no batch ever named (a killed one's)."""
+        db = self._db()
+        if db is None or not self.objects.is_dir():
+            return 0
+        with db.read() as conn:
+            after = ManifestDB.get_meta(conn, "sweep_cursor", "") or ""
+        shards = sorted(d.name for d in self.objects.iterdir() if d.is_dir())
+        todo = [n for n in shards if n > after] or shards  # past the cursor; wrapped to the first when it is at the end
+        removed, last, done = 0, after, True
+        for name in todo:
+            if _monotonic() > until or self._commit_pending():
+                done = False
+                break
+            with self._lock:
+                fd = self._take_build_lock()
+                if fd is None:
+                    done = False
+                    break  # a build runs: its objects are not for the sweep
+                try:
+                    for obj in (self.objects / name).iterdir():
+                        with db.read() as conn:
+                            used = ManifestDB.sha_in_use(conn, obj.name)
+                        if not used:
+                            obj.unlink(missing_ok=True)
+                            removed += 1
+                    with contextlib.suppress(OSError):
+                        (self.objects / name).rmdir()
+                finally:
+                    os.close(fd)
+            last = name
+        with db.tx() as conn:
+            ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
+        return removed
+
+    def repair_objects(self, scan: int = 1000) -> int:
         """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.
 
         Objects of committed rows are kept from the versioned-rows release on; a store that the earlier release ran (or a rollback to it) has none, or
-        has lost some. A tree file whose bytes do not match the row makes the row ``missing``, so the diff asks for it again."""
+        has lost some. A tree file whose bytes do not match the row makes the row ``missing``, so the diff asks for it again. At most ``scan`` rows are
+        looked at per call, in path order from a cursor kept in the database (a keyset read, never a scan of the table); the cursor wraps at the end."""
         db = self._db()
         current = self.current_tree()
         if db is None or current is None:
@@ -1318,7 +1417,9 @@ class Repo:
         fixed = 0
         with self._lock:
             with db.read() as conn:
-                rows = [(p, sha, size) for p, sha, size in conn.execute("SELECT path, sha, size FROM files WHERE state = ?", (COMMITTED,))]
+                after = ManifestDB.get_meta(conn, "repair_cursor", "") or ""
+                rows = [(p, sha, size) for p, sha, size in conn.execute(
+                    "SELECT path, sha, size FROM files WHERE state = ? AND path > ? ORDER BY path LIMIT ?", (COMMITTED, after, scan))]
             for path, sha, size in rows:
                 obj = self._object(sha)
                 if obj.is_file() and obj.stat().st_size == size:
@@ -1339,8 +1440,8 @@ class Repo:
                 except OSError:
                     _clone_or_copy(src, obj)
                 fixed += 1
-                if fixed >= limit:
-                    break
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "repair_cursor", rows[-1][0] if len(rows) == scan else "")
         return fixed
 
     def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str], *, deadline: float | None = None) -> Diff:  # noqa: FBT001
@@ -1670,6 +1771,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
         if _monotonic() > limit:
             total["stopped"] = 1
             break
+        time.sleep(0)  # yield: a commit or a push on another repository is not held up for the whole slice
         began = _monotonic()
         try:
             key = json.loads(marker.read_text("utf-8")).get("repoKey")
