@@ -8,6 +8,7 @@ import {
   upgradeGraceNotice,
   type UpgradeGraceNotice,
 } from './license-notice';
+import { PERMISSION_SYNC_FEATURE } from './license-policy';
 import { licenseStatus, type LicenseStore } from './license.service';
 
 /** Days before the upgrade grace ends at which the install's admins are mailed, once each. */
@@ -52,11 +53,32 @@ export interface GraceReminderDeps {
     /** Which key there is: none, one dated ahead (`keyDate` its start) or one that ended (`keyDate` its end). */
     key: UpgradeGraceNotice['key'];
     keyDate: string | null;
+    /** Whether the key dated ahead turns permission sync on; false with no such key. */
+    keyIncludesSync: boolean;
   }): Promise<ReminderOutcome>;
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
+}
+
+/**
+ * The reminder's subject. A key dated ahead that turns permission sync on and is mailed about starts after the
+ * grace (one starting in time takes over and is never mailed); one without it never lifts the limit.
+ */
+export function graceReminderSubject(
+  key: UpgradeGraceNotice['key'],
+  keyIncludesSync: boolean,
+  daysLeft: number,
+): string {
+  const days = `${String(daysLeft)} ${daysLeft === 1 ? 'day' : 'days'}`;
+  if (key === 'missing')
+    return `The upgrade grace ends in ${days}: install a license key`;
+  if (key === 'ended')
+    return `The upgrade grace ends in ${days}: your license key has ended`;
+  return keyIncludesSync
+    ? `The upgrade grace ends in ${days}, before your license key starts`
+    : `The upgrade grace ends in ${days}: your license key does not include copying access`;
 }
 
 /** Whole days, rounded up, until the grace ends. */
@@ -122,6 +144,9 @@ export async function sendGraceReminder(
       endsAt,
       key: grace.key,
       keyDate: grace.keyDate,
+      keyIncludesSync:
+        grace.key === 'startsLater' &&
+        (view.upcoming?.features.includes(PERMISSION_SYNC_FEATURE) ?? false),
     });
   } catch (error) {
     // Nothing was sent (e.g. the stored mail settings could not be read): give the claim back.

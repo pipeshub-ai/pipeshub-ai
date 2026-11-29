@@ -39,6 +39,7 @@ import {
 } from '../../../modules/user_management/services/user-admin.service';
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
+  graceReminderSubject,
   reminderOutcome,
   sendGraceReminder,
   type GraceReminderDeps,
@@ -173,24 +174,19 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
     release: (key) => configuredClaims().release(key),
     admins: installAdmins,
     mailConfigured: async () => (await mailSender().getSmtpConfig()) !== null,
-    async send({ orgId, to, daysLeft, endsAt, key, keyDate }) {
+    async send({ orgId, to, daysLeft, endsAt, key, keyDate, keyIncludesSync }) {
       const sender = mailSender();
       const smtp = await sender.getSmtpConfig(orgId);
       if (smtp === null) return 'retry';
       const frontendUrl = MailServiceContainer.getInstance()
         .get<AppConfig>('AppConfig')
         .frontendUrl.replace(/\/+$/, '');
-      const days = `${String(daysLeft)} ${daysLeft === 1 ? 'day' : 'days'}`;
       const onDate = (iso: string): string =>
         new Date(iso).toLocaleDateString('en-US', {
           dateStyle: 'long',
           timeZone: 'UTC',
         });
-      const subject = {
-        missing: `The upgrade grace ends in ${days}: install a license key`,
-        startsLater: `The upgrade grace ends in ${days}, before your license key starts`,
-        ended: `The upgrade grace ends in ${days}: your license key has ended`,
-      }[key];
+      const subject = graceReminderSubject(key, keyIncludesSync, daysLeft);
       const result = await sender.send(
         {
           orgId,
@@ -204,9 +200,7 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             endsOn: onDate(endsAt),
             keyMissing: key === 'missing',
             keyStartsLater: key === 'startsLater',
-            // A key dated ahead that starts in time does not take over only when it lacks permission sync.
-            keyStartsAfterGrace:
-              keyDate !== null && Date.parse(keyDate) > Date.parse(endsAt),
+            keyIncludesSync,
             keyEnded: key === 'ended',
             keyOn: keyDate === null ? '' : onDate(keyDate),
             link: `${frontendUrl}/workspace/license/`,
