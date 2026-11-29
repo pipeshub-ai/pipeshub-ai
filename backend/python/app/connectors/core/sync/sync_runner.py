@@ -28,14 +28,21 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
     note_sync_started,
 )
-from app.connectors.core.base.data_store.graph_data_store import ensure_written
+from app.connectors.core.base.data_store.graph_data_store import (
+    ensure_written,
+    is_retryable,
+    is_timeout,
+)
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.run_context import (
+    GraphTimeoutBudget,
     SyncRunStats,
     bind_run_stats,
+    bind_timeout_budget,
     reset_run_stats,
     reset_run_sync_id,
+    reset_timeout_budget,
     set_run_sync_id,
 )
 from app.connectors.core.sync.sync_coordinator import SyncCoordinator, SyncLease, _now_ms
@@ -57,6 +64,25 @@ if TYPE_CHECKING:
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
 _cleanup_tasks: set[asyncio.Task] = set()
+
+# The stopReason of a run whose graph write timed out, or kept colliding with other writers, past its retries.
+_GRAPH_BUSY = "graph_busy"
+
+
+def _failed_run_summary(connector: "BaseConnector", error: BaseException) -> dict[str, object] | None:
+    """The summary a failed run stores: the connector's own, with ``stopReason`` naming a graph store too
+    busy to take the run's writes when that is why it failed. Never the error's text: a driver's message
+    can quote the query's keys and values."""
+    summary = getattr(connector, "last_sync_summary", None)
+    processor = getattr(connector, "data_entities_processor", None)
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, Exception) and (is_timeout(processor, cause) or is_retryable(processor, cause)):
+            return {**(summary if isinstance(summary, dict) else {}), "stopReason": _GRAPH_BUSY}
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return summary
 
 
 class SyncStartNotRecorded(RuntimeError):
@@ -825,6 +851,7 @@ async def run_sync_task(
     run_sync_token = set_run_sync_id(run_sync_id)
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
+    timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
     # On every line of the run: the connector's, the processor's and the finalizer task's (it copies the context).
     fields_token = bind_log_fields(run_id=run_sync_id, connector_id=connector_id)
     sync_type = "full" if full_sync else "incremental"
@@ -938,6 +965,7 @@ async def run_sync_task(
         reset_run_sync_id(run_sync_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
+        reset_timeout_budget(timeout_budget_token)
         # A stop that arrives through the lease ends _run_until_aborted without
         # raising, so it has to be read here or it would log as a clean finish.
         if lease is not None and lease.stop_requested.is_set():
@@ -1001,7 +1029,10 @@ async def run_sync_task(
                     getattr(connector, "data_entities_processor", None), "org_id", None
                 ),
                 outcome=outcome,
-                summary=getattr(connector, "last_sync_summary", None),
+                summary=(
+                    _failed_run_summary(connector, error) if error is not None
+                    else getattr(connector, "last_sync_summary", None)
+                ),
                 action_items=getattr(connector, "last_action_items", None),
                 full_sync_cut_short=full_sync_cut_short,
                 # Cut short by the shutdown itself. A stop someone asked for

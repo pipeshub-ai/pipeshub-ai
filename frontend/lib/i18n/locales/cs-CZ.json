@@ -4117,7 +4117,8 @@
             "time_limit": "Vypršel časový limit; příští synchronizace naváže",
             "stalled": "Web přestal odpovídat; příští synchronizace naváže",
             "rate_limited": "Web opakovaně žádal o méně požadavků; příští synchronizace naváže",
-            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu"
+            "start_not_recorded": "Synchronizace nemohla uložit svůj začátek, a proto neproběhla; příští synchronizace to zkusí znovu",
+            "graph_busy": "Znalostní graf byl příliš vytížený, aby uložil všechny položky; příští synchronizace uloží zbytek"
           },
           "pagesSaved": "Uložené stránky: {{count}}",
           "failed": "Neúspěšné stránky: {{count}}",

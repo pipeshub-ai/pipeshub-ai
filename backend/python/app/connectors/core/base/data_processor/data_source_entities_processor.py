@@ -43,8 +43,13 @@ from app.connectors.core.base.data_store.graph_data_store import (
     ends_explicit_transaction,
     is_transient_conflict,
     is_retryable,
+    is_timeout,
     is_write_conflict,
+    retried_transaction_timeout,
+    retries_timeouts,
     retry_on_deadlock,
+    take_timeout_retry,
+    wait_out_timeout,
     will_retry,
 )
 from app.connectors.core.sync.full_sync_coverage import (
@@ -692,6 +697,7 @@ class DataSourceEntitiesProcessor:
             is_transient_conflict(error)
             or is_write_conflict(error)
             or (isinstance(provider, DataStoreProvider) and provider.is_transient_error(error) is True)
+            or (isinstance(provider, DataStoreProvider) and provider.is_transaction_timeout(error) is True)
         ):
             return True
         return getattr(tx_store, "explicit", False) is True and ends_explicit_transaction(error)
@@ -3692,7 +3698,8 @@ class DataSourceEntitiesProcessor:
             record.id, error.collection,
         )
 
-    @retry_on_deadlock()
+    # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
+    @retry_on_deadlock(timeout_attempts=1)
     async def on_new_records(
         self,
         records_with_permissions: list[tuple[Record, list[Permission]]],
@@ -3711,10 +3718,16 @@ class DataSourceEntitiesProcessor:
                 return saved
 
             narrowed_connectors: set[str] = set()
-            for start in range(0, len(records_with_permissions), _RECORDS_PER_TRANSACTION):
-                batch_slice = records_with_permissions[start:start + _RECORDS_PER_TRANSACTION]
+            # After a timeout the rest of the call goes in the halved slices: smaller transactions hold fewer
+            # locks for less time, and the next slice would meet the same contention.
+            size = _RECORDS_PER_TRANSACTION
+            start = 0
+            retried = False
+            while start < len(records_with_permissions):
+                batch_slice = records_with_permissions[start:start + size]
                 try:
-                    written = [await self._write_records_slice(batch_slice, narrowed_connectors, replace_permissions=replace_permissions)]
+                    with retries_timeouts(), retried_transaction_timeout() if retried else contextlib.nullcontext():
+                        written = [await self._write_records_slice(batch_slice, narrowed_connectors, replace_permissions=replace_permissions)]
                     # Right after the commit: a step that can raise must not come between.
                     settled += len(batch_slice)
                 except SchemaValidationError:
@@ -3736,6 +3749,19 @@ class DataSourceEntitiesProcessor:
                         *written_slice, published = one
                         saved.extend(written_slice[0])
                         await self._after_slice_committed(*written_slice, published=published)
+                except Exception as e:
+                    # The server rolled the slice back whole; the slices before it stay committed.
+                    if not is_timeout(self, e) or not take_timeout_retry():
+                        raise
+                    size = (len(batch_slice) + 1) // 2
+                    self.logger.warning(
+                        "Graph transaction timed out writing %d records; writing them again %d at a time", len(batch_slice), size,
+                    )
+                    await wait_out_timeout()
+                    retried = True
+                    continue
+                start += len(batch_slice)
+                retried = False
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
