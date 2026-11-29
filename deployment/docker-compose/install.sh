@@ -1486,7 +1486,7 @@ fi
 # An exported metrics password is saved to .env when .env has none: refuse one the server would refuse, before anything is written.
 # Kept apart because sourcing a .env with an empty PG_MONITOR_PASSWORD= line below would clear it.
 PG_MONITOR_EXPORTED="${PG_MONITOR_PASSWORD:-}"
-if [[ -n "$PG_MONITOR_EXPORTED" && -z "$(get_existing_val PG_MONITOR_PASSWORD "")" ]] && ! pg_password_ok "$PG_MONITOR_EXPORTED"; then
+if [[ -n "$PG_MONITOR_EXPORTED" && -z "$(env_unquote "$(get_existing_val PG_MONITOR_PASSWORD "")")" ]] && ! pg_password_ok "$PG_MONITOR_EXPORTED"; then
   die "PG_MONITOR_PASSWORD may contain only letters, digits and . _ ~ - (it goes into connection URLs). Change or unset the exported value."
 fi
 
@@ -2045,6 +2045,8 @@ if ! ${SKIP_WIZARD:-false}; then
     printf -v "PG_${_pg}_PASSWORD" '%s' "$(get_existing_val "PG_${_pg}_PASSWORD" "$_pw")"
   done
   PG_MONITOR_PASSWORD="$(env_unquote "$PG_MONITOR_PASSWORD")"
+  # A saved '' or "" is no password: the quotes made it look set above.
+  [[ -n "$PG_MONITOR_PASSWORD" ]] || PG_MONITOR_PASSWORD="${PG_MONITOR_EXPORTED:-$(gen_secret 16)}"
 
   # Optional MongoDB knobs from env.template. The wizard never asks about these,
   # but .env is rewritten in full below, so read back anything the operator set
@@ -2410,7 +2412,7 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
 # pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
 # above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
-[[ -n "$(get_existing_val PG_MONITOR_PASSWORD "")" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
+[[ -n "$(env_unquote "$(get_existing_val PG_MONITOR_PASSWORD "")")" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
 
