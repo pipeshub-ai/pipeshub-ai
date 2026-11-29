@@ -565,20 +565,20 @@ class TestGetUserKBPermission:
     @pytest.mark.asyncio
     async def test_found(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=["OWNER"])
-        result = await connected_provider.get_user_kb_permission("kb1", "user1")
+        result = await connected_provider.get_user_kb_permission("kb1", "user1", org_id="org-1")
         assert result == "OWNER"
 
     @pytest.mark.asyncio
     async def test_not_found(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
-        result = await connected_provider.get_user_kb_permission("kb1", "user1")
+        result = await connected_provider.get_user_kb_permission("kb1", "user1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "user1")
+            await connected_provider.get_user_kb_permission("kb1", "user1", org_id="org-1")
 
 
 # ===========================================================================

@@ -3703,32 +3703,32 @@ class TestGetKbContextForRecord:
 class TestGetUserKbPermission:
     async def test_owner(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     async def test_no_permission_null(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_no_permission_empty(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_exception_raises(self, connected_provider):
         """A caller must answer 500 during an outage, not a misleading 403."""
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
     async def test_a_retired_role_reads_as_reader(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["FILEORGANIZER"]
-        assert await connected_provider.get_user_kb_permission("kb1", "u1") == "READER"
+        assert await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1") == "READER"
 
     async def test_correct_bind_vars(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        await connected_provider.get_user_kb_permission("kb1", "u1")
+        await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         call_kwargs = connected_provider.http_client.execute_aql.call_args
         bv = call_kwargs.kwargs["bind_vars"]
         assert bv["kb_id"] == "kb1"
@@ -3738,7 +3738,7 @@ class TestGetUserKbPermission:
 
     async def test_writer_role(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["WRITER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "WRITER"
 
 

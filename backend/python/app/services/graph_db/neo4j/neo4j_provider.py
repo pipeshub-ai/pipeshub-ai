@@ -11790,7 +11790,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     }
                 user_key = user.get("id") or user.get("_key")
                 user_role = await self.get_user_kb_permission(
-                    kb_context.get("kb_id"), user_key, transaction
+                    kb_context.get("kb_id"), user_key, transaction, org_id=org_id
                 )
                 if user_role not in ["OWNER", "WRITER"]:
                     return {
@@ -14403,7 +14403,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         "reason": f"Knowledge base context not found for record {record_id}"
                     }
 
-                user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key)
+                user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
@@ -15055,19 +15055,31 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self,
         kb_id: str,
         user_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's effective role on a KB: max(direct user edge, team-derived), same idea as Arango."""
+        """Get user's effective role on a KB: max(direct user edge, team-derived), same idea as Arango.
+
+        Scoped to ``org_id`` (else the request's bound organisation): the user, the collection and any team that
+        shares it must all be of it. With no organisation the answer is None."""
+        org = request_org(org_id)
+        if not org:
+            return None
         try:
             self.logger.debug(f"🔍 Checking permissions for user {user_id} on KB {kb_id}")
 
             # Direct user->KB and user->team->KB both contribute; return highest-priority role (not direct-only).
             query = """
             MATCH (u:User {id: $user_id})
+            WHERE u.orgId = $org_id
             MATCH (kb:App {id: $kb_id, type: "KB"})
+            WHERE kb.orgId = $org_id
             OPTIONAL MATCH (u)-[d:PERMISSION {type: "USER"}]->(kb)
             WITH u, kb, CASE WHEN d.role IN __RETIRED_ROLES__ THEN 'READER' ELSE d.role END AS direct_role
+            // A team counts only when the team, the collection and the user are of one organization
             OPTIONAL MATCH (u)-[team_member:PERMISSION {type: "USER"}]->(team:Teams)-[team_grant:PERMISSION {type: "TEAM"}]->(kb)
+            WHERE team.orgId = $org_id AND team.orgId = kb.orgId AND u.orgId = kb.orgId
             WITH direct_role, collect(DISTINCT __TEAM_GRANT_ROLE__) AS team_roles
             WITH CASE WHEN direct_role IN __KB_ROLES__ THEN [direct_role] ELSE [] END +
                  [x IN team_roles WHERE x IS NOT NULL] AS candidates
@@ -15090,7 +15102,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             results = await self.client.execute_query(
                 query,
-                parameters={"user_id": user_id, "kb_id": kb_id},
+                parameters={"user_id": user_id, "kb_id": kb_id, "org_id": org},
                 txn_id=transaction
             )
 
@@ -15130,8 +15142,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict | None:
         """Get knowledge base with user permissions"""
         try:
-            # First check user permissions (includes team-based access)
-            user_role = await self.get_user_kb_permission(kb_id, user_id, transaction)
+            # First check user permissions (includes team-based access), in the request's org, else the org of the user node
+            org = request_org()
+            if not org:
+                rows = await self.client.execute_query(
+                    "MATCH (u:User {id: $user_id}) RETURN u.orgId AS org LIMIT 1", parameters={"user_id": user_id}, txn_id=transaction)
+                org = rows[0].get("org") if rows else None
+            user_role = await self.get_user_kb_permission(kb_id, user_id, transaction, org_id=org)
 
             # Get the KB and folders
             query = """
@@ -15208,7 +15225,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WHERE CASE WHEN r.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER' ELSE r.role END IN {_KB_ROLES_CYPHER}
                 RETURN kb, r.role AS stored_role, true AS is_direct
                 UNION
-                MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb:App)
+                MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb:App)
+                WHERE team.orgId = $org_id
                 RETURN kb, {_TEAM_GRANT_ROLE_CYPHER} AS stored_role, false AS is_direct
             }}
             WITH kb, is_direct,
@@ -16841,7 +16859,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict:
         """Validate user permissions for folder creation"""
         try:
-            user = await self.get_user_by_user_id(user_id=user_id)
+            user = await self.get_user_by_user_id(user_id=user_id, org_id=request_org())
             if not user:
                 return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
 
@@ -16857,7 +16875,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
 
-            user_role = await self.get_user_kb_permission(kb_id, user_key)
+            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org() or user.get('orgId'))
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(
@@ -16929,7 +16947,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "reason": "Knowledge base not found"
                 }
 
-            user_role = await self.get_user_kb_permission(kb_id, user_key)
+            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=org_id)
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     # No role at all → hide existence (404), same as the read path.
@@ -18012,6 +18030,14 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             timestamp = get_epoch_timestamp_in_ms()
             granted_count = 0
 
+            # A team is granted only when it and the collection are of one organization (the request's, when one is
+            # bound); anything else is written as if the id did not exist, so a team of another organization never
+            # holds an edge on this collection.
+            team_ids = await self._kb_grantable_team_ids(kb_id, team_ids, transaction)
+            if team_ids is None:
+                return {"success": True, "grantedCount": 0, "grantedUsers": [], "grantedTeams": [],
+                        "role": role, "kbId": kb_id, "details": {}}
+
             # Create user permissions
             for user_id in user_ids:
                 edge = {
@@ -18057,6 +18083,31 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
+
+    async def _kb_grantable_team_ids(
+        self, kb_id: str, team_ids: list[str], transaction: str | None
+    ) -> list[str] | None:
+        """The teams that may be granted on the collection: those of the collection's own organization, which must
+        also be the request's when one is bound. None when the collection is missing, has no organization, or is not
+        of the request's, so that nothing is written. Fails closed on a missing ``orgId``."""
+        rows = await self.client.execute_query(
+            """
+            MATCH (kb:App {id: $kb_id, type: "KB"})
+            OPTIONAL MATCH (team:Teams) WHERE team.id IN $team_ids AND team.orgId = kb.orgId
+            RETURN kb.orgId AS kb_org, collect(DISTINCT team.id) AS team_ids
+            """,
+            parameters={"kb_id": kb_id, "team_ids": list(team_ids)},
+            txn_id=transaction,
+        )
+        if not rows or not rows[0].get("kb_org"):
+            return None
+        from app.core.org_context import peek
+        ctx = peek()
+        org = ctx.org_id if ctx is not None and ctx.kind != "system" else None
+        if org is not None and rows[0]["kb_org"] != org:
+            return None
+        found = set(rows[0].get("team_ids") or [])
+        return [t for t in team_ids if t in found]
 
     async def update_kb_permission(
         self,
@@ -26571,7 +26622,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             result["isPlaceholder"] = node_id in checked.placeholder_ids
             kb_id = rows[0].get("kbId")
             result["userRole"] = (
-                await self.get_user_kb_permission(kb_id, user_key, transaction=transaction)
+                await self.get_user_kb_permission(kb_id, user_key, transaction=transaction, org_id=org_id)
                 if kb_id else None
             )
             return result

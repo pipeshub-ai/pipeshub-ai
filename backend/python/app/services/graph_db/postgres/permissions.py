@@ -117,11 +117,13 @@ def _best_role(rows: Any, coll: str, node_id: str, ranks: dict[str, int]) -> tup
 
 
 class PermissionsMixin(PgBase):
-    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None) -> str | None:
+    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:
         """The user's effective role on a collection: the highest of the direct grant and what each team the collection is shared with gives its members.
         A team's grant gives the role on its own edge, else the member's role in the team, and never more than ``TEAM_GRANT_ROLE_CAP``: a team owner
         does not own what the team is shared with. A retired role reads as READER; a role that is none of the grant roles gives nothing, the direct grant's too."""
         org = current_org_id()
+        if org_id is not None and org_id != org:        # a request of another org than the one the read is bound to: nothing
+            return None
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_user_kb_permission */
             WITH me AS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2),
             kb AS (SELECT k.id FROM graph.nodes k WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $3 AND k.doc->>'type' = 'KB')

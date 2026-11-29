@@ -4172,8 +4172,11 @@ class IGraphDBProvider(ABC):
         kb_id: str,
         user_id: str,
         transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's permission role on a KB (direct or via team)."""
+        """Get user's permission role on a KB (direct or via team). The user, the KB and any team must be of ``org_id`` (else the
+        request's bound org); with none the answer is None."""
         pass
 
 

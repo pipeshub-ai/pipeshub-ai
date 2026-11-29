@@ -3932,19 +3932,19 @@ class TestGetUserKbPermission:
     @pytest.mark.asyncio
     async def test_has_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     @pytest.mark.asyncio
     async def test_no_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_empty_result(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -3952,7 +3952,7 @@ class TestGetUserKbPermission:
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         # None means "no access"; a failed read must not look like that.
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
 
 # ---------------------------------------------------------------------------
@@ -9766,6 +9766,7 @@ class TestCreateKbPermissions:
 
     @pytest.mark.asyncio
     async def test_users_and_teams_are_inserted_in_one_write(self, connected_provider):
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])   # the team is of the collection's org
         with patch.object(connected_provider, "batch_create_edges", new_callable=AsyncMock) as write:
             result = await connected_provider.create_kb_permissions("kb1", "u1", ["u2", "u3"], ["t1"], "READER")
         assert result["success"] is True and result["grantedCount"] == 3
@@ -11605,17 +11606,7 @@ class TestValidateFolderExistsInKbExtended:
 class TestCreateKbPermissionsExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
-        query_result = {
-            "is_valid": True,
-            "requester_found": True,
-            "kb_exists": True,
-            "user_operations": [],
-            "team_operations": [],
-            "users_to_insert": [{"user_key": "u2", "user_id": "u2"}],
-            "users_to_update": [],
-            "teams_to_insert": [],
-        }
-        connected_provider.execute_query = AsyncMock(return_value=[query_result])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": []}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", ["u2"], [], "READER"
@@ -11625,12 +11616,7 @@ class TestCreateKbPermissionsExtended:
 
     @pytest.mark.asyncio
     async def test_with_teams(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[{
-            "is_valid": True, "requester_found": True, "kb_exists": True,
-            "user_operations": [], "team_operations": [],
-            "users_to_insert": [],
-            "teams_to_insert": [{"team_key": "t1", "team_id": "t1"}],
-        }])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", [], ["t1"], "READER"

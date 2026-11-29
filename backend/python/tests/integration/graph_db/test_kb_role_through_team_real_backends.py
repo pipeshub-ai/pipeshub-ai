@@ -214,13 +214,13 @@ READER_GRANT = {"OWNER": "READER", "WRITER": "READER", "READER": "READER"}
 
 
 async def test_a_role_less_team_grant_never_gives_owner(org: _Org) -> None:
-    roles = {r: await org.graph.get_user_kb_permission(org.shared_kb, m.key) for r, m in org.members.items()}
+    roles = {r: await org.graph.get_user_kb_permission(org.shared_kb, m.key, org_id=org.org_id) for r, m in org.members.items()}
 
     assert roles == ROLE_LESS_GRANT
 
 
 async def test_the_role_on_the_team_grant_decides(org: _Org) -> None:
-    roles = {r: await org.graph.get_user_kb_permission(org.granted_kb, m.key) for r, m in org.members.items()}
+    roles = {r: await org.graph.get_user_kb_permission(org.granted_kb, m.key, org_id=org.org_id) for r, m in org.members.items()}
 
     assert roles == READER_GRANT
 
@@ -254,7 +254,7 @@ async def test_a_team_owner_cannot_share_the_kb_on(org: _Org) -> None:
     )
 
     assert refused.get("success") is False and refused.get("code") == 403, refused
-    assert await org.graph.get_user_kb_permission(org.shared_kb, org.members["READER"].key) == "READER"
+    assert await org.graph.get_user_kb_permission(org.shared_kb, org.members["READER"].key, org_id=org.org_id) == "READER"
 
 
 async def test_a_team_owner_cannot_write_to_a_kb_granted_for_reading(org: _Org) -> None:
@@ -310,7 +310,7 @@ async def test_a_role_the_product_never_writes_gives_no_role(org: _Org) -> None:
     if not org.odd_roles_stored:
         assert isinstance(org.graph, ArangoHTTPProvider), "only ArangoDB's schema refuses an unknown role"
         return
-    assert await org.graph.get_user_kb_permission(org.shared_kb, org.odd_member.key) is None
+    assert await org.graph.get_user_kb_permission(org.shared_kb, org.odd_member.key, org_id=org.org_id) is None
     listed = await org.service.list_user_knowledge_bases(
         user_id=org.odd_member.user_id, org_id=org.org_id, page=1, limit=50, search=None,
     )

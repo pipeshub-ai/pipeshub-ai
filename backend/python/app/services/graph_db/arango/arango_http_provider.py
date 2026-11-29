@@ -4039,7 +4039,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         "code": 404,
                         "reason": f"Knowledge base context not found for record {record_id}",
                     }
-                user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key)
+                user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
@@ -12292,7 +12292,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             # Route to connector-specific deletion method
             if origin == OriginTypes.UPLOAD.value or connector_name == Connectors.KNOWLEDGE_BASE.value:
-                return await self.delete_knowledge_base_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
+                return await self.delete_knowledge_base_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source, org_id=org_id)
             elif connector_name == Connectors.GOOGLE_DRIVE.value:
                 return await self.delete_google_drive_record(record_id, user_id, record, transaction, soft_delete=soft_delete, delete_source=delete_source)
             elif connector_name == Connectors.GOOGLE_MAIL.value:
@@ -13998,6 +13998,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         *,
         soft_delete: bool = False,
         delete_source: DeleteSource = DeleteSource.USER,
+        org_id: str | None = None,
     ) -> dict:
         """Delete a Knowledge Base record - handles uploads and KB-specific logic."""
         try:
@@ -14024,7 +14025,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 }
 
             # Check KB permissions
-            user_role = await self.get_user_kb_permission(kb_context["kb_id"], user_key, transaction)
+            user_role = await self.get_user_kb_permission(kb_context["kb_id"], user_key, transaction, org_id=org_id)
             if not user_role:
                 return {
                     "success": False,
@@ -15674,9 +15675,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         self,
         kb_id: str,
         user_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's permission on a KB. Returns highest role from direct and team-based access."""
+        """Get user's permission on a KB. Returns highest role from direct and team-based access.
+
+        Scoped to ``org_id`` (else the request's bound organisation): the user, the collection and any team that
+        shares it must all be of it. With no organisation the answer is None."""
+        org = request_org(org_id)
+        if not org:
+            return None
         try:
             self.logger.debug(f"🔍 Checking permissions for user {user_id} on KB {kb_id}")
 
@@ -15693,6 +15702,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET kb_to = CONCAT('apps/', @kb_id)
             LET kb_doc = DOCUMENT(kb_to)
             FILTER kb_doc != null AND kb_doc.type == @kb_type
+            FILTER kb_doc.orgId == @org_id
+            LET org_user_doc0 = DOCUMENT(user_from)
+            FILTER org_user_doc0.orgId == @org_id
 
             // Direct user permission (with priority)
             LET direct_perm = FIRST(
@@ -15712,6 +15724,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER user_team_perm.type == "USER"
                     FILTER STARTS_WITH(user_team_perm._to, "teams/")
                     FILTER DOCUMENT(user_team_perm._to) != null
+                    // A team counts only when the team, the collection and the user are of one organization
+                    LET org_team_doc = DOCUMENT(user_team_perm._to)
+                    LET org_user_doc = DOCUMENT(user_from)
+                    FILTER kb_doc.orgId != null AND org_team_doc.orgId == kb_doc.orgId AND org_user_doc.orgId == kb_doc.orgId
+                    FILTER org_team_doc.orgId == @org_id
                     RETURN {
                         team_id: SPLIT(user_team_perm._to, '/')[1],
                         role: user_team_perm.role,
@@ -15749,6 +15766,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind_vars={
                     "kb_id": kb_id,
                     "user_id": user_id,
+                    "org_id": org,
                     "kb_type": Connectors.KNOWLEDGE_BASE.value,
                     "role_priority": role_priority,
                     "retired_roles": sorted(RETIRED_ROLES),
@@ -15839,6 +15857,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         FILTER user_team_perm.type == "USER"
                         FILTER STARTS_WITH(user_team_perm._to, "teams/")
                         FILTER DOCUMENT(user_team_perm._to) != null
+                        FILTER DOCUMENT(user_team_perm._to).orgId == @org_id
                         RETURN {{
                             team_id: SPLIT(user_team_perm._to, '/')[1],
                             role: (user_team_perm.role IN @retired_roles ? "READER" : user_team_perm.role),
@@ -15950,6 +15969,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         FILTER user_team_perm.type == "USER"
                         FILTER STARTS_WITH(user_team_perm._to, "teams/")
                         FILTER DOCUMENT(user_team_perm._to) != null
+                        FILTER DOCUMENT(user_team_perm._to).orgId == @count_org_id
                         RETURN {{
                             team_id: SPLIT(user_team_perm._to, '/')[1],
                             role: (user_team_perm.role IN @retired_roles ? "READER" : user_team_perm.role),
@@ -16025,6 +16045,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         FILTER user_team_perm.type == "USER"
                         FILTER STARTS_WITH(user_team_perm._to, "teams/")
                         FILTER DOCUMENT(user_team_perm._to) != null
+                        FILTER DOCUMENT(user_team_perm._to).orgId == @filters_org_id
                         RETURN {
                             team_id: SPLIT(user_team_perm._to, '/')[1],
                             role: (user_team_perm.role IN @retired_roles ? "READER" : user_team_perm.role),
@@ -16819,7 +16840,13 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict | None:
         """Get knowledge base with user permissions."""
         try:
-            user_role = await self.get_user_kb_permission(kb_id, user_id, transaction=transaction)
+            # In the request's org, else the org of the user node
+            org = request_org()
+            if not org:
+                rows = await self.execute_query(
+                    f'RETURN DOCUMENT("{CollectionNames.USERS.value}", @user_id).orgId', bind_vars={"user_id": user_id}, transaction=transaction)
+                org = rows[0] if rows else None
+            user_role = await self.get_user_kb_permission(kb_id, user_id, transaction=transaction, org_id=org)
             query = """
             FOR kb IN @@apps_collection
                 FILTER kb._key == @kb_id
@@ -17030,7 +17057,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
         """Shared validation logic for folder creation."""
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=request_org())
             if not user:
                 return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
             user_key = user.get("_key") or user.get("id")
@@ -17043,7 +17070,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             if not await self.kb_exists(kb_id):
                 self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
-            user_role = await self.get_user_kb_permission(kb_id, user_key)
+            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org() or user.get('orgId'))
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(
@@ -18838,9 +18865,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> dict:
         """Grant new members access to a knowledge base. The service validates the
         requester and sends only members without a grant: an existing member's role
-        changes through update_kb_permission, whose owner guards this would bypass."""
+        changes through update_kb_permission, whose owner guards this would bypass.
+
+        A team is granted only when it and the collection are of one organization (the request's, when one is
+        bound); anything else is written as if the id did not exist. Fails closed on a missing ``orgId``."""
         try:
             timestamp = get_epoch_timestamp_in_ms()
+            checked = await self._kb_grantable_team_ids(kb_id, team_ids, transaction)
+            if checked is None:
+                return {"success": True, "grantedCount": 0, "grantedUsers": [], "grantedTeams": [],
+                        "role": role, "kbId": kb_id, "details": {}}
+            team_ids = checked
             edges = [
                 {
                     "from_id": user_id, "from_collection": CollectionNames.USERS.value,
@@ -18874,6 +18909,36 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
+
+    async def _kb_grantable_team_ids(
+        self, kb_id: str, team_ids: list[str], transaction: str | None
+    ) -> list[str] | None:
+        """The teams that may be granted on the collection: those of the collection's own organization, which must
+        also be the request's when one is bound. None when the collection is missing, has no organization, or is not
+        of the request's, so that nothing is written."""
+        rows = await self.execute_query(
+            f"""
+            LET kb = DOCUMENT("{CollectionNames.APPS.value}", @kb_id)
+            FILTER kb != null AND kb.type == @kb_type
+            RETURN {{
+                kb_org: kb.orgId,
+                team_ids: (FOR t IN {CollectionNames.TEAMS.value}
+                    FILTER t._key IN @team_ids AND kb.orgId != null AND t.orgId == kb.orgId
+                    RETURN t._key)
+            }}
+            """,
+            bind_vars={"kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "team_ids": list(team_ids)},
+            transaction=transaction,
+        )
+        if not rows or not rows[0].get("kb_org"):
+            return None
+        from app.core.org_context import peek
+        ctx = peek()
+        org = ctx.org_id if ctx is not None and ctx.kind != "system" else None
+        if org is not None and rows[0]["kb_org"] != org:
+            return None
+        found = set(rows[0].get("team_ids") or [])
+        return [t for t in team_ids if t in found]
 
     async def count_kb_owners(
         self,
@@ -19402,7 +19467,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # Check KB existence before permission so we can return 404 vs 403 accurately
             if not await self.kb_exists(kb_id):
                 return self._validation_error(404, "Knowledge base not found")
-            user_role = await self.get_user_kb_permission(kb_id, user_key)
+            user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=org_id)
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     # No role at all → hide existence (404), same as the read path.
@@ -24293,7 +24358,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             result["isPlaceholder"] = node_id in checked.placeholder_ids
             kb_id = rows[0].get("kbId")
             result["userRole"] = (
-                await self.get_user_kb_permission(kb_id, user_key, transaction=transaction)
+                await self.get_user_kb_permission(kb_id, user_key, transaction=transaction, org_id=org_id)
                 if kb_id else None
             )
             return result
