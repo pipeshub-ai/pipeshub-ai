@@ -581,11 +581,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
         expect(r.message).to.contain('run `rollback` again').and.not.to.contain('end it');
         expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-unread-held']);
+        const markers = async (): Promise<number> => (await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).length;
+        expect(await markers(), 'the job is still open: its markers stay').to.equal(1);
         ok = true;
         expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
         const last = await JobState.latest(w.rt);
         expect(last?.status).to.equal('done');
         expect(last?.progress.phase).to.equal('rolled_back');
+        expect(await markers(), 'the retry that ends the job removes them').to.equal(0);
       });
     });
 

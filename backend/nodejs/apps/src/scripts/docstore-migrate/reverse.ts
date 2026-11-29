@@ -443,6 +443,12 @@ export async function handOver(
   return { kind: 'done', note: await restoreAppWrites(rt) };
 }
 
+/** A job a release ends after a hand-over: done, and the follower's markers go with it (the sentence says what is left if they cannot). */
+async function endJob(rt: MigrationRuntime, js: JobState): Promise<string> {
+  await js.finish('done');
+  return clearMarkers(rt);
+}
+
 const RETRY_RELEASE =
   'run `rollback` again: it does only what is left of the release';
 
@@ -562,8 +568,7 @@ export async function releaseAfterHandOver(
     };
   if (!end || o.js) return { note: '', open: false }; // the online rollback ends its job itself
   try {
-    await js.finish('done');
-    return { note: '', open: false };
+    return { note: await endJob(rt, js), open: false };
   } catch (e) {
     return {
       note: ` Every carrier let go, but job ${String(js.id)} could not be ended (${errText(e)}): ${RETRY_RELEASE}.`,
@@ -609,11 +614,12 @@ export async function resumeRelease(
   const done = rel.pending.length
     ? `the carriers the rollback left (${rel.pending.join(', ')}) let go of what the move held in PostgreSQL`
     : 'every carrier had let go';
+  let markers = '';
   if (rel.end)
     try {
       if (hookOn(failAt, 'release-finish'))
         throw new Error('injected: the job could not be ended');
-      await js.finish('done');
+      markers = await endJob(rt, js);
     } catch (e) {
       return {
         ok: false,
@@ -622,7 +628,7 @@ export async function resumeRelease(
     }
   return {
     ok: true,
-    message: `MongoDB is the store; ${done}${rel.end ? ' and the job ended' : ''}. Nothing else was run again.`,
+    message: `MongoDB is the store; ${done}${rel.end ? ' and the job ended' : ''}. Nothing else was run again.${markers}`,
   };
 }
 
