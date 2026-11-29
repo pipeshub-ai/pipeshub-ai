@@ -32,7 +32,7 @@ const access = (run: Run, readable: (who: string) => string[]): void => {
     // The check is asked with the reader's own scoped token.
     const token = (call.headers.authorization ?? '').replace(/^Bearer /, '')
     const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString() || '{}') as { userId?: string }
-    const who = String(claims.userId ?? '')
+    const who = claims.userId ?? ''
     const open = new Set(readable(who))
     return { status: 200, body: { accessible: asked.filter((id) => open.has(id)), accessibleUrls: [], unmatchedUrls: [] } }
   })

@@ -101,11 +101,10 @@ describe('sourcesRead: what a durable run read', () => {
         { input: { query: scenario.query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } },
         RUN_ID,
       );
-      let run: HarnessRun = (await service.claim({ orgId: admitted.run.orgId, runId: RUN_ID, ...WORKER, leaseDurationMs: 60_000 })).run;
+      const run: HarnessRun = (await service.claim({ orgId: admitted.run.orgId, runId: RUN_ID, ...WORKER, leaseDurationMs: 60_000 })).run;
       const worker = scenario.events.filter((event) => event.writer === 'worker').map(asInput);
       const transition: RunTransition = { status: 'completed', outcome: 'answer' };
-      run = (
-        await service.commit({
+      await service.commit({
           commandId: 'commit-0',
           orgId: run.orgId,
           runId: RUN_ID,
@@ -115,8 +114,7 @@ describe('sourcesRead: what a durable run read', () => {
           legacyEvents: [],
           outbox: [],
           transition,
-        })
-      ).run;
+        });
       expect(transcripts).to.have.length(1);
       return transcripts[0]!;
     }
