@@ -17,7 +17,10 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, Protocol
 
-from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+from app.exceptions.indexing_exceptions import (
+    EntityLookupStoreUnavailableError,
+    EntityLookupUnavailableError,
+)
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.pipeline.leases import RecordBusy, RevisionSuperseded
 from app.modules.pipeline.models import (
@@ -187,6 +190,13 @@ class ClassifyStage:
             return StageResult(outcome=StageOutcome.STALE)
         except RecordBusy as exc:
             return StageResult(outcome=StageOutcome.RETRY, reason=str(exc))
+        except EntityLookupStoreUnavailableError as exc:
+            # The vector or graph store is down or timing out, not the document: wait with the stage's growing delay
+            # and spend no attempt. Retried at once, every job ran the same slow searches against the failing store again.
+            # The model call behind it answered, so there is no failed send to count.
+            return StageResult(
+                outcome=StageOutcome.PAUSED, reason=f"Entity resolution deferred: {exc}", sent=False, waited_for="vector or graph database"
+            )
         except EntityLookupUnavailableError as exc:
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")

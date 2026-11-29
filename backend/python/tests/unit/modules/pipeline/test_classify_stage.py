@@ -243,6 +243,19 @@ async def test_a_resolution_lookup_outage_is_retried() -> None:
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
 
 
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_whose_store_is_down_waits_without_spending_an_attempt() -> None:
+    from app.exceptions.indexing_exceptions import EntityLookupStoreUnavailableError
+
+    io = _IO()
+    io.save_error = EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED
+    assert result.sent is False  # the model call answered: nothing for the pause budget to count
+    assert io.saved == []
+    assert result.waited_for == "vector or graph database"
+
+
 @pytest.mark.parametrize(
     ("error", "sends"),
     [

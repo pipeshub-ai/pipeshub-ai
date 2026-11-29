@@ -272,6 +272,9 @@ class StageResult(BaseModel):
     size_class: str | None = None
     # The provider's readable key (class, model and endpoint host; never a credential), for reasons and notices.
     provider_label: str | None = None
+    # What a PAUSED outcome waited for when it was not the model provider (``vector or graph database``): the failure
+    # message names it, so a record that failed on a store outage does not blame the model.
+    waited_for: str | None = None
 
     @classmethod
     def paused_for(

@@ -217,6 +217,7 @@ class PauseJudge:
         limits = await self.limits()
         decide_kwargs = {
             "now_ms": now, "ledger_now": await self._ledger(state.scope), "limits": limits, "provider": result.provider_label,
+            "waited_for": result.waited_for,
         }
         decision = decide(state, **decide_kwargs)
         redrive: tuple[str, ...] = ()
