@@ -2996,14 +2996,18 @@ class TestDuplicateAndSyncOperations:
         flag = neo4j_provider.batch_update_nodes.await_args.args[0]
         assert flag == [{
             "id": "rec-1", "duplicateReconcilePending": True,
-            "duplicateReconcileAttempts": 0, "duplicateReconcileDueAt": 101 + DUPLICATE_RECONCILE_GRACE_MS,
+            "duplicateReconcileAttempts": 0, "duplicateReconcileToken": 1, "duplicateReconcileDueAt": 101 + DUPLICATE_RECONCILE_GRACE_MS,
         }]
         assert neo4j_provider.batch_update_nodes.await_args.args[1] == "records"
         assert neo4j_provider.batch_update_nodes.await_args.args[2] == "txn-upd"
         payload = neo4j_provider._promote_queued_copies.await_args.args[0]
         assert len(payload) == 2
         assert payload[0]["indexingStatus"] == "COMPLETED"
-        assert payload[0]["extractionStatus"] == "COMPLETED"
+        # Searchable at once: the copy owes its enrichment, in the same write as its status.
+        assert payload[0]["extractionStatus"] == "NOT_STARTED"
+        assert payload[0]["classifyOwed"] is True
+        assert payload[0]["classifyOwedDueAt"] == 101 + DUPLICATE_RECONCILE_GRACE_MS
+        assert "entitiesOwed" not in payload[0]
         assert payload[0]["virtualRecordId"] == "v-1"
         assert payload[1]["lastIndexTimestamp"] == 101
         assert neo4j_provider._promote_queued_copies.await_args.args[1] == "txn-upd"
@@ -3034,17 +3038,23 @@ class TestDuplicateAndSyncOperations:
         assert neo4j_provider.batch_update_nodes.await_args.args[0][0]["duplicateReconcilePending"] is True
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("primary_extraction", ["IN_PROGRESS"])
-    async def test_queued_duplicates_wait_while_the_primarys_enrichment_has_not_ended(
-        self, neo4j_provider: Neo4jProvider, primary_extraction: str | None
+    @pytest.mark.parametrize("primary_extraction", ["QUEUED", "IN_PROGRESS", "PAUSED"])
+    async def test_queued_duplicates_do_not_wait_for_the_primarys_enrichment(
+        self, neo4j_provider: Neo4jProvider, primary_extraction: str
     ) -> None:
         primary = {"id": "rec-1", "orgId": "org-1", "md5Checksum": "m1", "extractionStatus": primary_extraction}
         neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"record": primary}], [{"record": {"id": "rec-2"}}]])
+        neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
 
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1") == 0
+        assert await neo4j_provider.update_queued_duplicates_status(
+            "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True
+        ) == 1
 
-        neo4j_provider.batch_update_nodes.assert_not_awaited()
+        written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
+        assert written["extractionStatus"] == "NOT_STARTED", "never the twin's in-flight value (#3878)"
+        assert written["classifyOwed"] is True and written["entitiesOwed"] is True
 
     @pytest.mark.asyncio
     async def test_a_primary_from_before_the_status_was_written_still_promotes(
@@ -3061,8 +3071,8 @@ class TestDuplicateAndSyncOperations:
         assert neo4j_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("primary_extraction", ["FAILED", "NOT_STARTED"])
-    async def test_promoted_duplicates_take_the_primarys_enrichment_outcome(
+    @pytest.mark.parametrize("primary_extraction", ["FAILED", "COMPLETED", "NOT_STARTED"])
+    async def test_promoted_duplicates_owe_their_enrichment_whatever_the_primarys_outcome(
         self, neo4j_provider: Neo4jProvider, primary_extraction: str
     ) -> None:
         neo4j_provider.client.execute_query = AsyncMock(
@@ -3077,7 +3087,8 @@ class TestDuplicateAndSyncOperations:
 
         await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1")
 
-        assert neo4j_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == primary_extraction
+        written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
+        assert written["extractionStatus"] == "NOT_STARTED" and written["classifyOwed"] is True
 
     @pytest.mark.asyncio
     async def test_update_queued_duplicates_status_includes_reason(

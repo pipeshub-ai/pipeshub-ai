@@ -341,7 +341,7 @@ async def test_named_entities_are_persisted_under_each_records_lease(second_rev:
         sink=_sink(), config_service=MagicMock(), record_from_document=_record, record_leases=leases,
     )
 
-    async def persist(ctx: TransformContext, extraction: NamedEntityExtraction) -> str:
+    async def persist(ctx: TransformContext, extraction: NamedEntityExtraction, snapshot_out: dict | None = None) -> str:
         seen.append((ctx.record.id, f"record:{ctx.record.id}" in manager.held))
         return "kept"
 
@@ -361,7 +361,7 @@ async def test_classification_and_entities_are_written_under_the_jobs_virtual_re
     async def write_enrichment(ctx: TransformContext, index_summary: bool = True) -> None:
         seen.append(ctx.record.virtual_record_id)
 
-    async def persist(ctx: TransformContext, extraction: NamedEntityExtraction) -> str:
+    async def persist(ctx: TransformContext, extraction: NamedEntityExtraction, snapshot_out: dict | None = None) -> str:
         seen.append(ctx.record.virtual_record_id)
         return "kept"
 

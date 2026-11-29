@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
 from app.config.constants.arangodb import (
@@ -59,6 +60,9 @@ UNSUPPORTED_PAGE_FIELDS = (
     "orgId", "connectorId", "recordType", "recordName", "mimeType", "sizeInBytes", "isInternal", "isPlaceholder",
     "reason",
 )
+
+# The two sets of INDEXED records whose enrichment may wait for a stage hand-off that was lost: what ``get_extraction_waiting_page`` pages.
+EXTRACTION_WAITING_KINDS = ("queued", "deferred")
 
 # Hierarchy hops the access check walks. Whatever lists what the check may admit
 # has to follow inheritance at least this far, or deeper records drop out unseen.
@@ -244,43 +248,90 @@ DUPLICATE_RECONCILE_PENDING_FIELD = "duplicateReconcilePending"
 # fences the flag clear: a sweep clears only the promotion it read.
 DUPLICATE_RECONCILE_DUE_AT_FIELD = "duplicateReconcileDueAt"
 DUPLICATE_RECONCILE_ATTEMPTS_FIELD = "duplicateReconcileAttempts"
+# Monotonic: every arm increments it in the same write, and every clear is fenced on the value it read
+# before reconciling. The due time alone cannot tell two arms of the same millisecond apart.
+DUPLICATE_RECONCILE_TOKEN_FIELD = "duplicateReconcileToken"
 # The record handler reconciles within seconds of a promotion; only after this
 # is the primary the retry sweep's to take.
 DUPLICATE_RECONCILE_GRACE_MS = 10 * 60 * 1000
 
 
-_EXTRACTION_PENDING = frozenset({
-    ProgressStatus.QUEUED.value,
-    ProgressStatus.IN_PROGRESS.value,
-    ProgressStatus.PAUSED.value,
+CLASSIFY_OWED_FIELD = "classifyOwed"
+CLASSIFY_OWED_DUE_AT_FIELD = "classifyOwedDueAt"
+ENTITIES_OWED_FIELD = "entitiesOwed"
+ENTITIES_OWED_DUE_AT_FIELD = "entitiesOwedDueAt"
+#: Stage name -> (marker field, due-time field) of the enrichment a duplicate copy still owes.
+OWED_FIELDS: Mapping[str, tuple[str, str]] = MappingProxyType({
+    "classify": (CLASSIFY_OWED_FIELD, CLASSIFY_OWED_DUE_AT_FIELD),
+    "entities": (ENTITIES_OWED_FIELD, ENTITIES_OWED_DUE_AT_FIELD),
+})
+#: Every owed-enrichment marker and due time: what a record drops when it leaves its revision or vrid.
+OWED_MARKER_FIELDS = frozenset(name for pair in OWED_FIELDS.values() for name in pair)
+#: Fields that describe one content revision: every write that moves a record to another
+#: ``contentRev`` (or vrid) drops them in the same statement. Markers are present-or-absent, never false.
+REVISION_BOUND_FIELDS = frozenset({
+    "pageCount",
+    CLASSIFY_OWED_FIELD,
+    CLASSIFY_OWED_DUE_AT_FIELD,
+    ENTITIES_OWED_FIELD,
+    ENTITIES_OWED_DUE_AT_FIELD,
 })
 
 
-def promoted_duplicate_extraction_status(
-    new_indexing_status: str, primary: Mapping[str, Any]
-) -> str | None:
-    """``extractionStatus`` for a QUEUED duplicate promoted when ``primary`` finished,
-    or None while the primary's classification is still pending, so the duplicates
-    stay QUEUED until the classify stage writes the primary's final status and
-    releases them.
+def next_reconcile_token(record: Mapping[str, Any]) -> int:
+    """The arm token after ``record``'s: every arm increments it, every clear compares it (so two arms
+    in the same millisecond are told apart)."""
+    token = record.get(DUPLICATE_RECONCILE_TOKEN_FIELD)
+    return (token if isinstance(token, int) and not isinstance(token, bool) else 0) + 1
 
-    The duplicate shares the primary's enrichment, so an indexed primary lends
-    its own outcome once it has one: COMPLETED, SKIPPED or FAILED. The indexed
-    write sets QUEUED, and older inline enrichment wrote IN_PROGRESS, so both
-    mean "not decided yet". A primary with no status comes from before that write
-    existed; nothing would ever resume it, so it is promoted as the old mapping
-    did, COMPLETED.
+
+def copy_enrichment_fields(
+    new_indexing_status: str,
+    primary: Mapping[str, Any],
+    now_ms: int,
+    *,
+    entities_owed: bool = False,
+) -> dict[str, Any]:
+    """The enrichment fields of a duplicate copy written COMPLETED, EMPTY or failed alongside ``primary``.
+
+    A copy is searchable once its twin is indexed, so it never waits for the twin's classification.
+    Its ``extractionStatus`` is never QUEUED, IN_PROGRESS or PAUSED (nothing would finalise it);
+    when it still owes enrichment it is NOT_STARTED and carries the owed markers, written in the same
+    statement as its indexing status. The follower settle later writes the outcome and removes the markers.
+
+    * COMPLETED: NOT_STARTED, the twin's ``contentRev``, ``classifyOwed`` (unless the twin's classification is deferred to first
+      use) and ``entitiesOwed`` when named-entity extraction is enabled, each with its due time
+      now + ``DUPLICATE_RECONCILE_GRACE_MS``. A twin with no extraction status predates the status
+      write; its copy takes COMPLETED as the old mapping did and owes nothing.
+    * EMPTY: EMPTY. PASSWORD_PROTECTED: SKIPPED. Anything else: FAILED.
+
+    ``lastExtractionTimestamp`` is not stamped; the settle stamps it with the outcome.
     """
-    if new_indexing_status == ProgressStatus.COMPLETED.value:
-        primary_status = primary.get("extractionStatus")
-        if primary_status in _EXTRACTION_PENDING:
-            return None
-        return primary_status or ProgressStatus.COMPLETED.value
     if new_indexing_status == ProgressStatus.EMPTY.value:
-        return ProgressStatus.EMPTY.value
+        return {"extractionStatus": ProgressStatus.EMPTY.value}
     if new_indexing_status == ProgressStatus.PASSWORD_PROTECTED.value:
-        return ProgressStatus.SKIPPED.value
-    return ProgressStatus.FAILED.value
+        return {"extractionStatus": ProgressStatus.SKIPPED.value}
+    if new_indexing_status != ProgressStatus.COMPLETED.value:
+        return {"extractionStatus": ProgressStatus.FAILED.value}
+    if not primary.get("extractionStatus"):
+        return {"extractionStatus": ProgressStatus.COMPLETED.value}
+    fields: dict[str, Any] = {"extractionStatus": ProgressStatus.NOT_STARTED.value}
+    if primary.get("contentRev"):
+        # The copy follows the revision of the twin whose vrid it now holds: the followers find it, and the settle
+        # fences on it, by ``(vrid, contentRev)``. A copy that waited QUEUED may have no revision of its own yet.
+        fields["contentRev"] = primary["contentRev"]
+    due = now_ms + DUPLICATE_RECONCILE_GRACE_MS
+    deferred = (
+        primary.get("extractionStatus") == ProgressStatus.NOT_STARTED.value
+        and bool(primary.get("extractionDeferred"))
+    )
+    if not deferred:
+        fields[CLASSIFY_OWED_FIELD] = True
+        fields[CLASSIFY_OWED_DUE_AT_FIELD] = due
+    if entities_owed:
+        fields[ENTITIES_OWED_FIELD] = True
+        fields[ENTITIES_OWED_DUE_AT_FIELD] = due
+    return fields
 
 
 def requested_scope_ids(filters: "Mapping[str, Any] | None") -> tuple[str, ...] | None:
@@ -3010,6 +3061,33 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_extraction_waiting_page(
+        self,
+        org_id: str,
+        kind: str,
+        after_key: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page, in key order after ``after_key``, of the INDEXED (``indexingStatus`` COMPLETED) records of ``org_id`` whose
+        classification has not run: ``kind`` ``"queued"`` is ``extractionStatus = QUEUED``; ``"deferred"`` is ``extractionStatus =
+        NOT_STARTED`` with ``extractionDeferred = true`` (classification waits for first use). Anything else raises ``ValueError``.
+
+        Each row is the whole record document with ``_key``. The three stores answer with a seek of an index on (org, indexing status,
+        extraction state, key) read in its own order, so a page costs a page however many other records the organisation holds (the
+        fallback below, for a store or a test double with no such index, filters ``get_documents_paginated`` and costs what it costs).
+        A page shorter than ``limit`` is the last. A failure raises ``GraphQueryError``.
+        """
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        filters: dict[str, Any] = {"indexingStatus": "COMPLETED", "orgId": org_id}
+        if kind == "queued":
+            filters["extractionStatus"] = "QUEUED"
+        else:
+            filters.update({"extractionStatus": "NOT_STARTED", "extractionDeferred": True})
+        return await self.get_documents_paginated(
+            CollectionNames.RECORDS.value, limit=limit, filters=filters, sort_field="_key", raise_on_error=True, after_key=after_key or "",
+        )
+
     @abstractmethod
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         """Move each record still at FILE_TYPE_NOT_SUPPORTED to ``to_status`` and clear its reason, in one statement.
@@ -3154,6 +3232,85 @@ class IGraphDBProvider(ABC):
         Returns the ids updated; a record that moved to another revision is left alone.
         Raises on infrastructure errors.
         """
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @abstractmethod
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """Records of the org on ``(virtual_record_id, rev)`` carrying the ``stage`` owed marker,
+        with key > ``after_key``, ordered by key, at most ``limit``. Whatever their due time.
+        Rides the ``virtualRecordId`` index. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Records carrying the ``stage`` due time ``<= due_at_or_before_ms``, keyset-ordered by
+        ``(dueAt, key)`` after ``after``, at most ``limit``. Uses the owed-row index; rows with no due time
+        are not read. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def settle_owed_copy(
+        self,
+        record_id: str,
+        rev: str,
+        stage: str,
+        fields: dict[str, Any],
+        *,
+        keep_marker: bool = False,
+        expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        """The fenced settle CAS: only while the record is COMPLETED, on ``contentRev == rev`` and the
+        ``stage`` marker is present, write ``fields`` and REMOVE the marker and its due time
+        (with ``keep_marker``, remove only the due time). False when the fence fails (a no-op).
+        With ``fence_due`` the whole CAS also requires the stored due time to equal ``expected_due_ms``, where
+        None means "must be absent": a settle that read the copy earlier (with or without a due time) must not
+        erase a due time a follower wrote since (design review, model M40). Without ``fence_due`` the due time is
+        not compared (``expected_due_ms`` is then ignored).
+        Removing the marker (a real settle) is final and needs no due-time fence.
+        Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def set_owed_due_time(
+        self,
+        record_id: str,
+        rev: str,
+        stage: str,
+        due_at_ms: int | None,
+        *,
+        expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        """Set (or, with None, remove) the ``stage`` due time, only while the marker is present and
+        ``contentRev == rev`` and, with ``fence_due``, the stored due time still equals ``expected_due_ms``
+        (None = must be absent). Every removal passes ``fence_due=True`` with the value it read. False when the fence fails. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        """Remove both markers and due times when the record is not COMPLETED on ``rev`` (a writer
+        missed the revision rule). A record that is on ``rev`` is left alone. True when removed."""
+
+    @abstractmethod
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        """Follower progress on a terminal stage-state row, fenced on ``attempt`` and on the
+        ``followersAfterKey`` the caller read (None = absent). Writes ``followersAfterKey = after_key``
+        and, with ``clear_due``, REMOVES ``followersDue`` and ``followersAfterKey``. False when the fence
+        fails. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        """Terminal stage states with ``followersDue`` set and ``updatedAtMs < updated_before_ms``, oldest first."""
 
     @abstractmethod
     async def get_existing_keys(
@@ -4944,9 +5101,16 @@ class IGraphDBProvider(ABC):
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
+
+        One SET writes the status, the vrid, ``hasIndexedCopy`` and ``copy_enrichment_fields(...)``
+        (the owed markers and their due times, ``entities_owed`` when named-entity extraction is
+        enabled) on every promoted row, only on rows that are still QUEUED. A twin whose classification
+        is still pending does not hold its copies back.
 
         Scoped to the reference record's org; a reference record with no
         orgId updates nothing.

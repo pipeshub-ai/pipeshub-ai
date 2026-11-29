@@ -1,0 +1,812 @@
+# ruff: noqa: ANN401
+"""A duplicate copy is searchable when its twin is indexed, and owes its enrichment: the PostgreSQL half of TC-8, against a real database.
+
+The same answers as the Neo4j and ArangoDB ones give in ``tests/integration/graph_db/test_duplicate_promotion_before_enrichment_real_backends.py``:
+
+* the promotion writes COMPLETED and the owed markers in ONE statement, only on QUEUED rows (a trigger logs every state a copy row passes through);
+* the fenced settle CAS (a moved revision, a cleared marker or a copy that is not COMPLETED is a no-op) removes the marker (absent, never false);
+* the due time can be set and removed under the same fence; an orphaned marker is removed;
+* the keyset reads (the owed copies of one revision; the copies due, in ``(dueAt, id)`` order) and the indexes they use;
+* the stage state's follower progress is fenced on ``(attempt, followersAfterKey read)``, not on ``updatedAtMs`` (two chains of one stage);
+* a write that moves a record to another revision drops the markers in the same statement;
+* a failed bookkeeping write answers -1 and promotes nothing; every new call without an org raises.
+
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_ADMIN_URL (the trigger), PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+import uuid
+from typing import TYPE_CHECKING, Any
+
+import asyncpg
+import pytest
+
+from app.core.org_context import MissingOrgContext
+from app.modules.pipeline.followers import (
+    FollowerEnrichment,
+    FollowerSweep,
+    RepresentativePicker,
+)
+from app.modules.pipeline.models import stage_state_key
+from app.schema.node_validator import SchemaValidationError
+from app.utils.user_errors import CONNECTOR_OFF
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = pytest.mark.integration
+
+MD5 = "md5-dup"
+VRID = "vrid-dup"
+REV = "rev-1"
+STAGES = ("classify", "entities")
+MARKER = {"classify": "classifyOwed", "entities": "entitiesOwed"}
+DUE = {"classify": "classifyOwedDueAt", "entities": "entitiesOwedDueAt"}
+
+
+class World:
+    def __init__(self, p: Any, org: str) -> None:
+        self.p, self.org = p, org
+
+    async def record(self, key: str, **doc: object) -> None:
+        await self.p.batch_upsert_nodes([{"_key": key, "recordName": key, "connectorId": "c1", "orgId": self.org, **doc}], "records")
+
+    async def get(self, key: str) -> dict:
+        found = await self.p.get_document(key, "records")
+        assert found is not None
+        return found
+
+    async def owed(self, key: str, *, rev: str | None = REV, stages: tuple[str, ...] = STAGES, due: int = 1_000, status: str = "COMPLETED", **doc: object) -> None:
+        fields: dict[str, object] = {"indexingStatus": status, "virtualRecordId": VRID, "extractionStatus": "NOT_STARTED"}
+        if rev is not None:
+            fields["contentRev"] = rev  # None: a copy with no revision at all (the key is absent)
+        for stage in stages:
+            fields[MARKER[stage]] = True
+            fields[DUE[stage]] = due
+        await self.record(key, **{**fields, **doc})
+
+
+@pytest.fixture
+async def w(pg_provider, pg_db, org_ctx) -> AsyncIterator[World]:
+    org = uuid.uuid4().hex[:24]
+    with org_ctx(org):
+        yield World(pg_provider, org)
+    with org_ctx(org):
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+        await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+
+
+@pytest.fixture
+async def audit() -> AsyncIterator[asyncpg.Connection]:
+    """Every state a record row passes through, kept by a trigger: ``audit_log`` rows are (id, indexingStatus, classifyOwed, entitiesOwed)."""
+    url = os.environ.get("PG_ADMIN_URL")
+    assert url, "PG_ADMIN_URL is required (the trigger that audits the promotion)"
+    con = await asyncpg.connect(url)
+    await con.execute("""
+        CREATE TABLE IF NOT EXISTS public.dup_audit_log (n bigserial PRIMARY KEY, org text, id text, status text, classify text, entities text, ext text);
+        CREATE OR REPLACE FUNCTION public.dup_audit() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+        BEGIN
+          IF NEW.coll = 'records' THEN
+            INSERT INTO public.dup_audit_log (org, id, status, classify, entities, ext)
+              VALUES (NEW.org_id, NEW.id, NEW.doc->>'indexingStatus', NEW.doc->>'classifyOwed', NEW.doc->>'entitiesOwed', NEW.doc->>'extractionStatus');
+          END IF;
+          RETURN NEW;
+        END $f$;
+        DROP TRIGGER IF EXISTS dup_audit_trg ON graph.nodes;
+        CREATE TRIGGER dup_audit_trg AFTER INSERT OR UPDATE ON graph.nodes FOR EACH ROW EXECUTE FUNCTION public.dup_audit();
+    """)
+    await con.execute("TRUNCATE public.dup_audit_log")
+    yield con
+    await con.execute("DROP TRIGGER IF EXISTS dup_audit_trg ON graph.nodes; DROP TABLE IF EXISTS public.dup_audit_log; DROP FUNCTION IF EXISTS public.dup_audit()")
+    await con.close()
+
+
+# ---- the promotion --------------------------------------------------------------------------------------------------
+@pytest.mark.pg_table_lock  # the audit fixture installs a trigger on graph.nodes: it runs alone
+async def test_the_promotion_writes_status_and_markers_in_one_statement(w: World, audit: asyncpg.Connection) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum=MD5, virtualRecordId=VRID, contentRev="rev-twin")
+    for key in ("c1", "c2"):
+        await w.record(key, indexingStatus="QUEUED", md5Checksum=MD5)
+    await w.record("held", indexingStatus="QUEUED", md5Checksum=MD5, refreshIntentId="intent")
+    await w.record("done", indexingStatus="COMPLETED", md5Checksum=MD5, extractionStatus="COMPLETED")
+    await audit.execute("TRUNCATE public.dup_audit_log")
+
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True) == 2
+
+    for key in ("c1", "c2"):
+        copy = await w.get(key)
+        assert (copy["indexingStatus"], copy["virtualRecordId"], copy["extractionStatus"]) == ("COMPLETED", VRID, "NOT_STARTED")
+        assert copy["classifyOwed"] is True and copy["entitiesOwed"] is True
+        assert isinstance(copy["classifyOwedDueAt"], int) and isinstance(copy["entitiesOwedDueAt"], int)
+        assert "lastExtractionTimestamp" not in copy
+        assert copy["contentRev"] == "rev-twin", "the copy follows its twin's revision: followers find it by (vrid, rev)"
+        # no state of the row was COMPLETED without the markers
+        states = await audit.fetch("SELECT status, classify, entities FROM public.dup_audit_log WHERE org = $1 AND id = $2 ORDER BY n", w.org, key)
+        assert [(r["status"], r["classify"], r["entities"]) for r in states] == [("COMPLETED", "true", "true")]
+    assert (await w.get("twin"))["duplicateReconcileToken"] == 1, "every arm increments the token the clears compare"
+    assert (await w.get("held"))["indexingStatus"] == "QUEUED" and "classifyOwed" not in await w.get("held")
+    assert "classifyOwed" not in await w.get("done")
+
+
+async def test_a_copy_of_a_deferred_twin_or_without_named_entities_owes_only_what_applies(w: World) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="NOT_STARTED", extractionDeferred=True, md5Checksum=MD5, virtualRecordId=VRID)
+    await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5)
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == 1
+    copy = await w.get("c1")
+    assert copy["extractionStatus"] == "NOT_STARTED" and "classifyOwed" not in copy and "entitiesOwed" not in copy
+
+
+async def test_the_promotion_passes_the_strict_records_schema(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    required = {"externalRecordId": "x", "recordType": "FILE", "origin": "CONNECTOR", "createdAtTimestamp": 1}
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="IN_PROGRESS", md5Checksum=MD5, virtualRecordId=VRID, **required)
+    await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5, **required)
+    try:
+        assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True) == 1
+    except SchemaValidationError as exc:      # M21: a field missing from the strict schema
+        pytest.fail(f"the promotion SET is refused by the records schema: {exc}")
+    assert (await w.get("c1"))["classifyOwed"] is True
+
+
+async def test_a_failed_bookkeeping_write_answers_minus_one_and_promotes_nothing(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum=MD5, virtualRecordId=VRID)
+    await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5)
+
+    async def refuse(*_a: object, **_k: object) -> bool:
+        raise RuntimeError("the store refused the write")
+
+    monkeypatch.setattr(w.p, "batch_update_nodes", refuse)
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == -1
+    assert (await w.get("c1"))["indexingStatus"] == "QUEUED"
+
+    async def not_ok(*_a: object, **_k: object) -> bool:
+        return False
+
+    monkeypatch.setattr(w.p, "batch_update_nodes", not_ok)
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == -1
+    assert (await w.get("c1"))["indexingStatus"] == "QUEUED"
+
+
+# ---- the fenced settle ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("stage", STAGES)
+async def test_the_settle_cas_writes_the_outcome_and_removes_the_marker(w: World, stage: str) -> None:
+    await w.owed("c1")
+    assert await w.p.settle_owed_copy("c1", REV, stage, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5}) is True
+    copy = await w.get("c1")
+    assert copy["extractionStatus"] == "COMPLETED" and copy["lastExtractionTimestamp"] == 5
+    assert MARKER[stage] not in copy and DUE[stage] not in copy       # absent, never false
+    other = next(s for s in STAGES if s != stage)
+    assert copy[MARKER[other]] is True and copy[DUE[other]] == 1_000
+    assert await w.p.settle_owed_copy("c1", REV, stage, {"extractionStatus": "FAILED"}) is False       # the marker is gone: a no-op
+    assert (await w.get("c1"))["extractionStatus"] == "COMPLETED"
+
+
+async def test_the_settle_cas_is_a_noop_on_a_moved_revision_or_a_copy_that_is_not_completed(w: World) -> None:
+    await w.owed("moved", rev="rev-2")
+    await w.owed("queued", status="QUEUED")
+    for key in ("moved", "queued"):
+        assert await w.p.settle_owed_copy(key, REV, "classify", {"extractionStatus": "COMPLETED"}) is False
+        copy = await w.get(key)
+        assert copy["extractionStatus"] == "NOT_STARTED" and copy["classifyOwed"] is True
+    assert await w.p.settle_owed_copy("missing", REV, "classify", {"extractionStatus": "COMPLETED"}) is False
+
+
+async def test_a_failed_settle_keeps_the_marker_and_drops_the_due_time(w: World) -> None:
+    await w.owed("c1", stages=("classify",))
+    assert await w.p.settle_owed_copy("c1", REV, "classify", {"extractionStatus": "FAILED", "reason": "x"}, keep_marker=True) is True
+    copy = await w.get("c1")
+    assert copy["extractionStatus"] == "FAILED" and copy["classifyOwed"] is True and "classifyOwedDueAt" not in copy
+
+
+@pytest.mark.parametrize("stage", STAGES)
+async def test_the_due_time_is_set_and_removed_under_the_same_fence(w: World, stage: str) -> None:
+    await w.owed("c1")
+    await w.owed("moved", rev="rev-2")
+    assert await w.p.set_owed_due_time("c1", REV, stage, 777) is True
+    assert (await w.get("c1"))[DUE[stage]] == 777
+    assert await w.p.set_owed_due_time("c1", REV, stage, None) is True
+    assert DUE[stage] not in await w.get("c1") and (await w.get("c1"))[MARKER[stage]] is True
+    assert await w.p.set_owed_due_time("moved", REV, stage, 5) is False
+    assert (await w.get("moved"))[DUE[stage]] == 1_000
+    await w.p.settle_owed_copy("c1", REV, stage, {})
+    assert await w.p.set_owed_due_time("c1", REV, stage, 9) is False      # no marker, no due time
+    assert DUE[stage] not in await w.get("c1")
+
+
+@pytest.mark.parametrize("stage", STAGES)
+async def test_a_due_time_removal_applies_only_to_the_due_time_it_read(w: World, stage: str) -> None:
+    """M40: a settle or removal that read the copy earlier must not erase a due time a follower wrote since."""
+    await w.owed("c1", due=1_000)
+    assert await w.p.set_owed_due_time("c1", REV, stage, 5_000) is True      # a follower pushes the due time out
+    assert await w.p.set_owed_due_time("c1", REV, stage, None, fence_due=True, expected_due_ms=1_000) is False
+    assert (await w.get("c1"))[DUE[stage]] == 5_000
+    assert await w.p.settle_owed_copy("c1", REV, stage, {"extractionStatus": "FAILED"}, keep_marker=True, fence_due=True, expected_due_ms=1_000) is False
+    copy = await w.get("c1")
+    assert copy[DUE[stage]] == 5_000 and copy["extractionStatus"] == "NOT_STARTED"
+    assert await w.p.set_owed_due_time("c1", REV, stage, None, fence_due=True, expected_due_ms=5_000) is True
+    assert DUE[stage] not in await w.get("c1") and (await w.get("c1"))[MARKER[stage]] is True
+    await w.owed("c2", due=7)
+    assert await w.p.settle_owed_copy("c2", REV, stage, {"extractionStatus": "COMPLETED"}, fence_due=True, expected_due_ms=7) is True
+    assert MARKER[stage] not in await w.get("c2")
+
+
+@pytest.mark.parametrize("stage", STAGES)
+async def test_a_null_read_of_the_due_time_means_must_be_absent(w: World, stage: str) -> None:
+    """M40, null case: a removal that read no due time must not erase one written since."""
+    await w.owed("c1", due=1_000)
+    assert await w.p.set_owed_due_time("c1", REV, stage, None) is True     # the read found no due time
+    assert await w.p.set_owed_due_time("c1", REV, stage, 5_000) is True    # a follower wrote one since
+    assert await w.p.set_owed_due_time("c1", REV, stage, None, fence_due=True, expected_due_ms=None) is False
+    assert await w.p.settle_owed_copy("c1", REV, stage, {"extractionStatus": "FAILED"}, keep_marker=True,
+                                      fence_due=True, expected_due_ms=None) is False
+    copy = await w.get("c1")
+    assert copy[DUE[stage]] == 5_000 and copy["extractionStatus"] == "NOT_STARTED"
+    assert await w.p.set_owed_due_time("c1", REV, stage, None) is True     # absent again: the null read is current
+    assert await w.p.settle_owed_copy("c1", REV, stage, {"extractionStatus": "FAILED"}, keep_marker=True,
+                                      fence_due=True, expected_due_ms=None) is True
+    assert DUE[stage] not in await w.get("c1") and (await w.get("c1"))[MARKER[stage]] is True
+
+
+async def test_an_orphaned_marker_is_removed_and_a_live_one_is_left(w: World) -> None:
+    await w.owed("live")
+    await w.owed("moved", rev="rev-2")
+    await w.owed("queued", status="QUEUED")
+    assert await w.p.remove_orphan_owed_markers("live", REV) is False
+    assert (await w.get("live"))["classifyOwed"] is True
+    for key in ("moved", "queued"):
+        assert await w.p.remove_orphan_owed_markers(key, REV) is True
+        copy = await w.get(key)
+        assert not any(k in copy for pair in zip(MARKER.values(), DUE.values(), strict=True) for k in pair)
+
+
+# ---- the keyset reads -----------------------------------------------------------------------------------------------
+async def test_the_owed_copies_of_a_revision_page_by_key_whatever_their_due_time(w: World) -> None:
+    for key, due in (("a", 5), ("b", 10**15), ("c", 1)):
+        await w.owed(key, due=due, stages=("classify",))
+    await w.owed("no-due", stages=("classify",))
+    await w.p.set_owed_due_time("no-due", REV, "classify", None)
+    await w.owed("other-rev", rev="rev-2", stages=("classify",))
+    await w.owed("entities-only", stages=("entities",))
+    await w.record("not-owing", virtualRecordId=VRID, contentRev=REV, indexingStatus="COMPLETED")
+    keys = [d["_key"] for d in await w.p.owed_copies_for_revision(w.org, VRID, REV, "classify", "", 10)]
+    assert keys == ["a", "b", "c", "no-due"]
+    assert [d["_key"] for d in await w.p.owed_copies_for_revision(w.org, VRID, REV, "classify", "a", 2)] == ["b", "c"]
+    assert [d["_key"] for d in await w.p.owed_copies_for_revision(w.org, VRID, REV, "entities", "", 10)] == ["entities-only"]
+    assert await w.p.owed_copies_for_revision("another-org", VRID, REV, "classify", "", 10) == []
+
+
+async def test_the_copies_due_come_in_due_time_then_key_order_and_rows_without_a_due_time_are_not_read(w: World) -> None:
+    for key, due in (("d", 30), ("b", 20), ("a", 20), ("c", 20), ("future", 10**15), ("e", 10)):
+        await w.owed(key, due=due, stages=("classify",))
+    await w.owed("no-due", stages=("classify",))
+    await w.p.set_owed_due_time("no-due", REV, "classify", None)
+    first = await w.p.owed_copies_due(w.org, "classify", 1_000, None, 3)
+    assert [d["_key"] for d in first] == ["e", "a", "b"]
+    last = first[-1]
+    second = await w.p.owed_copies_due(w.org, "classify", 1_000, (last["classifyOwedDueAt"], last["_key"]), 10)
+    assert [d["_key"] for d in second] == ["c", "d"]
+    assert await w.p.owed_copies_due(w.org, "entities", 1_000, None, 10) == []
+
+
+class _Recorder:
+    """The statements one call sends, with their arguments."""
+
+    def __init__(self, p: Any) -> None:
+        self.p, self.calls = p, []
+        self._q = p._q
+        p._q = self.q
+
+    async def q(self, fn: Any, transaction: Any, **kw: Any) -> Any:
+        calls = self.calls
+
+        class Tx:
+            def __init__(self, tx: Any) -> None:
+                self.tx = tx
+
+            def __getattr__(self, name: str) -> Any:
+                inner = getattr(self.tx, name)
+
+                async def run(sql: str, *args: Any) -> Any:
+                    calls.append((sql, args))
+                    return await inner(sql, *args)
+                return run
+        return await self._q(lambda tx: fn(Tx(tx)), transaction, **kw)
+
+    def restore(self) -> None:
+        self.p._q = self._q
+
+
+async def _plan(sql: str, args: tuple) -> str:
+    """The plan of a recorded statement, as a superuser (row security off) with sequential scans discouraged, so a small table shows which index the
+    statement's predicates can use."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("SET enable_seqscan = off")
+        return "\n".join(r[0] for r in await con.fetch("EXPLAIN " + sql, *args))
+    finally:
+        await con.close()
+
+
+async def test_the_due_time_query_uses_its_partial_index(w: World) -> None:
+    for i in range(20):
+        await w.owed(f"r{i:02}", due=i)
+    rec = _Recorder(w.p)
+    try:
+        await w.p.owed_copies_due(w.org, "classify", 10, None, 5)
+        await w.p.owed_copies_due(w.org, "entities", 10, (3, "r03"), 5)
+    finally:
+        rec.restore()
+    sqls = [(s, a) for s, a in rec.calls if "owed_copies_due" in s]
+    assert len(sqls) == 2
+    assert "nodes_record_classify_owed_due" in await _plan(*sqls[0])
+    assert "nodes_record_entities_owed_due" in await _plan(*sqls[1])
+
+
+async def test_the_followers_due_query_uses_its_partial_index(w: World) -> None:
+    await w.p.stage_state_create(_state("s1", "classify", attempt=1, followersDue=True))
+    rec = _Recorder(w.p)
+    try:
+        await w.p.stage_states_followers_due(10**15, 10)
+    finally:
+        rec.restore()
+    sqls = [(s, a) for s, a in rec.calls if "followers_due" in s]
+    assert sqls and "nodes_stage_followers_due" in await _plan(*sqls[0])
+
+
+# ---- the stage state's follower progress ----------------------------------------------------------------------------
+def _state(vrid: str, stage: str, *, attempt: int, rev: str = REV, status: str = "COMPLETED", updated: int = 100, **extra: object) -> dict:
+    return {"id": stage_state_key(vrid, rev, stage), "virtualRecordId": vrid, "rev": rev, "stage": stage, "status": status, "stageVersion": 1,
+            "recordIds": ["r"], "connectorId": "c1", "tier": "heavy", "priority": "bulk", "trigger": "test", "attempt": attempt, "updatedAtMs": updated, **extra}
+
+
+async def _stage(w: World, key: str) -> dict:
+    found = await w.p.stage_state_get(key)
+    assert found is not None
+    return found
+
+
+async def test_two_chains_of_one_stage_fence_each_other_on_the_attempt_and_the_key_they_read(w: World) -> None:
+    doc = _state("v", "classify", attempt=2, followersDue=True)
+    key = doc["id"]
+    await w.p.stage_state_create(doc)
+    cas = w.p.stage_state_followers_cas
+    # both chains read (attempt 2, no key); the first writes a page's progress, the second's clear is refused: the flag stays
+    assert await cas(key, expected_attempt=2, expected_after_key=None, after_key="k1", clear_due=False) is True
+    assert await cas(key, expected_attempt=2, expected_after_key=None, after_key=None, clear_due=True) is False
+    state = await _stage(w, key)
+    assert state["followersDue"] is True and state["followersAfterKey"] == "k1"
+    # a stale chain of an older attempt is refused whatever key it read
+    assert await cas(key, expected_attempt=1, expected_after_key="k1", after_key=None, clear_due=True) is False
+    # the page writes move updatedAtMs: a clear fenced on the key it read still wins (the fence is not on updatedAt)
+    assert await cas(key, expected_attempt=2, expected_after_key="k1", after_key="k2", clear_due=False) is True
+    assert (await _stage(w, key))["updatedAtMs"] > 100
+    assert await cas(key, expected_attempt=2, expected_after_key="k2", after_key=None, clear_due=True) is True
+    done = await _stage(w, key)
+    assert "followersDue" not in done and "followersAfterKey" not in done
+
+
+async def test_a_later_terminal_attempt_keeps_its_own_flag(w: World) -> None:
+    doc = _state("v", "entities", attempt=1, followersDue=True)
+    await w.p.stage_state_create(doc)
+    key = doc["id"]
+    # a second terminal CAS (a new attempt) sets the flag again and resets the progress
+    assert await w.p.stage_state_compare_and_set(key, "COMPLETED", "COMPLETED", {"followersDue": True, "followersAfterKey": None, "attempt": 2}) is True
+    assert await w.p.stage_state_followers_cas(key, expected_attempt=1, expected_after_key=None, after_key=None, clear_due=True) is False
+    state = await _stage(w, key)
+    assert state["followersDue"] is True and state["attempt"] == 2
+
+
+async def test_the_followers_due_read_lists_unfinished_terminal_states_oldest_first(w: World) -> None:
+    for stage, updated, due in (("classify", 300, True), ("entities", 100, True)):
+        await w.p.stage_state_create(_state("v1", stage, attempt=1, updated=updated, **({"followersDue": True} if due else {})))
+    await w.p.stage_state_create(_state("v2", "classify", attempt=1, updated=50))
+    await w.p.stage_state_create(_state("v3", "classify", attempt=1, updated=10**12, followersDue=True))
+    rows = await w.p.stage_states_followers_due(1_000, 10)
+    assert [r["id"] for r in rows] == [stage_state_key("v1", REV, "entities"), stage_state_key("v1", REV, "classify")]
+    assert [r["id"] for r in await w.p.stage_states_followers_due(1_000, 1)] == [stage_state_key("v1", REV, "entities")]
+
+
+# ---- a revision change drops the markers ----------------------------------------------------------------------------
+async def test_a_write_that_moves_the_record_to_another_revision_drops_the_markers_in_the_same_statement(w: World) -> None:
+    await w.owed("moved", pageCount=3)
+    await w.owed("same", pageCount=3)
+    assert await w.p.write_attempt_start("moved", {"indexingStatus": "IN_PROGRESS", "contentRev": "rev-2"}) is True
+    moved = await w.get("moved")
+    assert moved["contentRev"] == "rev-2" and "pageCount" not in moved
+    assert not any(k in moved for pair in zip(MARKER.values(), DUE.values(), strict=True) for k in pair)
+    assert await w.p.write_attempt_start("same", {"indexingStatus": "IN_PROGRESS", "contentRev": REV}) is True
+    same = await w.get("same")
+    assert same["classifyOwed"] is True and same["entitiesOwedDueAt"] == 1_000 and same["pageCount"] == 3
+
+
+# ---- no org ---------------------------------------------------------------------------------------------------------
+NO_ORG_CALLS = [
+    ("owed_copies_for_revision", ("o", VRID, REV, "classify", "", 1), {}),
+    ("owed_copies_due", ("o", "classify", 1, None, 1), {}),
+    ("settle_owed_copy", ("k", REV, "classify", {}), {}),
+    ("set_owed_due_time", ("k", REV, "classify", 1), {}),
+    ("remove_orphan_owed_markers", ("k", REV), {}),
+    ("stage_state_followers_cas", ("k",), {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": True}),
+    ("stage_states_followers_due", (1, 1), {}),
+    ("update_queued_duplicates_status", ("k", "COMPLETED", "v"), {}),
+]
+
+
+@pytest.mark.parametrize(("name", "args", "kwargs"), NO_ORG_CALLS, ids=[c[0] for c in NO_ORG_CALLS])
+async def test_a_call_without_an_org_fails_instead_of_answering_empty(pg_provider, name: str, args: tuple, kwargs: dict) -> None:
+    with pytest.raises(MissingOrgContext):
+        await getattr(pg_provider, name)(*args, **kwargs)
+
+
+# ---- a revision the stage runtime never recorded ----------------------------------------------------------
+class _NoStageRuntimeState:
+    """What the stage-state store and the coordinator answer for content indexed before the stage runtime existed."""
+
+    async def get(self, key: str) -> None:
+        return None
+
+    async def get_many(self, vrid: str, rev: str) -> dict:
+        return {}
+
+    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
+        return False
+
+    async def redrive_for_followers(self, *args: object, **kwargs: object) -> None:
+        raise AssertionError("nothing is recorded for the revision: there is nothing to redrive")
+
+
+async def _legacy_sweep(w: World, passes: int = 3) -> list[int]:
+    from app.services.graph_db.interface.graph_db_provider import (
+        DUPLICATE_RECONCILE_GRACE_MS,
+    )
+
+    none = _NoStageRuntimeState()
+    clock = [int(time.time() * 1000)]
+    log = logging.getLogger("dup-legacy-pg")
+    enrichment = FollowerEnrichment(w.p, none, lambda _job: None, logger=log, clock_ms=lambda: clock[0])  # type: ignore[arg-type]
+    sweep = FollowerSweep(w.p, none, enrichment, none, RepresentativePicker(), logger=log, clock_ms=lambda: clock[0])  # type: ignore[arg-type]
+    visits = []
+    for _ in range(passes):
+        clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
+        visits.append(await sweep.run_org(w.org))
+    return visits
+
+
+@pytest.mark.parametrize("rev", [REV, None], ids=["twin-has-rev", "twin-no-rev"])
+async def test_copies_of_a_revision_the_runtime_never_recorded_end_final_with_no_marker_left(w: World, rev: str | None) -> None:
+    twin: dict[str, object] = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID}
+    if rev:
+        twin["contentRev"] = rev
+    await w.record("twin", **twin)
+    for i in range(3):
+        key = f"copy{i}"
+        await w.owed(key, rev=rev, due=int(time.time() * 1000) - 10)
+        assert rev is not None or "contentRev" not in await w.get(key)
+
+    assert await _legacy_sweep(w) == [6, 0, 0], "each marked copy is read once"
+
+    for i in range(3):
+        copy = await w.get(f"copy{i}")
+        assert copy["extractionStatus"] == "COMPLETED"
+        assert not any(copy.get(name) is not None for name in (*MARKER.values(), *DUE.values()))
+
+
+async def test_a_legacy_copy_with_no_live_final_twin_ends_final_and_unowed(w: World) -> None:
+    await w.owed("lone", due=int(time.time() * 1000) - 10)
+
+    assert await _legacy_sweep(w) == [2, 0, 0]
+
+    copy = await w.get("lone")
+    assert copy["extractionStatus"] == "SKIPPED"
+    assert not any(copy.get(name) is not None for name in (*MARKER.values(), *DUE.values()))
+
+
+# ---- the reconcile flag's clear is fenced on the arm token (the PostgreSQL half of TC-6/TC-8) ---------------------------
+async def test_the_reconcile_flag_clear_acts_only_on_the_token_it_read(w: World) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", duplicateReconcilePending=True, duplicateReconcileToken=2)
+
+    assert not await w.p.update_node_fields_if_match("twin", "records", {"duplicateReconcilePending": False}, {"duplicateReconcileToken": 1})
+    assert (await w.get("twin"))["duplicateReconcilePending"] is True, "a clear made with an older token leaves the flag"
+    assert await w.p.update_node_fields_if_match("twin", "records", {"duplicateReconcilePending": False}, {"duplicateReconcileToken": 2})
+    assert (await w.get("twin"))["duplicateReconcilePending"] is False
+
+
+# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment (TC-8) ----------------------------
+async def test_a_keep_old_copy_repoint_moves_an_owing_copy_and_keeps_its_markers_and_revision(w: World) -> None:
+    from app.services.graph_db.common.record_visibility import PENDING_VIRTUAL_RECORD_ID
+    from app.services.graph_db.conditions import EQ, IS_NULL, Cond
+
+    await w.owed("copy", md5Checksum=MD5, virtualRecordId="vr-old")
+    await w.owed("moved", md5Checksum=MD5, virtualRecordId="vr-other")
+
+    def conditions(vrid: str) -> list[Cond]:
+        return [Cond("virtualRecordId", EQ, vrid), Cond("md5Checksum", EQ, MD5), Cond("indexingStatus", EQ, "COMPLETED"),
+                Cond(PENDING_VIRTUAL_RECORD_ID, IS_NULL)]
+
+    assert await w.p.update_node_fields_if("copy", "records", {"virtualRecordId": "vr-new"}, conditions("vr-old"))
+    assert not await w.p.update_node_fields_if("moved", "records", {"virtualRecordId": "vr-new"}, conditions("vr-old"))
+    copy = await w.get("copy")
+    assert copy["virtualRecordId"] == "vr-new" and copy["contentRev"] == REV
+    assert all(copy.get(name) for name in (*MARKER.values(), *DUE.values()))
+    rows = await w.p.owed_copies_for_revision(w.org, "vr-new", REV, "classify", "", 10)
+    assert [r.get("id") or r.get("_key") for r in rows] == ["copy"]
+    assert await w.p.owed_copies_for_revision(w.org, "vr-old", REV, "classify", "", 10) == []
+    assert await w.p.settle_owed_copy("copy", REV, "classify", {"extractionStatus": "COMPLETED"})
+
+
+async def test_parser_identity_adoption_leaves_the_markers_and_is_fenced_on_the_revision(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.pipeline import parser_identity
+    from app.services.graph_db.conditions import EQ, IS_NULL, Cond
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    await w.owed("copy", lastIndexTimestamp=1000)
+    await w.owed("moved", lastIndexTimestamp=1000, rev="rev-2")
+    fields = parser_identity.indexed_parser_fields("inproc:txt@1", parser_identity.SOURCE_ADOPTED, at=1000, vrid=VRID)
+    assert fields
+
+    def conditions(rev: str) -> list[Cond]:
+        return [Cond("contentRev", EQ, rev), Cond("lastIndexTimestamp", EQ, 1000), Cond("virtualRecordId", EQ, VRID),
+                Cond(parser_identity.IDENTITY_FIELD, IS_NULL)]
+
+    assert await w.p.update_node_fields_if("copy", "records", fields, conditions(REV))
+    assert not await w.p.update_node_fields_if("moved", "records", fields, conditions(REV))
+    assert not await w.p.update_node_fields_if("copy", "records", fields, conditions(REV)), "adopted once"
+    copy = await w.get("copy")
+    assert copy[parser_identity.IDENTITY_FIELD] == "inproc:txt@1" and copy["contentRev"] == REV and copy["extractionStatus"] == "NOT_STARTED"
+    assert all(copy.get(name) for name in (*MARKER.values(), *DUE.values()))
+    assert (await w.get("moved")).get(parser_identity.IDENTITY_FIELD) is None
+
+
+# ---- the legacy path's guards; PostgreSQL scopes a vrid read by org itself, so no cross-org case ----
+class _Rig:
+    def __init__(self, w: World, sync_entities: Any = None) -> None:
+        from unittest.mock import MagicMock
+
+        from app.modules.pipeline.followers import FollowerJobHandler
+
+        self.w = w
+        self.none = _NoStageRuntimeState()
+        self.clock = [int(time.time() * 1000)]
+        log = logging.getLogger("dup-legacy-pg")
+        self.enrichment = FollowerEnrichment(w.p, self.none, lambda _job: None, logger=log, clock_ms=lambda: self.clock[0], sync_entities=sync_entities)  # type: ignore[arg-type]
+        self.sweep = FollowerSweep(w.p, self.none, self.enrichment, self.none, RepresentativePicker(), logger=log, clock_ms=lambda: self.clock[0])  # type: ignore[arg-type]
+        self.handler = FollowerJobHandler(w.p, self.none, self.enrichment, MagicMock(), self.none, RepresentativePicker(), logger=log)  # type: ignore[arg-type]
+
+    async def sweep_pass(self) -> int:
+        from app.services.graph_db.interface.graph_db_provider import (
+            DUPLICATE_RECONCILE_GRACE_MS,
+        )
+
+        self.clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
+        return await self.sweep.run_org(self.w.org)
+
+
+def _no_marker(copy: dict) -> bool:
+    return not any(copy.get(name) is not None for name in (*MARKER.values(), *DUE.values()))
+
+
+async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_skipped(w: World) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="QUEUED", virtualRecordId=VRID, contentRev=REV)
+    for i in range(3):
+        await w.owed(f"copy{i}", due=int(time.time() * 1000) - 10)
+    rig = _Rig(w)
+
+    assert await rig.sweep_pass() == 6
+    for i in range(3):
+        copy = await w.get(f"copy{i}")
+        assert copy["extractionStatus"] == "NOT_STARTED" and "reason" not in copy
+        assert copy[MARKER["classify"]] is True and copy[DUE["classify"]] > rig.clock[0]
+    assert await rig.sweep_pass() == 6
+    assert (await w.get("copy0"))["extractionStatus"] == "NOT_STARTED"
+    await w.p.update_node("twin", "records", {"extractionStatus": "COMPLETED"})
+    assert await rig.sweep_pass() == 6
+    for i in range(3):
+        copy = await w.get(f"copy{i}")
+        assert copy["extractionStatus"] == "COMPLETED" and _no_marker(copy)
+
+
+@pytest.mark.parametrize(
+    "twin_fields",
+    [
+        {"contentRev": "rev-other"}, {"extractionStatus": "SKIPPED"}, {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"},
+        {"classifyOwed": True, "classifyOwedDueAt": 4_000_000_000_000}, {"indexingStatus": "FAILED"},
+        {"indexingStatus": "AUTO_INDEX_OFF"},  # parked by the connector's indexing filters (no reason): it is not coming back
+    ],
+    ids=["other-rev", "skipped", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
+)
+async def test_a_sibling_that_is_not_a_source_lends_nothing(w: World, twin_fields: dict[str, Any]) -> None:
+    await w.record("twin", **{"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV, **twin_fields})
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")
+    assert _no_marker(copy)
+
+
+async def test_a_failed_entity_sync_keeps_the_legacy_copy_owed_until_it_succeeds(w: World) -> None:
+    from unittest.mock import AsyncMock
+
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    sync = AsyncMock(return_value=False)
+    rig = _Rig(w, sync_entities=sync)
+    await rig.sweep_pass()
+    copy = await w.get("copy")
+    assert copy["extractionStatus"] == "COMPLETED" and copy.get(MARKER["classify"]) is None
+    assert copy[MARKER["entities"]] is True
+    sync.return_value = True
+    await rig.sweep_pass()
+    assert (await w.get("copy")).get(MARKER["entities"]) is None
+
+
+async def test_the_follower_handler_and_the_inline_settle_take_the_legacy_path_too(w: World) -> None:
+    from app.modules.pipeline.models import FollowerJob
+
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    for key in ("handler", "inline"):
+        await w.owed(key, due=int(time.time() * 1000) - 10)
+    rig = _Rig(w)
+    assert (await rig.sweep.settle_copy("inline", "classify")).value == "settled"
+    assert (await w.get("handler"))[MARKER["classify"]] is True
+    await rig.handler.handle(FollowerJob(org_id=w.org, virtual_record_id=VRID, rev=REV, stage="classify", row=False))
+    for key in ("handler", "inline"):
+        copy = await w.get(key)
+        assert copy["extractionStatus"] == "COMPLETED" and copy.get(MARKER["classify"]) is None, key
+
+
+async def test_a_due_time_is_set_on_a_copy_with_no_revision_by_the_empty_revision(w: World) -> None:
+    await w.owed("copy", rev=None)
+    assert await w.p.set_owed_due_time("copy", "", "classify", 12345)
+    assert (await w.get("copy"))[DUE["classify"]] == 12345
+
+
+async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SwapCommitter._repoint_twins`` itself moves the twin that holds the old copy; an owing copy keeps its markers and revision."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.indexing import keep_old_copy
+    from app.modules.transformers.swap_commit import SwapCommitter
+
+    await w.record("committer", indexingStatus="COMPLETED", virtualRecordId="vr-new", extractionStatus="COMPLETED", md5Checksum=MD5)
+    await w.owed("copy", md5Checksum=MD5, virtualRecordId="vr-old", lastIndexTimestamp=1000)
+    await w.record("other", indexingStatus="COMPLETED", virtualRecordId="vr-old", md5Checksum="md5-different")
+    monkeypatch.setattr("app.modules.transformers.swap_commit.sync_vector_membership", AsyncMock())
+    monkeypatch.setattr("app.modules.transformers.swap_commit.notify_record_vrid_moved", AsyncMock())
+    orchestrator = MagicMock()
+    orchestrator.graph_provider = w.p
+    orchestrator.vector_store.collection_registry.resolve_write_collection.return_value = "records"
+    ctx = MagicMock()
+    ctx.record.id = "committer"
+    await SwapCommitter(orchestrator)._repoint_twins(ctx, keep_old_copy.SwapRun(record_id="committer", org_id=w.org, old_vrid="vr-old", new_vrid="vr-new"))
+
+    copy = await w.get("copy")
+    assert copy["virtualRecordId"] == "vr-new" and copy["contentRev"] == REV
+    assert all(copy.get(name) for name in (*MARKER.values(), *DUE.values()))
+    assert [r.get("id") or r.get("_key") for r in await w.p.owed_copies_for_revision(w.org, "vr-new", REV, "classify", "", 10)] == ["copy"]
+    assert (await w.get("other"))["virtualRecordId"] == "vr-old"
+
+
+@pytest.mark.parametrize(
+    "twin_fields",
+    [{"indexingStatus": "IN_PROGRESS"}, {"indexingStatus": "QUEUED"}, {"extractionStatus": "IN_PROGRESS"}, {"extractionStatus": "PAUSED"},
+     {"indexingStatus": "AUTO_INDEX_OFF", "reason": CONNECTOR_OFF}],
+    ids=["indexing-in-progress", "indexing-queued", "extraction-in-progress", "extraction-paused", "connector-turned-off"],
+)
+async def test_every_state_in_which_a_sibling_can_still_produce_an_outcome_is_pending(w: World, twin_fields: dict[str, Any]) -> None:
+    await w.record("twin", **{"indexingStatus": "COMPLETED", "extractionStatus": "QUEUED", "virtualRecordId": VRID, "contentRev": REV, **twin_fields})
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    rig = _Rig(w)
+    await rig.sweep_pass()
+    copy = await w.get("copy")
+    assert copy["extractionStatus"] == "NOT_STARTED" and "reason" not in copy and copy[MARKER["classify"]] is True
+    assert copy[DUE["classify"]] > rig.clock[0]
+
+
+async def test_the_pending_deferral_never_overwrites_a_due_time_written_after_it_was_read(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="QUEUED", virtualRecordId=VRID, contentRev=REV)
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    rig = _Rig(w)
+    newer = int(time.time() * 1000) + 777_000
+    real = w.p.get_document
+    raced = []
+
+    async def racing(key: str, *args: Any, **kwargs: Any) -> Any:
+        found = await real(key, *args, **kwargs)
+        if key == "twin" and not raced:
+            raced.append(key)
+            assert await w.p.set_owed_due_time("copy", REV, "classify", newer)
+        return found
+
+    monkeypatch.setattr(w.p, "get_document", racing)
+    await rig.sweep_pass()
+    monkeypatch.undo()
+    assert raced and (await w.get("copy"))[DUE["classify"]] == newer
+
+
+# ---- the stranded-record sweep recovers a lost hand-off at its root ----------------------------------------
+async def test_the_stranded_sweep_finds_the_lost_handoffs_of_indexed_records_by_keyset(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.indexing_main as indexing_main
+    from app.indexing_main import _republish_stranded_records
+
+    indexed_at = int(time.time() * 1000) - 7_200_000
+    for key, active in (("app-live", True), ("app-off", False)):
+        await w.p.batch_upsert_nodes([{"_key": key, "orgId": w.org, "name": "Drive", "type": "Drive", "isActive": active}], "apps")
+    base = {"indexingStatus": "COMPLETED", "extractionStatus": "QUEUED", "lastIndexTimestamp": indexed_at, "contentRev": REV, "connectorId": "app-live"}
+
+    async def twin(key: str, **fields: Any) -> None:
+        await w.record(key, **{**base, "virtualRecordId": f"vr-{key}", **fields})
+
+    await twin("queued")
+    await twin("deferred", extractionStatus="NOT_STARTED", extractionDeferred=True)
+    await twin("classified", extractionStatus="COMPLETED")
+    await twin("off", connectorId="app-off")
+    await twin("recorded", contentRev="rev-recorded")
+    await w.owed("copy", virtualRecordId="vr-queued")
+    sent: list[str] = []
+
+    class Producer:
+        async def send_event(self, topic: str, event_type: str, payload: dict, key: str | None = None) -> bool:
+            sent.append(str(key))
+            return True
+
+    async def lost(record: Any) -> bool:
+        return record.get("contentRev") != "rev-recorded" and record.get("extractionStatus") in ("QUEUED", "NOT_STARTED")
+
+    async def run_coordination(coro: Any) -> Any:
+        return await coro
+
+    indexing_main._handoff_walks.clear()
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
+    await _republish_stranded_records(
+        graph_provider=w.p, logger=logging.getLogger("dup-sweep-pg"), producer=Producer(), run_coordination=run_coordination,  # type: ignore[arg-type]
+        concurrency_manager=None, page_size=2, org_id=w.org, handoff_lost=lost,
+    )
+    assert sorted(sent) == ["deferred", "queued"]
+    assert (await w.get("queued"))["republishCount"] == 1 and "republishCount" not in await w.get("classified")
+    assert (await w.get("copy"))["extractionStatus"] == "NOT_STARTED"
+
+
+# ---- the extraction-waiting page: the lost-hand-off walk reads its own set ----------------------------------------
+async def _waiting(w: World, others: int = 20) -> None:
+    base = {"indexingStatus": "COMPLETED", "contentRev": REV}
+    for i in range(7):
+        await w.record(f"q{i}", **base, extractionStatus="QUEUED")
+        await w.record(f"d{i}", **base, extractionStatus="NOT_STARTED", extractionDeferred=True)
+    await w.record("qx", indexingStatus="IN_PROGRESS", extractionStatus="QUEUED", contentRev=REV)
+    await w.record("dx", **base, extractionStatus="COMPLETED", extractionDeferred=True)
+    await w.record("nx", **base, extractionStatus="NOT_STARTED")
+    for i in range(others):
+        await w.record(f"o{i}", **base, extractionStatus="COMPLETED")
+
+
+async def test_the_extraction_waiting_page_returns_exactly_its_set_in_key_order_by_keyset(w: World) -> None:
+    await _waiting(w)
+    for kind, prefix in (("queued", "q"), ("deferred", "d")):
+        seen: list[str] = []
+        after = None
+        while True:
+            page = await w.p.get_extraction_waiting_page(w.org, kind, after, 3)
+            seen += [r["_key"] for r in page]
+            if len(page) < 3:
+                break
+            after = page[-1]["_key"]
+        assert seen == sorted(f"{prefix}{i}" for i in range(7)), (kind, seen)
+    with pytest.raises(ValueError):
+        await w.p.get_extraction_waiting_page(w.org, "everything", None, 3)
+    assert await w.p.get_extraction_waiting_page("another-org", "queued", None, 3) == [], "only the bound organisation is read"
+
+
+@pytest.mark.parametrize("kind", ["queued", "deferred"])
+async def test_the_extraction_waiting_page_uses_its_partial_index(w: World, kind: str) -> None:
+    await _waiting(w)
+    rec = _Recorder(w.p)
+    try:
+        await w.p.get_extraction_waiting_page(w.org, kind, None, 3)
+    finally:
+        rec.restore()
+    sqls = [(s, a) for s, a in rec.calls if "extraction_waiting_page" in s]
+    assert len(sqls) == 1
+    assert f"nodes_record_extraction_{kind}" in await _plan(*sqls[0])

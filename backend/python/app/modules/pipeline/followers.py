@@ -1,0 +1,757 @@
+"""Duplicate copies follow the enrichment of their content revision.
+
+A copy of indexed content is searchable as soon as its twin's indexing has ended, and carries a
+marker for each enrichment stage it still owes (``classifyOwed``, ``entitiesOwed``) in the same write
+as its COMPLETED status. This module settles those markers from the revision's stage state, with the
+stage's own per-record writers and with no resolver or model call, so a copy gets exactly what the
+revision's output holds, even when the twin it was copied from is gone.
+
+* ``FollowerEnrichment.settle`` writes one copy's outcome and removes its marker (the table in the
+  design, D3).
+* ``FollowerJobHandler`` consumes the ``pipeline-followers`` topic: one page of up to
+  ``FOLLOWER_PAGE`` marked copies of ``(vrid, rev, stage)`` per delivery, with a continuation.
+* ``FollowerSweep`` is the backstop for copies a follower missed: each copy is visited at most once at
+  its single due time.
+* ``FollowerPublisher`` publishes the jobs. Stage-terminal jobs, their continuations and the sweep's
+  republishes are *row* jobs: they read and advance ``followers_after_key`` on the stage-state row, fenced
+  on the run's attempt and on the key they read. Fast-path jobs (the promotion's and the attach's) never
+  touch the row.
+
+A follower never acks past a copy it could not settle without making that copy durable first: the copy's
+due time is set to now + ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) before the page's
+progress advances, and the follower continues. Only a failed due-time write fails the delivery.
+"""
+
+import logging
+import time
+from collections import Counter
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Protocol
+
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.core.org_context import for_org
+from app.exceptions.indexing_exceptions import ProcessingError
+from app.modules.pipeline.coordinator import (
+    EventPublisher,
+    FollowerRedrive,
+    Representative,
+)
+from app.modules.pipeline.models import (
+    FollowerJob,
+    ForeignStatus,
+    StageJob,
+    StageState,
+    StageStatePatch,
+)
+from app.modules.pipeline.publisher import PublisherNotBoundError
+from app.modules.pipeline.stage import StageStateStore
+from app.modules.pipeline.stages.classify import RESOLUTION_SNAPSHOT_KEY
+from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_GRACE_MS,
+    OWED_FIELDS,
+    IGraphDBProvider,
+)
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+    StreamMessage,
+)
+from app.services.messaging.precision_flip import PrecisionFlip
+from app.utils.user_errors import CONNECTOR_OFF
+
+FOLLOWER_TOPIC = "pipeline-followers"
+FOLLOWER_GROUP = "pipeline_followers_group"
+FOLLOWER_EVENT = "followerJob"
+#: The stages whose copies follow them. Both are stage-runtime stages (``registry.names()``); the follower
+#: itself is not one.
+FOLLOWER_STAGES: tuple[str, ...] = ("classify", "entities")
+#: Copies one follower delivery settles.
+FOLLOWER_PAGE = 64
+#: Copies one sweep pass reads per stage.
+SWEEP_PAGE = 500
+
+#: Why a copy of a revision with no source was finalised without its enrichment.
+NO_ENRICHMENT_SOURCE = "no_enrichment_source"
+#: Extraction statuses of a twin whose enrichment has not ended.
+_IN_FLIGHT_EXTRACTION = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value})
+def _parked_while_connector_off(document: Mapping[str, Any]) -> bool:
+    return (
+        document.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and document.get("reason") == CONNECTOR_OFF
+        and bool(document.get("virtualRecordId"))
+    )
+
+
+#: Indexing statuses of a sibling that has not reached COMPLETED yet but can.
+_INDEXING_AHEAD = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value})
+_TERMINAL = frozenset({ProgressStatus.COMPLETED, ProgressStatus.SKIPPED, ProgressStatus.FAILED})
+_IN_FLIGHT = frozenset({ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS, ProgressStatus.PAUSED})
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class FollowerFailed(ProcessingError):
+    """A follower job the consumer must dead-letter (it cannot be parsed)."""
+
+
+class SettleResult(StrEnum):
+    SETTLED = "settled"  # output written, marker removed
+    KEPT = "kept"  # FAILED outcome written, marker kept without a due time
+    SKIPPED_NOOP = "noop"  # the fence failed or the copy is not owed: nothing to do
+    ORPHAN = "orphan"  # the copy left the revision: markers removed
+    IN_FLIGHT = "in_flight"  # the stage is running again: its terminal outcome carries the copy
+    REDRIVE = "redrive"  # the state is superseded or missing: a representative is redriven
+
+
+@dataclass(frozen=True)
+class RevisionState:
+    """What one page reads once: the state of ``(vrid, rev, stage)``, and whether the runtime recorded the revision."""
+
+    state: StageState | None
+    recorded: bool
+
+
+class FollowerIO(Protocol):
+    """The per-copy writers of a stage, bound to the copy's record and its lease."""
+
+    async def write_classification(
+        self, job: StageJob, copy_id: str, output: str, snapshot: Mapping[str, Any] | None
+    ) -> bool:
+        """The kept classification onto the copy by key. False when the copy moved on."""
+        ...
+
+    async def write_mentions(self, job: StageJob, copy_id: str, snapshot: Mapping[str, Any]) -> bool:
+        """The kept mentions onto the copy by key. False when the copy moved on."""
+        ...
+
+    async def copy_from_twin(self, job: StageJob, twin_id: str, copy_id: str, stage: str) -> bool:
+        """A revision with no snapshot: the twin's edges onto the copy, no resolver call."""
+        ...
+
+    async def resolve_snapshot(self, job: StageJob, copy_id: str, output: str) -> dict[str, Any] | None:
+        """Resolve once for a revision with no snapshot and no live twin."""
+        ...
+
+    async def persist_for_copy(self, job: StageJob, copy_id: str, output: str) -> bool:
+        """Entities of a revision with no snapshot and no live twin: write the kept extraction for the copy."""
+        ...
+
+
+class ConnectorActive(Protocol):
+    async def __call__(self, connector_id: str) -> bool: ...
+
+
+class FollowerPublisher:
+    """Publishes follower jobs. A publish failure is logged and returned, never raised: the obligation stands on
+    the stage-state row (row jobs) or on the copies' due times (fast-path jobs)."""
+
+    def __init__(
+        self,
+        producer: EventPublisher,
+        states: StageStateStore,
+        *,
+        logger: logging.Logger,
+        clock_ms: Callable[[], int] = _now_ms,
+    ) -> None:
+        super().__init__()
+        self._producer = producer
+        self._states = states
+        self._logger = logger
+        self._clock_ms = clock_ms
+
+    async def publish(self, job: FollowerJob) -> bool:
+        try:
+            return bool(
+                await self._producer.send_event(
+                    FOLLOWER_TOPIC, FOLLOWER_EVENT, job.model_dump(mode="json", by_alias=True), key=job.virtual_record_id
+                )
+            )
+        except PublisherNotBoundError:
+            return False
+        except Exception:
+            self._logger.warning("Publishing the follower job of %s failed; the sweep republishes it", job.state_key)
+            return False
+
+    async def publish_terminal(self, org_id: str, virtual_record_id: str, rev: str, stage: str, attempt: int) -> None:
+        """The one follower job of a stage's terminal outcome (``row``). Never raises."""
+        job = FollowerJob(org_id=org_id, virtual_record_id=virtual_record_id, rev=rev, stage=stage, row=True, attempt=attempt)
+        try:
+            if await self.publish(job):
+                state = await self._states.get(job.state_key)
+                if state is not None:
+                    await self.mark_published(state)
+        except Exception:
+            self._logger.warning("Follower job of %s published but not marked; the sweep may republish it", job.state_key)
+
+    async def publish_fast(self, org_id: str, virtual_record_id: str, rev: str, stage: str) -> bool:
+        """A fast-path follower job (promotion or attach): ``row=False``, so it never writes the stage row."""
+        return await self.publish(
+            FollowerJob(org_id=org_id, virtual_record_id=virtual_record_id, rev=rev, stage=stage, row=False)
+        )
+
+    async def mark_published(self, state: StageState) -> None:
+        if isinstance(state.status, ForeignStatus) or state.status not in _TERMINAL:
+            return
+        _ = await self._states.cas(
+            state.key,
+            expected=state.status,
+            new=state.status,
+            patch=StageStatePatch(published_at_ms=self._clock_ms()),
+            expected_attempt=state.attempt,
+        )
+
+
+class FollowerEnrichment:
+    """Settles one copy from the state of its content revision (D3)."""
+
+    def __init__(
+        self,
+        graph: IGraphDBProvider,
+        states: StageStateStore,
+        io_for: Callable[[StageJob], FollowerIO],
+        *,
+        logger: logging.Logger,
+        stage_registered: Callable[[str], bool] = lambda _stage: True,
+        clock_ms: Callable[[], int] = _now_ms,
+        sync_entities: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
+    ) -> None:
+        super().__init__()
+        self._graph = graph
+        self._states = states
+        self._io_for = io_for
+        self._sync_entities = sync_entities
+        self._logger = logger
+        self._stage_registered = stage_registered
+        self._clock_ms = clock_ms
+        self.counters: Counter[str] = Counter()
+
+    async def settle(self, row: Mapping[str, Any], stage: str, revision: RevisionState) -> SettleResult:
+        """Settle one marked copy. ``row`` is the copy's document as the owed-copy query returned it.
+
+        The order is write, then clear, and the clear acts on the state read before the write: the CAS is
+        fenced on ``contentRev == rev`` and on the marker, so a copy that moved on or was already settled is a
+        no-op. Raises when a write fails; the caller makes the copy durable."""
+        marker, _due = OWED_FIELDS[stage]
+        copy_id = str(row.get("id") or row.get("_key") or "")
+        state = revision.state
+        rev = state.rev if state is not None else str(row.get("contentRev") or "")
+        if not row.get(marker):
+            return SettleResult.SKIPPED_NOOP
+        if row.get("indexingStatus") != ProgressStatus.COMPLETED.value or (
+            state is not None and row.get("contentRev") != state.rev
+        ):
+            return await self._orphan(copy_id, str(row.get("contentRev") or rev))
+        if not self._stage_registered(stage):
+            # An install that has no such stage: nothing will ever run, so nothing is owed.
+            fields = {"extractionStatus": ProgressStatus.SKIPPED.value} if stage == "classify" else {}
+            return await self._finish(copy_id, rev, stage, fields)
+        if state is None or isinstance(state.status, ForeignStatus):
+            return SettleResult.REDRIVE
+        status = state.status
+        if status in _IN_FLIGHT or status is ProgressStatus.NOT_STARTED:
+            return SettleResult.IN_FLIGHT
+        if status is ProgressStatus.SKIPPED and state.superseded:
+            return SettleResult.REDRIVE
+        job = self._job_for(state, copy_id)
+        if status is ProgressStatus.FAILED:
+            fields = self._outcome_fields(stage, ProgressStatus.FAILED, state.reason)
+            return await self._finish(
+                copy_id, rev, stage, fields, keep_marker=True, fence_due=True, expected_due_ms=_due_of(row, stage)
+            )
+        if status is ProgressStatus.SKIPPED:
+            return await self._finish(
+                copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.SKIPPED, state.reason)
+            )
+        # COMPLETED
+        if not state.output:
+            # Completed with no output to write (nothing found): the outcome alone.
+            return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.COMPLETED, None))
+        if not await self._write(job, copy_id, stage, state):
+            return await self._orphan(copy_id, rev)
+        return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.COMPLETED, None))
+
+    async def settle_legacy(self, row: Mapping[str, Any], stage: str) -> SettleResult:
+        """Settle a copy of a revision the stage runtime never recorded (content indexed before it existed, or a twin
+        with no ``contentRev``). Nothing can be redriven for such a revision, so the copy takes its sibling twin's
+        outcome, as the duplicate reconcile did (design D3, last row): the twin's edges, its extraction status, the
+        marker removed. With no live, final twin to copy from there is nothing to wait for either, so the copy ends
+        SKIPPED (classify) with the reason recorded; it never stays owed. Raises when a write fails; the caller
+        defers the copy (``settle_or_defer``)."""
+        marker, _due = OWED_FIELDS[stage]
+        copy_id = str(row.get("id") or row.get("_key") or "")
+        rev = str(row.get("contentRev") or "")
+        if not row.get(marker):
+            return SettleResult.SKIPPED_NOOP
+        if row.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+            return await self._orphan(copy_id, rev)
+        twin, pending = await self._legacy_twin(row, copy_id, rev)
+        if twin is None and pending is not None:
+            # A live sibling of this revision that has not finished: indexed with its enrichment to come (between its indexed write
+            # and the hand-off to the stages, classifying, or waiting for first use), or being indexed again. The revision is not
+            # legacy, its stage state is only not recorded yet. The twin's own stage settles this copy when it ends; until then
+            # the copy stays owed and is read again one grace period later. A twin whose hand-off was lost is recovered at its
+            # root by the stranded-record sweep (indexed records waiting for classification with no recorded stage state, see
+            # ``indexing_main._republish_stranded_records``); the copies only wait. The deferral is fenced on the due time this read saw.
+            self.counters["legacy_pending"] += 1
+            _ = await self._graph.set_owed_due_time(
+                copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS,
+                fence_due=True, expected_due_ms=_due_of(row, stage),
+            )
+            return SettleResult.IN_FLIGHT
+        if twin is None:
+            self.counters["legacy_no_twin"] += 1
+            fields = self._outcome_fields(stage, ProgressStatus.SKIPPED, NO_ENRICHMENT_SOURCE)
+            return await self._finish(copy_id, rev, stage, fields)
+        twin_id = str(twin.get("id") or twin.get("_key") or "")
+        if stage == "classify":
+            if not await self._graph.copy_document_relationships(twin_id, copy_id):
+                raise RuntimeError("the twin's relationships could not be copied")
+            fields = {"extractionStatus": twin["extractionStatus"], "lastExtractionTimestamp": self._clock_ms()}
+        else:
+            await self._graph.copy_named_entity_mentions(twin_id, copy_id)
+            if self._sync_entities is not None and not await self._sync_entities(row):
+                raise RuntimeError("the entity sync of the copy failed")
+            fields = {}
+        self.counters["legacy_from_twin"] += 1
+        return await self._finish(copy_id, rev, stage, fields)
+
+    async def _legacy_twin(
+        self, row: Mapping[str, Any], copy_id: str, rev: str
+    ) -> tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]:
+        """``(source, pending)``: a live sibling of the same org on the same revision whose classification is COMPLETED
+        and which owes nothing is the source; ``pending`` is such a sibling that can still produce an outcome (indexed with
+        its enrichment to come, or being indexed again: QUEUED or IN_PROGRESS), when no source exists. A sibling that was
+        itself finalised for want of a source is never a source."""
+        vrid = str(row.get("virtualRecordId") or "")
+        if not vrid:
+            return None, None
+        keys = await self._graph.get_records_by_virtual_record_id(vrid, raise_on_error=True) or []
+        pending: Mapping[str, Any] | None = None
+        for key in sorted(k for k in keys if k and k != copy_id):
+            document = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
+            if (
+                document is None
+                or document.get("orgId") != row.get("orgId")
+                or str(document.get("contentRev") or "") != rev
+            ):
+                continue
+            if document.get("indexingStatus") in _INDEXING_AHEAD or _parked_while_connector_off(document):
+                # It will reach COMPLETED (and record its stages) or fail; an indexed twin parked by a connector that was turned off
+                # meanwhile is indexed again when the connector is turned on.
+                pending = pending or document
+                continue
+            if document.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+                continue
+            if any(document.get(marker) for marker, _ in OWED_FIELDS.values()):
+                continue  # a copy that owes is not a source
+            status = document.get("extractionStatus")
+            if status == ProgressStatus.COMPLETED.value and document.get("reason") != NO_ENRICHMENT_SOURCE:
+                return document, None
+            if status in _IN_FLIGHT_EXTRACTION or (
+                status == ProgressStatus.NOT_STARTED.value and document.get("extractionDeferred")
+            ):
+                pending = document  # an indexed twin's hand-off outranks one that is being indexed again
+        return None, pending
+
+    def _job_for(self, state: StageState, copy_id: str) -> StageJob:
+        return state.to_job().model_copy(update={"record_ids": (copy_id,)})
+
+    def _outcome_fields(self, stage: str, status: ProgressStatus, reason: str | None) -> dict[str, Any]:
+        if stage != "classify":
+            return {}
+        fields: dict[str, Any] = {"extractionStatus": status.value, "lastExtractionTimestamp": self._clock_ms()}
+        if reason is not None and status is not ProgressStatus.COMPLETED:
+            fields["reason"] = reason
+        return fields
+
+    async def _write(self, job: StageJob, copy_id: str, stage: str, state: StageState) -> bool:
+        """Write the revision's output onto the copy by key. False when the copy moved on."""
+        io = self._io_for(job)
+        output = state.output or ""
+        if stage == "classify":
+            snapshot = _read_key(output, RESOLUTION_SNAPSHOT_KEY)
+            if snapshot is None:
+                return await self._classify_without_snapshot(io, job, copy_id, state)
+            return await io.write_classification(job, copy_id, output, snapshot)
+        snapshot = _read_key(output, MENTION_SNAPSHOT_KEY)
+        if snapshot is None:
+            return await self._entities_without_snapshot(io, job, copy_id, state)
+        return await io.write_mentions(job, copy_id, snapshot)
+
+    async def _live_twin(self, state: StageState, copy_id: str) -> str | None:
+        """The revision's owner while it is live, COMPLETED and still on ``rev``: its edges can be copied."""
+        for candidate in state.record_ids:
+            if candidate == copy_id:
+                continue
+            document = await self._graph.get_document(candidate, CollectionNames.RECORDS.value, raise_on_error=True)
+            if (
+                document is not None
+                and document.get("contentRev") == state.rev
+                and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
+                and not document.get("classifyOwed")
+                and not document.get("entitiesOwed")
+            ):
+                return candidate
+        return None
+
+    async def _classify_without_snapshot(self, io: FollowerIO, job: StageJob, copy_id: str, state: StageState) -> bool:
+        """A v1 output: from the twin's edges while it is live (0 resolver calls), else resolve once for the revision
+        and keep the snapshot with the state so the other copies settle by key."""
+        twin = await self._live_twin(state, copy_id)
+        if twin is not None:
+            self.counters["from_twin"] += 1
+            return await io.copy_from_twin(job, twin, copy_id, "classify")
+        # An earlier copy of this revision may have kept the snapshot since this page read the state: read it afresh, so
+        # the resolver runs once per revision, not once per copy of the page.
+        latest = await self._states.get(state.key)
+        kept_snapshot = _read_key(latest.output or "", RESOLUTION_SNAPSHOT_KEY) if latest is not None else None
+        if kept_snapshot is not None and latest is not None:
+            self.counters["from_kept_snapshot"] += 1
+            return await io.write_classification(job, copy_id, latest.output or "", kept_snapshot)
+        snapshot = await io.resolve_snapshot(job, copy_id, state.output or "")
+        if snapshot is None:
+            raise RuntimeError("no resolution snapshot could be built")
+        self.counters["resolved"] += 1
+        kept = _with_key(state.output or "{}", RESOLUTION_SNAPSHOT_KEY, snapshot)
+        _ = await self._states.cas(
+            state.key, expected=ProgressStatus.COMPLETED, new=ProgressStatus.COMPLETED,
+            patch=StageStatePatch(output=kept), expected_attempt=state.attempt,
+        )
+        return await io.write_classification(job, copy_id, kept, snapshot)
+
+    async def _entities_without_snapshot(self, io: FollowerIO, job: StageJob, copy_id: str, state: StageState) -> bool:
+        twin = await self._live_twin(state, copy_id)
+        if twin is not None:
+            self.counters["from_twin"] += 1
+            return await io.copy_from_twin(job, twin, copy_id, "entities")
+        self.counters["resolved"] += 1
+        return await io.persist_for_copy(job, copy_id, state.output or "")
+
+    async def _finish(
+        self,
+        copy_id: str,
+        rev: str,
+        stage: str,
+        fields: dict[str, Any],
+        *,
+        keep_marker: bool = False,
+        expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> SettleResult:
+        # Keeping the marker only removes the due time: that removal is fenced on the due value this settle read,
+        # so it cannot erase one a follower wrote since (design review, model M40). Removing the marker is final.
+        if await self._graph.settle_owed_copy(
+            copy_id, rev, stage, fields, keep_marker=keep_marker,
+            expected_due_ms=expected_due_ms, fence_due=fence_due
+        ):
+            self.counters["settled"] += 1
+            self._logger.info("followers.settled copy=%s stage=%s", copy_id, stage)
+            return SettleResult.KEPT if keep_marker else SettleResult.SETTLED
+        return SettleResult.SKIPPED_NOOP
+
+    async def _orphan(self, copy_id: str, rev: str) -> SettleResult:
+        _ = await self._graph.remove_orphan_owed_markers(copy_id, rev)
+        self.counters["marker_orphaned"] += 1
+        self._logger.warning("followers.marker_orphaned copy=%s", copy_id)
+        return SettleResult.ORPHAN
+
+    async def settle_or_defer(
+        self, row: Mapping[str, Any], stage: str, revision: RevisionState, *, legacy: bool = False
+    ) -> SettleResult:
+        """``settle``, with the deferral rule: a copy that cannot be settled is given a due time of now +
+        ``DUPLICATE_RECONCILE_GRACE_MS`` (fenced on its marker) and the caller continues. Only a failed due-time
+        write raises, which fails the delivery."""
+        try:
+            if legacy:
+                return await self.settle_legacy(row, stage)
+            return await self.settle(row, stage, revision)
+        except PrecisionFlip:
+            raise
+        except Exception as exc:
+            self.counters["settle_failed"] += 1
+            copy_id = str(row.get("id") or row.get("_key") or "")
+            self._logger.warning("followers.settle_failed copy=%s stage=%s error=%s", copy_id, stage, type(exc).__name__)
+            rev = str(row.get("contentRev") or "")
+            _ = await self._graph.set_owed_due_time(copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS)
+            return SettleResult.SKIPPED_NOOP
+
+
+class RepresentativePicker:
+    """The smallest-key live owed copy whose connector is active and whose record lease is free."""
+
+    def __init__(
+        self,
+        connector_active: ConnectorActive | None = None,
+        lease_free: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
+        super().__init__()
+        self._connector_active = connector_active
+        self._lease_free = lease_free
+
+    async def pick(self, rows: Sequence[Mapping[str, Any]], rev: str) -> Representative | None:
+        for row in sorted(rows, key=lambda r: str(r.get("id") or r.get("_key") or "")):
+            copy_id = str(row.get("id") or row.get("_key") or "")
+            if row.get("indexingStatus") != ProgressStatus.COMPLETED.value or row.get("contentRev") != rev:
+                continue
+            connector_id = str(row.get("connectorId") or "")
+            if self._connector_active is not None and not await self._connector_active(connector_id):
+                continue
+            if self._lease_free is not None and not await self._lease_free(copy_id):
+                continue
+            return Representative(record_id=copy_id, connector_id=connector_id)
+        return None
+
+
+class RevisionRedriver(Protocol):
+    async def redrive_for_followers(
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
+    ) -> FollowerRedrive: ...
+
+    async def has_seen_revision(self, virtual_record_id: str, rev: str) -> bool: ...
+
+
+class FollowerJobHandler:
+    """Consumes ``pipeline-followers``: one page of marked copies per delivery, with a continuation."""
+
+    def __init__(
+        self,
+        graph: IGraphDBProvider,
+        states: StageStateStore,
+        enrichment: FollowerEnrichment,
+        publisher: FollowerPublisher,
+        redriver: RevisionRedriver,
+        picker: RepresentativePicker,
+        *,
+        logger: logging.Logger,
+        page: int = FOLLOWER_PAGE,
+    ) -> None:
+        super().__init__()
+        self._graph = graph
+        self._states = states
+        self._enrichment = enrichment
+        self._publisher = publisher
+        self._redriver = redriver
+        self._picker = picker
+        self._logger = logger
+        self._page = page
+
+    async def __call__(self, message: StreamMessage) -> AsyncGenerator[PipelineEvent, None]:
+        try:
+            job = FollowerJob.model_validate(message.payload)
+        except ValueError as exc:
+            raise FollowerFailed(f"invalid follower job: {exc}") from exc
+        await self.handle(job)
+        data = PipelineEventData(record_id=f"followers:{job.state_key}:{job.after_key}")
+        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=data)
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=data)
+
+    async def handle(self, job: FollowerJob) -> None:
+        """One page. Raises only when a copy's due-time write failed (the delivery is then not acked)."""
+        with for_org(job.org_id, job="followers"):
+            await self._handle(job)
+
+    async def _handle(self, job: FollowerJob) -> None:
+        state = await self._states.get(job.state_key)
+        revision = RevisionState(state=state, recorded=state is not None)
+        after = job.after_key
+        row_key: str | None = None
+        if job.row:
+            # A continuation carries its attempt; one whose attempt is no longer the row's is a no-op: the
+            # current attempt's chain owns the row.
+            if state is None or isinstance(state.status, ForeignStatus) or state.attempt != job.attempt:
+                return
+            if not state.followers_due or state.status not in _TERMINAL:
+                return
+            row_key = state.followers_after_key
+            after = max(after, row_key or "")
+        # One row more than a page says whether a continuation is needed, so n - 1 copies take
+        # exactly ceil((n - 1) / page) deliveries.
+        fetched = await self._graph.owed_copies_for_revision(
+            job.org_id, job.virtual_record_id, job.rev, job.stage, after, self._page + 1
+        )
+        more = len(fetched) > self._page
+        rows = fetched[: self._page]
+        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
+            # Never recorded by the stage runtime: nothing to redrive, the copies take their twin's outcome.
+            for row in rows:
+                _ = await self._enrichment.settle_or_defer(row, job.stage, revision, legacy=True)
+            if more and not job.row:
+                await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
+            return
+        if state is None or isinstance(state.status, ForeignStatus) or (
+            state.status is ProgressStatus.SKIPPED and state.superseded
+        ):
+            await self._redrive(job, rows, state)
+            return
+        for row in rows:
+            result = await self._enrichment.settle_or_defer(row, job.stage, revision)
+            if result is SettleResult.REDRIVE:
+                await self._redrive(job, rows, state)
+                return
+        if not job.row:
+            if more:
+                await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
+            return
+        assert state is not None
+        if more:
+            last = str(rows[-1].get("id") or rows[-1].get("_key"))
+            if await self._states.followers_cas(
+                job.state_key, expected_attempt=state.attempt, expected_after_key=row_key, after_key=last,
+                clear_due=False,
+            ):
+                await self._continue(job, last)
+            return
+        _ = await self._states.followers_cas(
+            job.state_key, expected_attempt=state.attempt, expected_after_key=row_key, after_key=None, clear_due=True
+        )
+
+    async def _continue(self, job: FollowerJob, last: str) -> None:
+        if not await self._publisher.publish(job.model_copy(update={"after_key": last})):
+            self._logger.warning(
+                "followers: the continuation of %s was not published; the sweep resumes it", job.state_key
+            )
+
+    async def _redrive(self, job: FollowerJob, rows: Sequence[Mapping[str, Any]], state: StageState | None) -> None:
+        """The revision's state is superseded or missing: one representative copy re-runs the stage and the
+        others settle from its result. Once per revision: the claim is a CAS."""
+        if not rows:
+            return
+        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
+            return
+        representative = await self._picker.pick(rows, job.rev)
+        if representative is None:
+            return
+        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative)
+        if outcome is FollowerRedrive.NOT_APPLICABLE:
+            # An unregistered stage: nothing is owed.
+            revision = RevisionState(state=None, recorded=False)
+            for row in rows:
+                _ = await self._enrichment.settle_or_defer(row, job.stage, revision)
+        self._enrichment.counters["redriven"] += int(outcome is FollowerRedrive.CLAIMED)
+        self._logger.info("followers.redriven vrid=%s stage=%s outcome=%s", job.virtual_record_id, job.stage, outcome.value)
+
+
+class FollowerSweep:
+    """The copy sweep: each marked copy is visited at most once, at its single due time.
+
+    A visit settles the copy, removes its due time when the stage is in flight (the stage's terminal outcome
+    carries it), or redrives a representative for a superseded or missing state. A copy whose settle failed is
+    given a new due time by ``settle_or_defer``."""
+
+    def __init__(
+        self,
+        graph: IGraphDBProvider,
+        states: StageStateStore,
+        enrichment: FollowerEnrichment,
+        redriver: RevisionRedriver,
+        picker: RepresentativePicker,
+        *,
+        logger: logging.Logger,
+        clock_ms: Callable[[], int] = _now_ms,
+        page: int = SWEEP_PAGE,
+    ) -> None:
+        super().__init__()
+        self._graph = graph
+        self._states = states
+        self._enrichment = enrichment
+        self._redriver = redriver
+        self._picker = picker
+        self._logger = logger
+        self._clock_ms = clock_ms
+        self._page = page
+
+    async def run_org(self, org_id: str) -> int:
+        """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits."""
+        visits = 0
+        now = self._clock_ms()
+        for stage in FOLLOWER_STAGES:
+            rows = await self._graph.owed_copies_due(org_id, stage, now, None, self._page)
+            groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+            for row in rows:
+                groups.setdefault((str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")), []).append(row)
+            for (vrid, rev), members in groups.items():
+                visits += len(members)
+                await self._visit_group(org_id, stage, vrid, rev, members)
+        return visits
+
+    async def settle_copy(self, copy_id: str, stage: str) -> SettleResult | None:
+        """The attach path's inline settle of its own copy, right after its COMPLETED write. A stage still in flight, or a
+        superseded or missing state, is left to the stage's terminal follower and to the sweep (the copy's due time)."""
+        row = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if not row or not row.get(OWED_FIELDS[stage][0]):
+            return None
+        vrid, rev = str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")
+        state = await self._states.get(f"{vrid}:{rev}:{stage}") if vrid and rev else None
+        legacy = state is None and not await self._redriver.has_seen_revision(vrid, rev)
+        return await self._enrichment.settle_or_defer(
+            row, stage, RevisionState(state=state, recorded=state is not None), legacy=legacy
+        )
+
+    async def _visit_group(
+        self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]]
+    ) -> None:
+        state = await self._states.get(f"{vrid}:{rev}:{stage}") if vrid and rev else None
+        revision = RevisionState(state=state, recorded=state is not None)
+        if state is None and not await self._redriver.has_seen_revision(vrid, rev):
+            # Never recorded by the stage runtime (legacy content, or a twin with no revision): each copy takes its
+            # twin's outcome. A copy that cannot be settled now is deferred by ``settle_or_defer``.
+            for row in members:
+                _ = await self._enrichment.settle_or_defer(row, stage, revision, legacy=True)
+            return
+        redriven = False
+        for row in members:
+            copy_id = str(row.get("id") or row.get("_key") or "")
+            result = await self._enrichment.settle_or_defer(row, stage, revision)
+            if result is SettleResult.REDRIVE and not redriven:
+                redriven = True
+                await self._redrive(org_id, stage, vrid, rev, members, state)
+            if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
+                # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here.
+                _ = await self._graph.set_owed_due_time(
+                    copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
+                )
+
+    async def _redrive(
+        self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]], state: StageState | None
+    ) -> None:
+        if state is None and not await self._redriver.has_seen_revision(vrid, rev):
+            return
+        representative = await self._picker.pick(members, rev)
+        if representative is not None:
+            _ = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
+
+
+def _due_of(row: Mapping[str, Any], stage: str) -> int | None:
+    """The due time of ``stage`` as the settle read it from the copy's row (the value a removal is fenced on)."""
+    value = row.get(OWED_FIELDS[stage][1])
+    return value if isinstance(value, int) else None
+
+
+def _read_key(output: str, key: str) -> dict[str, Any] | None:
+    import json
+
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def _with_key(output: str, key: str, value: dict[str, Any]) -> str:
+    import json
+
+    try:
+        data = json.loads(output)
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[key] = value
+    return json.dumps(data)

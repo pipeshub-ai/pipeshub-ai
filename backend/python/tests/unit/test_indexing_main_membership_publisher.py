@@ -41,4 +41,6 @@ def test_the_expected_groups_are_every_configured_indexing_consumer_started_or_n
         "records_priority_consumer_group": ["record-events-priority"],
         "pipeline_classify_group": ["pipeline-classify"],
         "pipeline_entities_group": ["pipeline-entities"],
+        # The follower consumer is not a stage, so the registry does not list it: its group is expected all the same.
+        "pipeline_followers_group": ["pipeline-followers"],
     }

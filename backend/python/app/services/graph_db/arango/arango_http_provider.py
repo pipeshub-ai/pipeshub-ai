@@ -54,7 +54,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
-from app.core.org_context import MissingOrgContext, org_optional
+from app.core.org_context import MissingOrgContext, current_org_id, org_optional
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphLockUnavailableError,
@@ -294,8 +294,11 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    EXTRACTION_WAITING_KINDS,
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -305,7 +308,8 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    next_reconcile_token,
     requested_scope_ids,
 )
 from app.services.graph_db.push_claim import (
@@ -1062,6 +1066,8 @@ _STAGE_STATE_INDEXES: tuple[tuple[str, ...], ...] = (
     ("virtualRecordId", "rev"),
     ("connectorId",),
 )
+# The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+_STAGE_STATE_FOLLOWERS_FIELDS = ["followersDue", "updatedAtMs"]
 # A stage retry pages a connector's states in one status by key; named, so the query can
 # hint it over the primary index, which would also serve `_key > @after` but scan every
 # connector's states.
@@ -1073,6 +1079,46 @@ _STAGE_STATE_PAGE_INDEX = "stage_state_connector_stage_status_key"
 # otherwise takes and then filters every completed record of the connector.
 _INDEXED_SINCE_INDEX = "records_connector_status_indexed_at"
 _STAGE_STATE_PAGE_FIELDS = ["connectorId", "stage", "status", "_key"]
+
+
+def owed_due_index_name(due_field: str) -> str:
+    """Named, so the page query can hint it over the ``(orgId, connectorId, indexingStatus, _key)`` index the optimizer prefers."""
+    return f"records_{due_field.lower()}_page"
+
+
+EXTRACTION_WAITING_INDEXES = {
+    "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
+    "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
+}
+
+
+def _extraction_waiting_aql(kind: str) -> str:
+    """The keyset page of ``get_extraction_waiting_page``: one range seek of the set's persistent index (every attribute but the key bound by an
+    equality), read in its order."""
+    name, fields = EXTRACTION_WAITING_INDEXES[kind]
+    state = "doc.extractionStatus == 'QUEUED'" if kind == "queued" else "doc.extractionDeferred == true AND doc.extractionStatus == 'NOT_STARTED'"
+    sort = ", ".join(f"doc.{f}" for f in fields)
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{name}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.indexingStatus == 'COMPLETED' AND {state} AND doc._key > @after
+                SORT {sort}
+                LIMIT @limit
+                RETURN doc
+            """
+
+
+def _owed_due_aql(due_field: str) -> str:
+    """The keyset page of owed copies whose due time has come: one range seek on the sparse ``(orgId, dueAt)`` index (a sparse index is used only while every indexed attribute has a bound, so the key is not part of it)."""
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{owed_due_index_name(due_field)}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.{due_field} >= @after_due AND doc.{due_field} <= @due
+                    AND [doc.{due_field}, doc._key] > [@after_due, @after_key]
+                SORT doc.{due_field}, doc._key
+                LIMIT @limit
+                RETURN doc
+            """
+
+
 # Blocks per batch when deleting a connector's or a record set's blocks.
 BLOCK_DELETE_BATCH_SIZE = 1000
 
@@ -1552,6 +1598,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             stages, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
         ):
             raise RuntimeError(f"could not ensure the index {_STAGE_STATE_PAGE_FIELDS} on '{stages}'")
+        if not await client.ensure_persistent_index(stages, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True):
+            raise RuntimeError(f"could not ensure the index {_STAGE_STATE_FOLLOWERS_FIELDS} on '{stages}'")
 
     async def _ensure_edge_definitions_up_to_date(self, graph_name: str) -> None:
         """Ensure existing graph edge definitions include all declared vertex collections.
@@ -1657,6 +1705,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
                     self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
+        # Owed-enrichment due times of duplicate copies: keyset pages by (dueAt, key), owed rows only
+        # (a sparse index leaves out a settled copy, which has no due time).
+        for _marker, due_field in OWED_FIELDS.values():
+            await self.http_client.ensure_persistent_index(
+                CollectionNames.RECORDS.value, ["orgId", due_field], sparse=True,
+                name=owed_due_index_name(due_field),
+            )
+        # Indexed records whose classification has not run: keyset pages by (org, indexing status, extraction state, key); the deferred
+        # index is sparse, so only the rows that carry the flag are in it.
+        for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items():
+            await self.http_client.ensure_persistent_index(
+                CollectionNames.RECORDS.value, fields, sparse=(kind == "deferred"), name=name,
+            )
         # ==================== TAXONOMY INDEXES ====================
         # Entity resolution looks canonical category/subcategory/topic/language
         # nodes up by (orgId, normalizedName) once per record — see
@@ -1717,6 +1778,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             await self.http_client.ensure_persistent_index(CollectionNames.USER_APP_RELATION.value, fields)
         await self.http_client.ensure_persistent_index(
             CollectionNames.STAGE_STATES.value, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.STAGE_STATES.value, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True
         )
         # SPARSE: recordLinks.recordGroupId, the late-write sweep's lookup of a deleted
         # connector's links (the edge index covers only _from and _to).
@@ -3740,6 +3804,49 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return [self._stage_doc_from_arango(row) for row in rows]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        patch = "{ followersDue: null, followersAfterKey: null }" if clear_due else "{ followersAfterKey: @after_key }"
+        try:
+            rows = await self._stage_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.attempt == @attempt AND doc.followersDue == true
+                        AND doc.followersAfterKey == @expected_after
+                    UPDATE doc WITH {patch} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key,
+                 **({} if clear_due else {"after_key": after_key})},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        rows = await self._stage_aql(
+            """
+            FOR doc IN @@collection
+                FILTER doc.followersDue == true AND doc.updatedAtMs < @before
+                SORT doc.updatedAtMs ASC
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [self._stage_doc_from_arango(row) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -3992,6 +4099,129 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             binds,
         )
         return [key for key in rows if isinstance(key, str)]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    async def _owed_aql(self, query: str, bind_vars: dict[str, Any]) -> list[Any]:
+        if self.http_client is None:
+            raise RuntimeError("ArangoDB client is not connected")
+        return await self.http_client.execute_aql(query, {"@collection": CollectionNames.RECORDS.value, **bind_vars})
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        rows = await self._owed_aql(
+            f"""
+            FOR doc IN @@collection
+                FILTER doc.virtualRecordId == @vrid AND doc.orgId == @org AND doc.contentRev == @rev
+                    AND doc.{marker} == true AND doc._key > @after
+                SORT doc._key
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        rows = await self._owed_aql(_extraction_waiting_aql(kind), {"org": org_id, "after": after_key or "", "limit": limit})
+        return list(rows or [])
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        after_due, after_key = after if after is not None else (-1, "")
+        rows = await self._owed_aql(
+            _owed_due_aql(due),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_key": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        removed = {due: None} if keep_marker else {marker: None, due: None}
+        # FILTER + UPDATE in one statement; a concurrent writer of the same document fails with a
+        # write-write conflict, which is a lost race and so a no-op. The removal needs keepNull false.
+        try:
+            rows = await self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND doc.indexingStatus == 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH MERGE(@fields, @removed) IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": fields, "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        try:
+            rows = await self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true
+                        AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH {{ {due}: @due }} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        has_any = " OR ".join(f"doc.{name} != null" for name in names)
+        try:
+            rows = await self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND ({has_any})
+                        AND NOT (doc.indexingStatus == 'COMPLETED'
+                                 AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)))
+                    UPDATE doc WITH @removed IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys(names)},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
 
     async def get_existing_record_keys(
         self,
@@ -11289,6 +11519,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -11346,16 +11578,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
-                return 0
-
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -11427,7 +11649,11 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -11445,6 +11671,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:

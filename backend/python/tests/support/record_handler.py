@@ -39,6 +39,8 @@ def make_record_handler(
     # on. Tests that need entity-vector-store behaviour set this explicitly
     # afterwards via `handler.event_processor.sink_orchestrator = ...`.
     event_processor.sink_orchestrator = None
+    # The platform flag that decides whether promoted copies owe entity mentions (off unless a test turns it on).
+    event_processor._named_entities_enabled = AsyncMock(return_value=False)
     # Same reason: no stage runtime unless a test binds one (an auto-vivified
     # MagicMock would be awaited). Tests that need it set it afterwards.
     if "stage_ingress" not in vars(event_processor) and isinstance(event_processor, MagicMock):

@@ -1,0 +1,1211 @@
+# ruff: noqa: ANN204, ANN401
+"""A duplicate copy is promoted when its twin is indexed, and carries what it still owes (TC-8).
+
+The promotion's one statement writes COMPLETED, the vrid and the owed-enrichment markers together, whatever
+state the twin's classification is in. The follower settle is a fenced CAS on the revision and the marker. The
+stage-state row carries the follower chain's progress, fenced on ``(attempt, followersAfterKey)``. Every case
+runs on Neo4j and ArangoDB (the PostgreSQL cases are in ``postgres/test_duplicate_promotion_before_enrichment.py``).
+
+Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL,
+ARANGO_IT_PASSWORD.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import time
+import uuid
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.core.org_context import for_org
+from app.modules.indexing.record_diagnostics import write_with_revision_rule
+from app.modules.pipeline.followers import (
+    FollowerEnrichment,
+    FollowerSweep,
+    RepresentativePicker,
+)
+from app.modules.pipeline.models import Priority, StageJob, StageState
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_GRACE_MS,
+    OWED_FIELDS,
+    REVISION_BOUND_FIELDS,
+)
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.resource_governor.models import ParseTier
+from app.utils.user_errors import CONNECTOR_OFF
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+ARANGO_DB = "duplicate_promotion_before_enrichment_it"
+RECORDS = CollectionNames.RECORDS.value
+STAGES = CollectionNames.STAGE_STATES.value
+CLASSIFY_OWED, CLASSIFY_DUE = OWED_FIELDS["classify"]
+ENTITIES_OWED, ENTITIES_DUE = OWED_FIELDS["entities"]
+REV = "rev-1"
+
+logger = logging.getLogger("duplicate-promotion-before-enrichment-it")
+
+
+@pytest.fixture(params=["neo4j", "arango"])
+async def world(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[IGraphDBProvider, str]]:
+    async with contextlib.AsyncExitStack() as cleanup:
+        try:
+            provider = await (
+                connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB)
+            )
+            await provider.ensure_pipeline_schema()
+            if isinstance(provider, ArangoHTTPProvider):
+                await provider._ensure_indexes()
+            if isinstance(provider, Neo4jProvider):
+                # A store that already held the schema may predate the owed-copy indexes.
+                for query in provider._generate_performance_indexes():
+                    if "dueat" in query.lower():
+                        await provider.client.execute_query(query)
+        except Exception as exc:
+            backend_unavailable(request.param, exc)
+        disconnect = getattr(provider, "disconnect", None)
+        if disconnect is not None:
+            cleanup.push_async_callback(disconnect)
+        run = uuid.uuid4().hex[:10]
+
+        async def remove() -> None:
+            with contextlib.suppress(Exception):
+                if isinstance(provider, Neo4jProvider):
+                    await provider.client.execute_query(
+                        "MATCH (n) WHERE n.id ENDS WITH $run OR n.orgId ENDS WITH $run DETACH DELETE n",
+                        parameters={"run": run},
+                    )
+                    return
+                for collection in (RECORDS, STAGES):
+                    await provider.http_client.execute_aql(
+                        "FOR d IN @@c FILTER CONTAINS(d._key, @run) OR (d.orgId != null AND CONTAINS(d.orgId, @run)) "
+                        "REMOVE d IN @@c",
+                        {"@c": collection, "run": run},
+                    )
+
+        cleanup.push_async_callback(remove)
+        yield provider, run
+
+
+def _record(key: str, org: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "id": key, "orgId": org, "recordName": key, "externalRecordId": f"ext-{key}", "recordType": "FILE",
+        "origin": "CONNECTOR", "connectorName": "WEB", "connectorId": f"conn-{org}", "version": 0,
+        "isDeleted": False, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "md5Checksum": "md5-" + org,
+        "sizeInBytes": 10, **fields,
+    }
+
+
+class _bound:
+    """The owed-copy writes are org-scoped (the ambient org); a test names a record, so run each in that record's org."""
+
+    def __init__(self, provider: IGraphDBProvider) -> None:
+        self._provider = provider
+
+    def __getattr__(self, name: str):
+        method = getattr(self._provider, name)
+
+        async def call(record_id: str, *args: Any, **kwargs: Any) -> Any:
+            document = await self._provider.get_document(record_id, RECORDS)
+            org = (document or {}).get("orgId") or "org-unknown"
+            with for_org(org, job="dup-test"):
+                return await method(record_id, *args, **kwargs)
+
+        return call
+
+
+async def _put(provider: IGraphDBProvider, *records: dict[str, Any]) -> None:
+    assert await provider.batch_upsert_nodes(list(records), collection=RECORDS)
+
+
+async def _get(provider: IGraphDBProvider, key: str) -> dict[str, Any]:
+    doc = await provider.get_document(key, RECORDS)
+    assert doc is not None, key
+    return doc
+
+
+def _present(doc: dict[str, Any], *fields: str) -> list[str]:
+    """The fields the stored document still holds: a cleared marker is absent, never false or null."""
+    return [name for name in fields if name in doc and doc[name] is not None]
+
+
+async def _owed_copy(provider: IGraphDBProvider, key: str, org: str, **fields: Any) -> None:
+    now = int(time.time() * 1000)
+    row = {
+        "indexingStatus": "COMPLETED", "extractionStatus": "NOT_STARTED", "contentRev": REV,
+        "virtualRecordId": f"vr-{org}", "hasIndexedCopy": True,
+        CLASSIFY_OWED: True, CLASSIFY_DUE: now + 1000, ENTITIES_OWED: True, ENTITIES_DUE: now + 1000, **fields,
+    }
+    await _put(provider, _record(key, org, **{k: v for k, v in row.items() if v is not None}))
+
+
+# ---- the promotion statement -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("twin_extraction", ["QUEUED", "IN_PROGRESS", "PAUSED", "NOT_STARTED", "COMPLETED"])
+async def test_promotion_writes_status_vrid_and_markers_in_one_statement_whatever_the_twin_enrichment(
+    world, twin_extraction: str
+) -> None:
+    provider, run = world
+    org = f"org-{twin_extraction.lower()}-{run}"
+    await _put(
+        provider,
+        _record(f"twin-{run}", org, indexingStatus="COMPLETED", extractionStatus=twin_extraction, virtualRecordId=f"vr-{org}",
+                contentRev=f"rev-{org}"),
+        _record(f"copy-a-{run}", org, indexingStatus="QUEUED", extractionStatus="NOT_STARTED"),
+        _record(f"copy-b-{run}", org, indexingStatus="QUEUED", extractionStatus="NOT_STARTED"),
+    )
+    before = int(time.time() * 1000)
+
+    promoted = await provider.update_queued_duplicates_status(
+        f"twin-{run}", "COMPLETED", f"vr-{org}", entities_owed=True,
+    )
+
+    assert promoted == 2, "a twin whose classification is pending no longer holds its copies back"
+    for name in ("a", "b"):
+        copy = await _get(provider, f"copy-{name}-{run}")
+        assert copy["indexingStatus"] == "COMPLETED"
+        assert copy["virtualRecordId"] == f"vr-{org}"
+        assert copy["hasIndexedCopy"] is True
+        assert copy["extractionStatus"] == "NOT_STARTED"
+        assert copy["contentRev"] == f"rev-{org}", "the copy follows its twin's revision: followers find it by (vrid, rev)"
+        assert copy[CLASSIFY_OWED] is True and copy[ENTITIES_OWED] is True
+        for due in (CLASSIFY_DUE, ENTITIES_DUE):
+            assert before + DUPLICATE_RECONCILE_GRACE_MS <= copy[due] <= int(time.time() * 1000) + DUPLICATE_RECONCILE_GRACE_MS
+        assert "lastExtractionTimestamp" not in copy or copy["lastExtractionTimestamp"] is None
+    # The twin's bookkeeping is armed in its own, earlier write.
+    armed = await _get(provider, f"twin-{run}")
+    assert armed["duplicateReconcilePending"] is True
+    assert armed["duplicateReconcileToken"] == 1, "every arm increments the token the clears compare"
+
+
+async def test_promotion_owes_no_classification_for_a_deferred_twin_and_no_entities_when_disabled(world) -> None:
+    provider, run = world
+    org = f"org-deferred-{run}"
+    await _put(
+        provider,
+        _record(f"twin-{run}", org, indexingStatus="COMPLETED", extractionStatus="NOT_STARTED", extractionDeferred=True,
+                virtualRecordId=f"vr-{org}"),
+        _record(f"copy-{run}", org, indexingStatus="QUEUED", extractionStatus="NOT_STARTED"),
+    )
+
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == 1
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "NOT_STARTED"
+    assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE, ENTITIES_OWED, ENTITIES_DUE) == []
+
+
+async def test_promotion_touches_only_queued_rows_of_the_org_and_not_a_refresh_intent_copy(world) -> None:
+    provider, run = world
+    org = f"org-scope-{run}"
+    await _put(
+        provider,
+        _record(f"twin-{run}", org, indexingStatus="COMPLETED", extractionStatus="QUEUED", virtualRecordId=f"vr-{org}"),
+        _record(f"queued-{run}", org, indexingStatus="QUEUED"),
+        _record(f"busy-{run}", org, indexingStatus="IN_PROGRESS"),
+        _record(f"refresh-{run}", org, indexingStatus="QUEUED", refreshIntentId="intent-1"),
+        _record(f"other-org-{run}", f"other-{org}", indexingStatus="QUEUED", md5Checksum="md5-" + org),
+    )
+
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == 1
+
+    assert (await _get(provider, f"queued-{run}"))[CLASSIFY_OWED] is True
+    for untouched in ("busy", "refresh", "other-org"):
+        doc = await _get(provider, f"{untouched}-{run}")
+        assert _present(doc, CLASSIFY_OWED, ENTITIES_OWED) == [], untouched
+        assert doc.get("virtualRecordId") != f"vr-{org}", untouched
+
+
+@pytest.mark.parametrize(("status", "extraction"), [("EMPTY", "EMPTY"), ("PASSWORD_PROTECTED", "SKIPPED"), ("FAILED", "FAILED")])
+async def test_promotion_to_a_terminal_non_indexed_status_owes_nothing(world, status: str, extraction: str) -> None:
+    provider, run = world
+    org = f"org-{status.lower()}-{run}"
+    await _put(
+        provider,
+        _record(f"twin-{run}", org, indexingStatus=status, extractionStatus="QUEUED"),
+        _record(f"copy-{run}", org, indexingStatus="QUEUED"),
+    )
+
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", status, f"vr-{org}", entities_owed=True) == 1
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == extraction
+    assert _present(copy, CLASSIFY_OWED, ENTITIES_OWED) == []
+
+
+# ---- the fenced settle -------------------------------------------------------------------------------------
+
+
+async def test_settle_removes_the_marker_and_its_due_time_and_leaves_the_other_stage(world) -> None:
+    provider, run = world
+    org = f"org-settle-{run}"
+    await _owed_copy(provider, f"copy-{run}", org)
+
+    assert await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5}
+    )
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "COMPLETED" and copy["lastExtractionTimestamp"] == 5
+    assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE) == [], "a cleared marker is absent, not false"
+    assert copy[ENTITIES_OWED] is True and copy[ENTITIES_DUE] is not None
+    assert not await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED"}), (
+        "the marker is gone: a second settle is a no-op"
+    )
+    assert (await _get(provider, f"copy-{run}"))["extractionStatus"] == "COMPLETED"
+
+
+async def test_settle_is_a_no_op_when_the_copy_moved_to_another_revision(world) -> None:
+    provider, run = world
+    org = f"org-moved-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, contentRev="rev-2")
+
+    assert not await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED"})
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "NOT_STARTED" and copy[CLASSIFY_OWED] is True
+
+
+async def test_settle_is_a_no_op_while_the_copy_is_not_completed(world) -> None:
+    provider, run = world
+    org = f"org-notdone-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, indexingStatus="IN_PROGRESS")
+
+    assert not await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED"})
+    assert (await _get(provider, f"copy-{run}"))["extractionStatus"] == "NOT_STARTED"
+
+
+async def test_a_failed_outcome_keeps_the_marker_and_removes_only_its_due_time(world) -> None:
+    provider, run = world
+    org = f"org-failed-{run}"
+    await _owed_copy(provider, f"copy-{run}", org)
+
+    assert await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED", "reason": "boom"}, keep_marker=True
+    )
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "FAILED" and copy[CLASSIFY_OWED] is True
+    assert _present(copy, CLASSIFY_DUE) == []
+    assert await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED"}), (
+        "a later success of the revision still settles it"
+    )
+
+
+async def test_set_owed_due_time_is_fenced_on_the_revision_and_the_marker(world) -> None:
+    provider, run = world
+    org = f"org-due-{run}"
+    await _owed_copy(provider, f"copy-{run}", org)
+
+    assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 12345)
+    assert (await _get(provider, f"copy-{run}"))[CLASSIFY_DUE] == 12345
+    assert not await _bound(provider).set_owed_due_time(f"copy-{run}", "rev-2", "classify", 99)
+    assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None)
+    assert _present(await _get(provider, f"copy-{run}"), CLASSIFY_DUE) == []
+    assert await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED"})
+    assert not await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 7), "no marker, no due time"
+    assert _present(await _get(provider, f"copy-{run}"), CLASSIFY_DUE) == []
+
+
+async def test_a_due_time_removal_acts_only_on_the_due_value_it_read(world) -> None:
+    """Model M40: a settle or an in-flight sweep that read the copy earlier must not erase a due time a
+    follower wrote since."""
+    provider, run = world
+    org = f"org-expected-due-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, **{CLASSIFY_DUE: 100})
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 200)  # a follower's write after the read of 100
+
+    assert not await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None, fence_due=True, expected_due_ms=100)
+    assert not await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True, fence_due=True, expected_due_ms=100
+    )
+    copy = await _get(provider, f"copy-{run}")
+    assert copy[CLASSIFY_DUE] == 200 and copy["extractionStatus"] == "NOT_STARTED"
+
+    assert await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True, fence_due=True, expected_due_ms=200
+    )
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "FAILED" and copy[CLASSIFY_OWED] is True and _present(copy, CLASSIFY_DUE) == []
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 300)
+    assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None, fence_due=True, expected_due_ms=300)
+
+
+async def test_a_null_read_of_the_due_time_means_must_be_absent(world) -> None:
+    """Model M40, null case: a removal that read no due time must not erase one written since (null is a value,
+    not "no fence"); with no due time stored, the same removal applies."""
+    provider, run = world
+    org = f"org-null-due-{run}"
+    await _owed_copy(provider, f"copy-{run}", org)
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None)  # the read found no due time
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 500)  # a follower wrote one since
+
+    assert not await _bound(provider).set_owed_due_time(
+        f"copy-{run}", REV, "classify", None, fence_due=True, expected_due_ms=None
+    )
+    assert not await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True,
+        fence_due=True, expected_due_ms=None,
+    )
+    copy = await _get(provider, f"copy-{run}")
+    assert copy[CLASSIFY_DUE] == 500 and copy["extractionStatus"] == "NOT_STARTED"
+
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None)  # absent again: the null read is current
+    assert await _bound(provider).settle_owed_copy(
+        f"copy-{run}", REV, "classify", {"extractionStatus": "FAILED"}, keep_marker=True,
+        fence_due=True, expected_due_ms=None,
+    )
+    # No fence at all (the default) still compares nothing.
+    await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", 900)
+    assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", None)
+
+
+async def test_orphaned_markers_are_removed_only_from_a_record_off_the_revision(world) -> None:
+    provider, run = world
+    org = f"org-orphan-{run}"
+    await _owed_copy(provider, f"on-{run}", org)
+    await _owed_copy(provider, f"moved-{run}", org, contentRev="rev-2")
+    await _owed_copy(provider, f"queued-{run}", org, indexingStatus="QUEUED")
+
+    assert not await _bound(provider).remove_orphan_owed_markers(f"on-{run}", REV)
+    assert await _bound(provider).remove_orphan_owed_markers(f"moved-{run}", REV)
+    assert await _bound(provider).remove_orphan_owed_markers(f"queued-{run}", REV)
+
+    assert (await _get(provider, f"on-{run}"))[CLASSIFY_OWED] is True
+    for key in ("moved", "queued"):
+        assert _present(await _get(provider, f"{key}-{run}"), *(n for pair in OWED_FIELDS.values() for n in pair)) == []
+
+
+# ---- the revision rule -------------------------------------------------------------------------------------
+
+
+async def test_a_revision_change_drops_every_revision_bound_field_in_the_same_write(world) -> None:
+    provider, run = world
+    org = f"org-rule-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, pageCount=3)
+
+    assert await write_with_revision_rule(provider, f"copy-{run}", RECORDS, {"contentRev": "rev-2"})
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["contentRev"] == "rev-2"
+    assert _present(copy, *REVISION_BOUND_FIELDS) == []
+
+
+async def test_the_same_revision_keeps_the_markers(world) -> None:
+    provider, run = world
+    org = f"org-keep-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, pageCount=3)
+
+    assert await write_with_revision_rule(provider, f"copy-{run}", RECORDS, {"contentRev": REV, "reason": None})
+
+    assert sorted(_present(await _get(provider, f"copy-{run}"), *REVISION_BOUND_FIELDS)) == sorted(REVISION_BOUND_FIELDS)
+
+
+async def test_write_attempt_start_drops_the_markers_only_on_a_revision_change(world) -> None:
+    provider, run = world
+    org = f"org-attempt-{run}"
+    await _owed_copy(provider, f"same-{run}", org, pageCount=3)
+    await _owed_copy(provider, f"moved-{run}", org, pageCount=3)
+
+    assert await provider.write_attempt_start(f"same-{run}", {"indexingStatus": "IN_PROGRESS", "contentRev": REV})
+    assert await provider.write_attempt_start(f"moved-{run}", {"indexingStatus": "IN_PROGRESS", "contentRev": "rev-2"})
+
+    assert sorted(_present(await _get(provider, f"same-{run}"), *REVISION_BOUND_FIELDS)) == sorted(REVISION_BOUND_FIELDS)
+    assert _present(await _get(provider, f"moved-{run}"), *REVISION_BOUND_FIELDS) == []
+
+
+# ---- the owed-copy queries ---------------------------------------------------------------------------------
+
+
+async def test_owed_copies_of_a_revision_page_by_key_whatever_their_due_time(world) -> None:
+    provider, run = world
+    org = f"org-page-{run}"
+    keys = [f"c{i}-{run}" for i in range(5)]
+    for key in keys:
+        await _owed_copy(provider, key, org)
+    await _bound(provider).set_owed_due_time(keys[1], REV, "classify", None)  # a FAILED-kept copy has no due time
+    await _owed_copy(provider, f"off-rev-{run}", org, contentRev="rev-2")
+    await _owed_copy(provider, f"other-org-{run}", f"other-{org}", virtualRecordId=f"vr-{org}")
+    await _owed_copy(provider, f"entities-only-{run}", org, **{CLASSIFY_OWED: None, CLASSIFY_DUE: None})
+
+    first = await provider.owed_copies_for_revision(org, f"vr-{org}", REV, "classify", "", 2)
+    second = await provider.owed_copies_for_revision(org, f"vr-{org}", REV, "classify", first[-1]["_key"], 10)
+
+    assert [d["_key"] for d in first] == sorted(keys)[:2]
+    assert [d["_key"] for d in second] == sorted(keys)[2:]
+    entities = await provider.owed_copies_for_revision(org, f"vr-{org}", REV, "entities", "", 50)
+    assert f"entities-only-{run}" in {d["_key"] for d in entities}
+
+
+async def test_the_due_page_is_keyset_ordered_per_org_and_leaves_out_rows_not_yet_due(world) -> None:
+    provider, run = world
+    org = f"org-keyset-{run}"
+    for i, due in enumerate([100, 100, 100, 200, 900]):
+        await _owed_copy(provider, f"d{i}-{run}", org, **{CLASSIFY_DUE: due})
+    await _owed_copy(provider, f"nodue-{run}", org, **{CLASSIFY_DUE: None})
+    await _owed_copy(provider, f"other-{run}", f"other-{org}", **{CLASSIFY_DUE: 50})
+
+    seen: list[str] = []
+    after = None
+    while page := await provider.owed_copies_due(org, "classify", 500, after, 2):
+        seen += [d["_key"] for d in page]
+        after = (page[-1][CLASSIFY_DUE], page[-1]["_key"])
+
+    assert seen == [f"d{i}-{run}" for i in range(4)], "ordered by (dueAt, key); the row due at 900 and the one with no due time are not read"
+
+
+# ---- the stage-state row: follower progress ----------------------------------------------------------------
+
+
+def stage_document(org: str, **overrides: Any) -> dict[str, Any]:
+    """A complete stage-state document, as the writer stores it."""
+    job = StageJob(
+        stage="classify", stage_version=1, org_id=org, virtual_record_id=f"vr-{uuid.uuid4().hex[:12]}", rev=REV,
+        record_ids=("rec-1",), connector_id="conn-1", tier=ParseTier.LIGHT, priority=Priority.BULK, trigger="embed",
+        text_digest="t", blocks_digest="b", text_chars=10, has_tables=False, has_images=False,
+    )
+    document = StageState.from_job(job, ProgressStatus.IN_PROGRESS, 1).model_dump(mode="json", by_alias=True)
+    document["id"] = document.pop("key")
+    document.update(overrides)
+    return {k: v for k, v in document.items() if v is not None or k in overrides}
+
+
+async def _terminal_row(provider: IGraphDBProvider, org: str, **overrides: Any) -> str:
+    document = stage_document(org, **{"status": "COMPLETED", "attempt": 1, "followersDue": True, **overrides})
+    assert await provider.stage_state_create(document)
+    return document["id"]
+
+
+async def test_stage_state_stores_the_follower_fields_under_its_schema(world) -> None:
+    provider, run = world
+    key = await _terminal_row(provider, f"org-fields-{run}", superseded=True, followersAfterKey="k1")
+
+    stored = await provider.stage_state_get(key)
+
+    assert stored is not None
+    assert stored["superseded"] is True and stored["followersDue"] is True and stored["followersAfterKey"] == "k1"
+
+
+async def test_the_followers_cas_is_fenced_on_the_attempt_and_the_after_key_the_page_read(world) -> None:
+    provider, run = world
+    key = await _terminal_row(provider, f"org-cas-{run}", followersAfterKey=None)
+
+    assert not await provider.stage_state_followers_cas(
+        key, expected_attempt=2, expected_after_key=None, after_key="a", clear_due=False
+    ), "a continuation of another attempt is a no-op"
+    assert await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key=None, after_key="a", clear_due=False
+    )
+    assert not await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key=None, after_key="b", clear_due=False
+    ), "a page that read the row before the write cannot write"
+    stored = await provider.stage_state_get(key)
+    assert stored is not None and stored["followersAfterKey"] == "a" and stored["followersDue"] is True
+
+
+async def test_two_chains_of_one_terminal_state_do_not_clear_each_others_flag_on_the_wrong_progress(world) -> None:
+    """the fence is ``(attempt, followersAfterKey read)``, not ``updatedAt``, so a page write by one chain
+    does not fail the other chain's clear when it read the same progress, and does when it read a stale one."""
+    provider, run = world
+    key = await _terminal_row(provider, f"org-chains-{run}", followersAfterKey=None)
+    # Chain B read progress None, chain A then wrote page 1.
+    assert await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key=None, after_key="k1", clear_due=False
+    )
+
+    assert not await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key=None, after_key=None, clear_due=True
+    ), "chain B's end-of-chain clear read stale progress: the flag stays for the sweep"
+    assert (await provider.stage_state_get(key))["followersDue"] is True  # type: ignore[index]
+    assert await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key="k1", after_key=None, clear_due=True
+    )
+    stored = await provider.stage_state_get(key)
+    assert stored is not None
+    assert _present(stored, "followersDue", "followersAfterKey") == [], "cleared fields are absent"
+
+
+async def test_a_later_terminal_attempt_keeps_its_own_flag(world) -> None:
+    provider, run = world
+    key = await _terminal_row(provider, f"org-attempt-{run}")
+    assert await provider.stage_state_compare_and_set(
+        key, "COMPLETED", "COMPLETED", {"attempt": 2, "followersDue": True, "followersAfterKey": None, "updatedAtMs": 9}
+    )
+
+    assert not await provider.stage_state_followers_cas(
+        key, expected_attempt=1, expected_after_key=None, after_key=None, clear_due=True
+    )
+    stored = await provider.stage_state_get(key)
+    assert stored is not None and stored["followersDue"] is True and stored["attempt"] == 2
+
+
+async def test_followers_due_lists_standing_flags_older_than_the_threshold_oldest_first(world) -> None:
+    provider, run = world
+    old = await _terminal_row(provider, f"org-due-a-{run}", updatedAtMs=10)
+    newer = await _terminal_row(provider, f"org-due-b-{run}", updatedAtMs=20)
+    await _terminal_row(provider, f"org-due-c-{run}", updatedAtMs=30)
+    await _terminal_row(provider, f"org-due-d-{run}", updatedAtMs=5, followersDue=None)
+
+    rows = await provider.stage_states_followers_due(25, 100)
+
+    mine = [r["id"] for r in rows if r["id"] in {old, newer}]
+    assert mine == [old, newer]
+    assert all(r["updatedAtMs"] < 25 and r["followersDue"] is True for r in rows)
+
+
+# ---- the flag fence ----------------------------------------------------------------------------------------
+
+
+async def test_the_reconcile_flag_clear_acts_only_on_the_token_it_read(world) -> None:
+    provider, run = world
+    org = f"org-token-{run}"
+    await _put(provider, _record(f"twin-{run}", org, duplicateReconcilePending=True, duplicateReconcileToken=2))
+
+    assert not await provider.update_node_fields_if_match(
+        f"twin-{run}", RECORDS, {"duplicateReconcilePending": False}, {"duplicateReconcileToken": 1}
+    )
+    assert (await _get(provider, f"twin-{run}"))["duplicateReconcilePending"] is True
+    assert await provider.update_node_fields_if_match(
+        f"twin-{run}", RECORDS, {"duplicateReconcilePending": False}, {"duplicateReconcileToken": 2}
+    )
+    assert (await _get(provider, f"twin-{run}"))["duplicateReconcilePending"] is False
+
+
+# ---- bookkeeping failure -----------------------------------------------------------------------------------
+
+
+async def test_a_failed_bookkeeping_write_promotes_nothing_and_answers_minus_one(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, run = world
+    org = f"org-bookkeeping-{run}"
+    await _put(
+        provider,
+        _record(f"twin-{run}", org, indexingStatus="COMPLETED", extractionStatus="QUEUED", virtualRecordId=f"vr-{org}"),
+        _record(f"copy-{run}", org, indexingStatus="QUEUED"),
+    )
+
+    async def refuse(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr(provider, "batch_update_nodes", refuse)
+
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == -1
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["indexingStatus"] == "QUEUED" and _present(copy, CLASSIFY_OWED) == []
+
+
+# ---- index use ---------------------------------------------------------------------------------------------
+
+_SEEDED = 3000
+
+
+async def _plan(provider: IGraphDBProvider, field: str) -> tuple[set[str], str]:
+    """The operators and the index details of the due-time page query on this store."""
+    if isinstance(provider, Neo4jProvider):
+        from app.services.graph_db.neo4j.neo4j_provider import _owed_due_cypher
+
+        query = "EXPLAIN " + _owed_due_cypher("Record", field)
+        params = {"org": "o", "due": 5, "after_due": -1, "after_id": "", "limit": 500}
+        async with provider.client.driver.session(database=provider.client.database) as session:
+            summary = await (await session.run(query, params)).consume()
+        found: set[str] = set()
+        details: list[str] = []
+
+        def walk(plan: dict) -> None:
+            kind = (plan.get("operatorType") or plan["operator_type"]).split("@")[0]
+            found.add(kind)
+            if "Index" in kind:
+                details.append(str(plan.get("args", {}).get("Details", "")))
+            for child in plan.get("children", []):
+                walk(child)
+
+        walk(summary.plan)
+        return found, " ".join(details)
+    assert isinstance(provider, ArangoHTTPProvider)
+    from app.services.graph_db.arango.arango_http_provider import _owed_due_aql
+
+    client = provider.http_client
+    session = await client._get_session()
+    bind = {"@collection": RECORDS, "org": "o", "due": 5, "after_due": -1, "after_key": "", "limit": 500}
+    async with session.post(
+        f"{client.base_url}/_db/{client.database}/_api/explain", json={"query": _owed_due_aql(field), "bindVars": bind}
+    ) as resp:
+        plan = await resp.json()
+    nodes = plan["plan"]["nodes"]
+    return {n["type"] for n in nodes}, " ".join(str(i["fields"]) for n in nodes for i in n.get("indexes", []))
+
+
+@pytest.mark.parametrize("field", [CLASSIFY_DUE, ENTITIES_DUE])
+async def test_the_due_page_query_seeks_its_index_and_scans_nothing(world, field: str) -> None:
+    provider, run = world
+    org = f"org-plan-{run}"
+    for start in range(0, _SEEDED, 500):
+        await _put(provider, *(
+            _record(f"s{i}-{run}", org, indexingStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{i % 50}-{run}",
+                    **({CLASSIFY_DUE: 10_000 + i, ENTITIES_DUE: 10_000 + i} if i % 20 == 0 else {}))
+            for i in range(start, start + 500)
+        ))
+    operators, indexes = await _plan(provider, field)
+
+    assert not operators & {"NodeByLabelScan", "AllNodesScan", "EnumerateCollectionNode"}, operators
+    assert operators & {"NodeIndexSeek", "IndexNode"}, (operators, indexes)
+    assert field in indexes, (operators, indexes)
+
+
+# ---- a revision the stage runtime never recorded ------------------------------------------------
+
+
+class _NoStageRuntimeState:
+    """What the stage-state store and the coordinator answer for content indexed before the stage runtime existed."""
+
+    async def get(self, key: str) -> None:
+        return None
+
+    async def get_many(self, vrid: str, rev: str) -> dict:
+        return {}
+
+    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
+        return False
+
+    async def redrive_for_followers(self, *args: object, **kwargs: object) -> None:
+        raise AssertionError("nothing is recorded for the revision: there is nothing to redrive")
+
+
+async def _legacy_sweep(provider: IGraphDBProvider, org: str, passes: int = 3) -> list[int]:
+    none = _NoStageRuntimeState()
+    clock = [int(time.time() * 1000)]
+    enrichment = FollowerEnrichment(provider, none, lambda _job: None, logger=logger, clock_ms=lambda: clock[0])  # type: ignore[arg-type]
+    sweep = FollowerSweep(provider, none, enrichment, none, RepresentativePicker(), logger=logger, clock_ms=lambda: clock[0])  # type: ignore[arg-type]
+    visits = []
+    for _ in range(passes):
+        clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
+        with for_org(org, job="dup-legacy-sweep"):
+            visits.append(await sweep.run_org(org))
+    return visits
+
+
+@pytest.mark.parametrize("rev", [REV, None], ids=["twin-has-rev", "twin-no-rev"])
+async def test_copies_of_a_revision_the_runtime_never_recorded_end_final_with_no_marker_left(world, rev: str | None) -> None:
+    """Content indexed before the stage runtime: the copy takes its twin's outcome and its markers go, so the sweep
+    reads it once, whether or not the twin has a revision (a copy with no ``contentRev`` is fenced on ``""``)."""
+    provider, run = world
+    org = f"org-legacy-{run}"
+    twin = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": f"vr-{org}"}
+    if rev:
+        twin["contentRev"] = rev
+    await _put(provider, _record(f"twin-{run}", org, **twin))
+    for i in range(3):
+        await _owed_copy(provider, f"copy{i}-{run}", org, contentRev=rev, virtualRecordId=f"vr-{org}")
+
+    visits = await _legacy_sweep(provider, org)
+
+    assert visits == [6, 0, 0], "each marked copy is read once"
+    for i in range(3):
+        copy = await _get(provider, f"copy{i}-{run}")
+        assert copy["extractionStatus"] == "COMPLETED"
+        assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE, ENTITIES_OWED, ENTITIES_DUE) == []
+
+
+async def test_a_legacy_copy_with_no_live_final_twin_ends_final_and_unowed(world) -> None:
+    provider, run = world
+    org = f"org-legacy-lone-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, virtualRecordId=f"vr-{org}")
+
+    assert await _legacy_sweep(provider, org) == [2, 0, 0]
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "SKIPPED"
+    assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE, ENTITIES_OWED, ENTITIES_DUE) == []
+
+
+async def test_the_owed_copy_writes_do_not_cross_orgs(world) -> None:
+    """the three owed-copy writes act only on a record of the org they run for (PostgreSQL already did)."""
+    provider, run = world
+    await _owed_copy(provider, f"copy-{run}", f"org-a-{run}", contentRev=None)
+    with for_org(f"org-b-{run}", job="dup-test"):
+        assert not await provider.settle_owed_copy(f"copy-{run}", "", "classify", {"extractionStatus": "COMPLETED"})
+        assert not await provider.set_owed_due_time(f"copy-{run}", "", "classify", 5)
+        assert not await provider.remove_orphan_owed_markers(f"copy-{run}", "other")
+    copy = await _get(provider, f"copy-{run}")
+    assert copy[CLASSIFY_OWED] is True and copy[CLASSIFY_DUE] != 5
+    with for_org(f"org-a-{run}", job="dup-test"):
+        assert await provider.settle_owed_copy(f"copy-{run}", "", "classify", {"extractionStatus": "COMPLETED"})
+
+
+# ---- keep-old-copy and parser-identity writes meet a copy that owes enrichment (TC-8) ---------------------------
+
+
+async def test_a_keep_old_copy_repoint_moves_an_owing_copy_and_keeps_its_markers_and_revision(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SwapCommitter._repoint_twins`` moves a twin that holds the old copy to the new one with one conditional write
+    (vrid and identity only). A copy promoted early, still owing, keeps its markers and its revision; the settle then finds it
+    under the new vrid by ``(vrid, rev)``. A twin that moved on meanwhile is not moved."""
+    from app.services.graph_db.common.record_visibility import PENDING_VIRTUAL_RECORD_ID
+    from app.services.graph_db.conditions import EQ, IS_NULL, Cond
+
+    provider, run = world
+    org = f"org-repoint-{run}"
+    old, new = f"vr-old-{run}", f"vr-new-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, virtualRecordId=old)
+    await _owed_copy(provider, f"moved-{run}", org, virtualRecordId=f"vr-other-{run}")
+
+    def conditions(vrid: str) -> list[Cond]:
+        return [Cond("virtualRecordId", EQ, vrid), Cond("md5Checksum", EQ, "md5-" + org),
+                Cond("indexingStatus", EQ, "COMPLETED"), Cond(PENDING_VIRTUAL_RECORD_ID, IS_NULL)]
+
+    with for_org(org, job="dup-test"):
+        assert await provider.update_node_fields_if(f"copy-{run}", RECORDS, {"virtualRecordId": new}, conditions(old))
+        assert not await provider.update_node_fields_if(f"moved-{run}", RECORDS, {"virtualRecordId": new}, conditions(old)), (
+            "a twin that no longer names the old copy keeps what it has"
+        )
+        copy = await _get(provider, f"copy-{run}")
+        assert copy["virtualRecordId"] == new and copy["contentRev"] == REV
+        assert copy[CLASSIFY_OWED] is True and copy[ENTITIES_OWED] is True and copy[CLASSIFY_DUE] and copy[ENTITIES_DUE]
+        rows = await provider.owed_copies_for_revision(org, new, REV, "classify", "", 10)
+        assert [r.get("id") or r.get("_key") for r in rows] == [f"copy-{run}"], "found under the new vrid by (vrid, rev)"
+        assert await provider.owed_copies_for_revision(org, old, REV, "classify", "", 10) == []
+        assert await _bound(provider).settle_owed_copy(f"copy-{run}", REV, "classify", {"extractionStatus": "COMPLETED"})
+
+
+async def test_parser_identity_adoption_leaves_the_markers_and_is_fenced_on_the_revision(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``EventProcessor._adopt_parser_identity`` labels an unlabelled copy with one write fenced on its revision, index time
+    and vrid. On a copy that owes enrichment it adds only the identity fields; on a copy whose revision moved it writes nothing."""
+    from app.modules.pipeline import parser_identity
+    from app.services.graph_db.conditions import EQ, IS_NULL, Cond
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    provider, run = world
+    org = f"org-identity-{run}"
+    vrid = f"vr-{org}"
+    await _owed_copy(provider, f"copy-{run}", org, lastIndexTimestamp=1000)
+    await _owed_copy(provider, f"moved-{run}", org, lastIndexTimestamp=1000, contentRev="rev-2")
+    fields = parser_identity.indexed_parser_fields("inproc:txt@1", parser_identity.SOURCE_ADOPTED, at=1000, vrid=vrid)
+    assert fields, "the identity write is enabled for this test"
+
+    def conditions(rev: str) -> list[Cond]:
+        return [Cond("contentRev", EQ, rev), Cond("lastIndexTimestamp", EQ, 1000), Cond("virtualRecordId", EQ, vrid),
+                Cond(parser_identity.IDENTITY_FIELD, IS_NULL)]
+
+    with for_org(org, job="dup-test"):
+        assert await provider.update_node_fields_if(f"copy-{run}", RECORDS, fields, conditions(REV))
+        assert not await provider.update_node_fields_if(f"moved-{run}", RECORDS, fields, conditions(REV)), "moved to another revision"
+        assert not await provider.update_node_fields_if(f"copy-{run}", RECORDS, fields, conditions(REV)), "adopted once"
+    copy = await _get(provider, f"copy-{run}")
+    assert copy[parser_identity.IDENTITY_FIELD] == "inproc:txt@1"
+    assert copy[CLASSIFY_OWED] is True and copy[ENTITIES_OWED] is True and copy["contentRev"] == REV and copy["extractionStatus"] == "NOT_STARTED"
+    assert _present(await _get(provider, f"moved-{run}"), parser_identity.IDENTITY_FIELD) == []
+
+
+# ---- the legacy path's guards -------------------------------------------------------------------
+
+
+class _LegacyRig:
+    """The real sweep, handler and enrichment over the store, with no stage state recorded for any revision."""
+
+    def __init__(self, provider: IGraphDBProvider, org: str, sync_entities: Any = None) -> None:
+        from unittest.mock import MagicMock
+
+        from app.modules.pipeline.followers import FollowerJobHandler
+
+        self.org, self.provider = org, provider
+        self.none = _NoStageRuntimeState()
+        self.clock = [int(time.time() * 1000)]
+        self.enrichment = FollowerEnrichment(
+            provider, self.none, lambda _job: None, logger=logger, clock_ms=lambda: self.clock[0], sync_entities=sync_entities,  # type: ignore[arg-type]
+        )
+        self.sweep = FollowerSweep(provider, self.none, self.enrichment, self.none, RepresentativePicker(), logger=logger, clock_ms=lambda: self.clock[0])  # type: ignore[arg-type]
+        self.handler = FollowerJobHandler(provider, self.none, self.enrichment, MagicMock(), self.none, RepresentativePicker(), logger=logger)  # type: ignore[arg-type]
+
+    async def sweep_pass(self) -> int:
+        self.clock[0] += DUPLICATE_RECONCILE_GRACE_MS + 1
+        with for_org(self.org, job="dup-legacy-rig"):
+            return await self.sweep.run_org(self.org)
+
+
+async def _twin(provider: IGraphDBProvider, key: str, org: str, **fields: Any) -> None:
+    row = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": f"vr-{org}", "contentRev": REV, **fields}
+    await _put(provider, _record(key, org, **{k: v for k, v in row.items() if v is not None}))
+
+
+async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_skipped(world) -> None:
+    """the twin is indexed, extraction QUEUED, no stage state yet (between its indexed write and the hand-off). The copy
+    stays owed with a later due time; when the twin's enrichment ends the copy takes its outcome."""
+    provider, run = world
+    org = f"org-pending-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="QUEUED")
+    for i in range(3):
+        await _owed_copy(provider, f"copy{i}-{run}", org)
+    rig = _LegacyRig(provider, org)
+
+    assert await rig.sweep_pass() == 6
+    for i in range(3):
+        copy = await _get(provider, f"copy{i}-{run}")
+        assert copy["extractionStatus"] == "NOT_STARTED" and "reason" not in copy, "not finalised while the twin's enrichment is pending"
+        assert copy[CLASSIFY_OWED] is True and copy[ENTITIES_OWED] is True
+        assert copy[CLASSIFY_DUE] > rig.clock[0], "read again one grace period later, not every pass"
+    assert await rig.sweep_pass() == 6, "the next pass, past the new due time, reads them again"
+    assert (await _get(provider, f"copy0-{run}"))["extractionStatus"] == "NOT_STARTED"
+
+    with for_org(org, job="dup-test"):
+        assert await provider.update_node(f"twin-{run}", RECORDS, {"extractionStatus": "COMPLETED"})
+    assert await rig.sweep_pass() == 6
+    for i in range(3):
+        copy = await _get(provider, f"copy{i}-{run}")
+        assert copy["extractionStatus"] == "COMPLETED"
+        assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE, ENTITIES_OWED, ENTITIES_DUE) == []
+
+
+async def test_a_deferred_twin_also_means_pending(world) -> None:
+    provider, run = world
+    org = f"org-deferred-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="NOT_STARTED", extractionDeferred=True)
+    await _owed_copy(provider, f"copy-{run}", org)
+    rig = _LegacyRig(provider, org)
+    await rig.sweep_pass()
+    assert (await _get(provider, f"copy-{run}"))["extractionStatus"] == "NOT_STARTED"
+
+
+@pytest.mark.parametrize(
+    "twin_fields",
+    [
+        {"orgId": "other-org"},  # a vrid is not org-scoped: another organisation's record is never a source
+        {"contentRev": "rev-other"},  # another revision of the content
+        {"extractionStatus": "SKIPPED"},  # only a COMPLETED classification is a source
+        {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"},  # a copy finalised for want of a source is not one
+        {"classifyOwed": True, "classifyOwedDueAt": 4_000_000_000_000},  # a sibling that still owes is a copy, not a source
+        {"indexingStatus": "FAILED"},  # a sibling that ended without being indexed can produce nothing
+        {"indexingStatus": "AUTO_INDEX_OFF"},  # parked by the connector's indexing filters (no reason): it is not coming back
+    ],
+    ids=["other-org", "other-rev", "skipped", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
+)
+async def test_a_sibling_that_is_not_a_source_lends_nothing(world, twin_fields: dict[str, Any]) -> None:
+    provider, run = world
+    org = f"org-nosrc-{run}"
+    await _twin(provider, f"twin-{run}", org, **twin_fields)
+    await _owed_copy(provider, f"copy-{run}", org)
+    rig = _LegacyRig(provider, org)
+
+    await rig.sweep_pass()
+
+    copy = await _get(provider, f"copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "no_enrichment_source")
+    assert _present(copy, CLASSIFY_OWED, ENTITIES_OWED) == []
+
+
+async def test_a_failed_entity_sync_keeps_the_legacy_copy_owed_until_it_succeeds(world) -> None:
+    from unittest.mock import AsyncMock
+
+    provider, run = world
+    org = f"org-sync-{run}"
+    await _twin(provider, f"twin-{run}", org)
+    await _owed_copy(provider, f"copy-{run}", org)
+    sync = AsyncMock(return_value=False)
+    rig = _LegacyRig(provider, org, sync_entities=sync)
+
+    await rig.sweep_pass()
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "COMPLETED" and _present(copy, CLASSIFY_OWED) == [], "the classification settled"
+    assert copy[ENTITIES_OWED] is True, "the entities stay owed while their entity sync fails"
+    sync.return_value = True
+    await rig.sweep_pass()
+    assert _present(await _get(provider, f"copy-{run}"), ENTITIES_OWED, ENTITIES_DUE) == []
+
+
+async def test_the_follower_handler_and_the_inline_settle_take_the_legacy_path_too(world) -> None:
+    from app.modules.pipeline.models import FollowerJob
+
+    provider, run = world
+    org = f"org-paths-{run}"
+    await _twin(provider, f"twin-{run}", org)
+    for key in ("handler", "inline"):
+        await _owed_copy(provider, f"{key}-{run}", org)
+    rig = _LegacyRig(provider, org)
+    with for_org(org, job="dup-legacy-rig"):
+        # The inline path: the attach's own settle of one copy right after its COMPLETED write.
+        assert (await rig.sweep.settle_copy(f"inline-{run}", "classify")).value == "settled"
+        assert (await _get(provider, f"handler-{run}"))[CLASSIFY_OWED] is True, "the inline settle took only its own copy"
+        # The handler path: a fast-path follower job for a revision with no recorded state settles the others.
+        await rig.handler.handle(FollowerJob(org_id=org, virtual_record_id=f"vr-{org}", rev=REV, stage="classify", row=False))
+    for key in ("handler", "inline"):
+        copy = await _get(provider, f"{key}-{run}")
+        assert copy["extractionStatus"] == "COMPLETED" and _present(copy, CLASSIFY_OWED) == [], key
+
+
+async def test_a_due_time_is_set_on_a_copy_with_no_revision_by_the_empty_revision(world) -> None:
+    """The deferral path of a copy with no ``contentRev``: ``""`` matches a missing revision in the due-time write too."""
+    provider, run = world
+    org = f"org-norev-{run}"
+    await _owed_copy(provider, f"copy-{run}", org, contentRev=None)
+    assert await _bound(provider).set_owed_due_time(f"copy-{run}", "", "classify", 12345)
+    assert (await _get(provider, f"copy-{run}"))[CLASSIFY_DUE] == 12345
+
+
+async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SwapCommitter._repoint_twins`` itself (not a restatement of its conditions) moves the twin that holds the
+    old copy to the new one; an owing copy among them keeps its markers and revision and is found under the new vrid."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.indexing import keep_old_copy
+    from app.modules.transformers.swap_commit import SwapCommitter
+
+    provider, run = world
+    org = f"org-realrepoint-{run}"
+    old, new = f"vr-old-{run}", f"vr-new-{run}"
+    # The committer already names the new copy; the owing copy and an unrelated twin still name the old one.
+    await _put(provider, _record(f"committer-{run}", org, indexingStatus="COMPLETED", virtualRecordId=new, extractionStatus="COMPLETED"))
+    await _owed_copy(provider, f"copy-{run}", org, virtualRecordId=old, lastIndexTimestamp=1000)
+    await _put(provider, _record(f"other-{run}", org, indexingStatus="COMPLETED", virtualRecordId=old, md5Checksum="md5-different"))
+    monkeypatch.setattr("app.modules.transformers.swap_commit.sync_vector_membership", AsyncMock())
+    monkeypatch.setattr("app.modules.transformers.swap_commit.notify_record_vrid_moved", AsyncMock())
+    orchestrator = MagicMock()
+    orchestrator.graph_provider = provider
+    orchestrator.vector_store.collection_registry.resolve_write_collection.return_value = "records"
+    ctx = MagicMock()
+    ctx.record.id = f"committer-{run}"
+    swap = keep_old_copy.SwapRun(record_id=f"committer-{run}", org_id=org, old_vrid=old, new_vrid=new)
+
+    with for_org(org, job="dup-test"):
+        await SwapCommitter(orchestrator)._repoint_twins(ctx, swap)
+        rows = await provider.owed_copies_for_revision(org, new, REV, "classify", "", 10)
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["virtualRecordId"] == new and copy["contentRev"] == REV
+    assert copy[CLASSIFY_OWED] is True and copy[ENTITIES_OWED] is True
+    assert [r.get("id") or r.get("_key") for r in rows] == [f"copy-{run}"]
+    assert (await _get(provider, f"other-{run}"))["virtualRecordId"] == old, "a record with other bytes stays on the old copy"
+
+
+@pytest.mark.parametrize(
+    "twin_fields",
+    [
+        {"indexingStatus": "IN_PROGRESS"},  # the twin runs again on the same revision
+        {"indexingStatus": "QUEUED"},  # a transient failure requeued it
+        {"extractionStatus": "IN_PROGRESS"},
+        {"extractionStatus": "PAUSED"},
+        {"indexingStatus": "AUTO_INDEX_OFF", "reason": CONNECTOR_OFF},  # parked by a connector turned off meanwhile
+    ],
+    ids=["indexing-in-progress", "indexing-queued", "extraction-in-progress", "extraction-paused", "connector-turned-off"],
+)
+async def test_every_state_in_which_a_sibling_can_still_produce_an_outcome_is_pending(world, twin_fields: dict[str, Any]) -> None:
+    provider, run = world
+    org = f"org-pend-{run}"
+    await _twin(provider, f"twin-{run}", org, **{"extractionStatus": "QUEUED", **twin_fields})
+    await _owed_copy(provider, f"copy-{run}", org)
+    rig = _LegacyRig(provider, org)
+
+    await rig.sweep_pass()
+
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "NOT_STARTED" and "reason" not in copy and copy[CLASSIFY_OWED] is True
+    assert copy[CLASSIFY_DUE] > rig.clock[0]
+
+
+async def test_the_pending_deferral_never_overwrites_a_due_time_written_after_it_was_read(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """between the settle's read of the copy and its deferral, a follower gives the copy a new due time; the
+    deferral is fenced on the value it read, so the newer one stands."""
+    provider, run = world
+    org = f"org-race-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus="QUEUED")
+    await _owed_copy(provider, f"copy-{run}", org)
+    rig = _LegacyRig(provider, org)
+    newer = int(time.time() * 1000) + 777_000
+    real = provider.get_document
+    raced = []
+
+    async def racing(key: str, *args: Any, **kwargs: Any) -> Any:
+        found = await real(key, *args, **kwargs)
+        if key == f"twin-{run}" and not raced:
+            raced.append(key)  # the twin is read after the copy: the due time moves now
+            with for_org(org, job="dup-race"):
+                assert await _bound(provider).set_owed_due_time(f"copy-{run}", REV, "classify", newer)
+        return found
+
+    monkeypatch.setattr(provider, "get_document", racing)
+    await rig.sweep_pass()
+    monkeypatch.undo()
+
+    assert raced
+    assert (await _get(provider, f"copy-{run}"))[CLASSIFY_DUE] == newer
+
+
+# ---- the stranded-record sweep recovers a lost hand-off at its root ---------------------------------------
+
+
+class _SweepProducer:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send_event(self, topic: str, event_type: str, payload: dict, key: str | None = None) -> bool:
+        self.sent.append(str(key))
+        return True
+
+
+async def test_the_stranded_sweep_finds_the_lost_handoffs_of_indexed_records_by_keyset_on_every_store(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walk's two filters (QUEUED extraction; deferred to first use) and the keyset, on the real stores: a twin with no copies,
+    a deferred twin and a QUEUED twin are sent once; a classified one, one on an inactive connector, one whose hand-off the runtime
+    recorded and another organisation's are not. The copies of a recovered twin are never touched by the sweep."""
+    import app.indexing_main as indexing_main
+    from app.config.constants.arangodb import CollectionNames
+    from app.indexing_main import _republish_stranded_records
+
+    provider, run = world
+    org = f"org-sweep-{run}"
+    other = f"org-sweep-other-{run}"
+    indexed_at = int(time.time() * 1000) - 7_200_000
+    live, off = f"app-live-{run}", f"app-off-{run}"
+    await _put_apps(provider, live, org, active=True)
+    await _put_apps(provider, off, org, active=False)
+    base = {"indexingStatus": "COMPLETED", "extractionStatus": "QUEUED", "lastIndexTimestamp": indexed_at, "contentRev": REV}
+
+    async def twin(key: str, org_id: str = org, connector: str = live, **fields: Any) -> None:
+        row = _record(f"{key}-{run}", org_id, **{**base, "virtualRecordId": f"vr-{key}-{run}", **fields})
+        row["connectorId"] = connector
+        await _put(provider, row)
+
+    await twin("queued")
+    await twin("deferred", extractionStatus="NOT_STARTED", extractionDeferred=True)
+    await twin("classified", extractionStatus="COMPLETED")
+    await twin("off", connector=off)
+    await twin("recorded", contentRev="rev-recorded")
+    await twin("foreign", org_id=other)
+    await _owed_copy(provider, f"copy-{run}", org, virtualRecordId=f"vr-queued-{run}")
+    producer = _SweepProducer()
+
+    async def lost(record: Any) -> bool:
+        return record.get("contentRev") != "rev-recorded" and record.get("extractionStatus") in ("QUEUED", "NOT_STARTED")
+
+    async def run_coordination(coro: Any) -> Any:
+        return await coro
+
+    indexing_main._handoff_walks.clear()
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
+    with for_org(org, job="dup-sweep"):
+        sent = await _republish_stranded_records(
+            graph_provider=provider, logger=logger, producer=producer, run_coordination=run_coordination,  # type: ignore[arg-type]
+            concurrency_manager=None, page_size=2, org_id=org, handoff_lost=lost,
+        )
+        records = {k: await _get(provider, f"{k}-{run}") for k in ("queued", "deferred", "classified", "off", "recorded")}
+
+    assert sorted(producer.sent) == sorted([f"queued-{run}", f"deferred-{run}"]) and sent >= 2
+    assert records["queued"]["republishCount"] == 1 and records["deferred"]["republishCount"] == 1
+    assert all("republishCount" not in records[k] for k in ("classified", "off", "recorded"))
+    assert (await _get(provider, f"copy-{run}"))["extractionStatus"] == "NOT_STARTED", "the copies only wait"
+    assert CollectionNames.RECORDS.value == RECORDS
+
+
+async def _put_apps(provider: IGraphDBProvider, key: str, org: str, *, active: bool) -> None:
+    await provider.batch_upsert_nodes(
+        [{"id": key, "orgId": org, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace", "scope": "team", "isActive": active,
+          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.APPS.value,
+    )
+
+
+# ---- the extraction-waiting page: the lost-hand-off walk reads its own set -------------------------------------
+
+
+async def _waiting_world(provider: IGraphDBProvider, run: str, org: str, others: int) -> None:
+    base = {"indexingStatus": "COMPLETED", "contentRev": REV}
+    for i in range(7):
+        await _put(provider, _record(f"q{i}-{run}", org, **base, extractionStatus="QUEUED"))
+        await _put(provider, _record(f"d{i}-{run}", org, **base, extractionStatus="NOT_STARTED", extractionDeferred=True))
+    await _put(provider, _record(f"qx-{run}", org, indexingStatus="IN_PROGRESS", extractionStatus="QUEUED", contentRev=REV))
+    await _put(provider, _record(f"dx-{run}", org, **base, extractionStatus="COMPLETED", extractionDeferred=True))  # a flag that no longer applies
+    await _put(provider, _record(f"nx-{run}", org, **base, extractionStatus="NOT_STARTED"))
+    await _put(provider, _record(f"fq-{run}", f"{org}-other", **base, extractionStatus="QUEUED"))
+    for start in range(0, others, 500):
+        await _put(provider, *(
+            _record(f"o{i}-{run}", org, **base, extractionStatus="COMPLETED") for i in range(start, min(others, start + 500))
+        ))
+
+
+async def test_the_extraction_waiting_page_returns_exactly_its_set_in_key_order_by_keyset(world) -> None:
+    provider, run = world
+    org = f"org-waiting-{run}"
+    await _waiting_world(provider, run, org, others=20)
+    with for_org(org, job="dup-waiting"):
+        for kind, prefix in (("queued", "q"), ("deferred", "d")):
+            seen: list[str] = []
+            after = None
+            while True:
+                page = await provider.get_extraction_waiting_page(org, kind, after, 3)
+                seen += [r["_key"] for r in page]
+                if len(page) < 3:
+                    break
+                after = page[-1]["_key"]
+            assert seen == sorted(f"{prefix}{i}-{run}" for i in range(7)), (kind, seen)
+        with pytest.raises(ValueError):
+            await provider.get_extraction_waiting_page(org, "everything", None, 3)
+
+
+async def _page_cost(provider: IGraphDBProvider, org: str, kind: str) -> tuple[int, set[str]]:
+    """(db hits, operators) of one page of the set, on this store; Neo4j PROFILEs the page, ArangoDB reads its EXPLAIN."""
+    if isinstance(provider, Neo4jProvider):
+        from app.services.graph_db.neo4j.neo4j_provider import (
+            extraction_waiting_page_query,
+        )
+
+        async with provider.client.driver.session(database=provider.client.database) as session:
+            result = await session.run("PROFILE " + extraction_waiting_page_query(kind, "Record"), {"org": org, "after": "", "limit": 3})
+            await result.consume()
+            summary = await result.consume()
+        ops: set[str] = set()
+
+        def walk(plan: Any) -> int:
+            ops.add((plan.get("operatorType") or plan["operator_type"]).split("@")[0])
+            return int(plan["args"].get("db_hits", plan["args"].get("DbHits", 0))) + sum(walk(c) for c in plan.get("children", []))
+
+        return walk(summary.profile), ops
+    assert isinstance(provider, ArangoHTTPProvider)
+    from app.services.graph_db.arango.arango_http_provider import (
+        EXTRACTION_WAITING_INDEXES,
+        _extraction_waiting_aql,
+    )
+
+    client = provider.http_client
+    session = await client._get_session()
+    bind = {"@collection": RECORDS, "org": org, "after": "", "limit": 3}
+    async with session.post(
+        f"{client.base_url}/_db/{client.database}/_api/explain", json={"query": _extraction_waiting_aql(kind), "bindVars": bind}
+    ) as resp:
+        plan = await resp.json()
+    nodes = plan["plan"]["nodes"]
+    names = " ".join(str(i["name"]) for n in nodes for i in n.get("indexes", []))
+    assert EXTRACTION_WAITING_INDEXES[kind][0] in names, names
+    return 0, {n["type"] for n in nodes}
+
+
+@pytest.mark.parametrize("kind", ["queued", "deferred"])
+async def test_a_page_of_the_extraction_waiting_set_costs_a_page_whatever_the_org_holds(world, kind: str) -> None:
+    """The plan seeks the set's index and nothing else (no label or collection scan, no sort over the org), and on Neo4j the db hits
+    of a page do not grow with the records around it."""
+    provider, run = world
+    org = f"org-waiting-cost-{run}"
+    await _waiting_world(provider, run, org, others=300)
+    small, ops = await _page_cost(provider, org, kind)
+    assert not ops & {"NodeByLabelScan", "AllNodesScan", "EnumerateCollectionNode", "Sort", "SortNode"}, ops
+    assert ops & {"NodeIndexSeek", "IndexNode"}, ops
+    for start in range(300, 2300, 500):
+        await _put(provider, *(
+            _record(f"o{i}-{run}", org, indexingStatus="COMPLETED", contentRev=REV, extractionStatus="COMPLETED", extractionDeferred=True)  # finished, flag never cleared
+            for i in range(start, start + 500)
+        ))
+    large, _ = await _page_cost(provider, org, kind)
+    assert small > 0 or not isinstance(provider, Neo4jProvider), "the PROFILE reports db hits"
+    assert large <= small * 1.2 + 10, (small, large)

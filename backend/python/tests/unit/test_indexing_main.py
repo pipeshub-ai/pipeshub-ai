@@ -5,7 +5,7 @@ import os
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1156,6 +1156,7 @@ class TestStartKafkaConsumers:
         mock_producer.initialize = AsyncMock()
         priority_consumer = MagicMock(start=AsyncMock())
         stage_consumer = MagicMock(start=AsyncMock())
+        follower_consumer = MagicMock(start=AsyncMock())
         admin = MagicMock(ensure_topics_exist=AsyncMock())
 
         with (
@@ -1166,22 +1167,23 @@ class TestStartKafkaConsumers:
             patch("app.indexing_main.MessagingFactory.create_producer", return_value=mock_producer),
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[mock_consumer, priority_consumer, stage_consumer]) as create_consumer,
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[mock_consumer, priority_consumer, stage_consumer, follower_consumer]) as create_consumer,
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=admin),
             patch.dict("os.environ", {"DATA_STORE": "arangodb"}),
         ):
             consumers = await start_kafka_consumers(mock_container)
 
-        assert len(consumers) == 3
+        assert len(consumers) == 4
         assert consumers[0][0] == "record"
         assert consumers[0][1] == mock_consumer
         assert consumers[0][2] == mock_producer
         # The priority and stage consumers share the retry producer, which the record entry owns and closes.
         assert consumers[1] == ("record-events-priority", priority_consumer, None)
         assert consumers[2] == ("pipeline.classify", stage_consumer, None)
+        assert consumers[3] == ("pipeline-followers", follower_consumer, None)
         assert [call.args[0] for call in admin.ensure_topics_exist.await_args_list] == [
-            ["record-events-priority"], ["pipeline.classify"],
+            ["record-events-priority"], ["pipeline.classify", "pipeline-followers"],
         ]
         runtime = mock_container.pipeline_runtime.return_value
         runtime.publisher.bind.assert_called_once()
@@ -1201,6 +1203,15 @@ class TestStartKafkaConsumers:
         assert isinstance(worker, WorkerLoop)
         assert priority_kwargs["worker"] is worker
         assert create_consumer.call_args_list[2].kwargs["worker"] is worker
+        # The follower consumer shares the record consumer's write gates (TC-14: records and followers together never
+        # exceed the record-side concurrency), and the follower handler is built with no admission of its own.
+        follower_kwargs = create_consumer.call_args_list[3].kwargs
+        record_kwargs = create_consumer.call_args_list[0].kwargs
+        assert follower_kwargs["concurrency_manager"] is record_kwargs["concurrency_manager"]
+        assert follower_kwargs["governor"] is record_kwargs["governor"]
+        assert follower_kwargs["worker"] is worker
+        assert "stage_admission" not in follower_kwargs
+        follower_consumer.start.assert_awaited_once_with(runtime.followers)
 
     async def test_success_neo4j(self) -> None:
         """Startup under Neo4j is now ordinary.
@@ -1223,6 +1234,7 @@ class TestStartKafkaConsumers:
         mock_producer.initialize = AsyncMock()
         priority_consumer = MagicMock(start=AsyncMock())
         stage_consumer = MagicMock(start=AsyncMock())
+        follower_consumer = MagicMock(start=AsyncMock())
         admin = MagicMock(ensure_topics_exist=AsyncMock())
 
         with (
@@ -1233,22 +1245,23 @@ class TestStartKafkaConsumers:
             patch("app.indexing_main.MessagingFactory.create_producer", return_value=mock_producer),
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[mock_consumer, priority_consumer, stage_consumer]) as create_consumer,
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[mock_consumer, priority_consumer, stage_consumer, follower_consumer]) as create_consumer,
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=admin),
             patch.dict("os.environ", {"DATA_STORE": "neo4j"}),
         ):
             consumers = await start_kafka_consumers(mock_container)
 
-        assert len(consumers) == 3
+        assert len(consumers) == 4
         assert consumers[0][0] == "record"
         assert consumers[0][1] == mock_consumer
         assert consumers[0][2] == mock_producer
         # The priority and stage consumers share the retry producer, which the record entry owns and closes.
         assert consumers[1] == ("record-events-priority", priority_consumer, None)
         assert consumers[2] == ("pipeline.classify", stage_consumer, None)
+        assert consumers[3] == ("pipeline-followers", follower_consumer, None)
         assert [call.args[0] for call in admin.ensure_topics_exist.await_args_list] == [
-            ["record-events-priority"], ["pipeline.classify"],
+            ["record-events-priority"], ["pipeline.classify", "pipeline-followers"],
         ]
         runtime = mock_container.pipeline_runtime.return_value
         runtime.publisher.bind.assert_called_once()
@@ -1305,6 +1318,7 @@ class TestStartKafkaConsumers:
         record_consumer = MagicMock(start=AsyncMock())
         priority_consumer = MagicMock(start=AsyncMock())
         stage_consumer = MagicMock(start=AsyncMock())
+        follower_consumer = MagicMock(start=AsyncMock())
 
         with (
             patch("app.indexing_main.start_precision_check", new=AsyncMock(return_value=(precision_filter, MagicMock()))) as started,
@@ -1315,7 +1329,7 @@ class TestStartKafkaConsumers:
             patch("app.indexing_main.MessagingFactory.create_producer", return_value=MagicMock(initialize=AsyncMock())),
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer, stage_consumer]) as create_consumer,
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer, stage_consumer, follower_consumer]) as create_consumer,
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
             patch.dict("os.environ", {"DATA_STORE": "neo4j"}),
@@ -1452,6 +1466,7 @@ class TestStageTopicsUnavailable:
         record_consumer = MagicMock(start=AsyncMock())
         priority_consumer = MagicMock(start=AsyncMock())
         stage_consumer = MagicMock(start=AsyncMock())
+        follower_consumer = MagicMock(start=AsyncMock())
         producer = MagicMock(initialize=AsyncMock())
         denied = RuntimeError("TopicAuthorizationFailedError")
         # The priority topic first; then the stage topics are refused twice.
@@ -1466,7 +1481,7 @@ class TestStageTopicsUnavailable:
             patch("app.indexing_main.MessagingFactory.create_producer", return_value=producer),
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer, stage_consumer]),
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer, stage_consumer, follower_consumer]),
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=admin),
             patch("app.indexing_main._start_record_title_consumer", new_callable=AsyncMock),
@@ -1483,6 +1498,7 @@ class TestStageTopicsUnavailable:
 
         assert admin.ensure_topics_exist.await_count == 4
         assert consumers[2] == ("pipeline.classify", stage_consumer, None)
+        assert consumers[3] == ("pipeline-followers", follower_consumer, None)
         runtime.publisher.bind.assert_called_once()
         assert runtime.publisher.bind.call_args.args[0] is producer
         stage_consumer.start.assert_awaited_once_with(runtime.handler)
@@ -1499,6 +1515,7 @@ class TestStageTopicsUnavailable:
         classify_first = MagicMock(start=AsyncMock(), stop=AsyncMock())
         entities_first = MagicMock(start=AsyncMock(side_effect=RuntimeError("broker blip")), stop=AsyncMock())
         classify, entities = MagicMock(start=AsyncMock()), MagicMock(start=AsyncMock())
+        follower = MagicMock(start=AsyncMock())
         admin = MagicMock(ensure_topics_exist=AsyncMock(side_effect=[None, RuntimeError("denied"), None, None]))
 
         with (
@@ -1511,7 +1528,7 @@ class TestStageTopicsUnavailable:
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch(
                 "app.indexing_main.MessagingFactory.create_consumer",
-                side_effect=[record_consumer, priority_consumer, classify_first, entities_first, classify, entities],
+                side_effect=[record_consumer, priority_consumer, classify_first, entities_first, classify, entities, follower],
             ),
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=admin),
@@ -1527,7 +1544,7 @@ class TestStageTopicsUnavailable:
         entities_first.stop.assert_awaited_once()
         assert [(entry[0], entry[1]) for entry in consumers] == [
             ("record", record_consumer), ("record-events-priority", priority_consumer),
-            ("pipeline.classify", classify), ("pipeline.entities", entities),
+            ("pipeline.classify", classify), ("pipeline.entities", entities), ("pipeline-followers", follower),
         ]
         classify.start.assert_awaited_once()
         entities.start.assert_awaited_once()
@@ -1558,6 +1575,7 @@ class TestPriorityTopicUnavailable:
         runtime.registry.topic_for.side_effect = lambda name: f"pipeline.{name}"
         record_consumer = MagicMock(start=AsyncMock())
         priority_consumer = MagicMock(start=AsyncMock())
+        follower_consumer = MagicMock(start=AsyncMock())
         denied = RuntimeError("TopicAuthorizationFailedError")
         # Refused at startup and once more in the background, then created; the stage topics have none.
         admin = MagicMock(ensure_topics_exist=AsyncMock(side_effect=[denied, denied, None, None]))
@@ -1570,7 +1588,7 @@ class TestPriorityTopicUnavailable:
             patch("app.indexing_main.MessagingFactory.create_producer", return_value=MagicMock(initialize=AsyncMock())),
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer]),
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, follower_consumer, priority_consumer]),
             patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.indexing_main.MessagingFactory.create_admin", return_value=admin),
             patch("app.indexing_main._TOPIC_RETRY_FIRST_S", 0.0),
@@ -1578,11 +1596,12 @@ class TestPriorityTopicUnavailable:
         ):
             consumers = await start_kafka_consumers(mock_container)
 
-            assert [entry[0] for entry in consumers] == ["record"]
+            # The follower consumer is not a stage and does not wait for the priority topic.
+            assert [entry[0] for entry in consumers] == ["record", "pipeline-followers"]
             record_consumer.start.assert_awaited_once()
             await mock_container.priority_startup_task
 
-        assert consumers[1] == ("record-events-priority", priority_consumer, None)
+        assert consumers[-1] == ("record-events-priority", priority_consumer, None)
         priority_consumer.start.assert_awaited_once()
 
     async def test_shutdown_cancels_a_priority_start_still_waiting_for_its_topic(self) -> None:
@@ -2598,6 +2617,62 @@ class TestRunWorkersWarning:
         assert mock_uvicorn.call_args.kwargs.get("workers", mock_uvicorn.call_args[1].get("workers")) == 1
 
 
+class TestTheRecoveryPassWiresTheLostHandoffWalk:
+    """the stranded sweep gets the stage ingress' own hand-off check, and losing the stage runtime is loud.
+    it gets a time budget that is its share of the recovery interval divided among the organisations, and a store for
+    its place that is the cluster's key-value store."""
+
+    @staticmethod
+    async def _pass(monkeypatch, resolve, orgs=("org-1",)) -> tuple[list[dict[str, object]], MagicMock]:
+        from app.indexing_main import recover_in_progress_records
+
+        calls: list[dict[str, object]] = []
+
+        async def fake_sweep(**kwargs) -> int:
+            calls.append(kwargs)
+            return 0
+
+        monkeypatch.setattr("app.indexing_main._republish_stranded_records", fake_sweep)
+        monkeypatch.setattr("app.indexing_main._resolve_pipeline_runtime", resolve)
+        monkeypatch.setattr("app.indexing_main._all_org_ids", AsyncMock(return_value=list(orgs)))
+        container = _make_container()
+        logger = MagicMock()
+        container.logger = MagicMock(return_value=logger)
+        gp = _make_graph_provider()
+        gp.get_nodes_by_filters = AsyncMock(return_value=[])
+        await recover_in_progress_records(container, gp)
+        return calls, logger
+
+    async def test_the_sweep_is_given_the_ingress_check(self, monkeypatch) -> None:
+        runtime = MagicMock()
+        calls, _logger = await self._pass(monkeypatch, AsyncMock(return_value=runtime))
+        assert calls[0]["handoff_lost"] == runtime.ingress.handoff_lost
+
+    async def test_a_stage_runtime_that_cannot_be_resolved_is_a_warning(self, monkeypatch) -> None:
+        calls, logger = await self._pass(monkeypatch, AsyncMock(side_effect=RuntimeError("no runtime")))
+        assert calls[0]["handoff_lost"] is None
+        assert any("lost-hand-off walk" in str(c.args[0]) for c in logger.warning.call_args_list)
+
+    @pytest.mark.parametrize("orgs", [1, 3, 40])
+    async def test_the_walks_time_is_one_share_of_the_interval_for_the_whole_pass(self, monkeypatch, orgs) -> None:
+        from app.indexing_main import (
+            HANDOFF_WALK_SHARE,
+            ConfigWalkStore,
+            HandoffPassBudget,
+            messaging_env,
+        )
+
+        names = [f"org-{i}" for i in range(orgs)]
+        calls, _logger = await self._pass(monkeypatch, AsyncMock(return_value=MagicMock()), orgs=names)
+        interval = max(1.0, messaging_env.stale_recovery_interval_seconds)
+        assert sorted(c["org_id"] for c in calls) == sorted(names)
+        ledgers = {id(c["handoff_pass"]) for c in calls}
+        assert len(ledgers) == 1, "one ledger for the pass, shared by the organisations"
+        ledger = calls[0]["handoff_pass"]
+        assert isinstance(ledger, HandoffPassBudget) and ledger.remaining == pytest.approx(interval * HANDOFF_WALK_SHARE)
+        assert all(isinstance(c["handoff_walk_store"], ConfigWalkStore) for c in calls)
+
+
 class TestRecoverInProgressRecordsAdditional:
     """Additional tests targeting the inner branch at line 136->145
     (record_id None check when connector is inactive)."""
@@ -3574,15 +3649,16 @@ class TestRepublishStrandedRecords:
                          id="enrichment-running"),
         ],
     )
-    async def test_a_parked_copy_whose_twin_is_still_enriching_stays_parked(self, twin_fields: dict) -> None:
-        """Indexed, with its enrichment still ahead: its end promotes the copy."""
+    async def test_a_parked_copy_whose_twin_is_still_enriching_is_sent(self, twin_fields: dict) -> None:
+        """An indexed twin's enrichment promotes nothing: only its indexing does. The copy is sent, and the
+        re-send attaches it to the finished twin (TC-9)."""
         graph = self._parked_graph(
             {**self._twin(ProgressStatus.COMPLETED.value), "virtualRecordId": "vr-1", **twin_fields}
         )
         producer = AsyncMock()
 
         with _stranded_env():
-            assert await _run_stranded(graph, producer) == 0
+            assert await _run_stranded(graph, producer) == 1
 
     @pytest.mark.asyncio
     async def test_a_parked_copy_whose_twin_was_deleted_is_sent(self) -> None:

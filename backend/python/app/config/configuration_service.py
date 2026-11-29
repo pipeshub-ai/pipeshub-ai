@@ -412,7 +412,7 @@ class ConfigurationService:
         expire the key, overwritten or new (Redis ``EX``, an etcd lease). ``keep_in_cache``:
         see `get_config`."""
         try:
-            self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
+            self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
             # Store in KV store
             try:
@@ -428,7 +428,7 @@ class ConfigurationService:
                         self._remember(key, value)
                     else:
                         self.cache.pop(key, None)
-                self.logger.info("✅ Successfully set config for key: %s, now publishing cache invalidation", key)
+                self.logger.debug("Set config for key: %s, now publishing cache invalidation", key)
 
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)

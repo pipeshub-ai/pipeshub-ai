@@ -340,6 +340,14 @@ class StageState(BaseModel):
     updated_at_ms: int = Field(ge=0)
     worker_id: str | None = None
     reason: str | None = None
+    # A STALE outcome: the revision moved under the run. Followers decide "redrive" from this flag,
+    # never from the reason text.
+    superseded: bool = False
+    # Set by the terminal CAS: the follower chain has not yet settled every marked copy of this outcome.
+    # Cleared only by the chain's last page (fenced on attempt and ``followers_after_key``).
+    followers_due: bool = False
+    # The key the follower chain has settled up to; a republished follower resumes from here.
+    followers_after_key: str | None = None
 
     @field_validator("status", mode="before")
     @classmethod
@@ -422,6 +430,30 @@ class StageState(BaseModel):
         )
 
 
+class FollowerJob(BaseModel):
+    """One page of settling the marked copies of a terminal ``(vrid, rev, stage)``.
+
+    ``row`` jobs (stage-terminal followers, their continuations and the sweep's republishes) read and
+    advance ``followers_after_key`` on the stage-state row, fenced on ``attempt``. Fast-path jobs
+    (the promotion's and the attach's) never touch the row. A continuation carries the attempt it
+    belongs to: one whose attempt is no longer the row's is a no-op.
+    """
+
+    model_config = _WIRE
+
+    org_id: str
+    virtual_record_id: str
+    rev: str
+    stage: str
+    after_key: str = ""
+    row: bool = False
+    attempt: int = Field(default=0, ge=0)
+
+    @property
+    def state_key(self) -> str:
+        return stage_state_key(self.virtual_record_id, self.rev, self.stage)
+
+
 class StageStateSummary(BaseModel):
     """What an API caller sees of one stage's state for a record's current revision."""
 
@@ -474,6 +506,9 @@ class StageStatePatch(BaseModel):
     published_at_ms: int | None = None
     worker_id: str | None = None
     reason: str | None = None
+    superseded: bool | None = None
+    followers_due: bool | None = None
+    followers_after_key: str | None = None
 
     @classmethod
     def dispatch(cls, job: StageJob) -> "StageStatePatch":

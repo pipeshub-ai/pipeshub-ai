@@ -49,6 +49,17 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
+      - 'backend/python/tests/integration/test_duplicate_handoff_window_e2e.py'
+      - 'backend/python/tests/integration/test_duplicate_handoff_window_fuzz_e2e.py'
+      - 'backend/python/tests/support/followers_world.py'
+      - 'backend/python/app/modules/pipeline/followers*.py'
+      - 'backend/python/app/events/events.py'
+      - 'backend/python/app/events/dedup.py'
+      - 'backend/python/app/modules/transformers/swap_commit.py'
+      - 'backend/python/app/modules/indexing/record_republish.py'
+      - 'backend/python/app/indexing_main.py'
+      - 'backend/python/tests/integration/test_duplicate_searchable_while_classifying_e2e.py'
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
@@ -149,6 +160,7 @@ jobs:
               tests/integration/graph_db/postgres/test_robustness.py
               tests/integration/graph_db/postgres/test_role_batch.py
               tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
+              tests/integration/graph_db/postgres/test_duplicate_copies_found_by_real_search_pg.py
           # from shard 5, by test: the corpus and generated worlds of three kg readers, which sit in its slowest stretches (7-8 min
           # each), and the generated worlds of test_kh_all_records_grants.py (8-9 min). The rest of their files, plan gates included,
           # stays in shard 5 behind the files it followed.
@@ -180,6 +192,7 @@ jobs:
               --ignore=tests/integration/graph_db/postgres/test_kh_listing_flat.py
               --ignore=tests/integration/graph_db/postgres/test_robustness.py
               --ignore=tests/integration/graph_db/postgres/test_role_batch.py
+              --ignore=tests/integration/graph_db/postgres/test_duplicate_copies_found_by_real_search_pg.py
               --deselect=tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_the_corpus_trail_from_kg_equals_the_walk
               --deselect=tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_generated_worlds_trail_from_kg_equals_the_walk
               --deselect=tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_the_corpus_read_from_kg_equals_the_walk
@@ -200,10 +213,24 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # tests/integration/graph_db/postgres/test_duplicate_copies_found_by_real_search_pg.py (shard 4): the real vector search of the
+      # duplicate-copy proof. The image is the one backend-matrix runs.
+      qdrant:
+        image: qdrant/qdrant:v1.15.5@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
+        ports:
+          - 6333:6333
+          - 6334:6334
+        options: >-
+          --health-cmd "bash -c ':> /dev/tcp/127.0.0.1/6333'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
       KERNEL_TEST_PORT_BASE: '62500'
+      QDRANT_IT_HOST: localhost
+      QDRANT_IT_PORT: '6333'
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

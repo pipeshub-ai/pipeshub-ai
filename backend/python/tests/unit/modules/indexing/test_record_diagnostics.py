@@ -34,6 +34,7 @@ from app.modules.indexing.record_diagnostics import (
     reference,
     sql_patch,
 )
+from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 
 
 @contextlib.contextmanager
@@ -48,6 +49,10 @@ def _run(*, store_only: bool):  # noqa: ANN202
 NS, Q, IP = ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value
 OK, FAIL = ProgressStatus.COMPLETED.value, ProgressStatus.FAILED.value
 
+
+
+#: Every revision-bound field (the page count and the owed-enrichment markers) goes with a revision change.
+_CLEARED = dict.fromkeys(REVISION_BOUND_FIELDS)
 
 class TestTheRule:
     def test_a_queue_write_on_a_closed_record_starts_a_run(self) -> None:
@@ -406,14 +411,14 @@ class TestPageCountWrites:
 
         dropped = _processor(update_node_fields_if_match=AsyncMock(side_effect=[False, True]), get_document=AsyncMock(return_value={"contentRev": "rev-a"}))
         await dropped.update_record_fields({"_key": "r1", "contentRev": "rev-b"}, {"contentRev": "rev-b"})
-        assert dropped.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", "pageCount": None}
+        assert dropped.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", **_CLEARED}
 
     async def test_a_new_revision_drops_the_count_after_the_store_found_a_different_one(self) -> None:
         processor = _processor(update_node_fields_if_match=AsyncMock(side_effect=[False, True]), get_document=AsyncMock(return_value={"contentRev": "rev-a"}))
 
         await processor.update_record_fields({"_key": "r1", "contentRev": "rev-a"}, {"contentRev": "rev-b"})
 
-        assert processor.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", "pageCount": None}
+        assert processor.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", **_CLEARED}
 
     async def test_a_write_that_does_not_set_the_revision_leaves_the_count_alone(self) -> None:
         processor = _processor()
@@ -524,7 +529,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
         graph.get_document = AsyncMock(return_value={"contentRev": "z"})
         assert await write_with_revision_rule(graph, "r1", "records", {"contentRev": "a"})
         graph.update_node.assert_not_awaited()
-        assert graph.update_node_fields_if_match.await_args.args[2] == {"contentRev": "a", "pageCount": None}
+        assert graph.update_node_fields_if_match.await_args.args[2] == {"contentRev": "a", **_CLEARED}
         assert graph.update_node_fields_if_match.await_args.args[3] == {"contentRev": "z"}
 
     async def test_a_record_that_took_the_written_revision_in_between_keeps_its_count(self) -> None:
@@ -585,6 +590,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("events/events.py", "EventProcessor._dispatch_event"): (1, "the attempt start fields (write_attempt_start decides the count)"),
             ("events/events.py", "EventProcessor._attach_to_finished_twin"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._put_back_kept_record"): (2, "puts back the revision the event found when the parser's count keeps the index, conditional on the revision this run wrote"),
+            ("services/graph_db/interface/graph_db_provider.py", "copy_enrichment_fields"): (2, "builds the fields a duplicate copy is written with when its twin is indexed (a copy that waited QUEUED has no revision of its own, and takes the twin's); the attach and the promotion statement write them with the owed markers, in the same statement as the status"),
             ("events/events.py", "EventProcessor._skip_same_bytes"): (1, "the revision the skip is for, passed to the redrive; no record write"),
             ("events/events.py", "EventProcessor._restore_indexed_fields"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._adopt_parser_identity"): (1, "a match condition"),

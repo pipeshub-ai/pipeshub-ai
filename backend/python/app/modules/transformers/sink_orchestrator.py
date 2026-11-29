@@ -1184,6 +1184,7 @@ class SinkOrchestrator(Transformer):
 
     async def persist_named_entities(
         self, ctx: TransformContext, extraction, *, retry_due: int | None = None, retry_attempts: int = 0,
+        snapshot_out: dict | None = None,
     ) -> str:
         """Never raises, and never fails the document's own indexing. A failed
         write is recorded as a durable retry: the recovery pass writes the record's
@@ -1204,6 +1205,7 @@ class SinkOrchestrator(Transformer):
                 entity_vector_store=self.entity_vector_store,
                 enabled=enabled,
                 retry_due=retry_due,
+                snapshot_out=snapshot_out,
             )
         except Exception as exc:
             self.logger.warning(

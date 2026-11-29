@@ -87,10 +87,12 @@ CALLS = [
     ("get_record_content_revs", (["r1"],)), ("stage_states_stale", (["PENDING"], 1, 10)), ("stage_states_delete_for_virtual_records", (["v"],)),
     ("get_switch_pointers", (None, 10)), ("get_revision_pointers", (None, 10)), ("stage_states_unheld_revisions", (["v"],)),
     ("stage_states_delete_unheld_revisions", ([("v", "1")],)),
+    ("stage_state_followers_cas", ("s",)), ("stage_states_followers_due", (1, 10)),
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
-          "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending"}
-KWARGS = {"get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
+          "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
+KWARGS = {"stage_state_followers_cas": {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": False},
+          "get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
           "stage_states_unheld_revisions": {"updated_before_ms": 1}, "stage_states_delete_unheld_revisions": {"updated_before_ms": 1}}
 
 

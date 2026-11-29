@@ -679,6 +679,7 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 _AUDITED_CYPHER_WRITERS = frozenset({
     # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
     'restore_external_memberships', 'stash_external_memberships',
+    'remove_orphan_owed_markers', 'set_owed_due_time', 'settle_owed_copy', 'stage_state_followers_cas',
     '_delete_unlinked_taxonomy_nodes', '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
     '_upsert_record_with_type_cypher', 'add_taxonomy_aliases', 'backfill_app_org_ids',

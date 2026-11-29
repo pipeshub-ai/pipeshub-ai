@@ -440,6 +440,14 @@ record_schema = {
             # app.modules.indexing.duplicate_reconcile
             "duplicateReconcileAttempts": {"type": ["integer", "null"]},
             "duplicateReconcileDueAt": {"type": ["number", "null"]},
+            # Monotonic, bumped by every arm of the flag; a clear acts only on the token it read.
+            "duplicateReconcileToken": {"type": ["integer", "null"]},
+            # Enrichment a duplicate copy still owes (app.modules.pipeline.followers). Present-or-absent:
+            # a settled copy has the field removed, so the due-time indexes hold owed rows only.
+            "classifyOwed": {"type": ["boolean", "null"]},
+            "entitiesOwed": {"type": ["boolean", "null"]},
+            "classifyOwedDueAt": {"type": ["number", "null"]},
+            "entitiesOwedDueAt": {"type": ["number", "null"]},
             "uploadedBy": {"type": ["string", "null"]},  # uploader userId
             "lastIndexTimestamp": {"type": ["number", "null"]},
             "hasIndexedCopy": {"type": "boolean"},
@@ -547,7 +555,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 9
+RECORD_SCHEMA_GENERATION = 10
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -593,6 +601,11 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # The stage ended STALE: its revision moved on, so followers redrive it.
+            "superseded": {"type": ["boolean", "null"]},
+            # Followers still owe the copies of this terminal state; progress of that chain.
+            "followersDue": {"type": ["boolean", "null"]},
+            "followersAfterKey": {"type": ["string", "null"]},
         },
         "required": [
             "orgId",

@@ -22,7 +22,6 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Collection, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -79,6 +78,7 @@ from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import cypher_not_a_service_account
 from app.core.org_context import (
     MissingOrgContext,
+    current_org_id,
     for_org,
     org_optional,
     spawn_detached,
@@ -250,10 +250,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    EXTRACTION_WAITING_KINDS,
     KH_CHILDREN_ORDER_FLAG,
     KH_LISTING_STATE_FLAG,
     KH_SKIP_READS,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -263,7 +266,8 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    next_reconcile_token,
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
@@ -999,7 +1003,54 @@ _STAGE_STATE_INDEXES = (
     "CREATE INDEX stage_state_virtual_record IF NOT EXISTS FOR (n:StageState) ON (n.virtualRecordId)",
     # A stage retry pages a connector's states in one status by id, off this index alone.
     "CREATE INDEX stage_state_page IF NOT EXISTS FOR (n:StageState) ON (n.connectorId, n.stage, n.status, n.id)",
+    # The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+    "CREATE INDEX stage_state_followers_due IF NOT EXISTS FOR (n:StageState) ON (n.followersDue, n.updatedAtMs)",
 )
+
+
+_OWED_CLASSIFY_HINT = "USING INDEX SEEK n:Record(orgId, classifyOwedDueAt, id)"
+_OWED_ENTITIES_HINT = "USING INDEX SEEK n:Record(orgId, entitiesOwedDueAt, id)"
+_OWED_DUE_HINTS = {"classifyOwedDueAt": _OWED_CLASSIFY_HINT, "entitiesOwedDueAt": _OWED_ENTITIES_HINT}
+
+
+_EXTRACTION_QUEUED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionStatus, id)"
+_EXTRACTION_DEFERRED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionDeferred, extractionStatus, id)"
+_EXTRACTION_WAITING_HINTS = {"queued": _EXTRACTION_QUEUED_HINT, "deferred": _EXTRACTION_DEFERRED_HINT}
+
+
+def extraction_waiting_page_query(kind: str, label: str, *, hinted: bool = True) -> str:
+    """The page of ``get_extraction_waiting_page``: a seek of the set's composite index (every property but the key bound by an
+    equality), read in its own order, so no row outside the set and no sort is touched."""
+    if kind == "queued":
+        where = "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionStatus = 'QUEUED'"
+        order = "n.orgId, n.indexingStatus, n.extractionStatus, n.id"
+    else:
+        where = (
+            "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionDeferred = true AND n.extractionStatus = 'NOT_STARTED'"
+        )
+        order = "n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id"
+    return f"""
+            MATCH (n:{label})
+            {_EXTRACTION_WAITING_HINTS[kind] if hinted else ''}
+            WHERE {where} AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY {order}
+            LIMIT $limit
+            """
+
+
+def _owed_due_cypher(label: str, due_field: str, *, hinted: bool = True) -> str:
+    """The keyset page of owed copies whose due time has come: one seek on the ``(orgId, dueAt, id)`` index."""
+    return f"""
+            MATCH (n:{label})
+            {_OWED_DUE_HINTS[due_field] if hinted else ''}
+            WHERE n.orgId = $org AND n.{due_field} >= $after_due AND n.{due_field} <= $due
+              AND n.id >= ''  /* the planner seeks a composite index only with a predicate on every property */
+              AND (n.{due_field} > $after_due OR n.id > $after_id)
+            RETURN properties(n) AS doc
+            ORDER BY n.{due_field}, n.id
+            LIMIT $limit
+            """
 
 
 def _unique_id_constraint(label: str) -> str:
@@ -1592,6 +1643,23 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         indexes.append(
             "CREATE INDEX record_virtual_record_id IF NOT EXISTS "
             "FOR (n:Record) ON (n.virtualRecordId)"
+        )
+        # Owed-enrichment due times of duplicate copies (keyset pages by (dueAt, id), owed rows only: a
+        # row without the property is not in the index).
+        for _marker, due_field in OWED_FIELDS.values():
+            indexes.append(
+                f"CREATE INDEX record_{due_field.lower()} IF NOT EXISTS "
+                f"FOR (n:Record) ON (n.orgId, n.{due_field}, n.id)"
+            )
+        # Indexed records whose classification has not run (QUEUED; deferred to first use): keyset pages by (org, indexing status, extraction
+        # state, id). The deferred index holds only the rows that carry the flag (a row without the property is not in it).
+        indexes.append(
+            "CREATE INDEX record_extraction_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionStatus, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_extraction_deferred_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id)"
         )
         # The virtual record a record is indexing into: the holder lookups also match it (record_visibility.cypher_holds_vrid)
         indexes.append(
@@ -8571,6 +8639,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -8624,16 +8694,6 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
-                return 0
-
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -8709,7 +8769,11 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -8727,6 +8791,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:
@@ -17721,6 +17786,48 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return [dict(row["doc"]) for row in rows]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        write = "REMOVE n.followersDue, n.followersAfterKey" if clear_due else "SET n.followersAfterKey = $after_key"
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.attempt = $attempt AND n.followersDue = true
+              AND (($expected_after IS NULL AND n.followersAfterKey IS NULL) OR n.followersAfterKey = $expected_after)
+            {write}
+            RETURN n.id AS id
+            """,
+            {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key, "after_key": after_key},
+        )
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label})
+            WHERE n.followersDue = true AND n.updatedAtMs < $before
+            RETURN properties(n) AS doc, n.updatedAtMs AS updated
+            ORDER BY updated ASC
+            LIMIT $limit
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [dict(row["doc"]) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -17952,6 +18059,134 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {"keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"), "now": get_epoch_timestamp_in_ms()},
         )
         return [row["id"] for row in rows if row.get("id")]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{virtualRecordId: $vrid}})
+            WHERE n.orgId = $org AND n.contentRev = $rev AND n.{marker} = true AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY n.id
+            LIMIT $limit
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        index = "record_extraction_waiting" if kind == "queued" else "record_extraction_deferred_waiting"
+        rows = await self._execute_hinted(
+            extraction_waiting_page_query(kind, label),
+            extraction_waiting_page_query(kind, label, hinted=False),
+            {"org": org_id, "after": after_key or "", "limit": limit},
+            None,
+            index=index,
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        after_due, after_id = after if after is not None else (-1, "")
+        rows = await self._execute_hinted(
+            _owed_due_cypher(label, due),
+            _owed_due_cypher(label, due, hinted=False),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_id": after_id, "limit": limit},
+            None,
+            index=f"record_{due.lower()}",
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        removed = f"n.{due}" if keep_marker else f"n.{marker}, n.{due}"
+        # The lock comes first so the fence reads a write that committed while this waited.
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
+              AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n += $fields
+            REMOVE {removed}
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": _owned(fields), "expected_due": expected_due_ms, "fence_due": fence_due},
+        )
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND coalesce(n.contentRev, '') = $rev AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n.{due} = $due
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+        )
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        removed = ", ".join(f"n.{name}" for name in names)
+        has_any = " OR ".join(f"n.{name} IS NOT NULL" for name in names)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND ({has_any})
+              AND NOT (n.indexingStatus = 'COMPLETED' AND coalesce(n.contentRev, '') = $rev)
+            REMOVE {removed}
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev},
+        )
+        return bool(rows)
 
     async def get_existing_keys(
         self,

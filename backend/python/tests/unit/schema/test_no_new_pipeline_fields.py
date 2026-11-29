@@ -20,13 +20,16 @@ from app.schema.arango.documents import (
 from app.schema.node_schema_registry import NODE_SCHEMA_REGISTRY, adapt_schema
 
 #: sha256 of the canonical JSON of the stage-state schema as the previous release defined it.
-PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "cf32c610803bcada4347487fc27402fcf6fcd555378e2f2b2d3e30dc8854dfcd"
+PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "212a0338e61877b32027c2367c30f833d1905f34a2034adea2eba51f135e899d"  # + followersDue, followersAfterKey, superseded
 
 STAGE_STATE_PROPERTIES = frozenset({
     "attempt", "blocksDigest", "connectorId", "fingerprint", "finishedAtMs", "force", "hasImages", "hasTables",
     "mimeType", "orgId", "output", "priority", "publishedAtMs", "reason", "recordIds", "rev", "stage",
     "stageVersion", "startedAtMs", "status", "textChars", "textDigest", "tier", "trigger", "updatedAtMs",
     "virtualRecordId", "workerId",
+    # Duplicate-copy follow-up: the terminal outcome of a revision owes its owed copies (followersDue), how far the
+    # follower chain got (followersAfterKey), and a STALE outcome's structured flag (superseded). Optional.
+    "followersDue", "followersAfterKey", "superseded",
 })
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
@@ -51,6 +54,9 @@ RECORD_PROPERTIES = frozenset({
     "summaryDocumentId", "trashedExternalRecordId", "updatedAtTimestamp", "uploadSourceCreatedAtTimestamp",
     "uploadSourceLastModifiedTimestamp", "uploadSourceTimestampOrigin", "uploadedBy", "version",
     "virtualRecordId", "webUrl",
+    # A duplicate copy that is searchable but still owes its classification and entity mentions: present-or-absent
+    # markers with their due times (epoch ms), and the monotonic token that fences the twin's reconcile flag.
+    "classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken",
     # Record processing diagnostics: facts about how a record's processing went, not pipeline state. This release
     # only accepts them and writes none; the schema carries them first so a process on the older schema never
     # meets a key it rejects once a later release writes them.

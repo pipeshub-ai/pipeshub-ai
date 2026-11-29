@@ -24,6 +24,9 @@ from app.events.events import DedupDecision, EventProcessor
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, UnreadablePdfError
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_GRACE_MS,
+)
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -3374,8 +3377,10 @@ class TestProcessedTwinAttachOrdering:
             "hasIndexedCopy": True,
             "processingStartedAt": None,
             "lastIndexTimestamp": 100,
-            "extractionStatus": ProgressStatus.COMPLETED.value,
-            "lastExtractionTimestamp": 100,
+            # Owes its enrichment from the same write (the settle stamps the outcome), never the twin's value.
+            "extractionStatus": ProgressStatus.NOT_STARTED.value,
+            "classifyOwed": True,
+            "classifyOwedDueAt": 100 + DUPLICATE_RECONCILE_GRACE_MS,
         }
 
     @pytest.mark.asyncio
@@ -3598,11 +3603,9 @@ class TestProcessedTwinAttachOrdering:
     @pytest.mark.asyncio
     async def test_a_twin_that_finished_while_this_record_was_parked_is_attached_the_same_way(self):
         ep, _, _, gp = _make_event_processor()
-        enriching = _twin(
-            extractionStatus=ProgressStatus.IN_PROGRESS.value,
-            processingStartedAt=10**15,
-        )
-        steps, _, sync = _record_attach(ep, gp, [[enriching]])
+        # Still indexing when selected (the only same-collection state a record parks behind).
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
         # The re-read twin must still carry this content's checksum.
         gp.get_document = AsyncMock(
             return_value=_twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None))

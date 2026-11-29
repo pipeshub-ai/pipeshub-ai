@@ -177,6 +177,12 @@ def stamped(fields: dict[str, Any], stored: Mapping[str, Any] | None, kind: Writ
 _REVISION_RULE_TRIES = 5
 
 
+def _revision_bound_fields() -> frozenset[str]:
+    from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
+
+    return REVISION_BOUND_FIELDS
+
+
 async def write_with_revision_rule(graph: Any, record_id: str, collection: str, fields: dict[str, Any]) -> bool:  # noqa: ANN401
     """``update_node`` for ``fields`` that may set ``contentRev``: the page count is dropped unless the store still holds that revision.
 
@@ -198,7 +204,9 @@ async def write_with_revision_rule(graph: Any, record_id: str, collection: str, 
         held = stored.get("contentRev")
         if held == revision:
             continue  # it caught up with the revision written: the first statement now keeps the count
-        if await graph.update_node_fields_if_match(record_id, collection, {**fields, PAGE_COUNT: None}, {"contentRev": held}):
+        # Every revision-bound field goes with the revision, in the same statement (a field the write itself sets is kept).
+        cleared = {name: None for name in _revision_bound_fields() if name not in fields}
+        if await graph.update_node_fields_if_match(record_id, collection, {**fields, **cleared}, {"contentRev": held}):
             return True
     return False
 
@@ -266,7 +274,8 @@ def aql_parts(
             f" : {{ firstQueuedAt: _start, indexingAttempts: 1 }})"
         )
         if rev is not None:
-            patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ pageCount: null }} : {{}})"
+            cleared = ", ".join(f"{name}: null" for name in sorted(_revision_bound_fields()))
+            patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ {cleared} }} : {{}})"
         return lets, patch
     if kind is WriteKind.FAILED:
         return "", f"{{ failedAt: {now} }}"
@@ -338,7 +347,8 @@ def cypher_parts(
             f"indexingAttempts: CASE WHEN {open_} THEN {attempts} + 1 ELSE 1 END"
         )
         if rev is not None:
-            patch += f", pageCount: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.pageCount END"
+            for name in sorted(_revision_bound_fields()):
+                patch += f", {name}: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.{name} END"
         return with_clause, "{ " + patch + " }"
     if kind is WriteKind.FAILED:
         return with_clause, f"{{ failedAt: {now} }}"
@@ -414,9 +424,15 @@ def sql_patch(
             f"ELSE jsonb_build_object('firstQueuedAt', {start}, 'indexingAttempts', 1) END"
         )
         if rev is not None:
+            # Revision-bound fields (the page count and the owed-enrichment markers) go with the revision; the callers drop null keys.
+            from app.services.graph_db.interface.graph_db_provider import (
+                REVISION_BOUND_FIELDS,
+            )
+
+            cleared = ", ".join(f"'{name}', null" for name in sorted(REVISION_BOUND_FIELDS))
             patch += (
                 f" || CASE WHEN jsonb_typeof({d}->'contentRev') IS DISTINCT FROM 'string' OR {d}->>'contentRev' <> {rev} "
-                f"THEN jsonb_build_object('pageCount', null) ELSE '{{}}'::jsonb END"
+                f"THEN jsonb_build_object({cleared}) ELSE '{{}}'::jsonb END"
             )
         return patch
     if kind is WriteKind.FAILED:

@@ -29,7 +29,6 @@ from app.services.featureflag.platform_settings import (
     is_named_entity_extraction_enabled,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.messaging.precision_flip import PrecisionFlip
 from app.utils.indexing_timing import stage
 from app.utils.llm import indexing_model_identity, load_ai_models
 
@@ -75,6 +74,7 @@ class GraphEntitiesIO(RecordStageIO):
         self._sidecars = sidecars
         self._logger = logger or logging.getLogger(__name__)
         self._enabled: bool | None = None
+        self._mention_snapshot: dict[str, Any] | None = None
 
     async def _stored_run(self, job: StageJob) -> str | None:
         """The stored write holding the job's revision now: the sidecar goes into its set. None when the
@@ -128,7 +128,10 @@ class GraphEntitiesIO(RecordStageIO):
             if ctx is None:
                 return
             with stage("entities.persist"):
-                outcomes[record_id] = await self._sink.persist_named_entities(ctx, extraction)
+                snapshot: dict[str, Any] = {}
+                outcomes[record_id] = await self._sink.persist_named_entities(ctx, extraction, snapshot_out=snapshot)
+                if record_id == owner and outcomes[record_id] == "written":
+                    self._mention_snapshot = snapshot
 
         # Each record's entities are written under its lease, on this revision; the owner's
         # moving on is the job's (RevisionSuperseded), a bound record's is skipped.
@@ -143,32 +146,57 @@ class GraphEntitiesIO(RecordStageIO):
                 )
         for record_id in record_ids[1:]:
             _ = await self._for_bound_record(job, record_id, lambda rid=record_id: persist(rid))
-        outcome = outcomes.get(owner, "kept")
-        if outcome == "written":
-            await self._copy_to_promoted_copies(job, owner, set(record_ids))
-        return outcome
+        return outcomes.get(owner, "kept")
 
-    async def _copy_to_promoted_copies(self, job: StageJob, owner: str, bound: set[str]) -> None:
-        """Copies of the content promoted before this run finished took the owner's mentions
-        as they were then; give them these. Best-effort: a persist retry or the next reindex
-        repairs a miss."""
-        try:
-            siblings = await self._graph.get_records_by_virtual_record_id(job.virtual_record_id) or []
-        except Exception as exc:
-            self._logger.warning("Could not list the copies of record %s: %s", owner, type(exc).__name__)
-            return
-        for sibling in siblings:
-            if not sibling or sibling in bound:
-                continue
-            try:
-                document = await self._document(sibling)
-                if document is None or document.get("orgId") != job.org_id:
-                    continue
-                await self._graph.copy_named_entity_mentions(owner, sibling)
-                await self._sink.sync_entities_for_duplicate(document)
-            except PrecisionFlip:
-                raise
-            except Exception as exc:
-                self._logger.warning(
-                    "Named entities of record %s not copied to its copy %s: %s", owner, sibling, type(exc).__name__
-                )
+    def mention_snapshot(self) -> dict[str, Any] | None:
+        """The mentions the last ``save`` wrote for the owner (``mention_snapshot``), for the kept output."""
+        return self._mention_snapshot
+
+    async def write_for_copy(self, job: StageJob, record_id: str, snapshot: dict[str, Any]) -> bool:
+        """The settle's write: the owner's mentions onto a copy by key (no resolver, no model), then the copy's
+        entity points, under the copy's lease and only while it is still on ``job.rev``. False when it moved on."""
+        from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
+
+        document = await self._document(record_id)
+        if document is None or document.get("orgId") != job.org_id:
+            return False
+        writer = NamedEntityGraphWriter(self._graph, self._sink.graphdb.graph_data_store, self._logger)
+
+        async def write() -> None:
+            await writer.write_snapshot(job.org_id, record_id, snapshot)
+            await self._sink.sync_entities_for_duplicate(document)
+
+        return await self._for_bound_record(job, record_id, write)
+
+    async def copy_from_twin(self, job: StageJob, twin_id: str, copy_id: str) -> bool:
+        """A revision kept before snapshots existed: the live twin's mentions onto the copy (0 resolver calls)."""
+        document = await self._document(copy_id)
+        if document is None or document.get("orgId") != job.org_id:
+            return False
+
+        async def write() -> None:
+            await self._graph.copy_named_entity_mentions(twin_id, copy_id)
+            await self._sink.sync_entities_for_duplicate(document)
+
+        return await self._for_bound_record(job, copy_id, write)
+
+    async def persist_for_copy(self, job: StageJob, copy_id: str, output: str) -> bool:
+        """No snapshot and no live twin: write the kept extraction for the copy (the resolver runs for it)."""
+        import json
+
+        from app.modules.named_entities.domain.models import read_stored_extraction
+
+        extraction = read_stored_extraction(json.loads(output))
+        if extraction is None:
+            return False
+        blocks = await self.load_blocks(job)
+        context = await self._context(copy_id, blocks)
+        if context is None:
+            return False
+
+        async def write() -> None:
+            outcome = await self._sink.persist_named_entities(context, extraction)
+            if outcome in ("failed", "superseded"):
+                raise RuntimeError(f"entities of the copy were not written ({outcome})")
+
+        return await self._for_bound_record(job, copy_id, write)

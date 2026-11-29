@@ -52,6 +52,31 @@ from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 CLASSIFY_PROMPT_VERSION = 3
 
 
+#: The extra top-level key a classification output carries (additive: an older release parses the
+#: same JSON with ``SemanticMetadata`` and ignores it).
+RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the
+    resolution snapshot when the save produced one. Old readers must see a superset of what they read today."""
+    if snapshot is None:
+        return metadata.model_dump_json()
+    return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept classification output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(RESOLUTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
 class ClassifyIO(StageIO, Protocol):
     async def current_record_ids(self, job: StageJob) -> list[str]:
         """Bound records still on ``job.rev``; empty when every one moved on."""
@@ -196,6 +221,6 @@ class ClassifyStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=metadata.model_dump_json(),
+            output=classification_output(metadata, getattr(io, "resolution_snapshot", lambda: None)()),
         )
 
