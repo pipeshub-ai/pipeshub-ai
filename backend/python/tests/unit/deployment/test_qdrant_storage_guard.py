@@ -203,12 +203,17 @@ class _Readyz:
         import threading
 
         self.status = status
+        # Set once /readyz has answered something other than 200, so a test knows a probe was refused.
+        self.refused = threading.Event()
         readyz = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                self.send_response(readyz.status if self.path == "/readyz" else 404)
+                status = readyz.status if self.path == "/readyz" else 404
+                self.send_response(status)
                 self.end_headers()
+                if self.path == "/readyz" and status != 200:
+                    readyz.refused.set()
 
             def log_message(self, *args: object) -> None:
                 pass
@@ -307,8 +312,8 @@ def test_a_start_records_its_release_as_finished_once_qdrant_is_ready(tmp_path: 
                                              "PIPESHUB_QDRANT_OPENED_POLL_SECS": "0.1"})
     try:
         assert wait_for(lambda: _recorded(storage) == "1.20.2", 10), "the guard did not record the start"
-        time.sleep(0.5)  # several probes answered 503
-        assert _recorded(storage, OPENED) == "1.19.2"
+        assert readyz.refused.wait(10), "the watcher never probed /readyz"
+        assert _recorded(storage, OPENED) == "1.19.2"  # a refused probe records nothing
         readyz.status = 200
         assert wait_for(lambda: _recorded(storage, OPENED) == "1.20.2", 10), "no finished record after /readyz said 200"
     finally:
