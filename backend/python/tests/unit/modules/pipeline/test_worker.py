@@ -1807,3 +1807,27 @@ async def test_a_run_whose_commit_failed_keeps_its_reservation_when_it_completes
     await h.judge.release(runs[1], attempt=2)
     state = await h.pause_state(job)
     assert state is not None and state.sends == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reservation_that_was_never_committed_goes_stale_and_stops_holding_the_cap(fleet: FleetRedis) -> None:
+    """A run that crashed before its commit (nothing recorded) leaves its reservation: it holds a send for twice the stage's
+    budget, then counts as spent once, and no longer blocks anyone beyond that."""
+    h, job = _BudgetHarness(fleet), _job()
+    stale_ms = 10_000
+    assert await h.judge.reserve(job, attempt=1, stale_ms=stale_ms) == 1
+    other = _job(virtual_record_id="vr-b", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    assert await h.judge.reserve(other, attempt=1, stale_ms=stale_ms) == 1, "one send held, two left"
+    await h.judge.release(job, attempt=1)  # nothing to release: the crashed run never got this far; and a late release keeps it
+    h.clock.advance(stale_ms + 1)
+    third = _job(virtual_record_id="vr-c", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    assert await h.judge.reserve(third, attempt=1, stale_ms=stale_ms) == 1
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 2, "both stale reservations were committed as spent, once"
+    h.clock.advance(stale_ms + 1)
+    fourth = _job(virtual_record_id="vr-d", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    assert await h.judge.reserve(fourth, attempt=1, stale_ms=stale_ms) == 0, "all three sends are spent"
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 3, "each stale reservation became a spent send exactly once"
+    runs = await fleet.client().hlen(h.store._runs_key(job.budget_key))
+    assert runs == 1, "only the fourth's own (zero) reservation is left: nothing stale holds the cap"
