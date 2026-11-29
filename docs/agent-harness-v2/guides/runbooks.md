@@ -291,17 +291,24 @@ replica holds; its `action` says what to do:
 - The old key was not set as `_PREVIOUS` (or was set wrongly): set it and recreate Node.
 - The old key is lost: delete the document (`/services/agentHarness/components/egressProxy` or `.../sandboxBroker`)
   from the configuration store. Node writes it again under the new key at its next publish (within five minutes, or
-  at once on a restart). The old key's Redis user is then not retired on its own: delete it (below).
+  at once on a restart). The old key's Redis user is then not retired on its own: delete it (below), if you can
+  still name it.
 
 Two more exceptions:
 
 - A store that refuses `ACL SETUSER` (some managed Redis offerings): create the new user with the lines
   `node dist/scripts/component-acl.js` prints, and delete the old user yourself (`ACL DELUSER`) after step 3; Node
-  manages no user there.
-- Node deletes only the users it recorded applying (`harness:component-logins:<component>`, under the install's
-  key namespace), and the previous key's user is recorded in step 2. A user left by a rotation on a release before
-  this record existed, other than the previous key's, stays until you delete it: `ACL LIST` shows the
-  `pipeshub-<component>-<fingerprint>` users; keep the one `component-acl.js` prints.
+  manages no user there. Run the script while the `_PREVIOUS` variable is still set: it then also prints the old
+  key's user (`previous user pipeshub-<component>-<fingerprint>`), which is the one to delete.
+- Node deletes only the users it recorded applying, in the set `harness:component-logins:<kvPrefix><component>`
+  under the install's key namespace (`REDIS_KEY_NAMESPACE`, then `REDIS_KV_PREFIX`, default `pipeshub:kv:`); the
+  previous key's user is recorded in step 2. Delete a user by hand only when you know it is this install's: it is
+  in that set (`SMEMBERS`), or it is the `previous user` `component-acl.js` printed for the key you rotated away
+  from. Leave every other `pipeshub-<component>-<fingerprint>` user that `ACL LIST` shows alone: user names carry
+  only a fingerprint of the key, so on a Redis that other installs share (lane stacks on one host, a shared managed
+  Redis) it may be another install's, and deleting it cuts that install's component off its store. A user left by
+  a rotation on a release before this record existed, which you can no longer name, stays: it has rights only to
+  that install's component document and egress state, under a password derived from a key you retired.
 
 ### Rotating `SECRET_KEY`
 

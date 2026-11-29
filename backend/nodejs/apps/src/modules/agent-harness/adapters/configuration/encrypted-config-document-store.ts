@@ -243,12 +243,14 @@ export function createComponentDocumentStores(
     SANDBOX_PLANE_COMPONENTS,
   ) as SandboxPlaneComponent[]) {
     const key = componentKey(component, env);
+    // Read before the skip: a previous key set without a current one is a mistake to refuse, not a component to drop.
+    const previous = componentPreviousKey(component, env);
     if (key === null) continue;
     stores[component] = new ComponentDocumentStore(
       store,
       component,
       key,
-      componentPreviousKey(component, env),
+      previous,
     );
   }
   return stores;

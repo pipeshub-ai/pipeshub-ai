@@ -56,9 +56,12 @@ to it. The component holds one key only.
   `action`. A store that cannot be read still fails the publish as before.
 - **The Redis users.** While the previous key is set, Node applies its user beside the current one, since the component
   keeps logging in with the old key until it is recreated. Node records each user it applies in the set
-  `harness:component-logins:<component>` under the install's key namespace (user names carry only the key's
-  fingerprint, so name alone cannot tell this install's old user from another install's on the same Redis) and
-  deletes the recorded users that are neither the current nor the previous key's. It deletes them only after reading
+  `harness:component-logins:<kvPrefix><component>` under the install's key namespace and KV prefix (user names carry
+  only the key's fingerprint, so name alone cannot tell this install's old user from another install's on the same
+  Redis; installs may share a namespace and differ only in prefix) and deletes the recorded users that are neither
+  the current nor the previous key's. Each user is created and recorded, or deleted and unrecorded, in one
+  MULTI/EXEC (ACL commands cannot run in a script), so a replica re-applying the previous key's user while another
+  retires it leaves the user recorded exactly when it exists. It deletes them only after reading
   the record and then confirming that the document is still sealed under its own current key; a replica writes the
   document before it records its user, so a replica that finds a newer user in the record finds the newer document
   too and deletes nothing.

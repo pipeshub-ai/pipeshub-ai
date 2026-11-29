@@ -232,11 +232,8 @@ describe('ADR-KEY-02 / SEC-C-10: the document Node seals for each component', ()
 
 describe('ADR-KEY-02 D3: the Redis login Node gives each component', () => {
   it('sets the user with a password hash only, scoped by the rules', async () => {
-    const calls: unknown[][] = [];
-    const provider = {
-      keyNamespace: '',
-      getClient: () => ({ call: async (...args: unknown[]) => { calls.push(args); return 'OK'; } }),
-    };
+    const redis = aclRedis();
+    const { calls, provider } = redis;
     const logins = new RedisComponentLogins(provider as never, (component) => (component === 'egressProxy' ? PROXY_KEY : null), 'pipeshub:kv:');
     await logins.apply('egressProxy');
     await logins.apply('sandboxBroker');
@@ -251,26 +248,63 @@ describe('ADR-KEY-02 D3: the Redis login Node gives each component', () => {
 
 const ROTATED_BROKER_KEY = crypto.createHash('sha256').update('broker key, rotated').digest('base64');
 
-/** A Redis that keeps ACL users and sets, as far as the component logins use it. */
+/**
+ * A Redis that keeps ACL users and sets, as far as the component logins use it. MULTI/EXEC applies its commands with
+ * nothing in between, as Redis does; `afterDelete` runs once a user is deleted, before the caller's next command.
+ */
 function aclRedis(namespace = '') {
   const users = new Set<string>();
   const sets = new Map<string, Set<string>>();
   const calls: string[][] = [];
+  const hooks: { afterDelete: (() => Promise<void>) | null; refuseDelete: boolean } = { afterDelete: null, refuseDelete: false };
   const set = (key: string) => {
     if (!sets.has(key)) sets.set(key, new Set());
     return sets.get(key)!;
   };
-  const call = async (...args: string[]): Promise<unknown> => {
+  const run = (args: string[]): unknown => {
     calls.push(args);
     const [command, ...rest] = args;
     if (command === 'ACL' && rest[0] === 'SETUSER') { users.add(rest[1]!); return 'OK'; }
-    if (command === 'ACL' && rest[0] === 'DELUSER') return users.delete(rest[1]!) ? 1 : 0;
+    if (command === 'ACL' && rest[0] === 'DELUSER') {
+      if (hooks.refuseDelete) throw new Error('NOPERM');
+      return users.delete(rest[1]!) ? 1 : 0;
+    }
     if (command === 'SADD') { for (const member of rest.slice(1)) set(rest[0]!).add(member); return 1; }
     if (command === 'SMEMBERS') return [...set(rest[0]!)];
     if (command === 'SREM') return set(rest[0]!).delete(rest[1]!) ? 1 : 0;
     throw new Error(`unexpected ${command}`);
   };
-  return { provider: { keyNamespace: namespace, getClient: () => ({ call }) }, users, sets, calls };
+  const afterDelete = async (args: string[][]) => {
+    const hook = hooks.afterDelete;
+    if (hook !== null && args.some((a) => a[0] === 'ACL' && a[1] === 'DELUSER')) {
+      hooks.afterDelete = null;
+      await hook();
+    }
+  };
+  const call = async (...args: string[]): Promise<unknown> => {
+    const reply = run(args);
+    await afterDelete([args]);
+    return reply;
+  };
+  const multi = () => {
+    const queued: string[][] = [];
+    const chain = {
+      call: (...args: string[]) => { queued.push(args); return chain; },
+      exec: async () => {
+        const results = queued.map((args): [Error | null, unknown] => {
+          try {
+            return [null, run(args)];
+          } catch (error) {
+            return [error as Error, null];
+          }
+        });
+        await afterDelete(queued);
+        return results;
+      },
+    };
+    return chain;
+  };
+  return { provider: { keyNamespace: namespace, getClient: () => ({ call, multi }) }, users, sets, calls, hooks };
 }
 
 describe('Key rotation: a component key moves through a ring, as SECRET_KEY does', () => {
@@ -389,8 +423,8 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
       { level: 'info', message: 'agent_harness.component_login_retired', meta: { component: 'sandboxBroker', retired: 1 } },
     ]);
     expect(brokerUsers(redis)).to.deep.equal([userB, otherInstall].sort());
-    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'tenant-a'))!]).to.deep.equal([userB]);
-    expect(componentLoginRecordKey('sandboxBroker', 'tenant-a')).to.equal('tenant-a:harness:component-logins:sandboxBroker');
+    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'tenant-a', 'pipeshub:kv:'))!]).to.deep.equal([userB]);
+    expect(componentLoginRecordKey('sandboxBroker', 'tenant-a', 'pipeshub:kv:')).to.equal('tenant-a:harness:component-logins:pipeshub:kv:sandboxBroker');
 
     await replica(kv, redis, authority, envBOnly);
     expect(redis.calls.filter((call) => call[1] === 'DELUSER')).to.have.length(1);
@@ -398,7 +432,7 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
 
   it('a replica deletes no user unless the document is still sealed under its own key once it has read the record', async () => {
     const redis = aclRedis();
-    const record = componentLoginRecordKey('sandboxBroker', '');
+    const record = componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:');
     // A replica on the new key wrote the document, then recorded its user, after this one last read the document.
     redis.users.add(userB);
     redis.sets.set(record, new Set([userB]));
@@ -426,10 +460,52 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
     expect(brokerUsers(redis)).to.deep.equal([userA]);
   });
 
+  it('installs sharing a Redis and a namespace but not a KV prefix keep their own records and never retire each other', async () => {
+    const redis = aclRedis('shared');
+    const otherKey = crypto.randomBytes(32).toString('base64');
+    const other = componentRedisLogin('sandboxBroker', otherKey).username;
+    await new RedisComponentLogins(redis.provider as never, () => otherKey, 'lane-b:kv:').apply('sandboxBroker', async () => true);
+    await new RedisComponentLogins(redis.provider as never, () => BROKER_KEY, 'lane-a:kv:').apply('sandboxBroker', async () => true);
+    await new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'lane-a:kv:').apply('sandboxBroker', async () => true);
+    expect(brokerUsers(redis)).to.deep.equal([userB, other].sort());
+    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'shared', 'lane-b:kv:'))!]).to.deep.equal([other]);
+    expect([...redis.sets.get(componentLoginRecordKey('sandboxBroker', 'shared', 'lane-a:kv:'))!]).to.deep.equal([userB]);
+  });
+
+  it('a replica that re-applies a user while another retires it leaves the user recorded exactly when it exists', async () => {
+    const redis = aclRedis();
+    const record = componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:');
+    redis.users.add(userA).add(userB);
+    redis.sets.set(record, new Set([userA, userB]));
+    const done = new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:');
+    const midRoll = new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:', undefined, () => BROKER_KEY);
+    // The replica still holding the previous key applies its users between the other's deletion and whatever follows.
+    redis.hooks.afterDelete = () => midRoll.apply('sandboxBroker', async () => true);
+    await done.apply('sandboxBroker', async () => true);
+    expect(redis.hooks.afterDelete, 'the interleaving ran').to.equal(null);
+    expect(redis.users.has(userA), 'enabled').to.equal(redis.sets.get(record)!.has(userA));
+    await done.apply('sandboxBroker', async () => true);
+    expect(redis.users.has(userA), 'so the next publish without the previous key retires it').to.equal(false);
+  });
+
+  it('a user Redis would not delete stays recorded, and the publish fails so it is retired later', async () => {
+    const redis = aclRedis();
+    const record = componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:');
+    redis.users.add(userA);
+    redis.sets.set(record, new Set([userA]));
+    redis.hooks.refuseDelete = true;
+    const failed = await new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:')
+      .apply('sandboxBroker', async () => true)
+      .catch((error: unknown) => error);
+    expect((failed as Error).message).to.equal('NOPERM');
+    expect(redis.users.has(userA)).to.equal(true);
+    expect(redis.sets.get(record)!.has(userA)).to.equal(true);
+  });
+
   it("never deletes a name in the record that is not this component's user shape", async () => {
     const redis = aclRedis();
     redis.users.add('default');
-    redis.sets.set(componentLoginRecordKey('sandboxBroker', ''), new Set(['default', 'pipeshub-egress-proxy-0123456789ab']));
+    redis.sets.set(componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:'), new Set(['default', 'pipeshub-egress-proxy-0123456789ab']));
     redis.users.add('pipeshub-egress-proxy-0123456789ab');
     await new RedisComponentLogins(redis.provider as never, () => BROKER_KEY, 'pipeshub:kv:').apply('sandboxBroker', async () => true);
     expect(redis.users.has('default')).to.equal(true);
@@ -456,15 +532,32 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
       for (const secret of [BROKER_KEY, ROTATED_BROKER_KEY]) expect(refusal(env)).to.not.contain(secret);
     }
     expect(() => createComponentDocumentStores(new MemoryKv(), { ...envA, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY })).to.throw(ComponentKeyError);
+    expect(
+      () => createComponentDocumentStores(new MemoryKv(), { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY }),
+      'a previous key without a current one is refused, not taken for a component this install does not run',
+    ).to.throw(ComponentKeyError, 'set without SANDBOX_BROKER_COMPONENT_KEY');
   });
 });
 
 describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
-  const refusingStore = (auth: (user: string, password: string) => Promise<string>) => {
+  // `whenRun`: the store refuses ACL as the transaction runs (an error entry from EXEC) rather than aborting it.
+  const refusingStore = (auth: (user: string, password: string) => Promise<string>, whenRun = false) => {
     const opened: Array<{ disconnected: boolean }> = [];
+    const refusal = () => new Error("ERR unknown command 'ACL'");
+    const multi = () => {
+      const queued: string[][] = [];
+      const chain = {
+        call: (...args: string[]) => { queued.push(args); return chain; },
+        exec: async () => {
+          if (!whenRun) throw new Error('EXECABORT Transaction discarded because of previous errors.');
+          return queued.map((args): [Error | null, unknown] => (args[0] === 'ACL' ? [refusal(), null] : [null, 1]));
+        },
+      };
+      return chain;
+    };
     const provider = {
       keyNamespace: '',
-      getClient: () => ({ call: async () => { throw new Error("ERR unknown command 'ACL'"); } }),
+      getClient: () => ({ call: async () => { throw refusal(); }, multi }),
       createClient: () => {
         const connection = { disconnected: false };
         opened.push(connection);
@@ -487,6 +580,19 @@ describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
     await new RedisComponentLogins(provider as never, proxyOnly, 'pipeshub:kv:').apply('egressProxy');
     expect(opened).to.have.length(1);
     expect(opened[0]!.disconnected, 'the probe connection is closed').to.equal(true);
+  });
+
+  it('a store that refuses the user as the transaction runs takes the same path: the login decides', async () => {
+    const { username, password } = componentRedisLogin('egressProxy', PROXY_KEY);
+    const works = refusingStore(async (user, given) => (user === username && given === password ? 'OK' : 'WRONGPASS'), true);
+    await new RedisComponentLogins(works.provider as never, proxyOnly, 'pipeshub:kv:').apply('egressProxy');
+    expect(works.opened).to.have.length(1);
+    const missing = refusingStore(async () => 'WRONGPASS', true);
+    const refused = await new RedisComponentLogins(missing.provider as never, proxyOnly, 'pipeshub:kv:')
+      .apply('egressProxy')
+      .catch((error: unknown) => error);
+    expect(refused).to.be.instanceOf(ComponentLoginMissing);
+    expect((refused as ComponentLoginMissing).cause).to.be.instanceOf(Error);
   });
 
   it('says what the operator must do when the user does not exist, naming the user and never the password', async () => {
@@ -548,6 +654,16 @@ describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
       expect(componentAclLines(env, true).join('\n')).to.contain(`password ${password}`);
     }
     expect(componentAclLines({}, false)).to.deep.equal([]);
+  });
+
+  it("while a key is rotated, the script names the old key's user, so the operator deletes only this install's", () => {
+    const rotated = crypto.createHash('sha256').update('broker key, rotated for the script').digest('base64');
+    const env = { SANDBOX_BROKER_COMPONENT_KEY: rotated, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY };
+    const lines = componentAclLines(env, false);
+    expect(lines).to.include(`#   previous user ${componentRedisLogin('sandboxBroker', BROKER_KEY).username}`);
+    expect(lines.filter((line) => line.startsWith('ACL SETUSER')), 'only the new key is created').to.have.length(1);
+    expect(lines.join('\n')).to.not.contain(componentRedisLogin('sandboxBroker', BROKER_KEY).password);
+    expect(componentAclLines({ SANDBOX_BROKER_COMPONENT_KEY: BROKER_KEY }, false).some((line) => line.includes('previous user'))).to.equal(false);
   });
 });
 

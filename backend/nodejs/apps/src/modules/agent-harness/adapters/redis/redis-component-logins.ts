@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { IRedisConnectionProvider } from '../../../../libs/services/redis/connectionProvider.interface';
+import type {
+  IRedisConnectionProvider,
+  RedisClient,
+} from '../../../../libs/services/redis/connectionProvider.interface';
 import { componentDocumentPath } from '../configuration/encrypted-config-document-store';
 import type { ComponentStoreLogins } from '../../application/component-credential-publisher';
 import {
@@ -31,6 +34,8 @@ const READ_COMMANDS = [
   '+quit',
   '+reset',
 ];
+type Command = readonly [string, ...string[]];
+
 // The proxy's durable state (bindings, grants, stops, the TLS authority): written with a compare-and-set script.
 const EGRESS_STATE_COMMANDS = ['+set', '+del', '+eval', '+evalsha'];
 
@@ -56,13 +61,15 @@ export class ComponentLoginMissing extends Error {
 /**
  * The set of user names Node has applied for a component on this install. User names carry only a fingerprint of
  * the key, so another install sharing the Redis (lanes on one host) has users of the same shape; this set, under the
- * install's namespace and in its database, is what says which old users are this install's.
+ * install's namespace and KV prefix, is what says which old users are this install's. Installs that share a database
+ * and a namespace but not a KV prefix keep apart, as their configuration does.
  */
 export const componentLoginRecordKey = (
   component: SandboxPlaneComponent,
   namespace: string,
+  kvPrefix: string,
 ): string =>
-  `${namespace === '' ? '' : `${namespace}:`}harness:component-logins:${component}`;
+  `${namespace === '' ? '' : `${namespace}:`}harness:component-logins:${kvPrefix}${component}`;
 
 /** The full `ACL SETUSER` command for a component: the password only as its SHA-256, as Redis stores it. */
 export function componentAclCommand(
@@ -111,9 +118,8 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     const key = this.key(component);
     if (key === null) return;
     const { username, password } = componentRedisLogin(component, key);
-    try {
-      await this.setUser(component, key);
-    } catch (refused) {
+    const refused = await this.applyUser(component, key);
+    if (refused !== null) {
       // The operator manages the users on such a store (R38IDENT-FU-12): Node deletes none of them.
       if (await this.logsIn(username, password)) return;
       throw Object.assign(new ComponentLoginMissing(component, username), {
@@ -123,44 +129,80 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     const kept = [username];
     const previous = this.previousKey(component);
     if (previous !== null) {
-      await this.setUser(component, previous);
+      const refusedPrevious = await this.applyUser(component, previous);
+      if (refusedPrevious !== null) throw refusedPrevious;
       kept.push(componentRedisLogin(component, previous).username);
     }
     await this.retireOtherUsers(component, kept, stillCurrent);
   }
 
-  private async setUser(
+  private client(): RedisClient {
+    return this.provider.getClient();
+  }
+
+  private record(component: SandboxPlaneComponent): string {
+    return componentLoginRecordKey(
+      component,
+      this.provider.keyNamespace,
+      this.kvPrefix,
+    );
+  }
+
+  /**
+   * Creates the key's user and records it in one transaction, as retirement deletes and unrecords one: another
+   * replica's retirement can then fall only before or after both, so a user exists exactly when it is recorded. A
+   * user change is an ACL command, which a script may not run, hence MULTI. Returns what refused the user, or null.
+   * A user Redis refuses while queueing aborts the transaction; one refused as it runs stays recorded, which is safe:
+   * retiring a recorded user that does not exist deletes nothing, and a store that refuses users never retires.
+   */
+  private async applyUser(
     component: SandboxPlaneComponent,
     key: string,
-  ): Promise<void> {
-    const [command, ...args] = componentAclCommand(
+  ): Promise<Error | null> {
+    const command = componentAclCommand(
       component,
       key,
       this.provider.keyNamespace,
       this.kvPrefix,
-    ) as [string, ...string[]];
-    await this.provider.getClient().call(command, ...args);
+    ) as Command;
+    const { username } = componentRedisLogin(component, key);
+    try {
+      const results = await this.transaction([
+        command,
+        ['SADD', this.record(component), username],
+      ]);
+      return results[0]?.[0] ?? null;
+    } catch (refused) {
+      return refused instanceof Error ? refused : new Error(String(refused));
+    }
+  }
+
+  /** Runs `commands` as one MULTI/EXEC; each result as `[error, reply]`. A transaction Redis aborted throws. */
+  private async transaction(
+    commands: readonly Command[],
+  ): Promise<Array<[Error | null, unknown]>> {
+    const multi = this.client().multi();
+    for (const [command, ...args] of commands) multi.call(command, ...args);
+    const results = await multi.exec();
+    if (results === null)
+      throw new Error('component login transaction discarded');
+    return results;
   }
 
   /**
-   * Records the `kept` users (the current key's, and the previous key's while a rotation runs), then deletes the
-   * other users this install applied for `component`, but only when `stillCurrent` confirms, after the record was
-   * read, that the document is sealed under this process's key. A replica that writes the document does so before
-   * it records its user, so a replica still on an older key that finds the newer user in the record finds the newer
-   * document too, and deletes nothing.
+   * Deletes the users this install recorded for `component` other than `kept` (the current key's, and the previous
+   * key's while a rotation runs), but only when `stillCurrent` confirms, after the record was read, that the document
+   * is sealed under this process's key. A replica that writes the document does so before it records its user, so a
+   * replica still on an older key that finds the newer user in the record finds the newer document too, and deletes
+   * nothing. Each user is deleted and unrecorded in one transaction (see `applyUser`).
    */
   private async retireOtherUsers(
     component: SandboxPlaneComponent,
     kept: readonly string[],
     stillCurrent: (() => Promise<boolean>) | undefined,
   ): Promise<void> {
-    const client = this.provider.getClient();
-    const record = componentLoginRecordKey(
-      component,
-      this.provider.keyNamespace,
-    );
-    await client.call('SADD', record, ...kept);
-    const members = await client.call('SMEMBERS', record);
+    const record = this.record(component);
+    const members = await this.client().call('SMEMBERS', record);
     const others = (Array.isArray(members) ? members : []).filter(
       (member): member is string =>
         typeof member === 'string' && !kept.includes(member),
@@ -172,11 +214,21 @@ export class RedisComponentLogins implements ComponentStoreLogins {
     );
     let retired = 0;
     for (const member of others) {
-      if (shape.test(member)) {
-        await client.call('ACL', 'DELUSER', member);
-        retired += 1;
+      if (!shape.test(member)) {
+        await this.client().call('SREM', record, member);
+        continue;
       }
-      await client.call('SREM', record, member);
+      const results = await this.transaction([
+        ['ACL', 'DELUSER', member],
+        ['SREM', record, member],
+      ]);
+      const refused = results[0]?.[0] ?? null;
+      if (refused !== null) {
+        // The user may still exist, so it stays recorded for the next publish to retire.
+        await this.client().call('SADD', record, member);
+        throw refused;
+      }
+      retired += 1;
     }
     if (retired > 0) {
       this.logger.info('agent_harness.component_login_retired', {
