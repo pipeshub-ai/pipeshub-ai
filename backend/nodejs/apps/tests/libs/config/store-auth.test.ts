@@ -3,6 +3,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import {
   configuredStoreAuthFindings,
+  defaultStoreAuthProbes,
   enforceStoreAuth,
   qdrantAnonymousProbe,
   redisAnonymousProbe,
@@ -218,6 +219,62 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
 
     it('closed and unknown stores pass', async () => {
       expect(await storeAuthFindings(COMPLETE, { redis: closed, qdrant: async () => null })).to.deep.equal([]);
+    });
+  });
+
+  describe('only the stores in use are checked', () => {
+    const POSTGRES_ONLY = {
+      PIPESHUB_HARDENED: 'true',
+      STORE_AUTH_CHECK: 'enforce',
+      DOC_STORE: 'postgres',
+      DATA_STORE: 'postgres',
+      VECTOR_DB_TYPE: 'pgvector',
+      KV_STORE_TYPE: 'postgres',
+      MESSAGE_BROKER: 'postgres',
+      REDIS_MODE: 'postgres',
+    };
+
+    it('a PostgreSQL-only install does not probe Redis and starts while an open Redis answers on REDIS_HOST:REDIS_PORT', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      try {
+        const env = { ...POSTGRES_ONLY, REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port) };
+        expect(await enforceStoreAuth(env, quiet)).to.deep.equal([]);
+        expect(defaultStoreAuthProbes(env)).to.not.have.property('redis');
+      } finally {
+        await redis.close();
+      }
+    });
+
+    it('a Redis in use (cache, key-value store, broker or BullMQ scheduler) is still probed and refused when open', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      try {
+        const at = { REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port) };
+        for (const uses of [
+          { REDIS_MODE: 'standalone' },
+          { KV_STORE_TYPE: 'redis' },
+          { MESSAGE_BROKER: 'redis' },
+          { CRAWL_SCHEDULER: 'bullmq' },
+          { REDIS_MODE: '', KV_STORE_TYPE: '', MESSAGE_BROKER: '' },
+        ]) {
+          let thrown: unknown;
+          try {
+            await enforceStoreAuth({ ...POSTGRES_ONLY, ...uses, ...at }, quiet);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown, JSON.stringify(uses)).to.be.instanceOf(StoreAuthRefused);
+          expect((thrown as StoreAuthRefused).findings.map((f) => f.store), JSON.stringify(uses)).to.deep.equal(['redis']);
+        }
+      } finally {
+        await redis.close();
+      }
+    });
+
+    it('a MONGO_URI without a password counts only while documents, or a repository kept there, use Mongo', () => {
+      const env = { ...POSTGRES_ONLY, MONGO_URI: 'mongodb://mongodb:27017/es' };
+      expect(configuredStoreAuthFindings(env)).to.deep.equal([]);
+      expect(configuredStoreAuthFindings({ ...env, DOC_STORE_MONGO_REPOS: 'users' }).map((f) => f.store)).to.deep.equal(['mongodb']);
+      expect(configuredStoreAuthFindings({ ...env, DOC_STORE: 'mongo' }).map((f) => f.store)).to.deep.equal(['mongodb']);
     });
   });
 

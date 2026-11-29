@@ -2,6 +2,8 @@ import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
 import { hardenedProfile } from '../utils/security-profile';
+import { usesMongo } from '../repositories/store-select';
+import { usesInProcessCache } from '../services/redis.service';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -47,6 +49,18 @@ export function storeAuthMode(env: Env): StoreAuthMode {
 
 const empty = (value: string | undefined): boolean => !value?.trim();
 
+/** Whether anything talks to a Redis server: the cache (sessions, rate limits), the key-value store, the broker or a BullMQ crawl scheduler. */
+function usesRedis(env: Env): boolean {
+  const is = (value: string | undefined, store: string, unset = ''): boolean =>
+    (value?.trim().toLowerCase() || unset) === store;
+  return (
+    !usesInProcessCache(env) ||
+    is(env.KV_STORE_TYPE, 'redis', 'redis') ||
+    is(env.MESSAGE_BROKER, 'redis', 'redis') ||
+    is(env.CRAWL_SCHEDULER, 'bullmq')
+  );
+}
+
 function mongoUriLacksCredential(uri: string): boolean {
   const match = /^mongodb(?:\+srv)?:\/\/([^/?#]*)/i.exec(uri.trim());
   if (!match) return false;
@@ -71,7 +85,11 @@ export function configuredStoreAuthFindings(env: Env): StoreAuthFinding[] {
         'QDRANT_API_KEY is empty: set it to a random value (openssl rand -hex 24), the same one Qdrant starts with.',
     });
   }
-  if (env.MONGO_URI && mongoUriLacksCredential(env.MONGO_URI)) {
+  if (
+    usesMongo(env) &&
+    env.MONGO_URI &&
+    mongoUriLacksCredential(env.MONGO_URI)
+  ) {
     findings.push({
       store: 'mongodb',
       problem:
@@ -208,7 +226,7 @@ export function qdrantAnonymousProbe(
 export function defaultStoreAuthProbes(env: Env): StoreAuthProbes {
   const vector = (env.VECTOR_DB_TYPE ?? 'qdrant').trim().toLowerCase();
   return {
-    redis: redisAnonymousProbe(env),
+    ...(usesRedis(env) ? { redis: redisAnonymousProbe(env) } : {}),
     ...(vector === 'qdrant' ? { qdrant: qdrantAnonymousProbe(env) } : {}),
   };
 }
