@@ -238,8 +238,16 @@ async def test_an_upsert_of_code_records_whose_transaction_is_refused_is_run_aga
         assert (await arango.get_document(rid, "codeFiles"))["recordGroupId"] == new_group
 
 
-async def test_an_external_org_is_filled_and_marked(arango) -> None:
-    await world_of.external_org_is_marked(arango, LOG, lambda org: _strip_scope(arango, org))
+async def test_an_external_org_is_not_walked(arango) -> None:
+    await world_of.external_org_is_not_walked(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_many_orgs_with_nothing_pending_cost_one_pass(arango, monkeypatch) -> None:
+    await world_of.many_orgs_with_nothing_pending_cost_one_pass(arango, LOG, monkeypatch)
+
+
+async def test_several_orgs_are_filled_and_a_second_start_does_nothing(arango, monkeypatch) -> None:
+    await world_of.several_orgs_are_filled_and_a_second_start_does_nothing(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
 
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(arango, monkeypatch) -> None:

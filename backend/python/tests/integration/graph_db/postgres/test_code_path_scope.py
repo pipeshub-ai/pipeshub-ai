@@ -212,8 +212,16 @@ async def _strip(org: str) -> None:
     await _admin("UPDATE graph.nodes SET doc = doc - 'repoKey' WHERE org_id = $1 AND coll = 'recordGroups'", org)
 
 
-async def test_an_external_org_is_filled_and_marked(pg_provider) -> None:
-    await world_of.external_org_is_marked(pg_provider, LOG, _strip)
+async def test_an_external_org_is_not_walked(pg_provider) -> None:
+    await world_of.external_org_is_not_walked(pg_provider, LOG, _strip)
+
+
+async def test_many_orgs_with_nothing_pending_cost_one_pass(pg_provider, monkeypatch) -> None:
+    await world_of.many_orgs_with_nothing_pending_cost_one_pass(pg_provider, LOG, monkeypatch)
+
+
+async def test_several_orgs_are_filled_and_a_second_start_does_nothing(pg_provider, monkeypatch) -> None:
+    await world_of.several_orgs_are_filled_and_a_second_start_does_nothing(pg_provider, LOG, monkeypatch, _strip)
 
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(pg_provider, monkeypatch) -> None:

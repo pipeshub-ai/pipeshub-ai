@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import system
 from app.core.org_jobs import for_each_org
 
 if TYPE_CHECKING:
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 MARKER = "code-path-scope-v1"
-# shortcut: each batch looks for unfilled rows from the start of the org, so a batch slows as the org fills (0.3 s to 0.6 s over 130k code
+# shortcut: each batch looks for unfilled rows from the start, so a batch slows as the store fills (0.3 s to 0.6 s over 130k code
 # files, about 2.5 s near 1M; about 5 min in all, every transaction short); give the stores a keyset cursor if a run gets much longer.
 _BATCH = 5000
 _IDLE_PASSES = 100
@@ -35,28 +36,49 @@ async def scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bool:
 
 
 async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger: Logger) -> int:
-    """Backfill each org, internal and external, and mark it once none of its rows is left. Returns how many rows were updated.
+    """Backfill every organisation and mark each once none of its rows is left. Returns how many rows were updated.
 
-    Each org is filled, checked and marked on its own: an org whose backfill fails or makes no progress stays unmarked (one WARNING), and the
-    others are still marked."""
+    The cost follows the work, not the number of organisations: orgs already marked are skipped on a marker read, and the others are filled by
+    pages across all orgs (one pass over the code files, not one per org). When nothing is pending anywhere, the unmarked orgs are only marked.
+    An org the global pass cannot finish is checked on its own, stays unmarked (one WARNING), and the others are still marked.
+    Only real organisations are walked: an external organisation (a named entity or account of an org, ``parentOrgId``) holds no code files."""
     total = 0
+    unmarked: list[str] = []
 
-    async def fill(org_id: str) -> None:
-        nonlocal total
-        idle = 0
-        while True:
-            if updated := await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id):
-                total, idle = total + updated, 0
-                continue
-            # A batch can update nothing while rows remain (writers filled what it picked): done only when none is left.
-            if not await graph_provider.code_path_scope_pending(org_id=org_id):
-                break
-            idle += 1
-            if idle >= _IDLE_PASSES:
-                raise RuntimeError("code path scope backfill made no progress; it runs again at the next start")
+    async def find_unmarked(org_id: str) -> None:
         if not await scope_ready(graph_provider, org_id):
-            await graph_provider.upsert_sync_point(marker_key(org_id), {"orgId": org_id, "done": True}, CollectionNames.SYNC_POINTS.value)
+            unmarked.append(org_id)
     # A failed org list raises: the run is then not taken as done.
-    failed = await for_each_org(graph_provider, "code_path_scope_backfill", fill, logger, raise_on_error=True, external=True)
+    await for_each_org(graph_provider, "code_path_scope_scan", find_unmarked, logger, raise_on_error=True)
+    if not unmarked:
+        return 0
+
+    idle, settled = 0, False
+    try:
+        with system("code_path_scope_backfill"):
+            while True:
+                if updated := await graph_provider.backfill_code_path_scope(_BATCH):
+                    total, idle = total + updated, 0
+                    continue
+                # A batch can update nothing while rows remain (writers filled what it picked): done only when none is left.
+                if not await graph_provider.code_path_scope_pending():
+                    settled = True
+                    break
+                idle += 1
+                if idle >= _IDLE_PASSES:
+                    raise RuntimeError("code path scope backfill made no progress; it runs again at the next start")
+    except Exception as exc:
+        # The class only: an exception's text can carry user data. Each org is then judged on its own below.
+        logger.warning("code_path_scope_backfill global pass stopped error=%s", type(exc).__name__)
+
+    # Nothing pending anywhere: every unmarked org is done, with no further read of the code files. Otherwise each is asked for itself.
+    async def mark(org_id: str) -> None:
+        if org_id not in unmarked_set:
+            return
+        if not settled and await graph_provider.code_path_scope_pending(org_id=org_id):
+            raise RuntimeError("code path scope rows remain; it runs again at the next start")
+        await graph_provider.upsert_sync_point(marker_key(org_id), {"orgId": org_id, "done": True}, CollectionNames.SYNC_POINTS.value)
+    unmarked_set = set(unmarked)
+    failed = await for_each_org(graph_provider, "code_path_scope_mark", mark, logger, raise_on_error=True)
     logger.info("Code path scope backfill: %d row(s) updated, %d org(s) left unmarked", total, len(failed))
     return total

@@ -139,7 +139,7 @@ async def early_zero_backfill(g: IGraphDBProvider, logger: Any, monkeypatch: Any
     real, calls = g.backfill_code_path_scope, {"n": 0}
 
     async def first_idle(limit: int = 5000, *, org_id: str | None = None) -> int:
-        if org_id != org:
+        if org_id not in (None, org):
             return await real(limit=limit, org_id=org_id)
         calls["n"] += 1
         return 0 if calls["n"] == 1 else await real(limit=limit, org_id=org_id)
@@ -151,23 +151,87 @@ async def early_zero_backfill(g: IGraphDBProvider, logger: Any, monkeypatch: Any
     assert calls["n"] > 1 and all(f.get("connectorId") == connector for f in files), (calls, files)
 
 
-async def external_org_is_marked(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
-    """An external org's rows are filled and the org is marked, as an internal org's are."""
+async def external_org_is_not_walked(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+    """An external organisation (an account or entity of an org, with ``parentOrgId``) is not a tenant: it is not marked, and its parent is."""
     import uuid as _uuid
 
     from app.core.org_context import for_org
     from app.migrations import code_path_scope_migration as migration
     org, connector = _uuid.uuid4().hex[:24], f"conn-{_uuid.uuid4().hex[:6]}"
+    external = _uuid.uuid4().hex[:24]
     with for_org(org, job="code-path-scope-test"):
         world = await write_world(g, org, connector, 2)
-        await g.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "path-scope", "isExternal": True}],
-                                   CollectionNames.ORGS.value)
+        await g.batch_upsert_nodes([{"_key": external, "accountType": "enterprise", "isActive": True, "name": "Acme Ltd", "isExternal": True,
+                                     "parentOrgId": org}], CollectionNames.ORGS.value)
     await strip(org)
     await backfill(g, logger)
     with for_org(org, job="code-path-scope-test"):
         assert await migration.scope_ready(g, org)
         files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
     assert all(f.get("connectorId") == connector for f in files), files
+    with for_org(org, job="code-path-scope-test"):
+        assert not await g.get_sync_point(migration.marker_key(external), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+
+
+class CallCounter:
+    """Counts the backfill's two reads of the code files (each is a scan of them)."""
+
+    def __init__(self, g: IGraphDBProvider, monkeypatch: Any) -> None:  # noqa: ANN401
+        self.calls = 0
+        for name in ("backfill_code_path_scope", "code_path_scope_pending"):
+            monkeypatch.setattr(g, name, self._wrap(getattr(g, name)))
+
+    def _wrap(self, real: Any) -> Any:  # noqa: ANN401
+        async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+            self.calls += 1
+            return await real(*a, **k)
+        return counted
+
+
+async def many_orgs_with_nothing_pending_cost_one_pass(g: IGraphDBProvider, logger: Any, monkeypatch: Any, orgs: int = 30) -> None:  # noqa: ANN401
+    """With every code file scoped, the start-up backfill reads the code files once however many orgs there are (it read them once per org), marks
+    the orgs, and the next start reads them not at all."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    await backfill(g, logger)          # settle whatever other tests left in the store
+    ids = [_uuid.uuid4().hex[:24] for _ in range(orgs)]
+    for org in ids:
+        with for_org(org, job="code-path-scope-test"):
+            await g.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "many"}], CollectionNames.ORGS.value)
+    counter = CallCounter(g, monkeypatch)
+    await backfill(g, logger)
+    assert counter.calls <= 2, f"{counter.calls} reads of the code files for {orgs} orgs"
+    for org in ids:
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
+    counter.calls = 0
+    await backfill(g, logger)
+    assert counter.calls == 0, counter.calls
+
+
+async def several_orgs_are_filled_and_a_second_start_does_nothing(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
+    """Code files of several orgs lack their scope: one run fills every one and marks every org; the next start reads the code files not at all."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    connector = f"conn-{_uuid.uuid4().hex[:6]}"
+    worlds = {}
+    for org in (_uuid.uuid4().hex[:24] for _ in range(4)):
+        with for_org(org, job="code-path-scope-test"):
+            worlds[org] = await write_world(g, org, connector, 3)
+        await strip(org)
+    assert await backfill(g, logger) >= 4 * 3
+    for org, world in worlds.items():
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
+            files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
+        assert {(f.get("connectorId"), f.get("recordGroupId")) for f in files} == {(connector, code) for _, code in world["groups"]}, files
+    counter = CallCounter(g, monkeypatch)
+    assert await backfill(g, logger) == 0
+    assert counter.calls == 0, counter.calls
 
 
 async def org_with_leftovers_does_not_block_another(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401

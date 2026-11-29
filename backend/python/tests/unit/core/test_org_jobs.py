@@ -118,3 +118,11 @@ async def test_no_orgs_means_no_work(orgs, caplog) -> None:
 async def test_nothing_is_left_bound() -> None:
     _, after = await _detached(_Orgs([{"_key": "a"}]))
     assert after is None
+
+
+async def test_external_orgs_are_never_listed() -> None:
+    """An external organisation is an account or entity of an org, not a tenant: no job walks it."""
+    graph = _Orgs([{"_key": "a"}])
+    seen, _ = await _detached(graph)
+    assert [s[0] for s in seen] == ["a"]
+    assert all("is_external" not in call[2] for call in graph.calls)

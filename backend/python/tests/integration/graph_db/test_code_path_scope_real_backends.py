@@ -189,9 +189,19 @@ async def test_a_batch_that_updates_nothing_while_rows_remain_does_not_end_the_b
     await world_of.early_zero_backfill(g, LOG, monkeypatch, lambda org: strip(g, org))
 
 
-async def test_an_external_org_is_filled_and_marked(store) -> None:
+async def test_an_external_org_is_not_walked(store) -> None:
     g, strip = store
-    await world_of.external_org_is_marked(g, LOG, lambda org: strip(g, org))
+    await world_of.external_org_is_not_walked(g, LOG, lambda org: strip(g, org))
+
+
+async def test_many_orgs_with_nothing_pending_cost_one_pass(store, monkeypatch) -> None:
+    g, _ = store
+    await world_of.many_orgs_with_nothing_pending_cost_one_pass(g, LOG, monkeypatch)
+
+
+async def test_several_orgs_are_filled_and_a_second_start_does_nothing(store, monkeypatch) -> None:
+    g, strip = store
+    await world_of.several_orgs_are_filled_and_a_second_start_does_nothing(g, LOG, monkeypatch, lambda org: strip(g, org))
 
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(store, monkeypatch) -> None:
