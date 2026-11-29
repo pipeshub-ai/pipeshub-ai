@@ -6173,6 +6173,13 @@
           "unreachable": "Licenční web není z tohoto serveru dostupný. Získejte klíč na webu a vložte ho níže.",
           "no_address": "Než spustíte zkušební verzi nebo nakoupíte, nastavte FRONTEND_PUBLIC_URL na webovou adresu, kterou otevírají vaši uživatelé, a restartujte.",
           "no_checkout": "Z této instalace nebyl zahájen žádný nákup. Pokud jste zaplatili, klíč přijde e-mailem; vložte ho níže.",
+          "disposable_email": "Klíče se neposílají na jednorázové e-mailové adresy. Použijte pracovní e-mail.",
+          "local_address": "Placená licence potřebuje webovou adresu, kterou otevírají vaši uživatelé, ne místní adresu jako localhost. Nastavte na ni FRONTEND_PUBLIC_URL a restartujte.",
+          "invalid_email": "Zadejte platnou e-mailovou adresu.",
+          "return_url_mismatch": "Webová adresa této instalace neodpovídá adrese, na kterou se vrací po platbě. Zkontrolujte FRONTEND_PUBLIC_URL a restartujte.",
+          "other_install": "Tento e-mail je kontaktem jiné instalace. Použijte jiný e-mail, nebo kontaktujte PipesHub.",
+          "not_self_serve": "Tento e-mail patří organizaci, která nakupuje na základě podepsané smlouvy. Pro přidání uživatelů kontaktujte PipesHub.",
+          "checkout_closed": "Tato platba byla uzavřena bez zaplacení. Spusťte nákup znovu.",
           "generic": "Něco se pokazilo. Zkuste to znovu."
         }
       }

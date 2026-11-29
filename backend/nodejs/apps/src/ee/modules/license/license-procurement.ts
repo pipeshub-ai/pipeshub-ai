@@ -12,6 +12,8 @@ import {
   HttpError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
+import type { EncryptionService } from '../../../libs/encryptor/encryptor';
+import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { configPaths } from '../../../modules/configuration_manager/paths/paths';
 import { PUBLIC_URL_ENV } from './license-binding';
@@ -112,28 +114,52 @@ function installUrl(): string {
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && value.length <= MAX_ID_LENGTH;
 
-/** The usage-metrics install id when there is one, read like the metrics service reads it; null otherwise. */
-async function metricsInstallId(store: LicenseStore): Promise<string | null> {
-  try {
-    const config = (await store.read(configPaths.metricsCollection)) as {
-      installId?: unknown;
-    } | null;
-    return isId(config?.installId) ? config.installId : null;
-  } catch {
-    return null;
-  }
+/** Reads the usage-metrics config: null when absent. A store failure throws, so it never passes for absent. */
+export type MetricsConfigReader = () => Promise<unknown>;
+
+/**
+ * The usage-metrics config read as the metrics service reads it
+ * (`TelemetryService.getConfig`): a value that does not decrypt may predate
+ * encryption and is read as it is; text that is not JSON counts as absent,
+ * which is when the metrics service writes a fresh config too.
+ */
+export function metricsConfigReader(
+  kv: Pick<KeyValueStoreService, 'get'>,
+  encryption: Pick<EncryptionService, 'decrypt'>,
+): MetricsConfigReader {
+  return async () => {
+    const raw = await kv.get<string>(configPaths.metricsCollection);
+    if (raw === null || raw === '') return null;
+    let text: string;
+    try {
+      text = encryption.decrypt(raw);
+    } catch {
+      text = raw;
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
  * This install's identifier, kept once made so it never changes: the
  * install's existing one (from usage metrics) if it has one, else a new UUID.
+ * A failed read fails the request rather than making an id that would never
+ * match the existing one.
  * shortcut: read then write, so two first calls at the same moment can each
  * send a different id once; both are admin button presses.
  */
-export async function installId(store: LicenseStore): Promise<string> {
+export async function installId(
+  store: LicenseStore,
+  metricsConfig: MetricsConfigReader,
+): Promise<string> {
   const stored = await store.read(INSTALL_ID_KEY);
   if (isId(stored)) return stored;
-  const id = (await metricsInstallId(store)) ?? randomUUID();
+  const metrics = (await metricsConfig()) as { installId?: unknown } | null;
+  const id = isId(metrics?.installId) ? metrics.installId : randomUUID();
   await store.write(INSTALL_ID_KEY, id);
   return id;
 }
@@ -190,6 +216,7 @@ const keyOf = (answer: unknown): unknown => {
 /** Sends the verification code to the email. Refused once any key was installed here: a trial is for a new install. */
 export async function startTrial(
   store: LicenseStore,
+  metricsConfig: MetricsConfigReader,
   body: unknown,
 ): Promise<{ requestId: unknown; expiresAt: unknown }> {
   const { email: address } = parse(trialStartBody, body);
@@ -205,7 +232,7 @@ export async function startTrial(
   const answer = (await call('trial/start', {
     email: address,
     installUrl: installUrl(),
-    installId: await installId(store),
+    installId: await installId(store, metricsConfig),
   })) as { requestId?: unknown; expiresAt?: unknown };
   return { requestId: answer.requestId, expiresAt: answer.expiresAt };
 }
@@ -230,6 +257,7 @@ export async function quote(
 /** Starts a Stripe checkout; keeps the claim token here and gives the browser only the checkout address. */
 export async function startCheckout(
   store: LicenseStore,
+  metricsConfig: MetricsConfigReader,
   body: unknown,
 ): Promise<{ checkoutUrl: string }> {
   const { email: address, seats: count } = parse(checkoutBody, body);
@@ -238,7 +266,7 @@ export async function startCheckout(
     email: address,
     seats: count,
     installUrl: url,
-    installId: await installId(store),
+    installId: await installId(store, metricsConfig),
     returnUrl: `${url}/workspace/license`,
     ...(await graceEndsAt(store)),
   })) as { checkoutUrl?: unknown; claimToken?: unknown };

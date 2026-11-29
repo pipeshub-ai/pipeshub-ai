@@ -146,13 +146,22 @@ describe('License page: the 14-day trial', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
   });
 
-  it("keeps the site's sentence for a reason it does not word, such as a disposable address", async () => {
-    api.startTrial.mockRejectedValue(refusal('disposable_email', 'Use a work address.'));
+  it("keeps the site's sentence for a reason it does not word", async () => {
+    api.startTrial.mockRejectedValue(refusal('some_new_reason', 'Words from the site.'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'admin@example.com');
+    click('Send code');
+    expect((await screen.findByRole('alert')).textContent).toBe('Words from the site.');
+  });
+
+  it('words a disposable address in the page language', async () => {
+    api.startTrial.mockRejectedValue(refusal('disposable_email', 'English words from the site.'));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
     type('Work email', 'someone@mailinator.com');
     click('Send code');
-    expect((await screen.findByRole('alert')).textContent).toBe('Use a work address.');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/throwaway email addresses/);
   });
 
   it.each([

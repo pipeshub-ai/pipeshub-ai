@@ -59,10 +59,12 @@ import {
 import {
   claimCheckout,
   forgetCheckout,
+  metricsConfigReader,
   quote,
   startCheckout,
   startTrial,
   verifyTrial,
+  type MetricsConfigReader,
 } from './license-procurement';
 import {
   installLicense,
@@ -111,6 +113,18 @@ const configuredStore = (): LicenseStore => {
 /** Replaces the configured store (tests); null opens the configured one again on next use. */
 export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
+};
+let metrics: MetricsConfigReader | null = null;
+/** The usage-metrics config, opened on first use like the store. */
+const defaultMetricsConfig: MetricsConfigReader = () => {
+  if (!metrics) {
+    const config = loadConfigurationManagerConfig();
+    metrics = metricsConfigReader(
+      KeyValueStoreService.getInstance(config),
+      EncryptionService.getInstance(config.algorithm, config.secretKey),
+    );
+  }
+  return metrics();
 };
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
 const defaultStore: LicenseStore = {
@@ -322,6 +336,7 @@ async function noticeSeats(
 export function createLicenseRouter(
   container: Container,
   licenseStore: LicenseStore = defaultStore,
+  metricsConfig: MetricsConfigReader = defaultMetricsConfig,
 ): Router {
   const router = Router();
   // Resolved per request, so mounting needs nothing from the container yet.
@@ -427,12 +442,16 @@ export function createLicenseRouter(
     install((body as { license?: unknown } | undefined)?.license, 'paste'),
   );
   // The procurement site, server to server, only when an admin presses Start trial or Buy.
-  adminPost('/trial/start', (body) => startTrial(licenseStore, body));
+  adminPost('/trial/start', (body) =>
+    startTrial(licenseStore, metricsConfig, body),
+  );
   adminPost('/trial/verify', async (body) =>
     install(await verifyTrial(body), 'trial'),
   );
   adminPost('/quote', (body) => quote(licenseStore, body));
-  adminPost('/checkout', (body) => startCheckout(licenseStore, body));
+  adminPost('/checkout', (body) =>
+    startCheckout(licenseStore, metricsConfig, body),
+  );
   adminPost('/checkout/claim', async (body) => {
     const claimed = await claimCheckout(licenseStore, body);
     // `claim`, not `status`: the install result's `status` is the licence view.

@@ -5987,6 +5987,13 @@
           "unreachable": "No se puede acceder al sitio de licencias desde este servidor. Consigue una clave en el sitio web y pégala abajo.",
           "no_address": "Configura FRONTEND_PUBLIC_URL con la dirección web que abren tus usuarios y reinicia antes de iniciar una prueba o comprar.",
           "no_checkout": "No se ha iniciado ninguna compra desde esta instalación. Si has pagado, la clave llegará por correo; pégala abajo.",
+          "disposable_email": "Las claves no se envían a direcciones de correo desechables. Usa tu correo del trabajo.",
+          "local_address": "Una licencia de pago necesita la dirección web que abren tus usuarios, no una local como localhost. Configura FRONTEND_PUBLIC_URL con esa dirección y reinicia.",
+          "invalid_email": "Introduce una dirección de correo válida.",
+          "return_url_mismatch": "La dirección web de esta instalación no coincide con la dirección a la que vuelve tras el pago. Revisa FRONTEND_PUBLIC_URL y reinicia.",
+          "other_install": "Este correo es el contacto de otra instalación. Usa otro correo o contacta con PipesHub.",
+          "not_self_serve": "Este correo pertenece a una organización que compra con un acuerdo firmado. Contacta con PipesHub para añadir usuarios.",
+          "checkout_closed": "Este pago se cerró sin completarse. Vuelve a iniciar la compra.",
           "generic": "Algo ha salido mal. Inténtalo de nuevo."
         }
       }

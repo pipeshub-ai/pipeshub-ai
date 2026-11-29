@@ -5962,6 +5962,13 @@
           "unreachable": "此伺服器無法連線至授權網站。請改從網站取得金鑰並貼到下方。",
           "no_address": "開始試用或購買前，請將 FRONTEND_PUBLIC_URL 設為使用者開啟的網址，然後重新啟動。",
           "no_checkout": "此安裝未發起任何購買。若已付款，金鑰會透過電子郵件寄送；請將其貼到下方。",
+          "disposable_email": "不會將金鑰寄到拋棄式電子郵件地址。請使用工作電子郵件。",
+          "local_address": "付費授權需要使用者開啟的網址，而不是 localhost 之類的本機位址。請將 FRONTEND_PUBLIC_URL 設為該網址並重新啟動。",
+          "invalid_email": "請輸入有效的電子郵件地址。",
+          "return_url_mismatch": "此安裝的網址與付款後返回的位址不一致。請檢查 FRONTEND_PUBLIC_URL 並重新啟動。",
+          "other_install": "此電子郵件是另一個安裝的聯絡人。請使用其他電子郵件，或聯絡 PipesHub。",
+          "not_self_serve": "此電子郵件屬於依已簽署合約購買的組織。如需新增使用者，請聯絡 PipesHub。",
+          "checkout_closed": "此付款未完成即已關閉。請重新開始購買。",
           "generic": "發生錯誤。請再試一次。"
         }
       }

@@ -975,6 +975,16 @@ components:
         startDate: { type: string, format: date-time }
         endDate: { type: string, format: date-time }
         graceEndsAt: { type: string, format: date-time }
+    LicenseInstallResult:
+      type: object
+      required: [installed, alreadyInstalled, status]
+      properties:
+        installed:
+          type: boolean
+        alreadyInstalled:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/LicenseStatus'
     LicenseStatus:
       type: object
       additionalProperties: false
@@ -30216,6 +30226,30 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    LicenseUnauthorized:
+      description: Unauthorized - Valid bearer token required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNotAdmin:
+      description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`). Nothing is sent to the procurement site."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseProcurementRateLimited:
+      description: The procurement site's rate limit (per address and per install); `reasonCode` as it sent it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseProcurementUnreachable:
+      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable. A key can still be got on its website and installed with `POST /license`."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     StoreUnavailable:
       description: >-
         The database could not answer just now (the graph store, or the config store on a read, lost its connection,
@@ -42113,6 +42147,344 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RateLimitErrorResponse'
+  /license/trial/start:
+    post:
+      tags:
+        - Organizations
+      summary: Start a 14-day trial
+      description: |
+        Asks the procurement site, server to server, to email a 6-digit code to the address. Sends the address,
+        this install's web address (`FRONTEND_PUBLIC_URL`) and its install id. Refused without calling the site
+        when any licence key was ever installed here. Nothing is sent to the procurement site except through
+        this route and the other `/license` trial and purchase routes, each pressed by an admin.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The address to email the code to.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+      responses:
+        '200':
+          description: The code was emailed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestId, expiresAt]
+                properties:
+                  requestId:
+                    type: string
+                    description: Pass to `POST /license/trial/verify` with the code.
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    description: When the code stops working (10 minutes).
+        '400':
+          description: "A malformed body, or `reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "No trial for this install. `reasonCode`: `domain_used`, `email_used`, `install_used` or `install_licensed`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "The address was refused. `reasonCode`: `disposable_email` or `invalid_email`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseProcurementRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseProcurementUnreachable'
+  /license/trial/verify:
+    post:
+      tags:
+        - Organizations
+      summary: Verify the trial code and install the trial key
+      description: |
+        Sends the code to the procurement site; the trial key it answers with is installed exactly as
+        `POST /license` installs a pasted key, so a key that fails its checks is refused the same way.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: verifyLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The request from `POST /license/trial/start` and the code from the email.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, code]
+              properties:
+                requestId:
+                  type: string
+                  maxLength: 255
+                code:
+                  type: string
+                  pattern: '^\d{6}$'
+      responses:
+        '200':
+          description: The trial key is installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseInstallResult'
+        '400':
+          description: "A malformed body; the code was refused (`reasonCode` `wrong_code`, `expired` or `too_many_tries`); or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '429':
+          $ref: '#/components/responses/LicenseProcurementRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseProcurementUnreachable'
+  /license/quote:
+    post:
+      tags:
+        - Organizations
+      summary: Price a licence
+      description: |
+        The procurement site's list price for a number of users for one year, for this install's web address,
+        with the launch offer when it applies. Sends the upgrade grace end while it runs.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: quoteLicense
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: How many users to price.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 100000
+      responses:
+        '200':
+          description: The price
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [seats, chargedSeats, unlimited, listCents, discountCents, totalCents, currency, launchOffer]
+                properties:
+                  seats:
+                    type: integer
+                  chargedSeats:
+                    type: integer
+                    description: At least the 10-user minimum.
+                  unlimited:
+                    type: boolean
+                  listCents:
+                    type: integer
+                  discountCents:
+                    type: integer
+                  totalCents:
+                    type: integer
+                  currency:
+                    type: string
+                    example: usd
+                  launchOffer:
+                    type: boolean
+        '400':
+          description: "A malformed body, or `reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '429':
+          $ref: '#/components/responses/LicenseProcurementRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseProcurementUnreachable'
+  /license/checkout:
+    post:
+      tags:
+        - Organizations
+      summary: Start buying a licence
+      description: |
+        Opens a Stripe checkout on the procurement site for one year. The claim token it answers with is kept in
+        this install's configuration store, never sent to the browser; the browser gets only `checkoutUrl`.
+        Stripe returns to `/workspace/license?checkout=done&session_id=…` (or `?checkout=cancelled`).
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: "The buyer's email and how many users to buy."
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, seats]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                  description: Where the receipt and the key are emailed.
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 100000
+      responses:
+        '200':
+          description: Send the browser to the checkout
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkoutUrl]
+                additionalProperties: false
+                properties:
+                  checkoutUrl:
+                    type: string
+                    format: uri
+                    description: An https address.
+        '400':
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set); or the site refused the request: `local_address` (a loopback or local web address cannot buy), `return_url_mismatch` or `not_self_serve`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "No purchase now. `reasonCode`: `install_licensed` (already bought in the paid year), `other_install` or `not_self_serve`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "The address was refused. `reasonCode`: `local_address`, `invalid_email` or `disposable_email`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseProcurementRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseProcurementUnreachable'
+  /license/checkout/claim:
+    post:
+      tags:
+        - Organizations
+      summary: Claim and install the purchased key
+      description: |
+        Asks the procurement site for the key of the checkout Stripe returned from, with the claim token kept
+        here. `pending` while Stripe has not confirmed payment (an invoice); the key is also emailed. Once
+        issued, the key is installed as `POST /license` installs one and the claim token is removed.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: claimLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The Stripe checkout session to claim.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId:
+                  type: string
+                  maxLength: 255
+                  description: The `session_id` Stripe put on the return address.
+      responses:
+        '200':
+          description: Pending, or issued and installed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [claim]
+                    additionalProperties: false
+                    properties:
+                      claim:
+                        type: string
+                        enum: [pending]
+                  - allOf:
+                      - $ref: '#/components/schemas/LicenseInstallResult'
+                      - type: object
+                        required: [claim]
+                        properties:
+                          claim:
+                            type: string
+                            enum: [issued]
+        '400':
+          description: "A malformed body, or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `no_checkout`: no purchase was started from this install; or the procurement site found no purchase for this session and token."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "`reasonCode` `checkout_closed`: the checkout expired or its payment failed."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseProcurementRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseProcurementUnreachable'
   /org:
     post:
       tags:

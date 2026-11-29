@@ -18,6 +18,7 @@ import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/lic
 import {
   CHECKOUT_KEY,
   INSTALL_ID_KEY,
+  metricsConfigReader,
   PROCUREMENT_API_URL_ENV,
 } from '../../../../src/ee/modules/license/license-procurement';
 import {
@@ -53,6 +54,23 @@ class MemoryStore implements LicenseStore {
   }
 }
 
+/** Encryption as the store applies it, reduced to a marker: anything without it fails to decrypt, like a value from before encryption. */
+const encryption = {
+  decrypt(value: string): string {
+    if (!value.startsWith('enc:')) throw new Error('not encrypted');
+    return value.slice(4);
+  },
+};
+const encrypted = (value: unknown): string => `enc:${JSON.stringify(value)}`;
+
+/** The key-value store's `get` for the metrics key only. */
+const fakeKv = (value: () => string | null, down: () => boolean) => ({
+  get: async <T>(key: string): Promise<T | null> => {
+    if (down()) throw new Error('key-value store unavailable');
+    return (key === configPaths.metricsCollection ? value() : null) as T | null;
+  },
+});
+
 /** What the fake procurement site answers next, per path; the default is a 500. */
 type Reply = { status: number; body: unknown };
 
@@ -73,6 +91,9 @@ describe('licence: trial and purchase through the procurement site', () => {
   let restoreKeys: () => void;
   let previous: Record<string, string | undefined>;
   let store: MemoryStore;
+  /** The usage-metrics value as kept in the key-value store; `kvDown` makes every read throw. */
+  let metricsValue: string | null;
+  let kvDown: boolean;
   let caller: Record<string, unknown>;
   let replies: Record<string, Reply>;
   let calls: { path: string; body: Record<string, unknown> }[];
@@ -117,7 +138,20 @@ describe('licence: trial and purchase through the procurement site', () => {
         next();
       },
     } as never);
-    app.use('/api/v1/license', createLicenseRouter(container, store));
+    app.use(
+      '/api/v1/license',
+      createLicenseRouter(
+        container,
+        store,
+        metricsConfigReader(
+          fakeKv(
+            () => metricsValue,
+            () => kvDown,
+          ),
+          encryption,
+        ),
+      ),
+    );
     app.use(sendError);
     const server = app.listen(0);
     try {
@@ -178,6 +212,8 @@ describe('licence: trial and purchase through the procurement site', () => {
     process.env[PUBLIC_URL_ENV] = ADDRESS;
     process.env[PROCUREMENT_API_URL_ENV] = procurementUrl;
     store = new MemoryStore();
+    metricsValue = null;
+    kvDown = false;
     caller = { userId: 'admin', orgId: 'org' };
     replies = {};
     calls = [];
@@ -215,17 +251,45 @@ describe('licence: trial and purchase through the procurement site', () => {
       expect(calls[1]?.body.installId).to.equal(id);
     });
 
-    it("uses the install's existing usage-metrics id when it has one", async () => {
-      await store.write(configPaths.metricsCollection, {
-        installId: 'existing-install-id',
-      });
+    it("uses the install's existing usage-metrics id, encrypted or kept from before encryption", async () => {
+      replies['trial/start'] = {
+        status: 200,
+        body: { requestId: 'req_1', expiresAt: 'x' },
+      };
+      for (const value of [
+        encrypted({ installId: 'existing-install-id' }),
+        JSON.stringify({ installId: 'existing-install-id' }),
+      ]) {
+        store = new MemoryStore();
+        metricsValue = value;
+        await route('trial/start', { email: 'admin@example.com' });
+        expect(calls.at(-1)?.body.installId).to.equal('existing-install-id');
+        expect(await store.read(INSTALL_ID_KEY)).to.equal(
+          'existing-install-id',
+        );
+      }
+    });
+
+    it('makes a new id when the metrics config has no install id', async () => {
+      metricsValue = encrypted({ enableMetricCollection: 'false' });
       replies['trial/start'] = {
         status: 200,
         body: { requestId: 'req_1', expiresAt: 'x' },
       };
       await route('trial/start', { email: 'admin@example.com' });
-      expect(calls[0]?.body.installId).to.equal('existing-install-id');
-      expect(await store.read(INSTALL_ID_KEY)).to.equal('existing-install-id');
+      expect(calls[0]?.body.installId).to.match(UUID);
+    });
+
+    it('fails, and keeps no id, when the metrics config cannot be read', async () => {
+      kvDown = true;
+      for (const [path, body] of [
+        ['trial/start', { email: 'admin@example.com' }],
+        ['checkout', { email: 'admin@example.com', seats: 10 }],
+      ] as const) {
+        expect((await route(path, body)).status, path).to.equal(500);
+      }
+      expect(await store.read(INSTALL_ID_KEY)).to.equal(null);
+      expect(calls).to.deep.equal([]);
     });
 
     for (const reason of [
@@ -298,6 +362,42 @@ describe('licence: trial and purchase through the procurement site', () => {
       const closed = await route('trial/start', { email: 'admin@example.com' });
       expect(closed.status).to.equal(502);
       expect(closed.json.reasonCode).to.equal('unreachable');
+    });
+  });
+
+  describe('the usage-metrics config reader', () => {
+    const read = (value: string | null, down = false) =>
+      metricsConfigReader(
+        fakeKv(
+          () => value,
+          () => down,
+        ),
+        encryption,
+      )();
+
+    it('reads an encrypted value and one kept from before encryption alike', async () => {
+      expect(await read(encrypted({ installId: 'a' }))).to.deep.equal({
+        installId: 'a',
+      });
+      expect(await read('{"installId":"a"}')).to.deep.equal({
+        installId: 'a',
+      });
+    });
+
+    it('answers null when nothing is kept or the text is not JSON', async () => {
+      expect(await read(null)).to.equal(null);
+      expect(await read('')).to.equal(null);
+      expect(await read('not json')).to.equal(null);
+    });
+
+    it('throws when the store cannot be read, so absent is never assumed', async () => {
+      let failed = false;
+      try {
+        await read(null, true);
+      } catch {
+        failed = true;
+      }
+      expect(failed).to.equal(true);
     });
   });
 

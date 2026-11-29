@@ -6003,6 +6003,13 @@
           "unreachable": "The license site couldn't be reached from this server. Get a key on the website instead and paste it below.",
           "no_address": "Set FRONTEND_PUBLIC_URL to the web address your users open, then restart, before starting a trial or buying.",
           "no_checkout": "No purchase was started from this installation. If you paid, the key will arrive by email; paste it below.",
+          "disposable_email": "Keys aren't sent to throwaway email addresses. Use your work email.",
+          "local_address": "A paid license needs the web address your users open, not a local one such as localhost. Set FRONTEND_PUBLIC_URL to that address and restart.",
+          "invalid_email": "Enter a valid email address.",
+          "return_url_mismatch": "This installation's web address doesn't match the address it returns to after payment. Check FRONTEND_PUBLIC_URL and restart.",
+          "other_install": "This email is the contact for another installation. Use another email, or contact PipesHub.",
+          "not_self_serve": "This email belongs to an organization that buys under a signed agreement. Contact PipesHub to add users.",
+          "checkout_closed": "This checkout closed without payment. Start the purchase again.",
           "generic": "Something went wrong. Try again."
         }
       }

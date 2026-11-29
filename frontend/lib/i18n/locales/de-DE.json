@@ -5913,6 +5913,13 @@
           "unreachable": "Die Lizenzseite ist von diesem Server aus nicht erreichbar. Holen Sie sich stattdessen einen Schlüssel auf der Website und fügen Sie ihn unten ein.",
           "no_address": "Setzen Sie FRONTEND_PUBLIC_URL auf die Webadresse, die Ihre Benutzer öffnen, und starten Sie neu, bevor Sie eine Testversion starten oder kaufen.",
           "no_checkout": "Von dieser Installation wurde kein Kauf gestartet. Wenn Sie bezahlt haben, kommt der Schlüssel per E-Mail; fügen Sie ihn unten ein.",
+          "disposable_email": "Schlüssel werden nicht an Wegwerf-E-Mail-Adressen gesendet. Verwenden Sie Ihre geschäftliche E-Mail-Adresse.",
+          "local_address": "Eine bezahlte Lizenz braucht die Webadresse, die Ihre Benutzer öffnen, keine lokale wie localhost. Setzen Sie FRONTEND_PUBLIC_URL auf diese Adresse und starten Sie neu.",
+          "invalid_email": "Geben Sie eine gültige E-Mail-Adresse ein.",
+          "return_url_mismatch": "Die Webadresse dieser Installation passt nicht zur Adresse, zu der sie nach der Zahlung zurückkehrt. Prüfen Sie FRONTEND_PUBLIC_URL und starten Sie neu.",
+          "other_install": "Diese E-Mail-Adresse ist der Kontakt für eine andere Installation. Verwenden Sie eine andere E-Mail-Adresse oder wenden Sie sich an PipesHub.",
+          "not_self_serve": "Diese E-Mail-Adresse gehört zu einer Organisation, die über einen unterzeichneten Vertrag kauft. Wenden Sie sich an PipesHub, um Benutzer hinzuzufügen.",
+          "checkout_closed": "Dieser Bezahlvorgang wurde ohne Zahlung geschlossen. Starten Sie den Kauf erneut.",
           "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
         }
       }

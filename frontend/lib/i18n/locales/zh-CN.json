@@ -5962,6 +5962,13 @@
           "unreachable": "此服务器无法连接许可证网站。请改为在网站上获取密钥并粘贴到下方。",
           "no_address": "开始试用或购买前，请将 FRONTEND_PUBLIC_URL 设置为用户打开的网址，然后重启。",
           "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
+          "disposable_email": "不会向临时邮箱发送密钥。请使用工作邮箱。",
+          "local_address": "付费许可证需要用户打开的网址，而不是 localhost 之类的本地地址。请将 FRONTEND_PUBLIC_URL 设置为该地址并重启。",
+          "invalid_email": "请输入有效的邮箱地址。",
+          "return_url_mismatch": "此安装的网址与付款后返回的地址不一致。请检查 FRONTEND_PUBLIC_URL 并重启。",
+          "other_install": "此邮箱是另一个安装的联系人。请使用其他邮箱，或联系 PipesHub。",
+          "not_self_serve": "此邮箱属于按已签署协议购买的组织。如需添加用户，请联系 PipesHub。",
+          "checkout_closed": "此付款未完成即已关闭。请重新开始购买。",
           "generic": "出了点问题。请重试。"
         }
       }
