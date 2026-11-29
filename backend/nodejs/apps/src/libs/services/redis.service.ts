@@ -292,10 +292,16 @@ export class InProcessCacheService implements ICacheService {
     value: unknown,
     options: CacheOptions = {},
   ): Promise<boolean> {
-    if (this.live(this.key(key, options.namespace)) !== undefined) {
-      return Promise.resolve(false);
-    }
-    return this.set(key, value, options).then(() => true);
+    // Serialized before the check, so nothing runs between the check and the write.
+    const serialized = JSON.stringify(value);
+    const k = this.key(key, options.namespace);
+    if (this.live(k) !== undefined) return Promise.resolve(false);
+    this.sweep();
+    this.entries.set(k, {
+      value: serialized,
+      expiresAt: Date.now() + (options.ttl ?? this.defaultTTL) * 1000,
+    });
+    return Promise.resolve(true);
   }
 
   /** INCR whose expiry is set when the counter is created; later increments do not extend it (RedisService.increment refreshes the TTL on every call). */
