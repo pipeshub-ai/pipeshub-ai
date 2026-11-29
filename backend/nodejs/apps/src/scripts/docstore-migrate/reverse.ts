@@ -707,7 +707,8 @@ export async function endMove(
       note: released,
       unfinished: unfinishedJob({
         why: errText(e),
-        open,
+        // every carrier let go and the release saved its emptied list: a rollback run again ends the job too (resumeRelease)
+        open: open || releaseHeld(js.progress) !== '',
         unsaved,
         saved,
         after: o.after,

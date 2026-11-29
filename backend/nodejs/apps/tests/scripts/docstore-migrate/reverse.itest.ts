@@ -496,6 +496,43 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       }
     });
 
+    it('every carrier lets go but the job cannot be finished: the saved release ends it on a rollback run again, nothing by hand', async () => {
+      const calls: string[] = [];
+      const carrier: Carrier = {
+        name: 'qa-lets-go',
+        reason: 'test: lets go at once',
+        collections: [],
+        fields: {},
+        tables: ['identity.users'],
+        write: async () => undefined,
+        remove: async () => undefined,
+        expected: () => [],
+        actual: async () => new Map(),
+        restore: async () => ({ written: 0, removed: 0 }),
+        clear: async () => undefined,
+        async released() {
+          calls.push('released');
+        },
+      };
+      (CARRIERS as Carrier[]).push(carrier);
+      try {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await run(['rollback', '--online', '--fail-at', 'finalize-checkpoint'], ONLINE);
+        expect(r.code).to.equal(0);
+        expect(r.out.message).to.contain('job record could not be finished').and.to.contain('its release is recorded');
+        expect(r.out.message).to.not.contain('by hand');
+        expect((await JobState.current(w.rt))?.progress.release).to.deep.equal({ pending: [], end: true });
+        const again = await run(['rollback']);
+        expect(again.code, JSON.stringify(again.out)).to.equal(0);
+        expect(again.out).to.include({ ok: true, mode: 'released' });
+        expect(calls, 'the carrier ran once').to.deep.equal(['released']);
+        expect(await JobState.current(w.rt), 'the job ended').to.equal(null);
+      } finally {
+        (CARRIERS as Carrier[]).splice(CARRIERS.indexOf(carrier), 1);
+      }
+    });
+
     const holding = (name: string, ok: () => boolean, calls: string[]): Carrier => ({
       name,
       reason: 'test: lets go when told to',
