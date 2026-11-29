@@ -229,12 +229,16 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
         .to.contain('run `rollback` again')
         .and.not.contain('reset --yes');
       expect(r.message).to.not.contain('end the job and');
+      expect(r.message).to.not.contain('by hand');
     });
 
     it('a list the release saved itself: unchanged (the job stays open for the retry)', () => {
       expect(unfinishedJob({ ...base, open: true, saved: false })).to.include({
         ok: true,
       });
+      expect(
+        unfinishedJob({ ...base, open: true, saved: false }).message,
+      ).to.not.contain('by hand');
       expect(
         unfinishedJob({ ...base, open: false, saved: false, released: '' })
           .message,

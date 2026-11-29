@@ -664,9 +664,11 @@ export function unfinishedJob(o: {
   released: string;
 }): { ok: boolean; message: string } {
   const lost = o.unsaved !== undefined && !o.saved;
+  // A recorded open release: the rollback run again ends the job and removes the markers, so nothing is to be done by hand.
+  const resumes = o.open && !lost;
   return {
     ok: !(lost && o.unsaved?.left === true),
-    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}`,
+    message: `MongoDB is the store again at a new epoch and PostgreSQL is closed, but the job record could not be finished (${o.why}): ${resumes ? "its release is recorded, and the rollback run again that finishes it ends the job and removes the follower's markers; roll" : `${lost || !o.open ? 'end the job and ' : ''}remove the follower's markers by hand, then roll`} the application back to DOC_STORE=mongo now.${o.after}${lost ? (o.unsaved?.note ?? '') : o.released}`,
   };
 }
 
