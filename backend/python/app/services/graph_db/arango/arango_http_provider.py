@@ -362,6 +362,8 @@ from app.utils.user_messages import action_failed, folder_in_trash
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
+    from app.services.graph_db.copy_fence import CopyFence
+
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
 MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth is capped at this value)
@@ -26868,11 +26870,26 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="find_next_queued_duplicate")
             return None
 
+    async def _copy_fence_holds(self, source_doc: str, target_doc: str, fence: CopyFence, transaction: str | None) -> bool:
+        """Both records exist and hold the revisions the fence names."""
+        rows = await self.http_client.execute_aql(
+            """
+            FOR r IN [@source_doc, @target_doc]
+                LET d = DOCUMENT(r)
+                RETURN d == null ? null : (d.contentRev || "")
+            """,
+            {"source_doc": source_doc, "target_doc": target_doc},
+            txn_id=transaction,
+        )
+        return list(rows or []) == [fence.source_rev, fence.target_rev]
+
     async def copy_document_relationships(
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -26882,6 +26899,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_key: Key/ID of the source document
             target_key: Key/ID of the target document
             transaction: Optional transaction ID
+            fence: the edges are read only while the target holds ``fence.target_rev`` and the source
+                ``fence.source_rev``; both are read again after the writes, and when either moved the edges this call
+                added are removed again and False is returned
 
         Returns:
             True if successful, False otherwise
@@ -26900,6 +26920,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_doc = f"{CollectionNames.RECORDS.value}/{source_key}"
             target_doc = f"{CollectionNames.RECORDS.value}/{target_key}"
 
+            written: list[tuple[str, list[dict]]] = []
+            fence_aql = (
+                """LET held = (
+                    FOR r IN [@source_doc, @target_doc]
+                        LET d = DOCUMENT(r)
+                        RETURN d == null ? null : (d.contentRev || "")
+                )
+                FILTER held[0] == @source_rev AND held[1] == @target_rev
+                """
+                if fence is not None else ""
+            )
             for collection in edge_collections:
                 # Find all edges from source document
                 query = f"""
@@ -26911,6 +26942,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 )
                 FOR edge IN {collection}
                     FILTER edge._from == @source_doc
+                    {fence_aql}
                     FILTER edge._to NOT IN present
                     RETURN {{
                         from: edge._from,
@@ -26922,6 +26954,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 """
 
                 bind_vars = {"source_doc": source_doc, "target_doc": target_doc}
+                if fence is not None:
+                    bind_vars |= {"source_rev": fence.source_rev, "target_rev": fence.target_rev}
                 edges = await self.http_client.execute_aql(query, bind_vars, txn_id=transaction)
 
                 if edges:
@@ -26941,12 +26975,19 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         }
                         for edge in edges
                     ]
+                    written.append((collection, new_edges))
                     await self.batch_create_edges(new_edges, collection, transaction=transaction)
 
                     self.logger.debug(
                         f"✅ Copied {len(edges)} edges from {collection}"
                     )
 
+            if fence is not None and not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+                # A record moved to another revision while the edges were written: take back what this call added (the read left
+                # out every edge the target already had), so the copy has none of the other revision's edges and stays owed.
+                for collection, edges in written:
+                    await self.batch_delete_edges(edges, collection, transaction=transaction)
+                return False
             self.logger.debug(f"✅ Successfully copied all relationships from {source_key} to {target_key}")
             return True
 

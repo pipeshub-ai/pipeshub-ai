@@ -27,6 +27,7 @@ from app.modules.pipeline.stages.record_io import (
     with_classification,
 )
 from app.modules.transformers.stored_write import SidecarWrite
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.indexing_timing import stage
 from app.utils.llm import indexing_model_identity, load_ai_models
@@ -214,12 +215,26 @@ class GraphClassifyIO(RecordStageIO):
             return False
         metadata = SemanticMetadata.model_validate_json(output)
         resolution = EntityResolution.from_snapshot(org_of(document) or job.org_id, snapshot) if snapshot is not None else None
+        if resolution is not None:
+            await self._restore_missing_nodes(resolution)
         return await self.extend_to(job, record_id, metadata, resolution)
 
+    async def _restore_missing_nodes(self, resolution: Any) -> None:  # noqa: ANN401
+        """A snapshot names canonical nodes by key; one that has been removed since it was kept (a taxonomy node is deleted when no record
+        refers to it any more) is written again under the same key, as the resolver wrote it the first time. The copy's links to it are
+        written in the same pass, so the node is referred to again. Without this the link is skipped (an edge needs both ends) while the settle
+        reports success. A read that fails raises, and the copy stays owed."""
+        for entity in resolution.entries.values():
+            if await self._graph.get_document(entity.key, entity.kind.collection, raise_on_error=True) is None:
+                entity.is_new = True
+
     async def copy_from_twin(self, job: StageJob, twin_id: str, copy_id: str) -> bool:
-        """A revision kept before snapshots existed: the live twin's taxonomy edges onto the copy (0 resolver calls)."""
+        """A revision kept before snapshots existed: the live twin's taxonomy edges onto the copy (0 resolver calls). Both records are
+        fenced on the job's revision: a twin or copy that moved on since the settle read them copies nothing and the copy stays owed."""
         async def write() -> None:
-            if not await self._graph.copy_document_relationships(twin_id, copy_id):
+            if not await self._graph.copy_document_relationships(
+                twin_id, copy_id, fence=CopyFence(target_rev=job.rev, source_rev=job.rev)
+            ):
                 raise RuntimeError("the twin's relationships could not be copied")
 
         return await self._for_bound_record(job, copy_id, write)

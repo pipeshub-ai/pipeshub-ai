@@ -52,6 +52,7 @@ from app.modules.pipeline.stages.classify import (
     resolution_is_absent,
 )
 from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
@@ -293,7 +294,7 @@ class FollowerEnrichment:
             return SettleResult.SKIPPED_NOOP
         if row.get("indexingStatus") != ProgressStatus.COMPLETED.value:
             return await self._orphan(copy_id, rev)
-        twin, pending = await self._legacy_twin(row, copy_id, rev)
+        twin, pending, final = await self._legacy_twin(row, copy_id, rev)
         if twin is None and pending is not None:
             # A live sibling of this revision that has not finished: indexed with its enrichment to come (between its indexed write
             # and the hand-off to the stages, classifying, or waiting for first use), or being indexed again. The revision is not
@@ -307,17 +308,31 @@ class FollowerEnrichment:
                 fence_due=True, expected_due_ms=_due_of(row, stage),
             )
             return SettleResult.IN_FLIGHT
+        if twin is None and final is not None:
+            # A sibling of the same org and revision ended its classification without enrichment to copy (SKIPPED, FAILED): that is the
+            # revision's outcome, and the copy takes it as the stage runtime would from a recorded state (``settle``): SKIPPED is final,
+            # FAILED keeps the marker (a retry of the sibling that records the revision settles the copy then).
+            self.counters["legacy_final_outcome"] += 1
+            status = ProgressStatus(str(final.get("extractionStatus")))
+            fields = self._outcome_fields(stage, status, final.get("reason"))
+            if status is ProgressStatus.FAILED and stage == "classify":
+                return await self._finish(
+                    copy_id, rev, stage, fields, keep_marker=True, fence_due=True, expected_due_ms=_due_of(row, stage)
+                )
+            return await self._finish(copy_id, rev, stage, fields)
         if twin is None:
             self.counters["legacy_no_twin"] += 1
             fields = self._outcome_fields(stage, ProgressStatus.SKIPPED, NO_ENRICHMENT_SOURCE)
             return await self._finish(copy_id, rev, stage, fields)
         twin_id = str(twin.get("id") or twin.get("_key") or "")
+        # Both records are fenced on the revisions this read saw: a copy or a twin that moved on since writes nothing (the copy stays owed).
+        fence = CopyFence(target_rev=rev, source_rev=str(twin.get("contentRev") or ""))
         if stage == "classify":
-            if not await self._graph.copy_document_relationships(twin_id, copy_id):
+            if not await self._graph.copy_document_relationships(twin_id, copy_id, fence=fence):
                 raise RuntimeError("the twin's relationships could not be copied")
             fields = {"extractionStatus": twin["extractionStatus"], "lastExtractionTimestamp": self._clock_ms()}
         else:
-            await self._graph.copy_named_entity_mentions(twin_id, copy_id)
+            await self._graph.copy_named_entity_mentions(twin_id, copy_id, fence=fence)
             if self._sync_entities is not None and not await self._sync_entities(row):
                 raise RuntimeError("the entity sync of the copy failed")
             fields = {}
@@ -326,22 +341,30 @@ class FollowerEnrichment:
 
     async def _legacy_twin(
         self, row: Mapping[str, Any], copy_id: str, rev: str
-    ) -> tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]:
-        """``(source, pending)``: a live sibling of the same org on the same revision whose classification is COMPLETED
-        and which owes nothing is the source; ``pending`` is such a sibling that can still produce an outcome (indexed with
-        its enrichment to come, or being indexed again: QUEUED or IN_PROGRESS), when no source exists. A sibling that was
-        itself finalised for want of a source is never a source."""
+    ) -> tuple[Mapping[str, Any] | None, Mapping[str, Any] | None, Mapping[str, Any] | None]:
+        """``(source, pending, final)`` among the live siblings of the copy's virtual record, of the same org and the same content.
+
+        * ``source``: a COMPLETED classification that owes nothing, whose edges the copy takes.
+        * ``pending``: a sibling that can still produce an outcome (indexed with its enrichment to come, or being indexed again: QUEUED or
+          IN_PROGRESS), when there is no source.
+        * ``final``: a sibling whose classification ended without enrichment to copy (SKIPPED or FAILED), when there is neither: its outcome is
+          the revision's.
+
+        A sibling that was itself finalised for want of a source is none of these. Same content is the same org and the same ``contentRev``; a
+        sibling with no ``contentRev`` is indexed content from before revisions were recorded, and as it holds this virtual record (the lookup
+        is by it) it is the same content as a copy that was given its revision when it attached to it."""
         vrid = str(row.get("virtualRecordId") or "")
         if not vrid:
-            return None, None
+            return None, None, None
         keys = await self._graph.get_records_by_virtual_record_id(vrid, raise_on_error=True) or []
         pending: Mapping[str, Any] | None = None
+        final: Mapping[str, Any] | None = None
         for key in sorted(k for k in keys if k and k != copy_id):
             document = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
             if (
                 document is None
                 or org_of(document) != org_of(row)
-                or str(document.get("contentRev") or "") != rev
+                or str(document.get("contentRev") or "") not in (rev, "")
             ):
                 continue
             if document.get("indexingStatus") in _INDEXING_AHEAD or _parked_while_connector_off(document):
@@ -354,13 +377,18 @@ class FollowerEnrichment:
             if any(document.get(marker) for marker, _ in OWED_FIELDS.values()):
                 continue  # a copy that owes is not a source
             status = document.get("extractionStatus")
-            if status == ProgressStatus.COMPLETED.value and document.get("reason") != NO_ENRICHMENT_SOURCE:
-                return document, None
+            if document.get("reason") == NO_ENRICHMENT_SOURCE:
+                continue
+            if status == ProgressStatus.COMPLETED.value:
+                return document, None, None
             if status in _IN_FLIGHT_EXTRACTION or (
                 status == ProgressStatus.NOT_STARTED.value and document.get("extractionDeferred")
             ):
                 pending = document  # an indexed twin's hand-off outranks one that is being indexed again
-        return None, pending
+            elif status == ProgressStatus.SKIPPED.value or (status == ProgressStatus.FAILED.value and final is None):
+                # SKIPPED is a decision about the content; FAILED may be retried, so it is taken only when no sibling decided.
+                final = document
+        return None, pending, (final if pending is None else None)
 
     def _job_for(self, state: StageState, copy_id: str) -> StageJob:
         return state.to_job().model_copy(update={"record_ids": (copy_id,)})

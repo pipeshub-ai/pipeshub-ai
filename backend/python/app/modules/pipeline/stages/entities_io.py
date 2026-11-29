@@ -29,6 +29,7 @@ from app.modules.pipeline.stages.record_io import (
 from app.services.featureflag.platform_settings import (
     is_named_entity_extraction_enabled,
 )
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.indexing_timing import stage
 from app.utils.llm import indexing_model_identity, load_ai_models
@@ -181,7 +182,7 @@ class GraphEntitiesIO(RecordStageIO):
             return False
 
         async def write() -> None:
-            await self._graph.copy_named_entity_mentions(twin_id, copy_id)
+            await self._graph.copy_named_entity_mentions(twin_id, copy_id, fence=CopyFence(target_rev=job.rev, source_rev=job.rev))
             await self._sync_points(document)
 
         return await self._for_bound_record(job, copy_id, write)

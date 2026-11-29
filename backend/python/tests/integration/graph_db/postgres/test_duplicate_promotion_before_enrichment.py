@@ -32,6 +32,7 @@ from app.modules.pipeline.followers import (
 )
 from app.modules.pipeline.models import stage_state_key
 from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.copy_fence import CopyFence
 from app.utils.user_errors import CONNECTOR_OFF
 
 if TYPE_CHECKING:
@@ -611,11 +612,11 @@ async def test_a_copy_beside_a_twin_whose_handoff_is_pending_is_deferred_not_ski
 @pytest.mark.parametrize(
     "twin_fields",
     [
-        {"contentRev": "rev-other"}, {"extractionStatus": "SKIPPED"}, {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"},
+        {"contentRev": "rev-other"}, {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"},
         {"classifyOwed": True, "classifyOwedDueAt": 4_000_000_000_000}, {"indexingStatus": "FAILED"},
         {"indexingStatus": "AUTO_INDEX_OFF"},  # parked by the connector's indexing filters (no reason): it is not coming back
     ],
-    ids=["other-rev", "skipped", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
+    ids=["other-rev", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
 )
 async def test_a_sibling_that_is_not_a_source_lends_nothing(w: World, twin_fields: dict[str, Any]) -> None:
     await w.record("twin", **{"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV, **twin_fields})
@@ -810,3 +811,113 @@ async def test_the_extraction_waiting_page_uses_its_partial_index(w: World, kind
     sqls = [(s, a) for s, a in rec.calls if "extraction_waiting_page" in s]
     assert len(sqls) == 1
     assert f"nodes_record_extraction_{kind}" in await _plan(*sqls[0])
+
+
+# ---- the copy takes the revision's outcome, from a sibling of the same content, fenced on the revisions it read -------------------
+async def _give_topic(w: World, record: str, name: str = "topic") -> str:
+    await w.p.batch_upsert_nodes([{"_key": name, "name": name, "orgId": w.org, "normalizedName": name, "createdAtTimestamp": 1}], "topics")
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": record, "to_collection": "topics", "to_id": name, "createdAtTimestamp": 1}], "belongsToTopic")
+    return name
+
+
+async def _topics_of(w: World, key: str) -> list[str]:
+    return sorted(link["entityId"] for link in await w.p.get_record_taxonomy_links([key]))
+
+
+async def test_a_twin_with_no_revision_is_the_source_of_a_copy_that_has_one(w: World) -> None:
+    """Same virtual record and same org is the same content: a twin indexed before revisions were recorded lends its outcome and its edges."""
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID)
+    topic = await _give_topic(w, "twin")
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("COMPLETED", None) and _no_marker(copy)
+    assert await _topics_of(w, "copy") == [topic]
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [("SKIPPED", "password_protected"), ("SKIPPED", None), ("FAILED", "parse_error")],
+    ids=["skipped-with-reason", "skipped", "failed"],
+)
+async def test_a_siblings_final_outcome_without_enrichment_is_the_copys_outcome(w: World, status: str, reason: str | None) -> None:
+    """SKIPPED is final; FAILED keeps the classification marker without a due time, as a recorded FAILED state settles."""
+    fields = {"reason": reason} if reason else {}
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus=status, virtualRecordId=VRID, contentRev=REV, **fields)
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == (status, reason)
+    assert copy.get(MARKER["entities"]) is None and copy.get(DUE["entities"]) is None
+    if status == "FAILED":
+        assert copy[MARKER["classify"]] is True and copy.get(DUE["classify"]) is None
+    else:
+        assert copy.get(MARKER["classify"]) is None and copy.get(DUE["classify"]) is None
+
+
+async def test_a_completed_sibling_outranks_a_final_one_and_a_pending_one_outranks_both(w: World) -> None:
+    base = {"indexingStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV}
+    await w.record("a-failed", **base, extractionStatus="FAILED", reason="parse_error")
+    await w.record("b-done", **base, extractionStatus="COMPLETED")
+    topic = await _give_topic(w, "b-done")
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    assert (await w.get("copy"))["extractionStatus"] == "COMPLETED" and await _topics_of(w, "copy") == [topic]
+
+    await w.record("c-skipped", **{**base, "virtualRecordId": "vr-2"}, extractionStatus="SKIPPED")
+    await w.record("d-queued", **{**base, "virtualRecordId": "vr-2"}, extractionStatus="QUEUED")
+    await w.owed("copy2", due=int(time.time() * 1000) - 10, virtualRecordId="vr-2")
+    await _Rig(w).sweep_pass()
+    pending = await w.get("copy2")
+    assert pending["extractionStatus"] == "NOT_STARTED" and pending[MARKER["classify"]] is True
+
+
+async def test_the_relationship_copy_runs_only_while_both_records_hold_the_revision_it_was_read_against(w: World) -> None:
+    base = {"indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": VRID}
+    await w.record("twin", **base, contentRev=REV)
+    await w.record("bare", **base)
+    topic = await _give_topic(w, "twin")
+    other = await _give_topic(w, "bare", name="other")
+    for key, rev in (("ok", REV), ("moved", "rev-moved"), ("twin-moved", REV), ("bare", None), ("bare-vs-rev", None)):
+        await w.owed(f"{key}-copy", rev=rev)
+
+    async def copy(source: str, target: str, target_rev: str, source_rev: str) -> bool:
+        return await w.p.copy_document_relationships(source, f"{target}-copy", fence=CopyFence(target_rev=target_rev, source_rev=source_rev))
+
+    assert await copy("twin", "ok", REV, REV) is True
+    assert await copy("twin", "moved", REV, REV) is False, "the copy is on another revision"
+    assert await copy("twin", "twin-moved", REV, "rev-older") is False, "the source is on another revision"
+    assert await copy("bare", "bare", "", "") is True, "no revision on either side is the empty revision"
+    assert await copy("twin", "bare-vs-rev", REV, REV) is False, "a copy with no revision is not on the revision the settle read"
+    assert await w.p.copy_document_relationships("twin", "missing", fence=CopyFence(REV, REV)) is False
+    assert await _topics_of(w, "ok-copy") == [topic] and await _topics_of(w, "bare-copy") == [other]
+    for refused in ("moved", "twin-moved", "bare-vs-rev"):
+        assert await _topics_of(w, f"{refused}-copy") == [], f"{refused}: nothing written"
+
+
+@pytest.mark.parametrize("who", ["twin", "copy"])
+async def test_a_legacy_copy_whose_twin_or_own_revision_moves_while_it_settles_gets_nothing_and_stays_owed(
+    w: World, monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    """The source is chosen for the copy's revision; before the edges are copied the twin (or the copy) moves to another revision.
+    The copy must not take the newer edges, and must not settle."""
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await _give_topic(w, "twin")
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    original = w.p.get_document
+    moved: list[str] = []
+
+    async def racing(key: str, collection: str, *args: Any, **kwargs: Any) -> Any:
+        found = await original(key, collection, *args, **kwargs)
+        if key == "twin" and collection == "records" and not moved:
+            moved.append(key)
+            assert await w.p.update_node(who, "records", {"contentRev": "rev-moved"})
+        return found
+
+    monkeypatch.setattr(w.p, "get_document", racing)
+    await _Rig(w).sweep_pass()
+
+    assert moved, "the race ran"
+    assert await _topics_of(w, "copy") == [], "none of the twin's edges were written"
+    if who == "twin":
+        copy = await w.get("copy")
+        assert copy["extractionStatus"] == "NOT_STARTED" and copy[MARKER["classify"]] is True

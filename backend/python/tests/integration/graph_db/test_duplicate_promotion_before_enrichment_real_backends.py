@@ -30,6 +30,7 @@ from app.modules.pipeline.followers import (
 )
 from app.modules.pipeline.models import Priority, StageJob, StageState
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
@@ -54,6 +55,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 ARANGO_DB = "duplicate_promotion_before_enrichment_it"
 RECORDS = CollectionNames.RECORDS.value
 STAGES = CollectionNames.STAGE_STATES.value
+TOPICS = CollectionNames.TOPICS.value
+BELONGS_TO_TOPIC = CollectionNames.BELONGS_TO_TOPIC.value
 CLASSIFY_OWED, CLASSIFY_DUE = OWED_FIELDS["classify"]
 ENTITIES_OWED, ENTITIES_DUE = OWED_FIELDS["entities"]
 REV = "rev-1"
@@ -93,7 +96,10 @@ async def world(
                         parameters={"run": run},
                     )
                     return
-                for collection in (RECORDS, STAGES):
+                await provider.http_client.execute_aql(
+                    f"FOR e IN {BELONGS_TO_TOPIC} FILTER CONTAINS(e._from, @run) REMOVE e IN {BELONGS_TO_TOPIC}", {"run": run},
+                )
+                for collection in (RECORDS, STAGES, TOPICS):
                     await provider.http_client.execute_aql(
                         "FOR d IN @@c FILTER CONTAINS(d._key, @run) OR (d.orgId != null AND CONTAINS(d.orgId, @run)) "
                         "REMOVE d IN @@c",
@@ -887,13 +893,12 @@ async def test_a_deferred_twin_also_means_pending(world) -> None:
     [
         {"orgId": "other-org"},  # a vrid is not org-scoped: another organisation's record is never a source
         {"contentRev": "rev-other"},  # another revision of the content
-        {"extractionStatus": "SKIPPED"},  # only a COMPLETED classification is a source
         {"extractionStatus": "SKIPPED", "reason": "no_enrichment_source"},  # a copy finalised for want of a source is not one
         {"classifyOwed": True, "classifyOwedDueAt": 4_000_000_000_000},  # a sibling that still owes is a copy, not a source
         {"indexingStatus": "FAILED"},  # a sibling that ended without being indexed can produce nothing
         {"indexingStatus": "AUTO_INDEX_OFF"},  # parked by the connector's indexing filters (no reason): it is not coming back
     ],
-    ids=["other-org", "other-rev", "skipped", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
+    ids=["other-org", "other-rev", "no-source-copy", "owing-sibling", "failed", "filter-parked"],
 )
 async def test_a_sibling_that_is_not_a_source_lends_nothing(world, twin_fields: dict[str, Any]) -> None:
     provider, run = world
@@ -1039,7 +1044,6 @@ async def test_the_pending_deferral_never_overwrites_a_due_time_written_after_it
 
     monkeypatch.setattr(provider, "get_document", racing)
     await rig.sweep_pass()
-    monkeypatch.undo()
 
     assert raced
     assert (await _get(provider, f"copy-{run}"))[CLASSIFY_DUE] == newer
@@ -1209,3 +1213,178 @@ async def test_a_page_of_the_extraction_waiting_set_costs_a_page_whatever_the_or
     large, _ = await _page_cost(provider, org, kind)
     assert small > 0 or not isinstance(provider, Neo4jProvider), "the PROFILE reports db hits"
     assert large <= small * 1.2 + 10, (small, large)
+
+
+# ---- the copy takes the revision's outcome, from a sibling of the same content, fenced on the revisions it read -------------------
+
+
+async def _give_topic(provider: IGraphDBProvider, org: str, run: str, record_key: str, name: str = "topic") -> str:
+    topic = f"{name}-{run}"
+    await provider.create_taxonomy_node_if_absent(
+        TOPICS, {"id": topic, "name": name, "normalizedName": name, "orgId": org, "createdAtTimestamp": 1},
+    )
+    assert await provider.batch_create_edges(
+        [{"from_id": record_key, "from_collection": RECORDS, "to_id": topic, "to_collection": TOPICS, "createdAtTimestamp": 1}],
+        collection=BELONGS_TO_TOPIC,
+    )
+    return topic
+
+
+async def _topics_of(provider: IGraphDBProvider, key: str) -> list[str]:
+    return sorted(link["entityId"] for link in await provider.get_record_taxonomy_links([key]))
+
+
+async def test_a_twin_with_no_revision_is_the_source_of_a_copy_that_has_one(world) -> None:
+    """The attach gives the copy the revision it downloaded; a twin indexed before revisions were recorded has none. Same virtual record and
+    same org is the same content, so the copy takes the twin's outcome and its edges, not ``no_enrichment_source``."""
+    provider, run = world
+    org = f"org-norev-{run}"
+    await _twin(provider, f"twin-{run}", org, contentRev=None)
+    topic = await _give_topic(provider, org, run, f"twin-{run}")
+    await _owed_copy(provider, f"copy-{run}", org)
+
+    await _LegacyRig(provider, org).sweep_pass()
+
+    copy = await _get(provider, f"copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("COMPLETED", None)
+    assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE, ENTITIES_OWED, ENTITIES_DUE) == []
+    assert await _topics_of(provider, f"copy-{run}") == [topic]
+
+
+async def test_a_revisionless_sibling_is_not_taken_for_a_copy_of_another_org(world) -> None:
+    provider, run = world
+    org = f"org-norev-x-{run}"
+    await _twin(provider, f"twin-{run}", org, contentRev=None, orgId=f"other-{run}")
+    await _owed_copy(provider, f"copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    assert (await _get(provider, f"copy-{run}"))["reason"] == "no_enrichment_source"
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [("SKIPPED", "password_protected"), ("SKIPPED", None), ("FAILED", "parse_error")],
+    ids=["skipped-with-reason", "skipped", "failed"],
+)
+async def test_a_siblings_final_outcome_without_enrichment_is_the_copys_outcome(world, status: str, reason: str | None) -> None:
+    """A sibling of the same org and revision whose classification ended SKIPPED or FAILED has no edges to copy, but it did produce the
+    revision's outcome; the copy takes it (not ``no_enrichment_source``). SKIPPED is final; FAILED keeps the classification marker
+    without a due time, as the stage runtime settles a recorded FAILED state."""
+    provider, run = world
+    org = f"org-final-{run}"
+    await _twin(provider, f"twin-{run}", org, extractionStatus=status, reason=reason)
+    await _owed_copy(provider, f"copy-{run}", org)
+
+    await _LegacyRig(provider, org).sweep_pass()
+
+    copy = await _get(provider, f"copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == (status, reason)
+    assert _present(copy, ENTITIES_OWED, ENTITIES_DUE) == []
+    if status == "FAILED":
+        assert copy[CLASSIFY_OWED] is True and _present(copy, CLASSIFY_DUE) == []
+    else:
+        assert _present(copy, CLASSIFY_OWED, CLASSIFY_DUE) == []
+
+
+async def test_a_completed_sibling_outranks_a_final_one_and_a_pending_one_outranks_both(world) -> None:
+    provider, run = world
+    org = f"org-rank-{run}"
+    await _twin(provider, f"a-failed-{run}", org, extractionStatus="FAILED", reason="parse_error")
+    await _twin(provider, f"b-done-{run}", org)
+    topic = await _give_topic(provider, org, run, f"b-done-{run}")
+    await _owed_copy(provider, f"copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    copy = await _get(provider, f"copy-{run}")
+    assert copy["extractionStatus"] == "COMPLETED" and await _topics_of(provider, f"copy-{run}") == [topic]
+
+    org2 = f"org-rank2-{run}"
+    await _twin(provider, f"c-skipped-{run}", org2, extractionStatus="SKIPPED")
+    await _twin(provider, f"d-queued-{run}", org2, extractionStatus="QUEUED")
+    await _owed_copy(provider, f"copy2-{run}", org2)
+    await _LegacyRig(provider, org2).sweep_pass()
+    pending = await _get(provider, f"copy2-{run}")
+    assert pending["extractionStatus"] == "NOT_STARTED" and pending[CLASSIFY_OWED] is True, "a sibling still to finish is waited for"
+
+
+async def test_the_relationship_copy_runs_only_while_both_records_hold_the_revision_it_was_read_against(world) -> None:
+    provider, run = world
+    org = f"org-fence-{run}"
+    await _twin(provider, f"twin-{run}", org)
+    await _twin(provider, f"bare-{run}", org, contentRev=None)
+    topic = await _give_topic(provider, org, run, f"twin-{run}")
+    bare_topic = await _give_topic(provider, org, run, f"bare-{run}", name="other")
+    for key, rev in (("ok", REV), ("moved", "rev-moved"), ("twin-moved", REV), ("bare", None), ("bare-vs-rev", None)):
+        await _owed_copy(provider, f"{key}-copy-{run}", org, contentRev=rev)
+
+    async def copy(source: str, target: str, target_rev: str, source_rev: str) -> bool:
+        return await provider.copy_document_relationships(
+            f"{source}-{run}", f"{target}-copy-{run}", fence=CopyFence(target_rev=target_rev, source_rev=source_rev)
+        )
+
+    assert await copy("twin", "ok", REV, REV) is True
+    assert await copy("twin", "moved", REV, REV) is False, "the copy is on another revision"
+    assert await copy("twin", "twin-moved", REV, "rev-older") is False, "the source is on another revision"
+    assert await copy("bare", "bare", "", "") is True, "no revision on either side is the empty revision"
+    assert await copy("twin", "bare-vs-rev", REV, REV) is False, "a copy with no revision is not on the revision the settle read"
+    assert await provider.copy_document_relationships(f"twin-{run}", f"missing-{run}", fence=CopyFence(REV, REV)) is False
+    assert await _topics_of(provider, f"ok-copy-{run}") == [topic]
+    assert await _topics_of(provider, f"bare-copy-{run}") == [bare_topic]
+    for refused in ("moved", "twin-moved", "bare-vs-rev"):
+        assert await _topics_of(provider, f"{refused}-copy-{run}") == [], f"{refused}: nothing written"
+
+
+@pytest.mark.parametrize("who", ["twin", "copy"])
+async def test_a_legacy_copy_whose_twin_or_own_revision_moves_while_it_settles_gets_nothing_and_stays_owed(
+    world, monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    """The source is chosen for the copy's revision; before the edges are copied the twin (or the copy) is indexed again onto another
+    revision. The copy must not take the newer edges, and must not settle: it stays owed for a later pass."""
+    provider, run = world
+    org = f"org-race-{who}-{run}"
+    twin, copy_key = f"twin-{run}", f"copy-{run}"
+    await _twin(provider, twin, org)
+    topic = await _give_topic(provider, org, run, twin)
+    await _owed_copy(provider, copy_key, org)
+    original = provider.get_document
+    moved: list[str] = []
+
+    async def racing(key: str, collection: str, *args: Any, **kwargs: Any) -> Any:
+        found = await original(key, collection, *args, **kwargs)
+        if key == twin and collection == RECORDS and not moved:
+            moved.append(key)
+            with for_org(org, job="dup-test"):
+                assert await provider.update_node(twin if who == "twin" else copy_key, RECORDS, {"contentRev": "rev-moved"})
+        return found
+
+    monkeypatch.setattr(provider, "get_document", racing)
+    await _LegacyRig(provider, org).sweep_pass()
+    monkeypatch.undo()
+
+    assert moved, "the race ran"
+    copy = await _get(provider, copy_key)
+    assert await _topics_of(provider, copy_key) == [], "none of the twin's edges were written"
+    if who == "twin":
+        assert copy["extractionStatus"] == "NOT_STARTED" and copy[CLASSIFY_OWED] is True, "the copy is not settled"
+    assert topic not in await _topics_of(provider, copy_key)
+
+
+async def test_a_relationship_copy_whose_twin_moves_while_it_writes_takes_its_edges_back(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fenced read saw both revisions, then the twin was indexed again onto another revision before the edges were written: the
+    check after the write finds it, the copy's new edges are removed, and the call reports the refusal."""
+    provider, run = world
+    org = f"org-undo-{run}"
+    await _twin(provider, f"twin-{run}", org)
+    await _give_topic(provider, org, run, f"twin-{run}")
+    await _owed_copy(provider, f"copy-{run}", org)
+    real = provider.batch_create_edges
+    moved: list[int] = []
+
+    async def racing(edges: Any, collection: str, *args: Any, **kwargs: Any) -> Any:
+        made = await real(edges, collection, *args, **kwargs)
+        if not moved:
+            moved.append(1)
+            with for_org(org, job="dup-test"):
+                assert await provider.update_node(f"twin-{run}", RECORDS, {"contentRev": "rev-moved"})
+        return made
+
+    monkeypatch.setattr(provider, "batch_create_edges", racing)
+    assert await provider.copy_document_relationships(f"twin-{run}", f"copy-{run}", fence=CopyFence(REV, REV)) is False
+    assert moved and await _topics_of(provider, f"copy-{run}") == [], "the edges written for the old revision were taken back"

@@ -35,6 +35,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.conditions import Cond
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.utils import error_class
@@ -5141,7 +5142,9 @@ class IGraphDBProvider(ABC):
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -5151,6 +5154,9 @@ class IGraphDBProvider(ABC):
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
+            fence (Optional[CopyFence]): with it, edges are read and written only while the target holds
+                ``fence.target_rev`` and the source ``fence.source_rev`` (the empty revision for a record with
+                none); a copy the fence refuses writes nothing and returns False
 
         Returns:
             bool: True if successful, False otherwise
@@ -9917,7 +9923,9 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def copy_named_entity_mentions(self, source_key: str, target_key: str) -> int:
+    async def copy_named_entity_mentions(self, source_key: str, target_key: str, *, fence: CopyFence | None = None) -> int:
+        """Give the target the source's mentions. With ``fence`` (see ``CopyFence``) nothing is written while either record is on another
+        revision, and a copy it refused raises ``CopyFenceError``."""
         raise NotImplementedError
 
     def is_named_entity_write_retryable(self, error: BaseException) -> bool:

@@ -38,6 +38,7 @@ from app.modules.named_entities.graph_writer import (
 from app.modules.named_entities.keys import named_entity_key
 from app.modules.named_entities.resolution import ResolvedEntity
 from app.modules.named_entities.sweep import NamedEntitySweeper
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -377,6 +378,59 @@ async def test_writer_reconciles_and_leaves_the_record_fields_alone(graph) -> No
     names = sorted(row["name"] for row in await provider.get_named_entities_for_record(record))
     assert names == ["Acme"]
     assert await _record_untouched(provider, record)
+
+
+async def test_the_mention_copy_runs_only_while_both_records_hold_the_revision_it_was_read_against(graph) -> None:
+    """With a fence the copy writes while both records hold the revisions the settle read, and a record on another revision
+    raises with nothing written (the copy stays owed). A record with no revision holds the empty one."""
+    provider, org_id, _ = graph
+    source, ok, moved, twin_moved, bare_source, bare_target = await _records(provider, org_id, 6)
+    await _writer(provider).write(org_id, source, [_org(org_id, "Acme")])
+    await _writer(provider).write(org_id, bare_source, [_org(org_id, "Globex")])
+    for key, rev in ((source, "r1"), (ok, "r1"), (moved, "r2"), (twin_moved, "r1")):
+        assert await provider.update_node(key, RECORDS, {"contentRev": rev})
+
+    assert await provider.copy_named_entity_mentions(source, ok, fence=CopyFence(target_rev="r1", source_rev="r1")) == 1
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, moved, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, twin_moved, fence=CopyFence(target_rev="r1", source_rev="r0"))
+    assert await provider.copy_named_entity_mentions(bare_source, bare_target, fence=CopyFence(target_rev="", source_rev="")) == 1
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, f"{org_id}-missing", fence=CopyFence(target_rev="r1", source_rev="r1"))
+
+    assert [row["name"] for row in await provider.get_named_entities_for_record(ok)] == ["Acme"]
+    assert [row["name"] for row in await provider.get_named_entities_for_record(bare_target)] == ["Globex"]
+    for refused in (moved, twin_moved):
+        assert await provider.get_named_entities_for_record(refused) == [], "nothing was written for a record the fence refused"
+
+
+async def test_a_mention_copy_whose_source_moves_while_it_writes_takes_its_mentions_back(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy's statement carries the fence, and both records are read again after it: a source that moved on during the write gets
+    the copy's new mention edges and value rows removed, and the copy raises (it stays owed)."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, _ = graph
+    source, target = await _records(provider, org_id, 2)
+    writer = _writer(provider)
+    await writer.write(org_id, source, [_org(org_id, "Acme"), _quarter(org_id)])
+    for key in (source, target):
+        assert await provider.update_node(key, RECORDS, {"contentRev": "r1"})
+    real = graph_ops.NamedEntityGraph._execute
+    moved: list[int] = []
+
+    async def racing(self, statement: str, binds: dict, transaction: str | None = None):
+        rows = await real(self, statement, binds, transaction)
+        if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_FENCED_CYPHER) and not moved:
+            moved.append(1)
+            assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
+        return rows
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", racing)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    assert moved
+    assert await provider.get_named_entities_for_record(target) == [], "what the copy wrote for the old revision was taken back"
 
 
 async def test_copy_then_clear_then_orphan_cleanup(graph) -> None:

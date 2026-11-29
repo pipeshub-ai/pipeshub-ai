@@ -125,7 +125,7 @@ class FakeGraph:
             row.pop(due, None)
         return True
 
-    async def copy_document_relationships(self, source: str, target: str) -> bool:
+    async def copy_document_relationships(self, source: str, target: str, transaction: str | None = None, *, fence: object = None) -> bool:
         self.world.twin_copies.append((source, target))
         return True
 

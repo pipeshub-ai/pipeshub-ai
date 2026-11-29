@@ -457,6 +457,61 @@ async def test_copies_get_the_twins_taxonomy_and_mentions_through_the_real_write
             assert all(copy.get(m) is None for m in (CLASSIFY_OWED_FIELD, ENTITIES_OWED_FIELD))
 
 
+async def test_a_snapshot_naming_a_taxonomy_node_that_was_removed_gets_the_node_back_with_the_copys_link(world: _World) -> None:
+    """The kept resolution names canonical nodes by key. A node deleted since (a connector's deletion removes a category no record refers to)
+    is written again under the same key by the settle, and the copy ends linked to it: the settle never reports success with the link missing."""
+    from app.events.processor import convert_record_dict_to_record
+    from app.models.blocks import SemanticMetadata
+    from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
+    from app.modules.pipeline.followers_io import GraphFollowerIO
+    from app.modules.pipeline.leases import RecordLeases
+    from app.modules.pipeline.policy import DEFAULT_POLICY
+    from app.modules.pipeline.stage import Deadline
+    from app.modules.pipeline.stages.classify_io import GraphClassifyIO
+    from app.modules.pipeline.stages.entities_io import GraphEntitiesIO
+    from app.modules.transformers.graphdb import GraphDBTransformer
+    from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+
+    g = world.graph
+    await _attach_and_promote(world)
+    transformer = GraphDBTransformer(g, logger)
+    sink = SinkOrchestrator(graphdb=transformer, blob_storage=AsyncMock(), vector_store=AsyncMock(), graph_provider=g,
+                            logger=MagicMock(), config_service=MagicMock())
+    sink.sync_entities_for_duplicate = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    def io_for(job: StageJob) -> object:
+        common = {"policy": DEFAULT_POLICY, "graph": g, "blob_storage": AsyncMock(), "sink": sink,
+                  "config_service": MagicMock(), "record_from_document": convert_record_dict_to_record,
+                  "record_leases": RecordLeases()}
+        if job.stage == "classify":
+            return GraphClassifyIO(job, Deadline(60), classifier=AsyncMock(), **common)  # type: ignore[arg-type]
+        return GraphEntitiesIO(job, Deadline(60), **common)  # type: ignore[arg-type]
+
+    states = GraphStageStateStore(g)
+    enrichment = FollowerEnrichment(g, states, lambda job: GraphFollowerIO(io_for, g), logger=logger)  # type: ignore[arg-type]
+    f = world.copies()[0]
+    metadata = SemanticMetadata(categories=[f"Cat {f.vrid}"], topics=[], languages=[], departments=[])
+    with for_org(world.org_id, job="dup-removed-node"):
+        await transformer.write_taxonomy(f.twin_id, metadata)
+        (link,) = [r for r in await g.get_record_taxonomy_links([f.twin_id], include_departments=True) if r["collection"] == CollectionNames.CATEGORIES.value]
+        key, collection = link["entityId"], link["collection"]
+        entry = {"slot": KINDS_BY_COLLECTION[collection].slot, "collection": collection, "key": key, "name": link["name"],
+                 "normalized": str(link["name"]).lower(), "extractedNames": [link["name"]]}
+        assert await g.delete_nodes([key], collection), "the category is removed after the snapshot was kept"
+        assert await g.get_document(key, collection) is None
+        output = metadata.model_dump_json()[:-1] + ', "resolutionSnapshot": %s}' % json.dumps({"mode": "apply", "entries": [entry]})
+        assert await states.create_if_absent(_state(world, f, "classify", output))
+        rows = await g.owed_copies_for_revision(world.org_id, f.vrid, f.rev, "classify", "", 64)
+        state = await states.get(f"{f.vrid}:{f.rev}:classify")
+        result = await enrichment.settle_or_defer(rows[0], "classify", RevisionState(state=state, recorded=True))
+
+        assert result.value == "settled"
+        restored = await g.get_document(key, collection)
+        assert restored is not None, "the node is written again under the same key"
+        links = await g.get_record_taxonomy_links([f.copy_id], include_departments=True)
+        assert [(r["collection"], r["entityId"]) for r in links] == [(collection, key)], "and the copy is linked to it"
+
+
 # ---- TC-5r on real stores: the real attach, promotion and worker hook, with a random mode (T2) -------------------------
 
 

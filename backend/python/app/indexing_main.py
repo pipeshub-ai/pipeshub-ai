@@ -1720,7 +1720,9 @@ class ConfigWalkStore:
     """The walk's place in the cluster's key-value store (``KV_STORE_TYPE``: Redis, etcd or PostgreSQL), where the pods' coordination state lives.
     A store that cannot be read or written costs the place (the walk starts its cycle again), never the pass."""
 
-    PREFIX = "/services/indexing/lost_handoff_walk/"
+    # Under ``state:``: the key-value access matrix lets the indexing service read and write that prefix (its coordination state), and no other
+    # it could use here without a migration of the matrix.
+    PREFIX = "state:indexing:lost_handoff_walk:"
 
     def __init__(self, config_service: Any, logger: logging.Logger) -> None:  # noqa: ANN401
         self._config = config_service

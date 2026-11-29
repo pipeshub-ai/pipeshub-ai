@@ -592,3 +592,78 @@ async def test_a_copy_is_written_from_the_raw_names_when_the_save_resolved_nothi
     assert await io.write_for_copy(_job(), "rec-1", output, None) is True
     written = sink.write_enrichment.await_args.args[0]
     assert written.entity_resolution is None and written.record.semantic_metadata.summary == "s"
+
+
+@pytest.mark.asyncio
+async def test_the_twins_edges_are_copied_only_while_both_records_stay_on_the_jobs_revision() -> None:
+    """``copy_from_twin`` hands the provider a fence on the job's revision for the copy and for the twin: a record that moved on since the
+    settle read it copies nothing there, and the settle raises so the copy stays owed."""
+    from app.services.graph_db.copy_fence import CopyFence
+
+    io = _classify_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}))
+    io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
+    copy = AsyncMock(return_value=True)
+    io._graph.copy_document_relationships = copy  # type: ignore[attr-defined]
+    assert await io.copy_from_twin(_job(), "twin-1", "rec-1") is True
+    assert copy.await_args.kwargs["fence"] == CopyFence(target_rev="rev-a", source_rev="rev-a")
+
+    copy.return_value = False  # the provider refused the fence
+    with pytest.raises(RuntimeError, match="could not be copied"):
+        _ = await io.copy_from_twin(_job(), "twin-1", "rec-1")
+
+
+@pytest.mark.asyncio
+async def test_the_twins_mentions_are_copied_under_the_same_fence() -> None:
+    from app.services.graph_db.copy_fence import CopyFence
+
+    io = _entities_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}))
+    io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
+    io._graph.copy_named_entity_mentions = AsyncMock()  # type: ignore[attr-defined]
+    io._sink.sync_entities_for_duplicate = AsyncMock(return_value=True)  # type: ignore[attr-defined]
+    assert await io.copy_from_twin(_job("entities"), "twin-1", "rec-1") is True
+    assert io._graph.copy_named_entity_mentions.await_args.kwargs["fence"] == CopyFence(target_rev="rev-a", source_rev="rev-a")  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_node_that_is_gone_is_written_again_and_one_that_is_there_is_left() -> None:
+    """The kept resolution names canonical nodes by key; a removed one is marked new so the write recreates it under the same key."""
+    from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
+
+    sink = _sink()
+    io = _classify_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}), sink=sink)
+    io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
+    topics = CollectionNames.TOPICS.value
+    categories = CollectionNames.CATEGORIES.value
+    assert topics in KINDS_BY_COLLECTION and categories in KINDS_BY_COLLECTION
+
+    record_reads = io._graph.get_document  # type: ignore[attr-defined]
+
+    async def get_document(key: str, collection: str, *args: Any, **kwargs: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        if collection not in (topics, categories):
+            return await record_reads(key, collection, *args, **kwargs)
+        return None if key == "cat-gone" else {"id": key}
+
+    io._graph.get_document = AsyncMock(side_effect=get_document)  # type: ignore[attr-defined]
+    entries = [
+        {"slot": KINDS_BY_COLLECTION[c].slot, "collection": c, "key": k, "name": k, "normalized": k, "extractedNames": [k]}
+        for c, k in ((categories, "cat-gone"), (topics, "topic-there"))
+    ]
+    output = SemanticMetadata(summary="s").model_dump_json()
+    assert await io.write_for_copy(_job(), "rec-1", output, {"mode": "apply", "entries": entries}) is True
+    written = sink.write_enrichment.await_args.args[0].entity_resolution
+    assert {entity.key: entity.is_new for entity in written.entries.values()} == {"cat-gone": True, "topic-there": False}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_a_snapshot_node_raises_and_nothing_is_written() -> None:
+    sink = _sink()
+    io = _classify_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}), sink=sink)
+    io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
+    io._graph.get_document = AsyncMock(side_effect=ConnectionError("store down"))  # type: ignore[attr-defined]
+    from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
+
+    category = CollectionNames.CATEGORIES.value
+    entry = {"slot": KINDS_BY_COLLECTION[category].slot, "collection": category, "key": "c", "name": "c", "normalized": "c", "extractedNames": ["c"]}
+    with pytest.raises(ConnectionError):
+        _ = await io.write_for_copy(_job(), "rec-1", SemanticMetadata(summary="s").model_dump_json(), {"entries": [entry]})
+    sink.write_enrichment.assert_not_awaited()
