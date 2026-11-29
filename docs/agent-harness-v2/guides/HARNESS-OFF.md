@@ -21,7 +21,7 @@ PIPESHUB_HARDENED=true ./install.sh --upgrade      # the hardened profile, which
 The installer starts the broker and the egress proxy, and switches code execution to it once the broker is healthy.
 The setting it writes into `.env` on a plain upgrade (`AGENT_HARNESS_WORKER_ENABLED=true`, the default) is not such a
 request, so later plain upgrades keep docker. Then set `HARNESS_ENGINE_RUNS=true` (FLAGS.md) for the worker to run
-engines.
+engines. `./install.sh --enable-engines` does both, with gVisor and the engine images, in one run.
 
 **Resources and security.** With the server setting on, every install runs the harness worker, the Model Gateway and
 Tool Gateway, even while no organisation uses the harness. A fresh install and a hardened one also run the sandbox

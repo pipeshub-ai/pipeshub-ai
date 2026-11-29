@@ -40,7 +40,8 @@ RECOVERS_WITHIN_S = 30
 
 
 @pytest.fixture(scope="session")
-def rig(broker: str, infrastructure: None, artifacts: Path) -> Iterator[Rig]:
+def rig(broker_session: str, artifacts: Path) -> Iterator[Rig]:
+    broker = broker_session
     out = artifacts / broker / "degraded"
     out.mkdir(parents=True, exist_ok=True)
     started = start_rig(broker, out)
@@ -310,15 +311,17 @@ def model_calls(run: Run) -> dict[int, int]:
 
 
 def test_ix_dd_11a_provider_rate_limits(rig: Rig) -> None:
-    """ERR-UX2: the provider's Retry-After (7 s) is the wait, not the default 20 s, and the stream shows it."""
-    rig.plan_llm([{"status": 429, "headers": {"Retry-After": "7"}}])
+    """ERR-UX2: the provider's Retry-After (25 s) is the wait, not the schedule's first 15 s, and the stream shows it.
+
+    FIX-429 (ADR-RUN-01) waits at least 15 s, so only a Retry-After above that shows it is honoured."""
+    rig.plan_llm([{"status": 429, "headers": {"Retry-After": "25"}}])
     with model_run(rig, "llm_429") as run:
         rig.wait_terminal(run)
     rig.assert_clean(run, COMPLETED)
     yielded = [e for e in events_of(rig, run) if e["type"] == "run.yielded"]
     assert [e["data"]["reason"] for e in yielded] == ["llm_backoff"], yielded
     wait_s = (datetime.fromisoformat(yielded[0]["data"]["notBefore"]) - datetime.fromisoformat(yielded[0]["ts"])).total_seconds()
-    assert 5 <= wait_s <= 9, f"the yield waits the provider's 7 s, not the default: {wait_s}"
+    assert 23 <= wait_s <= 27, f"the yield waits the provider's 25 s, not the schedule's 15 s: {wait_s}"
     waits = [f["snapshot"] for f in run.stream.frames
              if f.get("type") == "STATE_SNAPSHOT" and (f.get("snapshot") or {}).get("status") == "waiting_provider"]
     assert [bool(w.get("retry_at")) for w in waits] == [True], "QA17-O3: the owner's stream shows the provider wait"

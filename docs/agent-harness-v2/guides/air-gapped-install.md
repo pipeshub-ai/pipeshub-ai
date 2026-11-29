@@ -143,13 +143,23 @@ docker load -i pxh-engines.tar.gz
 ```
 
 Or push them to your mirror under the same names and set `HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000`.
-Coding engines are off until `.env` sets `HARNESS_ENGINE_RUNS=true` (and, in production, gVisor:
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 Without that setting a copy in your registry under another name is not used: pull it and `docker tag` it to the
 name above. An image
 the broker can neither find nor pull makes its engine unavailable (`broker.engine_image_unavailable`), and admins
 see it refused before any run starts; the other engines keep working. The chart ships no egress proxy, which
 engine sandboxes need, so coding engines run on Compose until the deferred Helm agent-sandbox work (P5.3).
+
+Coding engines are off until `./install.sh --enable-engines` turns them on. With the images loaded it needs no
+network and nothing on the host but Docker: it reads which images the app image's own allowlist names with the app
+image's own Python (`docker run --pull=never --network none`, so the app image must be loaded first), looks for them
+under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from that
+registry when they are missing here) and builds nothing. Only building a missing image needs more on the host:
+`engine-build.sh` runs there with `curl`, `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
+registry.npmjs.org, and the installer names the first one missing before it changes anything. A clone of the
+repository is used for the build only when its allowlist pins exactly the images the app image names.
+gVisor's download needs a route out, so on an air-gapped host install it by hand first
+([GVISOR.md](../../../deployment/docker-compose/GVISOR.md), "By hand", with the files carried in); without it the
+installer says so and engine runs are refused.
 
 ## Models
 
