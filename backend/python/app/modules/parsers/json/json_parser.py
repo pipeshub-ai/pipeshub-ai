@@ -53,22 +53,32 @@ logger = create_logger("json_parser")
 
 # A string literal (kept whole, so `//` inside one stays) or a `//` / `/* */` comment.
 _JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# A string literal, or a comma that only precedes a closing bracket.
+_TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.S)
+# What servers put before a JSON body so a script tag cannot read it: `)]}'` (Google), `for(;;);`, `while(1);`.
+_XSSI_PREFIX = re.compile(r"\A\s*(?:\)\]\}'|for\s*\(\s*;\s*;\s*\)\s*;?|while\s*\(\s*1\s*\)\s*;?)[ \t]*\r?\n?")
+
+
+def _keep_strings(match: re.Match[str]) -> str:
+    return match.group(0) if match.group(0).startswith('"') else ""
 
 
 def _loads_allowing_comments(text: str) -> object:
-    """json.loads, retried with comments removed when the text does not parse.
+    """json.loads, retried with the usual near-JSON habits removed when the text does not parse.
 
-    JSON with comments is common in repositories: Kafka's protocol schemas start with a
-    `//` licence header, tsconfig.json and editor settings carry them. Plain JSON never
-    reaches the retry; text that is still not JSON raises as before.
+    Repositories hold JSON with comments (Kafka's protocol schemas start with a `//` licence header,
+    tsconfig.json), with trailing commas (ONC and OOBE test data) and behind an anti-hijacking prefix
+    (update-check and doodle replies) and with a string wrapped over two lines. Plain JSON never reaches the retry; text that is still not JSON
+    raises as before.
     """
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        stripped = _JSONC_TOKEN.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
-        if stripped == text:
-            raise
-        return json.loads(stripped)
+        repaired = _XSSI_PREFIX.sub("", text, count=1)
+        repaired = _JSONC_TOKEN.sub(_keep_strings, repaired)
+        repaired = _TRAILING_COMMA.sub(_keep_strings, repaired)
+        # strict=False lets a string span lines (a description wrapped in the file), which a JSON reader refuses.
+        return json.loads(repaired, strict=False)
 
 
 def _decode_and_load(content: bytes) -> Any:  # noqa: ANN401

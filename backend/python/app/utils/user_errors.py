@@ -489,7 +489,8 @@ _CONTENT_ERRORS = (
 )
 _STORAGE_ERRORS = (VectorStoreError, RecordStatusUpdateError)
 _EMBEDDING_ERRORS = (EmbeddingError, EmbeddingModelUnavailableError)
-_PASSWORD_HINTS = ("password", "encrypted", "decrypt")
+# What a library says of a locked file. A bare "password" is not one: it is also a file's name, a column, a JSON key.
+_PASSWORD_HINTS = ("file has not been decrypted", "file is encrypted", "password required", "requires a password", "incorrect password")
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
 _TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
 

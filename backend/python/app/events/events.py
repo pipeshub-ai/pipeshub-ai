@@ -135,6 +135,7 @@ from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, is_text_fallback_note
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -157,6 +158,7 @@ from app.utils.table_row_memory import (
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
     PDF_PAGE_LIMIT_NOTE,
     RETRY_SCHEDULED,
@@ -696,12 +698,19 @@ class EventProcessor:
         except Exception as error:  # diagnostic only
             self.logger.warning("Could not record the page count of %s: %s", record_id, error)
 
-    async def _persist_parsing_completed(self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None) -> None:
+    async def _persist_parsing_completed(
+        self, record_doc: dict[str, Any], pages: object, content_rev: str | None = None, note: str | None = None,
+    ) -> None:
         """``parsingStatus=COMPLETED``, with the page count the parsing service reported in the same conditional write
         while the record is still on this revision and attempt. When nothing matches, the plain status write runs, as
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
-        fields = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
+        # A file read as plain text says so; a later revision the typed parser reads drops the note it left.
+        if note is not None:
+            fields[INDEXING_NOTE_FIELD] = note
+        elif is_text_fallback_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
         if count is not None and record_id and content_rev is not None:
@@ -1065,7 +1074,9 @@ class EventProcessor:
             raise RecordDeletedError(record_id)
 
         # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
-        await self._persist_parsing_completed(record_doc, parsed_pages, content_rev)
+        await self._persist_parsing_completed(
+            record_doc, parsed_pages, content_rev, (parse_result.metadata or {}).get(INDEXING_NOTE_KEY),
+        )
 
         yield PipelineEvent(
             event=IndexingEvent.PARSING_COMPLETE,

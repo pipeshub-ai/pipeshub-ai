@@ -2632,6 +2632,14 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
+    @staticmethod
+    def _text_of(content: bytes) -> str | None:
+        """*content* decoded as text, or None when it is binary."""
+        from app.modules.parsers.text.capped_text import BinaryFile, prepare_capped_text
+
+        prepared = prepare_capped_text(content)
+        return None if isinstance(prepared, BinaryFile) else prepared.text
+
     async def process_structured_document(
         self,
         recordName: str,
@@ -2664,9 +2672,20 @@ class Processor:
                 result = await parser.parse(file_content, recordName)
             except ParseError as e:
                 # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
-                if e.code != ParseErrorCode.EMPTY_CONTENT:
+                if e.code == ParseErrorCode.EMPTY_CONTENT:
+                    result = None
+                elif e.code == ParseErrorCode.PARSE_FAILED and (text := self._text_of(file_content)) is not None:
+                    # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
+                    self.logger.warning(
+                        "Parse rejected, indexed as plain text: record='%s' format=%s", recordName, extension,
+                    )
+                    async for event in self.process_plain_text_document(
+                        recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+                    ):
+                        yield event
+                    return
+                else:
                     raise
-                result = None
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             block_containers = result.block_container if result is not None else None

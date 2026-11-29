@@ -787,3 +787,23 @@ class TestTooLargeRefusal:
         a, b = ValueError("a"), ValueError("b")
         a.__cause__, b.__cause__ = b, a
         assert ue.too_large_refusal(a) is None
+
+
+class TestPasswordWordIsNotAVerdict:
+    """A word in a file's name or content is not an encryption marker: only a typed error or a library's own verdict is."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["shill_output_with_password_variable.json", "encrypted_notes.json", "decrypt_helper.json", "password.html"],
+    )
+    def test_a_parse_failure_of_a_file_with_the_word_in_its_name_is_not_password_protected(self, name: str) -> None:
+        from app.services.parsing.interface import ParseError, ParseErrorCode
+
+        parse_error = ParseError(ParseErrorCode.PARSE_FAILED, f"Failed to parse JSON for '{name}': Expecting value")
+        exc = _wrapped(DocumentProcessingError(f"Failed to process document: {parse_error}"), parse_error)
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+        assert not ue.is_password_protected(exc)
+
+    def test_a_library_saying_the_file_is_not_decrypted_still_reads_as_password_protected(self) -> None:
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
+        assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED

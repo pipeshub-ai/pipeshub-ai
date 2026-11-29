@@ -72,6 +72,7 @@ from app.services.parsing.load import (
     stuck_conversions,
 )
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.text_fallback import TEXT_FALLBACK_FORMATS, parse_as_text
 from app.services.parsing.thread_work import ThreadWork, track
 from app.services.resource_governor import (
     acquire_gate_with_backpressure,
@@ -154,6 +155,49 @@ class _StageDeadlineExceeded(Exception):
     def __init__(self, limit_s: float) -> None:
         super().__init__(limit_s)
         self.limit_s = limit_s
+
+
+# Not a fact about the file's bytes: a verdict, a stop or a wait that reading the text would hide.
+_NOT_A_REJECTION = (
+    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing,
+    LaneWaitTimeout, TimeoutError, asyncio.CancelledError,
+)
+
+
+async def _parse_or_read_as_text(
+    registry: ParserRegistry, parser: Any, content: bytes, record_name: str,  # noqa: ANN401
+    config: dict[str, Any], *, fmt: str | None, extension: str, provider: ParserProvider,
+) -> Any:  # noqa: ANN401
+    """``parser.parse``; a typed parser's rejection of a text file reads it as plain text instead.
+
+    Only a PARSE_FAILED rejection (or an unexpected error) of a format whose files are text counts. Empty,
+    unsupported and password verdicts, stops and waits are kept, and so is the parser's error when the bytes are
+    not text.
+    """
+    try:
+        return await parser.parse(content, record_name, config)
+    except ParseError as exc:
+        if exc.code is not ParseErrorCode.PARSE_FAILED or fmt not in TEXT_FALLBACK_FORMATS:
+            raise
+        rejection: BaseException = exc
+    except _NOT_A_REJECTION:
+        raise
+    except NonRetryableError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if fmt not in TEXT_FALLBACK_FORMATS:
+            raise
+        rejection = exc
+    text = await parse_as_text(
+        registry, content, record_name, config, extension=extension, provider=provider, rejection=rejection,
+    )
+    if text is None:
+        raise rejection
+    logger.warning(
+        "Parse rejected, indexed as plain text: record='%s' format=%s rejected_by=%s",
+        record_name, fmt, type(rejection).__name__,
+    )
+    return text
 
 
 #: A conversion still running this long after its parse ended is logged (with its age) at every tick.
@@ -548,7 +592,10 @@ async def _parse_file(
                 try:
                     with track(thread_work):
                         async with stage_timer:
-                            result = await parser.parse(content, record_name, config)
+                            result = await _parse_or_read_as_text(
+                                registry, parser, content, record_name, config,
+                                fmt=fmt, extension=extension, provider=provider_enum,
+                            )
                 except BaseException as exc:
                     # A parse that failed keeps its open manifest, brought up to date: what it paid for stays protected.
                     await abandon_run(paid_run, _config_service(request), logger)

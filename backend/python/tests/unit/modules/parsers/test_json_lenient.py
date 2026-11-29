@@ -1,0 +1,56 @@
+"""JSON as it appears in repositories: trailing commas, an anti-hijacking prefix, comments."""
+import json
+
+import pytest
+
+from app.modules.parsers.json.json_parser import JSONParser, _loads_allowing_comments
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"a": 1, "b": [1, 2,],}', {"a": 1, "b": [1, 2]}),
+        ('{"a": {"b": "x",\n  },\n}', {"a": {"b": "x"}}),
+        (")]}'\n{\"a\": 1}", {"a": 1}),
+        (")]}'\n[1, 2]", [1, 2]),
+        ('{\n  // why\n  "a": 1, /* inline */ "b": 2\n}', {"a": 1, "b": 2}),
+        # comments and trailing commas together
+        ('{\n  "a": [1, // one\n 2,],\n}', {"a": [1, 2]}),
+    ],
+    ids=["trailing", "nested-trailing", "xssi-object", "xssi-array", "comments", "mixed"],
+)
+def test_near_json_loads(text: str, expected: object) -> None:
+    assert _loads_allowing_comments(text) == expected
+
+
+def test_string_contents_are_never_rewritten() -> None:
+    text = '{"url": "http://x//y", "t": "a,]b", "u": ")]}\'", "k": 1,}'
+    assert _loads_allowing_comments(text) == {"url": "http://x//y", "t": "a,]b", "u": ")]}'", "k": 1}
+
+
+def test_strict_json_is_untouched() -> None:
+    assert _loads_allowing_comments('{"a": [1, 2]}') == {"a": [1, 2]}
+
+
+@pytest.mark.parametrize("text", ["{not json", '{"a": 1', ")]}'\n{oops", "[1 2]"])
+def test_text_that_is_still_not_json_raises(text: str) -> None:
+    with pytest.raises(json.JSONDecodeError):
+        _loads_allowing_comments(text)
+
+
+@pytest.mark.asyncio
+async def test_parser_reads_a_trailing_comma_file_as_json() -> None:
+    result = await JSONParser().parse(b'{"network": "wifi", "ids": [1, 2,],}', "cfg.json")
+    text = " ".join(str(b.data) for b in result.block_container.blocks)
+    assert "network: wifi" in text
+
+
+def test_a_raw_newline_inside_a_string_is_read() -> None:
+    text = '{\n  "description": "wraps\n                  onto a second line",\n  "v": 1\n}'
+    assert _loads_allowing_comments(text)["v"] == 1
+
+
+def test_comments_around_a_broken_object_still_raise() -> None:
+    text = '// header\n{\n  "a": {"b": 1\n  //}  make this invalid\n}\n'
+    with pytest.raises(json.JSONDecodeError):
+        _loads_allowing_comments(text)
