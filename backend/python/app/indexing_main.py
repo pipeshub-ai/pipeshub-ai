@@ -42,6 +42,7 @@ from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import (
     SystemContextNotAllowed,
     for_org,
+    org_of,
     spawn_detached,
     system,
 )
@@ -1978,6 +1979,13 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+def _parked_while_off_filters(connector_id: str) -> dict[str, str]:
+    """The filters of the parked-records walk: the properties of the (connectorId, indexingStatus, reason, key) index and no other, so that on
+    Neo4j the keyset's ORDER BY (the filters, then the key) names the index in sequence. Only the turn-off's reason: AUTO_INDEX_OFF from a
+    connector's indexing filters has none."""
+    return {"connectorId": connector_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
+
+
 async def _republish_stranded_records(
     *,
     graph_provider: IGraphDBProvider,
@@ -2305,11 +2313,7 @@ async def _republish_stranded_records(
                     limit=page_size,
                     # Only the turn-off's reason: AUTO_INDEX_OFF from a
                     # connector's indexing filters has none.
-                    filters={
-                        "connectorId": connector_id,
-                        "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
-                        "reason": CONNECTOR_OFF,
-                    },
+                    filters=_parked_while_off_filters(connector_id),
                     sort_field="_key",
                     raise_on_error=False,
                     after_key=after_key,
@@ -2319,7 +2323,7 @@ async def _republish_stranded_records(
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
                 # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
                 # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.
-                mine = [row for row in page if row.get("orgId") == org_id]
+                mine = [row for row in page if org_of(row) == org_id]
                 if mine:
                     yield mine
                 after_key = page[-1].get("_key") or page[-1].get("id")
