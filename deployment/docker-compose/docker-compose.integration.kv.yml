@@ -57,7 +57,7 @@ services:
     # bounding set (SETPCAP: Redis 8's entrypoint stops without it); with no volume
     # an earlier redis wrote, there is nothing to hand over.
     cap_add: [SETUID, SETGID, SETPCAP]
-    # Redis 7.4 is the version PipesHub ships and tests. The API needs 6.2 or later: it takes single-use sign-in codes with GETDEL.
+    # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
     image: redis:8.4@sha256:319f54e668c14f68cee51d1fdf9dba699deecac048fc0e52962433a3ef5562c0
     ulimits:
       nofile:

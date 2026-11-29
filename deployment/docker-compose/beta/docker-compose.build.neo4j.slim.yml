@@ -442,7 +442,7 @@ services:
     # bundled modules, RediSearch among them; with no index and no --search-workers
     # it runs no HNSW background workers.  Memory stays bounded by design:
     # KV has finite keys, BullMQ uses removeOnComplete, Streams use MAXLEN.
-    # Redis 7.4 is the version PipesHub ships and tests. The API needs 6.2 or later: it takes single-use sign-in codes with GETDEL.
+    # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
     image: redis:8@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53
     ulimits:
       nofile:
