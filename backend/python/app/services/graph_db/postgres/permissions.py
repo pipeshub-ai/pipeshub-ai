@@ -63,6 +63,15 @@ _KB_TYPE = Connectors.KNOWLEDGE_BASE.value
 _CTX_RANK = {"OWNER": 6, "ADMIN": 5, "EDITOR": 4, "WRITER": 3, "READER": 1}
 _DETAIL_RANK = {"OWNER": 3, "WRITER": 2, "READER": 1}      # the roles a record's access details name
 _CTX_UP = ("OWNER", "ADMIN", "EDITOR", "WRITER")
+
+
+def _direct_app_role(raw_roles: list[str | None], app_type: str | None) -> str | None:
+    """The role the user's direct grants give on an app: each grant read as the other engines read it (a retired role as READER, a role a
+    collection does not carry as none), then the highest. A user normally has one grant; with several, the highest wins on every engine."""
+    roles = [("READER" if raw in RETIRED_ROLES else raw) for raw in raw_roles if raw in RETIRED_ROLES or app_type != _KB_TYPE or raw in TEAM_GRANT_ROLES]
+    return max(roles, key=lambda r: _CTX_RANK.get(r, 0), default=None)
+
+
 _CANDIDATE_COLUMNS = """r.doc->>'virtualRecordId' AS vrid, r.doc->>'connectorId' AS app,
     NOT coalesce((r.doc->>'isDeleted')::boolean, false) AND NOT coalesce((r.doc->>'isPlaceholder')::boolean, false)
     AND (r.doc->'isInternal' IS NULL OR r.doc->'isInternal' IN ('null', 'false', '0', '""', '[]', '{}'))
@@ -686,8 +695,7 @@ class PermissionsMixin(PgBase):
                 base = r["role"] if r["role"] else r["member_role"]
                 team_roles.add(TEAM_GRANT_ROLE_CAP if base == "OWNER" else "READER" if base in RETIRED_ROLES else base if base in TEAM_GRANT_ROLES else None)
         team_role = "WRITER" if "WRITER" in team_roles else "READER" if "READER" in team_roles else None      # a team never gives OWNER
-        raw = direct[0] if direct else None
-        direct_role = ("READER" if raw in RETIRED_ROLES else raw if (a.get("type") != _KB_TYPE or raw in TEAM_GRANT_ROLES) else None) if direct else None
+        direct_role = _direct_app_role(direct, a.get("type"))
         own, team_rel = "own" in kinds, "team_rel" in kinds
         if not own and not team_rel and direct_role is None and (not direct or a.get("type") == _KB_TYPE) and team_role is None:
             return None
