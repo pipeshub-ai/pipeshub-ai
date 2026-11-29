@@ -9,24 +9,35 @@ MariaDB Connector/Python: https://mariadb.com/docs/connectors/mariadb-connector-
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import os
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field, ValidationError
 
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
+from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
-from app.utils.url_fetcher import HostCheckError, vetted_addresses
+from app.utils.url_fetcher import (
+    HostCheckError,
+    public_address_refusal,
+    vetted_addresses,
+)
 
 logger = logging.getLogger(__name__)
 # Seconds a read-only agent query may run before the server stops it.
 READ_ONLY_TIMEOUT_S = 120
 
 _DEFAULT_MAX_POOL_SIZE = 10
+# Seconds a connect may take, the server's greeting included. Short: a server that is down should fail the query,
+# not hold a pooled acquire (SR-O4).
+DEFAULT_CONNECT_TIMEOUT_S = 5
 # The async driver has no read timeout: a stalled server is bounded on our side,
 # this long after the server's own statement limit should have fired.
 READ_TIMEOUT_MARGIN_S = 5.0
@@ -49,6 +60,64 @@ except ImportError:
     mariadb = None
 
 
+class _ConnectFailed(BaseException):
+    """Carries a failed connect past mariadb_pool's ``except Exception``. Its acquire loop (mariadb-pool 2.0.0rc2)
+    retries a failed connect without checking the acquire deadline, and Connector/Python's connect does not yield to
+    the event loop, so a server that refuses connections held the loop, and every tool on it, forever (SR-F3)."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+# Set only while ``MariaDBClient`` acquires for a query; the pool's background refill keeps its own handling.
+_FAIL_FAST: ContextVar[bool] = ContextVar("mariadb_connect_fail_fast", default=False)
+
+
+def _off_loop_connect(timeout_s: float) -> Callable[..., Awaitable[Any]]:
+    """Connects with Connector/Python's pure-Python async client, under ``timeout_s``.
+
+    The binary implementation the driver selects by default connects with a blocking ``mysql_real_connect`` on the
+    event loop: a server that accepts and never answers stalled every run on the worker for the whole connect timeout
+    (SR-O4). Its connection also registers its socket with the calling thread's loop, so it cannot simply be made on a
+    worker thread. The pure-Python client in the same package connects with ``asyncio`` and yields while it waits.
+    """
+    async def connect(**params: Any) -> Any:  # noqa: ANN401 - the driver's connection
+        from mariadb.async_connection import AsyncConnection  # type: ignore
+
+        return await asyncio.wait_for(AsyncConnection.connect(**params), timeout_s)
+
+    return connect
+
+
+def _fail_fast(factory: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    async def connect(**params: Any) -> Any:  # noqa: ANN401 - the driver's connection
+        try:
+            return await factory(**params)
+        except Exception as exc:
+            if _FAIL_FAST.get():
+                raise _ConnectFailed(exc) from exc
+            raise
+
+    return connect
+
+
+# Shown to the person setting up a personal connector with a CA certificate.
+PERSONAL_TLS_NEEDS_ADDRESS = (
+    "A personal MariaDB connection that verifies the server's certificate must use the "
+    "server's IP address, not its name, and the certificate must cover that address. "
+    "Ask an administrator to set up a team connector to connect by name."
+)
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
 class MariaDBClient:
     """MariaDB client for async database connections.
 
@@ -65,6 +134,8 @@ class MariaDBClient:
         ssl_ca_pem: CA bundle as PEM text (optional); written to a private
             temp file for the driver, which takes only a path
         charset: Character set (default: utf8mb4)
+        public_only: connect to public addresses only (a personal connector);
+            a Unix socket path is refused
 
     With a CA, TLS is on with certificate and hostname checks. Every connect
     vets the host first: without TLS the vetted address is dialled;
@@ -78,11 +149,13 @@ class MariaDBClient:
         password: str,
         database: str | None = None,
         port: int = 3306,
-        timeout: int = 30,
+        timeout: int = DEFAULT_CONNECT_TIMEOUT_S,
         ssl_ca: str | None = None,
         charset: str = "utf8mb4",
         pool_acquire_timeout: float = 60.0,
         ssl_ca_pem: str | None = None,
+        *,
+        public_only: bool = False,
     ) -> None:
         if mariadb is None:
             raise ImportError(
@@ -106,6 +179,7 @@ class MariaDBClient:
         self.timeout = timeout
         self.ssl_ca = ssl_ca
         self.ssl_ca_pem = ssl_ca_pem
+        self.public_only = public_only
         self._ca_file: str | None = None
         self.charset = charset
         self._max_pool_size = _DEFAULT_MAX_POOL_SIZE
@@ -143,8 +217,9 @@ class MariaDBClient:
                 # surfaces a wrong password or an unreachable host as an error.
                 await asyncio.to_thread(_open_and_close, connect_kwargs)
 
+                # No pre-fill: create_async_pool would open it with the driver's default connect.
                 self._pool = await mariadb.create_async_pool(
-                    min_size=1,
+                    min_size=0,
                     max_size=self._max_pool_size,
                     acquire_timeout=self.pool_acquire_timeout,
                     reset_connection=True,
@@ -153,6 +228,8 @@ class MariaDBClient:
                     write_timeout=POOL_READ_TIMEOUT_S,
                     **connect_kwargs,
                 )
+                if hasattr(self._pool, "connection_factory"):
+                    self._pool.connection_factory = _fail_fast(_off_loop_connect(self.timeout))
 
                 logger.info("🔧 [MariaDBClient] MariaDB async connection pool ready")
                 return self
@@ -173,7 +250,12 @@ class MariaDBClient:
         other (``charset`` among them; utf8mb4 is its default).
         Raises HostCheckError before anything is dialled when the host is refused.
         """
-        addresses = await vetted_addresses(self.host, lookup_timeout_s=float(self.timeout))
+        if self.public_only and self.host.startswith("/"):
+            # A socket on this server is never a public address.
+            raise HostCheckError(public_address_refusal(self.host))
+        addresses = await vetted_addresses(
+            self.host, lookup_timeout_s=float(self.timeout), public_only=self.public_only
+        )
         ca_file = self.ssl_ca or self._write_ca_file()
         kwargs: dict[str, Any] = {
             "port": self.port,
@@ -184,7 +266,11 @@ class MariaDBClient:
         if self.host.startswith("/"):
             kwargs["unix_socket"] = self.host
         elif ca_file or not addresses:
-            # With TLS the certificate names the host, so the name is dialled.
+            # With TLS the certificate names the host, so the name is dialled, and the
+            # driver looks it up again on every connection. A personal connector must
+            # reach only the address checked above, so it may not dial a name.
+            if self.public_only and not _is_ip_literal(self.host):
+                raise HostCheckError(PERSONAL_TLS_NEEDS_ADDRESS)
             kwargs["host"] = self.host
         else:
             ipv4 = [a for a in addresses if a.version == 4]
@@ -229,6 +315,23 @@ class MariaDBClient:
         finally:
             self._remove_ca_file()
 
+    @asynccontextmanager
+    async def _connection(self) -> AsyncIterator[Any]:
+        """A pooled connection, or ``ConnectionError`` as soon as a connect to the server fails."""
+        if self._pool is None:
+            raise RuntimeError("MariaDB pool not initialized")
+        token = _FAIL_FAST.set(True)
+        try:
+            async with self._pool.connection() as conn:
+                _FAIL_FAST.reset(token)
+                token = None
+                yield conn
+        except _ConnectFailed as exc:
+            raise ConnectionError(f"Failed to connect to MariaDB: {exc.cause}") from exc.cause
+        finally:
+            if token is not None:
+                _FAIL_FAST.reset(token)
+
     def is_connected(self) -> bool:
         """Check if the pool is initialized."""
         return self._pool is not None
@@ -263,7 +366,7 @@ class MariaDBClient:
             raise RuntimeError("MariaDB pool not initialized")
 
         try:
-            async with self._pool.connection() as conn:
+            async with self._connection() as conn:
                 cursor = None
                 try:
                     # The driver buffers the whole result by default, so a capped read must stream.
@@ -285,7 +388,8 @@ class MariaDBClient:
                             results = [{"affected_rows": cursor.rowcount}]
                     await conn.commit()
                     return results
-                except Exception:
+                except Exception as exc:
+                    note_dbapi_failure(exc, driver=mariadb, statement=query)
                     try:
                         await conn.rollback()
                     except Exception:
@@ -324,7 +428,7 @@ class MariaDBClient:
             raise RuntimeError("MariaDB pool not initialized")
 
         try:
-            async with self._pool.connection() as conn:
+            async with self._connection() as conn:
                 cursor = None
                 try:
                     cursor = conn.cursor(buffered=not max_rows)
@@ -350,7 +454,8 @@ class MariaDBClient:
 
                     await conn.commit()
                     return (columns, rows)
-                except Exception:
+                except Exception as exc:
+                    note_dbapi_failure(exc, driver=mariadb, statement=query)
                     try:
                         await conn.rollback()
                     except Exception:
@@ -498,6 +603,7 @@ class MariaDBClient:
         if not instance_id:
             raise ValueError("MariaDB toolset configuration is missing required field: instanceId")
 
+        from app.agents import toolset_store
         from app.edition_config import get_toolset_by_id
         mariadb_instance = await get_toolset_by_id(instance_id, config_service)
         if not isinstance(mariadb_instance, dict):
@@ -548,9 +654,12 @@ class MariaDBClient:
                 database=str(database) if database not in (None, "") else None,
                 user=str(user),
                 password=password_value,
-                timeout=30,
+                timeout=DEFAULT_CONNECT_TIMEOUT_S,
                 ssl_ca=None,
                 charset="utf8mb4",
+                # A member creates a personal toolset and picks its host, as with a personal
+                # connector; an organisation's is set up by an administrator.
+                public_only=toolset_store.is_personal(mariadb_instance),
             )
 
             logger.info("Built MariaDB client from toolset config")
@@ -622,7 +731,7 @@ class MariaDBConfig(BaseModel):
         validation_alias=AliasChoices("username", "user"),
     )
     password: str = Field(default="", description="Password for authentication")
-    timeout: int = Field(default=30, description="Connection timeout in seconds", gt=0)
+    timeout: int = Field(default=DEFAULT_CONNECT_TIMEOUT_S, description="Connection timeout in seconds", gt=0)
     ssl_ca: str | None = Field(
         default=None, description="Path to CA certificate for SSL"
     )
@@ -632,6 +741,10 @@ class MariaDBConfig(BaseModel):
         default=30.0,
         description="Seconds a caller will wait for a free pool connection",
         gt=0,
+    )
+    public_only: bool = Field(
+        default=False,
+        description="Connect to public addresses only (a personal connector)",
     )
 
     def create_client(self) -> MariaDBClient:
@@ -647,6 +760,7 @@ class MariaDBConfig(BaseModel):
             charset=self.charset,
             pool_acquire_timeout=self.pool_acquire_timeout,
             ssl_ca_pem=self.ssl_ca_pem,
+            public_only=self.public_only,
         )
 
 
@@ -673,7 +787,7 @@ class MariaDBConnectorConfig(BaseModel):
     """Configuration model for MariaDB connector from services."""
 
     auth: AuthConfig = Field(..., description="Authentication configuration")
-    timeout: int = Field(default=30, description="Connection timeout in seconds", gt=0)
+    timeout: int = Field(default=DEFAULT_CONNECT_TIMEOUT_S, description="Connection timeout in seconds", gt=0)
 
 
 class MariaDBClientBuilder(IClient):
@@ -701,8 +815,13 @@ class MariaDBClientBuilder(IClient):
         logger: logging.Logger,
         config_service: ConfigurationService,
         connector_instance_id: str | None = None,
+        *,
+        public_only: bool = False,
     ) -> "MariaDBClientBuilder":
-        """Build MariaDBClientBuilder using configuration service."""
+        """Build MariaDBClientBuilder using configuration service.
+
+        ``public_only``: connect to public addresses only (a personal connector).
+        """
         try:
             logger.debug(
                 f"🔧 [MariaDBClientBuilder] build_from_services called with "
@@ -729,6 +848,7 @@ class MariaDBClientBuilder(IClient):
                 timeout=config.timeout,
                 ssl_ca=config.auth.ssl_ca,
                 ssl_ca_pem=config.auth.ssl_ca_pem or None,
+                public_only=public_only,
             )
 
             db_part = f"/{config.auth.database}" if config.auth.database else ""

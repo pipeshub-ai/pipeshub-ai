@@ -7,6 +7,7 @@ import pytest
 
 from app.config.constants.arangodb import PersonMigrationMode
 from app.services.messaging.kafka.handlers.entity import EntityEventService
+from tests.support.log_capture import assert_not_logged
 
 LOGGER_NAME = "tests.entity_handler.user_logs"
 PERSONAL = {
@@ -35,10 +36,9 @@ def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME]
 
 
-def _assert_no_personal_data(messages: list[str]) -> None:
+def _assert_no_personal_data(caplog: pytest.LogCaptureFixture) -> None:
     values = [v for v in PERSONAL.values() if isinstance(v, str)] + PERSONAL["businessPhones"]
-    for value in values:
-        assert not any(value in m for m in messages), f"{value!r} was logged"
+    assert_not_logged([r for r in caplog.records if r.name == LOGGER_NAME], *values)
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +48,7 @@ def _capture(caplog: pytest.LogCaptureFixture) -> None:
 
 def _user_added_provider(existing_user: object = None) -> AsyncMock:
     gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value=None)
     gp.get_user_by_email = AsyncMock(return_value=existing_user)
     gp.get_document = AsyncMock(return_value={"_key": "org-1", "accountType": "enterprise"})
     gp.get_nodes_by_filters = AsyncMock(return_value=[])
@@ -58,7 +59,7 @@ async def test_user_added_new_user_logs_ids_only(caplog: pytest.LogCaptureFixtur
     assert await _service(_user_added_provider()).process_event("userAdded", dict(PAYLOAD)) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Processing user added event for user u-1" in messages
     assert "Created or updated user u-1" in messages
 
@@ -70,7 +71,7 @@ async def test_user_added_existing_user_logs_ids_only(caplog: pytest.LogCaptureF
     assert await _service(_user_added_provider(existing)).process_event("userAdded", dict(PAYLOAD)) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Created or updated user u-1" in messages
 
 
@@ -83,7 +84,7 @@ async def test_user_added_adopting_a_person_logs_the_user_key(caplog: pytest.Log
     assert await _service(gp).process_event("userAdded", dict(PAYLOAD)) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert f"Adopted existing person for user graph-key-1 ({PersonMigrationMode.MIGRATED})" in messages
 
 
@@ -96,7 +97,7 @@ async def test_user_added_whose_adoption_fails_logs_the_user_key(caplog: pytest.
 
     assert await _service(gp).process_event("userAdded", dict(PAYLOAD)) is True
 
-    _assert_no_personal_data(_messages(caplog))
+    _assert_no_personal_data(caplog)
     errors = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME and r.levelno == logging.ERROR]
     assert errors == ["Failed to adopt existing person for user graph-key-1: graph down"]
 
@@ -108,7 +109,7 @@ async def test_user_added_that_fails_still_logs_no_personal_data(caplog: pytest.
     assert await _service(gp).process_event("userAdded", dict(PAYLOAD)) is False
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Organization not found: org-1" in messages
 
 
@@ -119,23 +120,25 @@ async def test_user_updated_logs_ids_only(caplog: pytest.LogCaptureFixture) -> N
     assert await _service(gp).process_event("userUpdated", dict(PAYLOAD)) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Processing user updated event for user u-1" in messages
     assert "Updated user u-1" in messages
 
 
 async def test_user_deleted_logs_ids_only(caplog: pytest.LogCaptureFixture) -> None:
     gp = AsyncMock()
-    gp.get_entity_id_by_email = AsyncMock(return_value="graph-key-1")
+    gp.get_user_by_user_id = AsyncMock(return_value=None)
+    gp.get_user_by_email = AsyncMock(return_value=MagicMock(id="graph-key-1", user_id=None))
     svc = _service(gp)
     svc._remove_mcp_data = AsyncMock()
     svc._remove_personal_toolsets = AsyncMock()
     svc._remove_api_toolset_data = AsyncMock()
+    svc._remove_personal_oauth_apps = AsyncMock()
 
     assert await svc.process_event("userDeleted", dict(PAYLOAD)) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Processing user deleted event for user u-1" in messages
     assert "Soft-deleted graph user graph-key-1" in messages
 
@@ -143,22 +146,54 @@ async def test_user_deleted_logs_ids_only(caplog: pytest.LogCaptureFixture) -> N
 async def test_user_deleted_without_user_id_still_succeeds(caplog: pytest.LogCaptureFixture) -> None:
     """`userId` is optional on this event; logging it must not turn into a KeyError."""
     gp = AsyncMock()
-    gp.get_entity_id_by_email = AsyncMock(return_value="graph-key-1")
+    gp.get_user_by_email = AsyncMock(return_value=MagicMock(id="graph-key-1", user_id="u-1"))      # an event without one names no other user
     payload = {"orgId": "org-1", "email": PERSONAL["email"]}
 
     assert await _service(gp).process_event("userDeleted", payload) is True
 
     messages = _messages(caplog)
-    _assert_no_personal_data(messages)
+    _assert_no_personal_data(caplog)
     assert "Soft-deleted graph user graph-key-1" in messages
 
 
 async def test_user_deleted_with_no_graph_user_logs_ids_only(caplog: pytest.LogCaptureFixture) -> None:
     gp = AsyncMock()
-    gp.get_entity_id_by_email = AsyncMock(return_value=None)
+    gp.get_user_by_user_id = AsyncMock(return_value=None)
+    gp.get_user_by_email = AsyncMock(return_value=None)
 
     assert await _service(gp).process_event("userDeleted", dict(PAYLOAD)) is False
 
     errors = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME and r.levelno == logging.ERROR]
-    _assert_no_personal_data(_messages(caplog))
-    assert errors == ["No graph user has the deleted user's email (user u-1)"]
+    _assert_no_personal_data(caplog)
+    assert errors == ["No graph user is the deleted user (user u-1)"]
+
+
+async def test_a_kept_api_toolset_credential_of_a_deleted_user_is_logged_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    from app.agents.openapi.models import (
+        ApiToolsetCredentials,
+        ApiToolsetInstance,
+        AuthScheme,
+        AuthType,
+        CompiledOperation,
+    )
+    from app.agents.openapi.store import ApiToolsetStore
+    from tests.support.in_memory_config import InMemoryConfigService
+
+    class KeepsKeys(InMemoryConfigService):
+        async def delete_config(self, key: str) -> bool:
+            return False
+
+    config = KeepsKeys()
+    store = ApiToolsetStore(config)
+    await store.save_instance(ApiToolsetInstance(
+        id="i1", org_id="org-1", created_by="a", name="i1", spec_title="T", openapi_version="3.1.0", spec_hash="h",
+        base_url="https://api.acme.test", timeout_seconds=10, created_at=1, updated_at=1,
+        auth_scheme=AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"),
+        operations=[CompiledOperation(tool_name="t", method="GET", path="/t", input_schema={})],
+    ))
+    await store.save_credentials("i1", "u-1", ApiToolsetCredentials(api_key="k"))
+    svc = _service(AsyncMock())
+    svc.app_container.config_service.return_value = config
+    await svc._remove_api_toolset_data("org-1", "u-1")
+    failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert len(failed) == 1 and failed[0].error_class == "unavailable" and failed[0].step == "remove_api_toolset_data"

@@ -15,7 +15,12 @@ import { reverseFollow } from '../../../src/scripts/docstore-migrate/reverse-fol
 import { reverseSpecial } from '../../../src/scripts/docstore-migrate/reverse-special';
 import { rollback } from '../../../src/scripts/docstore-migrate/reverse';
 import { rollbackOnline } from '../../../src/scripts/docstore-migrate/reverse-follow';
+import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
+import { carriersFor } from '../../../src/scripts/docstore-migrate/carry/run';
+import { isMapped } from '../../../src/scripts/docstore-migrate/mapping';
+import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { haveMongod } from './mongo-harness';
+import { failSaveOnce } from './fail-save';
 import { World, startWorld } from './world';
 
 const suite = haveStack && haveMongod ? describe : describe.skip;
@@ -137,6 +142,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect((await run(['status'])).out.status).to.equal('done');
       expect(await sql("SELECT id FROM platform.jobs WHERE status = 'running'")).to.deep.equal([]);
       expect(await m.listCollections({ name: 'docstore_migrate_marker' }).toArray()).to.have.length(0);
+    });
+
+    it('rollback after an online cut with no PostgreSQL writes ends the move: no job left running, status done', async () => {
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      const r = await cut();
+      expect(r.out.ok, JSON.stringify(r.out).slice(0, 600)).to.equal(true);
+      const back = await run(['rollback', '--reverse'], ONLINE);
+      expect(back.code, JSON.stringify(back.out).slice(0, 600)).to.equal(0);
+      expect(back.out.mode).to.equal('no_pg_writes');
+      expect(await fence()).to.equal('active');
+      // the move's job ended with it: the import login's surface exemption closes, and status reports no move in progress
+      expect((await run(['status'])).out.status).to.equal('done');
+      expect(await sql("SELECT id FROM platform.jobs WHERE status = 'running'")).to.deep.equal([]);
+      expect(await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).to.have.length(0);
     });
 
     it('the reverse follower loses nothing when transactions commit in another order than their log rows were written (a lower log id commits later)', async () => {
@@ -296,11 +315,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('offline: a fence that was applied and then failed keeps PostgreSQL read-only and says where things stand', async () => {
       expect((await run(['migrate', '--offline'])).code).to.equal(0);
-      const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'fence-applied' }));
-      expect(r.ok).to.equal(false);
-      expect(r.message).to.contain("fence reads 'active'").and.to.contain('stays read-only');
-      expect(await fence()).to.equal('active');
-      expect(await storeEpoch()).to.include({ backend: 'postgres', readonly: true });
+      // as the switch leaves it for an application with a MongoDB user of its own: read only, and the record of what was taken
+      const admin = w.mongo.client.db('admin');
+      await admin.command({ createUser: 'appw', pwd: 'appw-pw', roles: [{ role: 'read', db: DB }] });
+      await w.mongo.client.db(DB).collection<any>('docstore_fence').insertOne({ _id: 'app_writes', users: [{ user: 'appw', db: 'admin', revoked: [{ role: 'readWrite', db: DB }], granted: [{ role: 'read', db: DB }] }] });
+      try {
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'fence-applied' }));
+        expect(r.ok).to.equal(false);
+        expect(r.message).to.contain("fence reads 'active'").and.to.contain('stays read-only');
+        expect(await fence()).to.equal('active');
+        expect(await storeEpoch()).to.include({ backend: 'postgres', readonly: true });
+        // the fence was read back active, so MongoDB is live: the application can write there again
+        const roles = (await admin.command({ usersInfo: 'appw' })).users[0].roles.map((x: any) => `${x.role}@${x.db}`);
+        expect(roles).to.deep.equal([`readWrite@${DB}`]);
+        expect(await w.mongo.client.db(DB).collection<any>('docstore_fence').countDocuments({ _id: 'app_writes' })).to.equal(0);
+      } finally {
+        await admin.command({ dropUser: 'appw' });
+      }
     });
 
     it('offline: a fence that was not applied is read back as retired and PostgreSQL is reopened', async () => {
@@ -348,7 +379,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await sql('UPDATE platform.store_epoch SET readonly = false');
       const u = await withHooks(() => rollbackOnline(w.rt, { log: () => undefined, maxFreezeMs: 600000, failAt: 'fence-unknown' }));
       expect(u.stage).to.equal('finalize');
-      expect(u.message).to.contain('could not be read back').and.to.contain('stays read-only');
+      expect(u.message).to.contain('could not be read back').and.to.contain('stays read-only').and.to.contain('grantRolesToUser');
       expect(await storeEpoch()).to.include({ readonly: true });
     });
 
@@ -397,6 +428,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect((await run(['migrate', '--offline'])).code).to.equal(0);
       const col = w.mongo.client.db(DB).collection<any>('userCredentials');
       expect(await col.countDocuments({ userId: String(MEMBER_A), isDeleted: { $ne: true } }), 'the fixture has two for this account').to.be.greaterThan(1);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection writes it back through its own carrier: this step leaves it alone
+        expect(await reverseSpecial(w.rt, 'userCredentials')).to.deep.equal({ written: 0, removed: 0 });
+        return;
+      }
       await reverseSpecial(w.rt, 'userCredentials');
       const live = await col.find({ userId: String(MEMBER_A), isDeleted: { $ne: true } }).toArray();
       expect(live).to.have.length(1);
@@ -423,6 +459,256 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(r.out.message).to.contain('MongoDB is the store again').and.to.contain('job record could not be finished');
       expect(await fence()).to.equal('active');
       expect(await storeEpoch()).to.include({ backend: 'mongo', readonly: true });
+    });
+
+    it('a carrier that does not let go is named even when the job cannot be finished, and a rollback run again releases only it', async () => {
+      let reject = true;
+      const calls: string[] = [];
+      const carrier: Carrier = {
+        name: 'qa-reject',
+        reason: 'test: does not let go the first time',
+        collections: [],
+        fields: {},
+        tables: ['identity.users'],
+        write: async () => undefined,
+        remove: async () => undefined,
+        expected: () => [],
+        actual: async () => new Map(),
+        restore: async () => ({ written: 0, removed: 0 }),
+        clear: async () => undefined,
+        async released() {
+          calls.push(reject ? 'rejected' : 'released');
+          if (reject) throw new Error('still holding');
+        },
+      };
+      (CARRIERS as Carrier[]).push(carrier);
+      try {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await run(['rollback', '--online', '--fail-at', 'finalize-checkpoint'], ONLINE);
+        expect(r.code).to.equal(0);
+        expect(r.out.message).to.contain('job record could not be finished').and.to.contain('qa-reject: still holding').and.to.contain('run `rollback` again');
+        expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-reject']);
+        const before = await storeEpoch();
+        reject = false;
+        const again = await run(['rollback']);
+        expect(again.code, JSON.stringify(again.out)).to.equal(0);
+        expect(again.out).to.include({ ok: true, mode: 'released' });
+        expect(again.out.message).to.contain('qa-reject');
+        expect(calls).to.deep.equal(['rejected', 'released']);
+        expect(await storeEpoch(), 'nothing but the release ran again').to.deep.equal(before);
+        expect(await JobState.current(w.rt), 'the job ended').to.equal(null);
+      } finally {
+        (CARRIERS as Carrier[]).splice(CARRIERS.indexOf(carrier), 1);
+      }
+    });
+
+    it('every carrier lets go but the job cannot be finished: the saved release ends it on a rollback run again, nothing by hand', async () => {
+      const calls: string[] = [];
+      const carrier: Carrier = {
+        name: 'qa-lets-go',
+        reason: 'test: lets go at once',
+        collections: [],
+        fields: {},
+        tables: ['identity.users'],
+        write: async () => undefined,
+        remove: async () => undefined,
+        expected: () => [],
+        actual: async () => new Map(),
+        restore: async () => ({ written: 0, removed: 0 }),
+        clear: async () => undefined,
+        async released() {
+          calls.push('released');
+        },
+      };
+      (CARRIERS as Carrier[]).push(carrier);
+      try {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await run(['rollback', '--online', '--fail-at', 'finalize-checkpoint'], ONLINE);
+        expect(r.code).to.equal(0);
+        expect(r.out.message).to.contain('job record could not be finished').and.to.contain('its release is recorded').and.to.contain('run `rollback` again');
+        expect(r.out.message).to.not.contain('by hand');
+        expect((await JobState.current(w.rt))?.progress.release).to.deep.equal({ pending: [], end: true });
+        const again = await run(['rollback']);
+        expect(again.code, JSON.stringify(again.out)).to.equal(0);
+        expect(again.out).to.include({ ok: true, mode: 'released' });
+        expect(calls, 'the carrier ran once').to.deep.equal(['released']);
+        expect(await JobState.current(w.rt), 'the job ended').to.equal(null);
+      } finally {
+        (CARRIERS as Carrier[]).splice(CARRIERS.indexOf(carrier), 1);
+      }
+    });
+
+    const holding = (name: string, ok: () => boolean, calls: string[]): Carrier => ({
+      name,
+      reason: 'test: lets go when told to',
+      collections: [],
+      fields: {},
+      tables: ['identity.users'],
+      write: async () => undefined,
+      remove: async () => undefined,
+      expected: () => [],
+      actual: async () => new Map(),
+      restore: async () => ({ written: 0, removed: 0 }),
+      clear: async () => undefined,
+      async released() {
+        calls.push(name);
+        if (!ok()) throw new Error('still holding');
+      },
+    });
+    const withCarriers = async (cs: Carrier[], f: () => Promise<void>): Promise<void> => {
+      (CARRIERS as Carrier[]).push(...cs);
+      try {
+        await f();
+      } finally {
+        for (const c of cs) (CARRIERS as Carrier[]).splice(CARRIERS.indexOf(c), 1);
+      }
+    };
+
+    it('an online rollback whose job ends on a run again ends it as rolled back', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-phase', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        expect((await run(['rollback', '--online', '--fail-at', 'finalize-checkpoint'], ONLINE)).code).to.equal(0);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+      });
+    });
+
+    it('a rollback after an online cut whose job cannot be saved after a carrier held keeps the job for a rollback run again', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-offline-held', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        // (in process: the command line passes --fail-at to the online rollback only)
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'finalize-checkpoint' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        // the list is in the job, which stays open for the retry: it is not to be ended by hand
+        expect(r.message).to.contain('job record could not be finished').and.to.contain('run `rollback` again').and.not.to.contain('end the job');
+        expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-offline-held']);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+        expect(calls).to.deep.equal(['qa-offline-held', 'qa-offline-held']);
+      });
+    });
+
+    it('a rollback after an online cut that cannot read the move\'s job still lets the carriers go and reports the hand-over', async () => {
+      const calls: string[] = [];
+      await withCarriers([holding('qa-unread', () => true, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'move-job-read' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('MongoDB is the live store again').and.to.contain("The move's job could not be read").and.to.contain('end it and remove the follower\'s markers by hand');
+        expect(calls).to.deep.equal(['qa-unread']);
+        expect(await fence()).to.equal('active');
+      });
+    });
+
+    it('a rollback that cannot read the move\'s job and keeps it open for a carrier says to run rollback again, not to end it', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-unread-held', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'move-job-read' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('run `rollback` again').and.not.to.contain('end it');
+        expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-unread-held']);
+        const markers = async (): Promise<number> => (await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).length;
+        expect(await markers(), 'the job is still open: its markers stay').to.equal(1);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+        expect(await markers(), 'the retry that ends the job removes them').to.equal(0);
+      });
+    });
+
+    it('a rollback run again after two failed saves ends the move\'s job as rolled back', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-two-saves', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        // the release list's first save fails (the old phase is put back), the shrunk list is saved, then the job's own save fails
+        let n = 0;
+        const undo = failSaveOnce((p) => p.release?.pending.length === 1 && ++n === 2);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'release-record' })).finally(undo);
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('job record could not be finished').and.to.contain('run `rollback` again');
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+      });
+    });
+
+    const markerCount = async (): Promise<number> => (await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).length;
+
+    it('a rollback that leaves the move\'s job open for a carrier keeps the follower\'s markers until the retry ends it', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-markers-kept', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await rollback(w.rt, quiet);
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('run `rollback` again');
+        expect(await markerCount(), 'the job is open: its markers stay').to.equal(1);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        expect((await JobState.latest(w.rt))?.status).to.equal('done');
+        expect(await markerCount(), 'they go with the job').to.equal(0);
+      });
+    });
+
+    it('a retry whose finish commits but loses its answer reads the job back, and the markers still go', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-finish-lost', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        expect((await rollback(w.rt, quiet)).message).to.contain('run `rollback` again');
+        ok = true;
+        const finish = JobState.prototype.finish;
+        JobState.prototype.finish = async function (this: JobState, status) {
+          await finish.call(this, status);
+          throw new Error('injected: the answer was lost');
+        };
+        const again = await rollback(w.rt, quiet).finally(() => (JobState.prototype.finish = finish));
+        expect(again, again.message).to.include({ ok: true, mode: 'released' });
+        expect((await JobState.latest(w.rt))?.status).to.equal('done');
+        expect(await markerCount(), 'the job ended: its markers go').to.equal(0);
+      });
+    });
+
+    it('an online rollback names as pending exactly what its job keeps, when the shrunk list cannot be saved', async () => {
+      const calls: string[] = [];
+      await withCarriers([holding('qa-a', () => true, calls), holding('qa-b', () => false, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const undo = failSaveOnce((p) => p.release?.pending.length === 1);
+        const r = await run(['rollback', '--online'], ONLINE).finally(undo);
+        expect(r.code, JSON.stringify(r.out)).to.equal(0);
+        const kept = (await JobState.current(w.rt))?.progress.release?.pending;
+        // every carrier with a release step is kept, the build's own as well as the two here
+        expect(kept).to.deep.equal(carriersFor().filter((c) => c.released !== undefined).map((c) => c.name));
+        expect(kept).to.include.members(['qa-a', 'qa-b']);
+        expect(r.out.message).to.contain(`stays open for ${kept!.join(', ')}`);
+      });
     });
 
     it('a second rollback, with MongoDB already the store, is refused and changes nothing', async () => {

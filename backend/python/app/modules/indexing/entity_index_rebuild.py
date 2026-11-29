@@ -181,14 +181,17 @@ class EntityIndexState:
 
 
 def entity_index_marker(
-    fingerprint: str, stamp: str = "", *, version: int = ENTITY_INDEX_VERSION,
+    fingerprint: str, stamp: str = "", *, version: int = ENTITY_INDEX_VERSION, order: str = "",
 ) -> str:
     """``stamp`` is ``EntityVectorStore.collection_stamp``: a document done
-    under another stamp was projected into a collection that is gone."""
-    return f"v{version}{'@' + stamp if stamp else ''}:{fingerprint}"
+    under another stamp was projected into a collection that is gone.
+    ``order`` is the graph store's page order (``IGraphDBProvider.ENTITY_INDEX_PAGE_ORDER``):
+    a cursor saved under another order may skip rows, so its pass starts over.
+    Empty for a store that pages as it always has, so its marker is unchanged."""
+    return f"v{version}{'@' + stamp if stamp else ''}{'.' + order if order else ''}:{fingerprint}"
 
 
-_MARKER = re.compile(r"v\d+(?:@[0-9a-z]+)?:(.+)", re.DOTALL)
+_MARKER = re.compile(r"v\d+(?:@[0-9a-z]+)?(?:\.[0-9a-z]+)?:(.+)", re.DOTALL)
 
 
 def fingerprint_of(marker: object) -> str | None:
@@ -302,7 +305,7 @@ class EntityIndexRebuilder:
         # collection: a collection without its stamp gets a new one, which no
         # document has reached, so every pass runs again.
         stamp = await self.store.collection_stamp()
-        marker = entity_index_marker(fingerprint, stamp)
+        marker = entity_index_marker(fingerprint, stamp, order=getattr(self.graph, "ENTITY_INDEX_PAGE_ORDER", ""))
 
         # The candidate is read across orgs; the rest of its work runs in the org that owns it.
         with system("entity_index_rebuild"):
@@ -353,33 +356,34 @@ class EntityIndexRebuilder:
                 continue
             org_id, connector_id = str(intent["orgId"]), str(intent["connectorId"])
             try:
-                # Raised, not None: a failed read must never pass for a gone app.
-                app = await self.graph.get_document(connector_id, _APPS, raise_on_error=True)
-                if app and (
-                    app.get("status") == APP_STATUS_DELETING
-                    or int(intent.get("requestedAt") or 0) > now - ENTITY_CLEANUP_STALE_MS
-                ):
-                    continue  # its delete may still be running
-                if app is None:
-                    await self.store.delete_entities_by_connector(
-                        org_id=org_id,
-                        connector_id=connector_id,
-                        # The graph rows are gone; the store reads the
-                        # connector's groups from its own points.
-                        record_group_ids=None,
-                        membership_lookup=lambda refs, org=org_id: self.graph.get_taxonomy_entity_membership(
-                            refs, org,
-                        ),
-                    )
-                    self.logger.info(
-                        "entity_index_rebuild: entity cleanup reconciled | org=%s connector=%s",
-                        org_id, connector_id,
-                    )
-                else:
-                    # Its delete failed and was reverted: nothing to clean.
-                    self.logger.info(
-                        "entity_index_rebuild: stale cleanup intent dropped | connector=%s", connector_id,
-                    )
+                with _in_org(org_id):
+                    # Raised, not None: a failed read must never pass for a gone app.
+                    app = await self.graph.get_document(connector_id, _APPS, raise_on_error=True)
+                    if app and (
+                        app.get("status") == APP_STATUS_DELETING
+                        or int(intent.get("requestedAt") or 0) > now - ENTITY_CLEANUP_STALE_MS
+                    ):
+                        continue  # its delete may still be running
+                    if app is None:
+                        await self.store.delete_entities_by_connector(
+                            org_id=org_id,
+                            connector_id=connector_id,
+                            # The graph rows are gone; the store reads the
+                            # connector's groups from its own points.
+                            record_group_ids=None,
+                            membership_lookup=lambda refs, org=org_id: self.graph.get_taxonomy_entity_membership(
+                                refs, org,
+                            ),
+                        )
+                        self.logger.info(
+                            "entity_index_rebuild: entity cleanup reconciled | org=%s connector=%s",
+                            org_id, connector_id,
+                        )
+                    else:
+                        # Its delete failed and was reverted: nothing to clean.
+                        self.logger.info(
+                            "entity_index_rebuild: stale cleanup intent dropped | connector=%s", connector_id,
+                        )
             except Exception:
                 attempts = int(intent.get("attempts") or 0)
                 wait = min(ENTITY_CLEANUP_RETRY_MS * (2 ** attempts), ENTITY_CLEANUP_RETRY_CAP_MS)
@@ -392,8 +396,10 @@ class EntityIndexRebuilder:
                 except Exception:
                     self.logger.warning("entity_index_rebuild: cleanup intent not rescheduled", exc_info=True)
                 return False
-            if not await clear_pending_entity_cleanup(self.config_service, connector_id):
+            if not await clear_pending_entity_cleanup(self.config_service, intent):
                 self.logger.warning("entity_index_rebuild: cleanup intent not cleared | connector=%s", connector_id)
+                # Settled, but still listed: it must not be what every later check finds first.
+                continue
             return True
         return False
 

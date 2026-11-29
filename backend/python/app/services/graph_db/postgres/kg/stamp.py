@@ -4,14 +4,17 @@ For the nodes a projection just wrote (the *seeds*) this module finds every reco
 hierarchy and every member of a record group among them, to a fixpoint, read from the graph *and* from the rows kg held before, because an edge that is gone leaves
 no trace in the graph; the whole connector when its app changed or what the stamps were compiled with, ``opens`` or "has a record-group-level group", changed), compiles each
 with the class compiler over the closure of the graph, and writes the difference: ``class_id`` (interned in kg.scope_classes, with its anchors in kg.class_literals), ``self_lit``,
-``seed``, ``own_grant``, ``under_deleted``, ``legacy_reason``, ``leaf`` and ``path``.
+``seed``, ``own_grant``, ``under_deleted``, ``legacy_reason``, ``leaf`` and ``path``. Beside them: ``r13`` (a record of no connector that only a grant on it opens; NULL is not stamped,
+which a reader takes as "walk") and ``kg.scopes``, the records and record groups that have an access list of their own, written in the same unit and hidden whenever their record is
+(``restamp.HIDDEN_SCOPE``).
 
 ``class_id`` NULL is "legacy": the record keeps today's walk. ``legacy_reason`` 0 marks a record that is never readable (deleted or placeholder, the oracle's R11) and 1-8 a refusal
 of the compiler (``REASONS``). A record that was never stamped has all of them NULL.
 
 A change that reaches more than ``inline_max()`` records beyond its seeds is not restamped in the writer's unit: in that same unit the records it reaches that kg holds are hidden
 (``fence_job``; a change to a whole connector hides the connector with a queue row of kind ``app``) and a restamp job is queued (restamp.py), so a reader never answers from a
-stamp the change has outdated; the worker restamps them afterwards. The seeds themselves are always stamped in the unit. A stamp that reaches a connector the unit holds no lock for
+stamp the change has outdated; the worker restamps them afterwards. A reach of more than ``REACH_MAX`` records is not found whole in the unit either: it stops there, hides the
+connectors whole and leaves the walk below what it found to a subtree job (``restamp.enqueue_subtree``). The seeds themselves are always stamped in the unit. A stamp that reaches a connector the unit holds no lock for
 raises :class:`locks.NeedLocks` before anything is written, and the unit starts again with the larger set.
 """
 from __future__ import annotations
@@ -24,22 +27,25 @@ from typing import TYPE_CHECKING
 
 from app.services.graph_db.postgres.kg import stampgraph
 from app.services.graph_db.postgres.kg.dependents import (
+    children_capped,
     children_of,
     held_apps,
     held_keys,
     parents_of,
 )
-from app.services.graph_db.postgres.kg.locks import NeedLocks
+from app.services.graph_db.postgres.kg.locks import NeedLocks, bump
 from app.services.graph_db.postgres.kg.model import (
-    CODE_COLL,
     COLL_CODE,
-    HIERARCHY,
     KIND,
     MAX_ID,
     RECORD_COLLS,
     Key,
 )
-from app.services.graph_db.postgres.kg.reader import load_sks
+from app.services.graph_db.postgres.kg.reader import (
+    RECORDS_BYTE_ORDER,
+    load_sks,
+    records_after,
+)
 from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.services.permissions import classes
 
@@ -51,12 +57,19 @@ REASONS = {"deny": 0, "missing_node": 1, "too_many_paths": 2, "too_many_seeds": 
 SELF = classes.SELF
 MAX_DEPTH = 64                      # the primary chain stored in ``path``; deeper (or a cycle) leaves it NULL
 INLINE_MAX = 20000                  # records a change may reach before they are hidden and restamped by the worker instead of in the writer's unit
+REACH_MAX = 50_000                  # records the writer's unit finds and marks one by one; beyond it the connector is hidden whole and a job walks the rest (restamp.enqueue_subtree)
+WALK_STEP = 1000                    # keys per read of the walk below a change
 
 
 def inline_max() -> int:
-    """Records a change may reach beyond its seeds before they are hidden and restamped by the worker (``PG_KG_INLINE_MAX``)."""
-    v = os.environ.get("PG_KG_INLINE_MAX")
-    return int(v) if v and v.isdigit() else INLINE_MAX
+    """Records a change may reach beyond its seeds before they are hidden and restamped by the worker (``PG_KG_INLINE_MAX``): a whole number, unset or empty is the default,
+    anything else raises (``flush.check_env``)."""
+    v = os.environ.get("PG_KG_INLINE_MAX", "")
+    if not v:
+        return INLINE_MAX
+    if not (v.isascii() and v.isdigit()):
+        raise ValueError(f"PG_KG_INLINE_MAX={v!r} is not understood: set it to a whole number of records, or leave it unset")
+    return int(v)
 
 
 @dataclass
@@ -73,11 +86,6 @@ class StampStats:
     diffs: list[str] = field(default_factory=list)       # a dry run: the records whose stamps differ from a fresh compile
 
 
-def _ids(keys: set[Key]) -> list[str]:
-    """The ids of ``keys`` for a query that filters on ``id``: the rows it returns are checked against the (collection, id) pairs, so equal ids of two collections never mix."""
-    return sorted({k[1] for k in keys})
-
-
 def _nks(keys: set[Key]) -> list[str]:
     return sorted(stampgraph.nk(c, i) for c, i in keys)
 
@@ -85,48 +93,6 @@ def _nks(keys: set[Key]) -> list[str]:
 def aid(connector_nk: str) -> str:
     """The app id of a node's ``connector_id`` (a compiler id), or "" for none."""
     return stampgraph.split(connector_nk)[1]
-
-
-async def _keys_of(tx: Tx, org: str, sks: set[int]) -> set[Key]:
-    if not sks:
-        return set()
-    rows = await tx.fetch("/* pipeshub:kg.stamp_keys_of */ SELECT coll, id FROM kg.node_keys WHERE org_id = $1 AND sk = ANY($2::bigint[])", org, sorted(sks))
-    return {(CODE_COLL[r["coll"]], r["id"]) for r in rows}
-
-
-async def _kg_neighbours(tx: Tx, org: str, keys: set[Key], *, down: bool) -> set[Key]:
-    """Children and members (``down``) or parents and groups (not) of ``keys`` in the rows kg held, which still name an edge the graph has since lost.
-    Each step is an index lookup on the sks of the keys (primary keys, ``records_parent``, ``records_group``, the links' primary key and ``links_child``)."""
-    sk_of = await load_sks(tx, org, {k for k in keys if k[0] in COLL_CODE})
-    sks = sorted(sk_of.values())
-    if not sks:
-        return set()
-    found: set[int] = set()
-    if down:
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_kids_parent */ SELECT sk AS x FROM kg.records WHERE org_id = $1 AND parent_sk = ANY($2::bigint[])", org, sks)}
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_kids_group */ SELECT sk AS x FROM kg.records WHERE org_id = $1 AND group_sk = ANY($2::bigint[])", org, sks)}
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_kids_links */ SELECT child_sk AS x FROM kg.links WHERE org_id = $1 AND parent_sk = ANY($2::bigint[])", org, sks)}
-    else:
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_ups_parent */ SELECT parent_sk AS x FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[]) AND parent_sk IS NOT NULL", org, sks)}
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_ups_group */ SELECT group_sk AS x FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[]) AND group_sk IS NOT NULL", org, sks)}
-        found |= {r["x"] for r in await tx.fetch("/* pipeshub:kg.stamp_ups_links */ SELECT parent_sk AS x FROM kg.links WHERE org_id = $1 AND child_sk = ANY($2::bigint[])", org, sks)}
-    return await _keys_of(tx, org, found)
-
-
-async def _graph_down(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
-    ids = _ids(keys)
-    kids = await tx.fetch("""/* pipeshub:kg.stamp_g_kids */ SELECT e.to_coll, e.to_id, e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_id = ANY($2::text[])
-        AND e.doc->>'relationshipType' = ANY($3::text[]) AND e.to_coll = ANY($4::text[])""", org, ids, list(HIERARCHY), list(RECORD_COLLS))
-    members = await tx.fetch("""/* pipeshub:kg.stamp_g_members */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-        AND e.to_id = ANY($2::text[]) AND e.from_coll = ANY($3::text[])""", org, ids, list(RECORD_COLLS))
-    return {(r["to_coll"], r["to_id"]) for r in kids if (r["from_coll"], r["from_id"]) in keys} | {(r["from_coll"], r["from_id"]) for r in members if (r["to_coll"], r["to_id"]) in keys}
-
-
-async def _graph_up(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
-    ids = _ids(keys)
-    ups = await tx.fetch("""/* pipeshub:kg.stamp_g_ups */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_id = ANY($2::text[])
-        AND e.doc->>'relationshipType' = ANY($3::text[]) AND e.from_coll = ANY($4::text[])""", org, ids, list(HIERARCHY), list(RECORD_COLLS))
-    return {(r["from_coll"], r["from_id"]) for r in ups if (r["to_coll"], r["to_id"]) in keys}
 
 
 async def app_nodes(tx: Tx, org: str, app_id: str) -> set[Key]:
@@ -146,11 +112,14 @@ async def stamped_over(tx: Tx, org: str, app_sk: int, limit: int) -> bool:
     return n > limit
 
 
-async def affected(tx: Tx, org: str, seeds: set[Key], apps: dict[str, tuple[int, bool, bool]], *, defer_over: int | None = None) -> tuple[set[Key], set[str], set[str]]:
-    """Every record-like key whose class can differ after a change to ``seeds``, the connectors restamped whole, and those of them left to a restamp job.
+async def affected(tx: Tx, org: str, seeds: set[Key], apps: dict[str, tuple[int, bool, bool]], *, defer_over: int | None = None,
+                   cap: int | None = None) -> tuple[set[Key], set[str], set[str], set[Key]]:
+    """Every record-like key whose class can differ after a change to ``seeds``, the connectors restamped whole, those of them left to a restamp job, and the keys found whose
+    children were not read (empty unless ``cap`` stopped the walk).
 
     ``apps``: app id -> (sk, opens, has_group_level) as the graph says now. A connector is restamped whole when its app node is a seed or the stored facts differ. With ``defer_over``,
-    a connector that holds more stamped records than that is not enumerated: it is returned in the third set for the caller to hide and queue."""
+    a connector that holds more stamped records than that is not enumerated: it is returned in the third set for the caller to hide and queue. With ``cap``, the walk stops once it
+    has found more than ``cap`` keys beyond the seeds, and every read it makes stops there too: a group of a million members costs the writer's unit ``cap`` rows, not a million."""
     whole: set[str] = set()
     deferred: set[str] = set()
     for app_id, (sk, opens, rgl) in apps.items():
@@ -161,13 +130,23 @@ async def affected(tx: Tx, org: str, seeds: set[Key], apps: dict[str, tuple[int,
     out = {k for k in seeds if k[0] in RECORD_COLLS}
     for app_id in whole - deferred:
         out |= await app_nodes(tx, org, app_id)
-    frontier = set(out)
+    frontier = sorted(out)
     while frontier:
-        nxt = (await _graph_down(tx, org, frontier)) | (await _kg_neighbours(tx, org, frontier, down=True))
-        nxt = {k for k in nxt if k[0] in RECORD_COLLS} - out
+        nxt: set[Key] = set()
+        for i in range(0, len(frontier), WALK_STEP):
+            room = None if cap is None else cap + 1 - len((out | nxt) - seeds)
+            # a read may also return keys found already (the seeds above all): it stops only once it has more rows than those and the room left
+            got, cut = await children_capped(tx, org, set(frontier[i:i + WALK_STEP]), None if room is None else max(room, 1) + len(out | nxt))
+            new = got - out - nxt
+            if room is not None and (cut or len(new) >= room):
+                # the parents of this step stay unread, so a child left out here is found again from them
+                new = set(sorted(new)[:max(room, 1)])
+                return out | nxt | new, whole, deferred, set(frontier[i:]) | (nxt - out) | new
+            nxt |= new
+        nxt -= out
         out |= nxt
-        frontier = nxt
-    return out, whole, deferred
+        frontier = sorted(nxt)
+    return out, whole, deferred, set()
 
 
 def _under_deleted(i: str, nodes: dict[str, StampNode]) -> bool:
@@ -236,6 +215,7 @@ async def stamp(tx: Tx, org: str, seeds: set[Key], *, also: set[Key] | None = No
     lost a child, whose ``leaf`` flips); returns what it did. Runs in the projection's unit, under the connector's lock, after the structural rows. ``locked``: the connectors the
     unit holds (with ``org_wide``, any): a stamp that reaches another raises :class:`NeedLocks` before anything is written."""
     from app.services.graph_db.postgres.kg import restamp  # restamp imports this module
+    bump(org, set(locked or ()), wide=org_wide)
 
     recs = {k for k in seeds if k[0] in RECORD_COLLS}
     st = StampStats(seeds=len(recs))
@@ -249,19 +229,32 @@ async def stamp(tx: Tx, org: str, seeds: set[Key], *, also: set[Key] | None = No
     _need(app_ids, locked, org_wide=org_wide)
     app_sks, facts = await _facts(tx, org, w, app_ids)
     limit = inline_max()
-    a_set, whole, deferred = await affected(tx, org, recs, {a: (app_sks[a], f.opens, f.has_group_level) for a, f in facts.items()}, defer_over=limit)
+    now = {a: (app_sks[a], f.opens, f.has_group_level) for a, f in facts.items()}
+    a_set, whole, deferred, unread = await affected(tx, org, recs, now, defer_over=limit, cap=REACH_MAX)
     st.whole_apps = len(whole)
     # A record kg holds no row for yet is still in the change log (every committed graph change is) and is stamped when its own projection comes, from the graph as it is
     # then: restamping it here would compile it twice and leave a row of nothing but a key.
     a_set = (await held_keys(tx, org, a_set - every)) | (a_set & every)
+    skip = frozenset(app_sks[x] for x in deferred)
+    rest = a_set - every
+    if unread:
+        # more than the unit can find one by one: the connectors are hidden whole and a job walks down from what was found and from what was not read below
+        st.hidden = await restamp.enqueue_subtree(tx, org, rest | (unread & every), skip_apps=skip, locked=locked, org_wide=org_wide)
+        if st.hidden is None:
+            # shortcut: a reach through rows of no connector or across connectors is still found whole in the unit; walk it by connector when that is seen at scale
+            a_set, whole, deferred, unread = await affected(tx, org, recs, now, defer_over=limit)
+            a_set = (await held_keys(tx, org, a_set - every)) | (a_set & every)
+            skip, rest = frozenset(app_sks[x] for x in deferred), a_set - every
+            st.hidden = 0
+        else:
+            a_set -= rest
     for a in sorted(whole):
         await w.app_facts_set(app_sks[a], opens=facts[a].opens, group_level=facts[a].has_group_level)
     for a in sorted(deferred):
         await restamp.enqueue_app(tx, org, app_sks[a], "app")
         st.deferred += 1
-    rest = a_set - every
-    if len(rest) > limit:
-        st.hidden = await restamp.enqueue_rows(tx, org, rest, "reach", skip_apps=frozenset(app_sks[x] for x in deferred), locked=locked, org_wide=org_wide)
+    if not unread and len(rest) > limit:
+        st.hidden = await restamp.enqueue_rows(tx, org, rest, "reach", skip_apps=skip, locked=locked, org_wide=org_wide)
         a_set -= rest
     await stamp_keys(tx, org, a_set | every, st, app_sks=app_sks, facts=facts, skip_apps=deferred, known=seed_nodes, locked=locked, org_wide=org_wide)
     return st
@@ -317,6 +310,7 @@ async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = N
     paths = await _paths(tx, org, [sk_of[i] for i in present if i in sk_of])
     group_of = await _group_sks(tx, org, [sk_of[i] for i in present if i in sk_of])
     cur = await _current(tx, org, [sk_of[i] for i in present if i in sk_of])
+    cur_scopes = await _current_scopes(tx, org, [sk_of[i] for i in present if i in sk_of])
     kids = await _has_children(tx, org, [sk_of[i] for i in present if i in sk_of])
     has_children = {i for i in present if sk_of.get(i) in kids}
     wanted: dict[bytes, tuple[int, int | None, str]] = {}
@@ -336,6 +330,7 @@ async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = N
         wanted.setdefault(h, (a_sk, g_sk, json.dumps(enc, separators=(",", ":"))))
     class_ids = await _intern(tx, org, w, wanted, st, create=not dry)
     rows: list[dict] = []
+    scopes: dict[int, tuple] = {}
     for i in present:
         if i not in sk_of:
             if dry:
@@ -344,8 +339,10 @@ async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = N
         n, k = nodes[i], result[i]
         legacy: int | None = None
         class_id: int | None = None
-        self_lit = seed = False
+        self_lit = seed = r13 = False
         if isinstance(k, classes.Refusal):
+            # r13: a live record of no connector that did not come from a connector, opened by a grant on it alone. It keeps its refusal too, so a reader that does not know r13 walks.
+            r13 = k.reason == "no_app" and n.kind == "record" and not n.deleted and not n.placeholder and n.origin not in (None, "CONNECTOR")
             legacy = REASONS.get(k.reason, 1)
             st.legacy += k.reason != "deny"
         else:
@@ -354,35 +351,76 @@ async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = N
             seed = frozenset({SELF}) in k.clauses
         coll = KIND_COLL[n.kind]
         rows.append({"sk": sk_of[i], "coll": COLL_CODE[coll], "id": stampgraph.split(i)[1], "kind": KIND[coll], "path": paths.get(sk_of[i]), "class_id": class_id, "self_lit": self_lit, "seed": seed,
-                     "own_grant": _own_grant(n), "under_deleted": _under_deleted(i, nodes), "legacy_reason": legacy, "leaf": n.kind == "record" and i not in has_children})
-    changed = [r for r in rows if cur.get(r["sk"]) != _stamp_tuple(r)]
+                     "own_grant": _own_grant(n), "under_deleted": _under_deleted(i, nodes), "legacy_reason": legacy, "leaf": n.kind == "record" and i not in has_children, "r13": r13})
+        if (sc := _scope(n, facts[aid(n.connector_id)], i in has_children) if aid(n.connector_id) in facts else None) is not None:     # a scope belongs to a connector
+            scopes[sk_of[i]] = (KIND[coll], app_sks.get(aid(n.connector_id)) or 0, *sc)
+    changed = [r for r in rows if cur.get(r["sk"], _NONE)[0] != _stamp_tuple(r)]
+    r13_changed = [r for r in rows if cur.get(r["sk"], _NONE)[1] != r["r13"]]
+    set_scopes = [(k_, *v) for k_, v in scopes.items() if cur_scopes.get(k_) != v]
+    drop_scopes = [r["sk"] for r in rows if r["sk"] in cur_scopes and r["sk"] not in scopes]
     if dry:
-        st.diffs += [f"s|{r['id']}" for r in changed]
-    elif changed:
-        st.written += await w.stamps_set(changed)
+        by_sk = {r["sk"]: r["id"] for r in rows}
+        st.diffs += [f"s|{r['id']}" for r in changed] + [f"r13|{r['id']}" for r in r13_changed if r not in changed]
+        st.diffs += [f"sc|{by_sk[x[0]]}" for x in set_scopes] + [f"sc|{by_sk[x]}" for x in drop_scopes]
+    else:
+        if changed or r13_changed:
+            want = {r["sk"] for r in changed} | {r["sk"] for r in r13_changed}
+            await w.stamps_set([r for r in rows if r["sk"] in want])
+            st.written += len(changed)
+        if set_scopes:
+            await w.scopes_set(set_scopes)
+        if drop_scopes:
+            await w.scopes_delete(drop_scopes)
     return st
 
 
+def _scope(n: StampNode, f: StampApp, has_child: bool) -> tuple[bool, bool, bool, bool] | None:  # noqa: FBT001
+    """(restricted, rule_restricted, needs_grant, deleted) when the node has an access list of its own (a scope), else None; the definition of the harness's ``scope_facts``
+    (tests/permissions/scope_layer.py). A deleted node is a scope only while something hangs below it. ``special``: something other than a direct grant can admit a node of the
+    app (it opens everything, or a record group declares its own readers). A hierarchy parent in another organisation cannot be represented on PG (row policy, and the
+    parent query joins on org_id), so it makes no row; that is the one difference from ``scope_facts``."""
+    bad = n.rule not in (None, "OPEN", "STRICT")
+    breaks = any(p not in n.inherits for p in n.parents)
+    inherits_a_parent = any(p in n.inherits for p in n.parents)
+    if not (has_child if n.deleted else (bad or breaks or n.granted)):
+        return None
+    special = f.opens or f.has_group_level
+    return (n.deleted or bad or breaks, n.deleted or bad, n.deleted or (not special and (bad or not inherits_a_parent)), n.deleted)
+
+
+# The connector's record groups after a cursor in id order (no index by connector: the org's groups are few beside its records); its records come after them, by records_after.
+STAMP_GROUPS = """/* pipeshub:kg.stamp_app_page */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'recordGroups' AND n.doc->>'connectorId' = $2
+    AND ($3::text IS NULL OR n.id > $3) ORDER BY n.id LIMIT $4"""
+
+
 def _after(cursor: str | None) -> tuple[str | None, str | None]:
-    return (None, None) if cursor is None else stampgraph.split(cursor)
+    if cursor is None:
+        return None, None
+    c, i = stampgraph.split(cursor)
+    return (RECORDS_BYTE_ORDER, "") if c == "records" else (c, i)      # a cursor older code wrote in the records: see RECORDS_BYTE_ORDER
 
 
 async def stamp_app(tx: Tx, org: str, app_id: str, after: str | None, limit: int, st: StampStats | None = None, *, dry: bool = False,
                     locked: set[str] | None = None) -> str | None:
-    """One page of the whole-connector restamp (the backfill's last step): the next ``limit`` records and groups after the cursor ``after`` (ordered by collection and id); returns the new cursor or None when done.
+    """One page of the whole-connector restamp (the backfill's last step): the next ``limit`` record groups (in id order), then records (in byte order of id, at most 1,000 of
+    them a page) after the cursor ``after``; returns the new cursor or None when done.
     The first page also stores what the stamps are compiled with. ``locked``: the connectors the unit holds; a page whose stamps reach another raises :class:`locks.NeedLocks` before it writes
     (a ``dry`` page writes nothing and reads under the connector's lock in a unit that stays open, so it passes none)."""
+    if not dry:
+        bump(org, {app_id})
     w = KgWriter(tx)
     app_sks, facts = await _facts(tx, org, w, {app_id})
     if app_id not in facts:
         return None
     if after is None and not dry:
         await w.app_facts_set(app_sks[app_id], opens=facts[app_id].opens, group_level=facts[app_id].has_group_level)
-    rows = await tx.fetch("""/* pipeshub:kg.stamp_app_page */ SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = ANY($2::text[]) AND n.doc->>'connectorId' = $3
-        AND ($4::text IS NULL OR (n.coll, n.id) > ($4::text, $5::text)) ORDER BY n.coll, n.id LIMIT $6""", org, ["records", "recordGroups"], app_id, *_after(after), limit)
+    c0, i0 = _after(after)
+    rows = [] if c0 == RECORDS_BYTE_ORDER else [("recordGroups", r["id"]) for r in await tx.fetch(STAMP_GROUPS, org, app_id, i0, limit)]
+    if len(rows) < limit:
+        rows += [("records", i) for i in await records_after(tx, org, app_id, i0 if c0 == RECORDS_BYTE_ORDER else "", limit - len(rows))]
     if not rows:
         return None
-    keys = {(r["coll"], r["id"]) for r in rows}
+    keys = set(rows)
     if not dry:      # a record kg holds no row for is not given one of nothing but stamps: its own projection writes the row
         keys = await held_keys(tx, org, keys)
         # A parent in another connector gained this page's child, which kg may not have held when that connector was stamped: its ``leaf`` is restamped now, under its lock (NeedLocks asks for it).
@@ -394,8 +432,10 @@ async def stamp_app(tx: Tx, org: str, app_id: str, after: str | None, limit: int
             frontier = set(await held_apps(tx, org, await children_of(tx, org, frontier))) - below - keys
             below |= frontier
         keys |= below
+    if not dry:      # every connector whose rows this page rewrites, not only its own
+        bump(org, {a for a in (await held_apps(tx, org, keys)).values() if a})
     await stamp_keys(tx, org, keys, st, app_sks=app_sks, facts=facts, dry=dry, locked=locked)
-    return stampgraph.nk(rows[-1]["coll"], rows[-1]["id"])
+    return stampgraph.nk(RECORDS_BYTE_ORDER if rows[-1][0] == "records" else rows[-1][0], rows[-1][1])
 
 
 KIND_COLL = {"app": "apps", "group": "recordGroups", "record": "records"}
@@ -406,13 +446,25 @@ def _stamp_tuple(r: dict) -> tuple:
     return tuple(r[c] for c in _STAMPS)
 
 
+_NONE = ((), None)        # what kg holds for a row it has none of: no stamps, no r13
+
+
 async def _current(tx: Tx, org: str, sks: list[int]) -> dict[int, tuple]:
-    """What kg holds now for these rows: their stamps, as a tuple."""
+    """What kg holds now for these rows: (their stamps as a tuple, r13)."""
     out: dict[int, tuple] = {}
     for i in range(0, len(sks), 5000):
-        for r in await tx.fetch("""/* pipeshub:kg.stamp_current */ SELECT sk, path, class_id, self_lit, seed, own_grant, under_deleted, legacy_reason, leaf FROM kg.records
+        for r in await tx.fetch("""/* pipeshub:kg.stamp_current */ SELECT sk, path, class_id, self_lit, seed, own_grant, under_deleted, legacy_reason, leaf, r13 FROM kg.records
             WHERE org_id = $1 AND sk = ANY($2::bigint[])""", org, sks[i:i + 5000]):
-            out[r["sk"]] = tuple(r[c] for c in _STAMPS)
+            out[r["sk"]] = (tuple(r[c] for c in _STAMPS), r["r13"])
+    return out
+
+
+async def _current_scopes(tx: Tx, org: str, sks: list[int]) -> dict[int, tuple]:
+    out: dict[int, tuple] = {}
+    for i in range(0, len(sks), 5000):
+        for r in await tx.fetch("""/* pipeshub:kg.stamp_current_scopes */ SELECT sk, kind, app_sk, restricted, rule_restricted, needs_grant, deleted FROM kg.scopes
+            WHERE org_id = $1 AND sk = ANY($2::bigint[])""", org, sks[i:i + 5000]):
+            out[r["sk"]] = (r["kind"], r["app_sk"], r["restricted"], r["rule_restricted"], r["needs_grant"], r["deleted"])
     return out
 
 
