@@ -37,8 +37,10 @@ features, its seats and its term.
 
 5. Your changes. You may change the Enterprise Code and publish patches to it.
 PipesHub and its licensors keep all rights in the Enterprise Code and in any
-changes you make to it. Changed Enterprise Code may be used in production only
-under a valid licence key, like the code it changes.
+changes you make to it, except changes you contribute to PipesHub, which the
+PipesHub Contributor License Agreement covers instead. Changed Enterprise Code
+may be used in production only under a valid licence key, like the code it
+changes.
 
 6. Sharing. You may share the Enterprise Code, changed or not, only:
 
