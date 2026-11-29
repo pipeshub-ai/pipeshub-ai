@@ -238,3 +238,66 @@ async def test_budget_full_three_records(serve, spool, tmp_path, monkeypatch) ->
     for h in done:
         h.release()
     assert spool.reserved_bytes == 0 and spool_files(spool) == []
+
+
+async def test_a_write_still_running_after_release_gives_its_reservation_back_once(spool, monkeypatch) -> None:  # noqa: F811
+    """A cancelled ``to_thread`` write keeps running; ``release()`` in the handler's finally must not wait for it,
+    and what the thread reserves after that comes back when it ends. Kills: release giving back before the thread
+    grew (64 MiB leaked), and closing the fd under the running write."""
+    import threading
+
+    handle = spool.open_handle(1024)
+    started, go = threading.Event(), threading.Event()
+    real_reserve = spool.reserve
+
+    def slow_reserve(n: int) -> None:
+        started.set()
+        go.wait(5)
+        real_reserve(n)
+
+    monkeypatch.setattr(spool, "reserve", slow_reserve)
+    task = asyncio.ensure_future(asyncio.to_thread(handle.write, b"x" * 4096))
+    assert await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    handle.release()                 # never waits for the thread
+    assert spool_files(spool) == []
+    go.set()
+    with pytest.raises((asyncio.CancelledError, sp.SpoolUnavailable)):
+        await task
+    for _ in range(250):             # the thread ends on its own (it may still be reserving when the task returns)
+        if not handle._writing:
+            break
+        await asyncio.sleep(0.02)
+    assert not handle._writing
+    assert spool.reserved_bytes == 0   # its finally gave back what it grew after release()
+    handle.release()                 # idempotent: nothing is given back twice
+    assert spool.reserved_bytes == 0
+
+
+async def test_a_body_of_unknown_length_goes_to_a_file_at_the_small_mark(spool) -> None:  # noqa: F811
+    """No Content-Length and no size: the body is moved to a file once it passes a few MiB, not the threshold,
+    and the bytes held so far are handed over without a copy. Kills: waiting for the 16 MiB threshold (a peak of
+    twice the threshold over idle)."""
+    sink = sp.BodySink(threshold=16 * MIB)
+    sink.begin(None)
+    chunk = b"z" * MIB
+    for _ in range(sp.UNKNOWN_LENGTH_SPOOL_AT_BYTES // MIB - 1):
+        await sink.write(chunk)
+    assert sink.handle is None
+    await sink.write(chunk)
+    assert sink.handle is not None
+    for _ in range(3):
+        await sink.write(chunk)
+    result = sink.finish()
+    try:
+        assert isinstance(result, sp.SpoolHandle) and result.read_bytes() == chunk * (sp.UNKNOWN_LENGTH_SPOOL_AT_BYTES // MIB + 3)
+    finally:
+        result.release()
+
+
+async def test_a_body_with_a_known_small_length_stays_in_memory(spool) -> None:  # noqa: F811
+    sink = sp.BodySink(threshold=16 * MIB)
+    sink.begin(8 * MIB)
+    for _ in range(8):
+        await sink.write(b"k" * MIB)
+    assert sink.handle is None and sink.finish() == b"k" * (8 * MIB)

@@ -119,3 +119,52 @@ async def test_enospc_on_the_stream_is_spool_full_and_not_retried(serve, spool, 
         await make_api_call(f"{base}/big", "t", spool_body=True)
     monkeypatch.undo()
     assert len(hits) == 1 and spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
+async def test_a_compressed_body_is_not_taken_for_a_truncated_one(serve, spool) -> None:  # noqa: F811
+    """With a Content-Encoding, Content-Length counts the encoded bytes and aiohttp hands over the decoded ones.
+    Kills: comparing the decoded length with the header (the relay and the spooled read both failed)."""
+    import gzip
+
+    from app.utils.api_call import relay_stored_file
+
+    payload = b"a" * 300_000
+    packed = gzip.compress(payload)
+
+    async def handler(_req: web.Request) -> web.Response:
+        return web.Response(body=packed, headers={"Content-Encoding": "gzip", "Content-Type": "application/octet-stream"})
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    relayed = await relay_stored_file(base + "/f", "t", media_type="application/octet-stream")
+    assert "Content-Length" not in relayed.headers or relayed.headers["Content-Length"] == str(len(payload))
+    assert b"".join([chunk async for chunk in relayed.body_iterator]) == payload
+
+    spooled = (await make_api_call(base + "/f", "t", spool_body=True))["data"]
+    try:
+        got = spooled.read_bytes() if isinstance(spooled, sp.SpoolHandle) else spooled
+    finally:
+        if isinstance(spooled, sp.SpoolHandle):
+            spooled.release()
+    assert got == payload
+
+
+async def test_a_chunked_json_answer_is_held_to_the_cap(serve) -> None:  # noqa: F811
+    """The legacy JSON shape is read whole; with no Content-Length only the read itself can enforce the cap."""
+    import json
+
+    from app.utils.api_call import relay_stored_file
+
+    big = json.dumps({"data": list(b"q" * 2_000_000)}).encode()
+
+    async def handler(req: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "application/json"})
+        await resp.prepare(req)
+        await resp.write(big)
+        await resp.write_eof()
+        return resp
+
+    serve.add("/f", handler)
+    base = await serve.up()
+    with pytest.raises(ResponseTooLargeError):
+        await relay_stored_file(base + "/f", "t", media_type="text/plain", max_bytes=100_000)

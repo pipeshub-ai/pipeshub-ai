@@ -59,8 +59,7 @@ async def _read_spooled(
 
     aiohttp raises ``ClientPayloadError`` when the body ends short of its Content-Length; the file is removed
     then and the error passes on unchanged (the record's delivery is retried by its consumer)."""
-    length = response.headers.get("Content-Length")
-    declared = int(length) if length is not None and length.isdigit() else None
+    declared = _decoded_length(response.headers)
     if max_bytes is not None and declared is not None and declared > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     sink = BodySink(size_hint=size_hint)
@@ -77,6 +76,16 @@ async def _read_spooled(
         return sink.finish()
     finally:
         sink.discard()
+
+
+def _decoded_length(headers: Mapping[str, str]) -> int | None:
+    """Content-Length as the length of the body aiohttp hands over, or None when they differ: with a
+    Content-Encoding (a proxy that compresses) aiohttp decodes the body, and the header counts the encoded bytes."""
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    if encoding not in ("", "identity"):
+        return None
+    length = headers.get("Content-Length")
+    return int(length) if length is not None and length.isdigit() else None
 
 
 class ApiCallError(Exception):
@@ -262,12 +271,12 @@ async def relay_stored_file(
                 retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                 source_reason=_source_reason(response.headers, error_text),
             )
-        length_header = response.headers.get("Content-Length")
-        declared = int(length_header) if length_header is not None and length_header.isdigit() else None
+        declared = _decoded_length(response.headers)
         if max_bytes is not None and declared is not None and declared > max_bytes:
             raise ResponseTooLargeError(max_bytes)
         if "application/json" in response.headers.get("Content-Type", "").lower():
-            raw = await response.read()
+            # The legacy shape is read whole, so a capped type is held to its cap here too (a chunked answer has no length).
+            raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
             try:
                 parsed = json.loads(raw)
             except ValueError:

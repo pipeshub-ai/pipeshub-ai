@@ -233,3 +233,22 @@ async def test_a_full_spool_on_the_signed_url_does_not_fall_back_to_the_connecto
             async for _ in handler.process_event("newRecord", payload):
                 pass
     stream.assert_not_awaited()
+
+
+async def test_a_connector_stream_file_is_owned_before_the_next_await(spool) -> None:  # noqa: F811
+    """The step after the connector stream (ending the rate-limit wait) can fail; the file and its reservation
+    must still go. Kills: taking the handle only after that await."""
+    handler, payload, _h, patches = build(spool, hang)
+    streamed = spool.open_handle(len(BODY))
+    streamed.write(BODY)
+    streamed.close_writer()
+    connector_stream(handler, payload, patches, {"is_json": False, "data": streamed})
+    patches.append(patch("app.services.messaging.kafka.handlers.record.is_deferred", return_value=True))
+    patches.append(patch.object(handler, "_end_rate_limit_wait", AsyncMock(side_effect=RuntimeError("store down"))))
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        with pytest.raises(Exception):  # noqa: B017 - the handler wraps the failure in its own error
+            async for _ in handler.process_event("newRecord", payload):
+                pass
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
