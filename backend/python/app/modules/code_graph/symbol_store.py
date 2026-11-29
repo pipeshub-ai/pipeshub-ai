@@ -22,7 +22,8 @@ from collections import OrderedDict
 from collections.abc import ItemsView, Iterator, MutableMapping, MutableSet
 from typing import Any
 
-__all__ = ["ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "scratch_dir", "sweep_stale"]
+__all__ = ["DiskReservation", "ScratchDiskUnavailable", "ScratchStore", "SpillDict", "SpillMulti", "SpillSet", "reserve_disk",
+           "scratch_dir", "sweep_stale"]
 
 _MISSING = object()
 _TMPFS_MAGIC = 0x01021994
@@ -51,6 +52,75 @@ def is_tmpfs(path: str) -> bool:
         return False
 
 
+class ScratchDiskUnavailable(RuntimeError):
+    """The scratch volume cannot hold this build's tables now (or filled up while it ran); the repo stays owed."""
+
+
+class DiskReservation:
+    """Bytes of the scratch volume one live build has claimed, kept in a file beside the scratch files.
+
+    Free space is shared by every build that writes to the directory, in this process or another: each reservation is a
+    ``<pid>-<random>.reserve`` file holding its bytes and an ``flock`` its owner holds while it lives, so a build asking
+    for room counts what the live ones have claimed and not yet written, and a dead one's claim is not counted.
+    """
+
+    def __init__(self, path: str, fd: int, need: int) -> None:
+        self.path, self._fd, self.need = path, fd, need
+        self.scratch: str | None = None      # the sqlite file this reservation covers; what it already holds is on disk
+
+    def release(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path)
+        with contextlib.suppress(OSError):
+            os.close(self._fd)
+
+
+def _claimed_by_others(directory: str) -> int:
+    """Bytes live reservations in ``directory`` still have to write (their claim less what their file already holds)."""
+    claimed = 0
+    for name in os.listdir(directory):
+        if not name.endswith(".reserve"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:           # its owner is alive: its claim counts
+                text = os.pread(fd, 128, 0).decode(errors="ignore").split()
+                need = int(text[0]) if text and text[0].isdigit() else 0
+                scratch = text[1] if len(text) > 1 else ""
+                written = os.path.getsize(scratch) if scratch and os.path.exists(scratch) else 0
+                claimed += max(0, need - written)
+                continue
+            with contextlib.suppress(FileNotFoundError):      # its owner is gone
+                os.unlink(path)
+        finally:
+            os.close(fd)
+    return claimed
+
+
+def reserve_disk(directory: str, need: int, free: int) -> DiskReservation:
+    """Claim ``need`` bytes of ``free``, or raise ``ScratchDiskUnavailable`` when the live builds' claims leave less."""
+    gate = os.open(os.path.join(directory, ".ledger.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX)           # admissions in this directory go one at a time
+        others = _claimed_by_others(directory)
+        if free - others < need:
+            raise ScratchDiskUnavailable(
+                f"{free} bytes free in {directory}, {others} of them claimed by running builds; this one needs about {need}")
+        path = os.path.join(directory, f"{os.getpid()}-{secrets.token_hex(6)}.reserve")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(fd, f"{need}".encode())
+        return DiskReservation(path, fd, need)
+    finally:
+        os.close(gate)
+
+
 class _CountingConnection(sqlite3.Connection):
     """Counts the round trips to sqlite (an executemany is one), the cost the cache and the batching are meant to cut."""
 
@@ -68,12 +138,23 @@ class _CountingConnection(sqlite3.Connection):
 class ScratchStore:
     """One build's sqlite file. ``close`` removes it; the lock is held until then."""
 
-    def __init__(self, directory: str, cache_bytes: int, allow_tmpfs: bool = False) -> None:
+    def __init__(self, directory: str, cache_bytes: int, allow_tmpfs: bool = False,
+                 reservation: DiskReservation | None = None) -> None:
         if not allow_tmpfs and is_tmpfs(directory):
             raise RuntimeError(f"scratch directory {directory} is on tmpfs; the spill would live in memory")
         self.path = os.path.join(directory, f"{os.getpid()}-{secrets.token_hex(6)}.sqlite")
-        self._lock_fd = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._reservation = reservation
+        if reservation is not None:
+            reservation.scratch = self.path
+            os.pwrite(reservation._fd, f"{reservation.need} {self.path}".encode(), 0)
+        for _ in range(5):
+            self._lock_fd = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(self._lock_fd).st_nlink:
+                break
+            os.close(self._lock_fd)      # a sweep unlinked the file between creating and locking it: lock a fresh one
+        else:
+            raise RuntimeError(f"could not lock a scratch file in {directory}")
         self.db = sqlite3.connect(self.path, check_same_thread=False, factory=_CountingConnection)   # implicit transactions: writes batch up
         self._pending = 0
         self.statements = 0
@@ -82,6 +163,7 @@ class ScratchStore:
         self.lock = threading.RLock()
         self.cache_bytes = max(1, cache_bytes)
         self._tables = 0
+        self.epoch = 0
         self.shares = 0.0
         self.tables: list[SpillDict] = []
         self.closed = False
@@ -113,14 +195,24 @@ class ScratchStore:
     def set(self, share: float = 1.0) -> SpillSet:
         return SpillSet(self, self._register(share))
 
+    def report(self) -> list[dict[str, Any]]:
+        """Per table: where it was made, cache bytes used against its cap, faults so far (for the build trace)."""
+        return [{"t": t._t, "at": t.origin, "used": t._used, "cap": t._cap, "faults": t.faults, "cached": len(t._cache)}
+                for t in self.tables]
+
     def _register(self, share: float) -> float:
         """Every table asks for a share of the cache budget; the shares are normalised, so the tables together never hold
         more than ``cache_bytes`` (asking for 0.3 + 0.8 means 27% and 73%, not 110%)."""
         self.shares += share
+        self.bump()
         return share
 
     def cap_of(self, share: float) -> int:
         return max(min(65_536, self.cache_bytes // 8), int(self.cache_bytes * share / max(self.shares, share, 1e-9)))
+
+    def bump(self) -> None:
+        """The shares changed: every table works its cap out again (it is read on every insert, so it is kept)."""
+        self.epoch += 1
 
     def rebalance(self) -> None:
         """Give each table the share of the cache its data needs: the bytes it holds on disk times its learned live-to-
@@ -128,12 +220,16 @@ class ScratchStore:
         what they need instead of what a guess made before any data was seen."""
         demand = {}
         for table in self.tables:
-            table.flush()
-            demand[id(table)] = max(1.0, table.disk_bytes() * max(1.0, table._overhead.ratio))
+            # What the table holds in live bytes: its cache (nothing has been written for what was never evicted) or, once
+            # entries went to disk, their pickled size times the table's learned live-to-pickled ratio.
+            demand[id(table)] = max(1.0, float(table._used), table.disk_bytes() * max(1.0, table._overhead.ratio))
         total = sum(demand.values())
         for table in self.tables:
             table._share = demand[id(table)] / total
         self.shares = 1.0 if total else self.shares
+        self.bump()
+        for table in self.tables:
+            table.trim()
 
     def ordered(self, pairs) -> Iterator[str]:  # noqa: ANN001
         """Record ids in the order of their sort keys (``(key, record_id)`` pairs, taken once), read back in pages."""
@@ -171,6 +267,8 @@ class ScratchStore:
                 os.unlink(self.path + suffix)
         with contextlib.suppress(OSError):
             os.close(self._lock_fd)
+        if self._reservation is not None:
+            self._reservation.release()
 
 
 def sweep_stale(directory: str) -> int:
@@ -250,6 +348,9 @@ class SpillDict(MutableMapping):
         self._s = store
         self._t = store.table()
         self._share = share
+        self._cap_epoch, self._cap_value = -1, 0
+        frame = sys._getframe(2)
+        self.origin = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
         store.tables.append(self)
         self._overhead = _Overhead()
         self._cache: OrderedDict[str, tuple[Any, int]] = OrderedDict()
@@ -268,7 +369,9 @@ class SpillDict(MutableMapping):
 
     @property
     def _cap(self) -> int:
-        return self._s.cap_of(self._share)
+        if self._cap_epoch != self._s.epoch:
+            self._cap_epoch, self._cap_value = self._s.epoch, self._s.cap_of(self._share)
+        return self._cap_value
 
     # -- cache
     def _remember(self, key: str, value: Any, size: int) -> None:  # key is encoded
@@ -279,14 +382,20 @@ class SpillDict(MutableMapping):
         self._used += size
         self._absent.pop(key, None)
         if self._used > self._cap:
-            # Evict a tenth of the budget at once: the writes of the evicted entries go out in one batch, not one per entry.
-            if self._dirty:
-                self.flush()        # an entry leaves the cache only once it is on disk
-            target = self._cap * 0.9
-            while self._used > target and len(self._cache) > 1:
-                _, (_, s) = self._cache.popitem(last=False)
-                self._used -= s
-                self._evicted = True
+            self.trim()
+
+    def trim(self) -> None:
+        """Evict down to the cap (a tenth below it, so the writes of the evicted entries go out in one batch, not one per
+        entry). Also run when the cap itself shrinks (``ScratchStore.rebalance``): eviction otherwise happens only when an
+        entry is added, and a table that is read from then on would keep what it held under its old, larger share."""
+        if self._used <= self._cap:
+            return
+        self.flush()        # an entry leaves the cache only once it is on disk
+        target = self._cap * 0.9
+        while self._used > target and len(self._cache) > 1:
+            _, (_, s) = self._cache.popitem(last=False)
+            self._used -= s
+            self._evicted = True
 
     def _disk(self, key: str) -> Any:
         with self._s.lock:
@@ -294,8 +403,22 @@ class SpillDict(MutableMapping):
         return _MISSING if row is None else pickle.loads(row[0])[1]  # noqa: S301 -- our own scratch file
 
     # -- mapping
+    def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
+        """``Mapping.get`` goes through ``__getitem__`` and an exception for every miss; a hit or a plain miss here costs neither."""
+        key = key if key.__class__ is str else _enc(key)
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+            return hit[0]
+        if not self._evicted or key in self._absent:
+            return default
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
     def __getitem__(self, key: Any) -> Any:
-        key = _enc(key)
+        key = key if key.__class__ is str else _enc(key)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -323,9 +446,7 @@ class SpillDict(MutableMapping):
     def __setitem__(self, key: Any, value: Any) -> None:
         original, key = key, _enc(key)
         self._remember(key, value, self._overhead.size(value, len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0))
-        self._dirty[key] = original
-        if len(self._dirty) >= 4000:
-            self.flush()
+        self._dirty[key] = original      # written out when the entry is evicted (or the table is read whole), not before
         self._n = -1
 
     def __delitem__(self, key: Any) -> None:
@@ -339,7 +460,7 @@ class SpillDict(MutableMapping):
         self._n = -1
 
     def __contains__(self, key: object) -> bool:
-        key = _enc(key)
+        key = key if key.__class__ is str else _enc(key)
         if key in self._cache:
             return True
         if not self._evicted or key in self._absent:
@@ -485,8 +606,21 @@ class SpillMulti(SpillDict):
             self._used += len(item) + 56
         self._absent.pop(key, None)
 
+    def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401
+        key = key if key.__class__ is str else _enc(key)
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+            return hit[0]
+        if key in self._absent:
+            return default
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
     def __getitem__(self, key: Any) -> Any:
-        key = _enc(key)
+        key = key if key.__class__ is str else _enc(key)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
@@ -519,7 +653,7 @@ class SpillMulti(SpillDict):
         self._cache.pop(key, None)
 
     def __contains__(self, key: object) -> bool:
-        key = _enc(key)
+        key = key if key.__class__ is str else _enc(key)
         if key in self._cache:
             return True
         if key in self._absent:

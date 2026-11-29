@@ -311,3 +311,39 @@ async def test_a_cancelled_build_releases_its_lock_and_stays_owed() -> None:
 
     runner._redis.eval.assert_awaited()  # release_build_lock
     assert _point(graph)["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_partial_build_leaves_the_repo_owed() -> None:
+    """Nothing else retries the skipped files until some file changes (G-43)."""
+    runner, graph = _runner(OWED)
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-big"], edges_written=3)))
+    point = _point(graph)
+    assert point["edgeBuildStatus"] == "partial" and point["edgeBuildSkipped"] == ["rec-big"]
+    assert point["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_finds_nothing_new_still_builds_the_skipped_files() -> None:
+    """The no-change shortcut must not report ready and drop the skipped list without building them (G-43)."""
+    runner, graph = _runner(OWED | {"edgeBuildStatus": "partial", "edgeBuildSkipped": ["rec-big"]}, touched=())
+    build = AsyncMock(return_value=EdgeBuildResult(edges_written=2))
+    await _run(runner, build)
+    assert build.await_count >= 1, "the skipped files were not handed to a build"
+    assert build.await_args.kwargs["touched_record_ids"] == set()      # incremental; the build unions state.skipped itself
+    point = _point(graph)
+    assert point["edgeBuildStatus"] == "ready" and not point.get("edgeBuildSkipped")   # built now: nothing owed
+
+
+@pytest.mark.asyncio
+async def test_settling_without_a_build_leaves_the_skipped_files_alone() -> None:
+    """``settle_built`` of a no-change request passes no skipped list: it must keep the persisted one."""
+    runner, graph = _runner(OWED | {"edgeBuildStatus": "partial", "edgeBuildSkipped": ["rec-big"]})
+    store = BuildStateStore(graph)
+    start = await store.begin("org", "conn", "g", "token")
+    assert start.skipped == ("rec-big",)
+    await store.settle_built("org", "g", lease_token="token", start=start, started_at_ms=2000,
+                             advance_watermark=False, full=False)
+    point = _point(graph)
+    assert point["edgeBuildSkipped"] == ["rec-big"] and point["edgeBuildStatus"] == "partial"
+    assert point["edgeBuildPending"] is True

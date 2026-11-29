@@ -294,10 +294,15 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     if state == "ready" and counts["completed"] and CODE_GRAPH_ENABLED:  # with the kill switch off no graph is built, so none is waited for
         graph_state, built_at = await _graph_status(graph, org_id, user_id, connector_id)
         out["codeGraph"] = graph_state
-        if graph_state in ("never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown"):
+        if graph_state in ("never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown",
+                           "waiting_on_memory", "deferred_disk"):
             state = "indexing"
         elif graph_state in ("failed", "too_large"):
             state = "failed"
+        elif graph_state == "partial":
+            # Built except for some files, which a later build covers: searchable, never "ready".
+            state = "partial"
+            out["note"] = "Part of the code graph is not built yet; links through some files may be missing until it is."
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.

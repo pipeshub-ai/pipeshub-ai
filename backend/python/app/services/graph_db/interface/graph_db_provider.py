@@ -1270,6 +1270,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges.
@@ -1277,6 +1278,11 @@ class IGraphDBProvider(ABC):
         Upserts rather than inserts, matching on _from, _to, relationshipType
         and constraintName, so the same edge written twice is one edge while
         two relation types (or two constraints) between the same pair coexist.
+
+        ``keep_newer`` leaves an existing edge as it is when its numeric
+        ``updatedAtTimestamp`` is greater than the incoming edge's: a writer
+        that lost its lease and writes late must not replace what the next
+        owner wrote (an edge that does not exist yet is created either way).
 
         Args:
             edges: Edge documents with _from, _to, relationshipType and

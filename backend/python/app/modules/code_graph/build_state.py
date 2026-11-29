@@ -10,6 +10,7 @@ overwritten (O-6).
 from __future__ import annotations
 
 import random
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -56,6 +57,7 @@ REQUEST_IN_FLIGHT_MS = 60_000
 # last file makes; the reconciler only needs to look back now and then.
 _DEFER_MS = 30 * 60_000
 _SETTLE_ATTEMPTS = 3
+_OWED_FILES_RETRY_MS = 10 * 60_000
 
 
 class BuildOutcome(str, Enum):
@@ -393,21 +395,28 @@ class BuildStateStore:
     async def settle_built(self, org_id: str, record_group_id: str, *, lease_token: str,
                            start: BuildState, started_at_ms: int, advance_watermark: bool,
                            full: bool, result: EdgeBuildResult | None = None,
-                           skipped: Iterable[str] = ()) -> bool:
-        """A build ran to the end (or found nothing to do). ``skipped`` files could not be processed: the repo is
-        reported partial and they join the next selection."""
-        skipped = sorted(set(skipped))
+                           skipped: Iterable[str] | None = None) -> bool:
+        """A build ran to the end (or found nothing to do).
+
+        ``skipped`` files could not be processed: the repo is reported partial, stays owed, and they join the next
+        selection. ``None`` means this settle built nothing and knows nothing new about them, so the persisted list is
+        kept as it is; an empty list says every one was built.
+        """
+        owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
 
         def data(now: BuildState) -> dict[str, Any]:
             out: dict[str, Any] = {
-                "edgeBuildStatus": (BuildOutcome.PARTIAL if skipped else BuildOutcome.READY).value,
+                "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files else BuildOutcome.READY).value,
                 "edgeBuildSelection": None,       # the build completed: its persisted selection is spent
-                "edgeBuildSkipped": skipped or None,
-                "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
+                # Owed until built: a request that finds nothing new would otherwise never retry them.
+                "edgeBuildPending": still_owed(now, started_at_ms, start.request_id) or bool(owed_files),
                 "edgeBuildAttempts": 0,
-                "edgeBuildNextAttemptAt": None,
+                # Left-out files are retried by the reconciler later, not on the very next sweep.
+                "edgeBuildNextAttemptAt": int(time.time() * 1000) + _OWED_FILES_RETRY_MS if owed_files else None,
                 "edgeBuildLastError": None,
             }
+            if skipped is not None:
+                out["edgeBuildSkipped"] = list(owed_files) or None
             if advance_watermark:
                 out["lastEdgeBuildAt"] = started_at_ms
                 if full:

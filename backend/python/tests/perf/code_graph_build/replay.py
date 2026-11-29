@@ -73,7 +73,7 @@ class ReplayProvider:
         return []
 
     # -- writes
-    async def batch_upsert_node_relations(self, edges, transaction=None) -> bool:
+    async def batch_upsert_node_relations(self, edges, transaction=None, *, keep_newer=False) -> bool:
         self.write_calls += 1
         self.max_write_chunk = max(self.max_write_chunk, len(edges))
         for e in edges:

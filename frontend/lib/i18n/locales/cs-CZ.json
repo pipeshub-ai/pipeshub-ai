@@ -4045,6 +4045,9 @@
             "retrying": "Nový pokus",
             "failed": "Selhalo",
             "too_large": "Příliš velký",
+            "partial": "Částečně sestaveno",
+            "waiting_on_memory": "Čeká na paměť",
+            "deferred_disk": "Čeká na místo na disku",
             "unknown": "Neznámý"
           }
         },
@@ -7565,6 +7568,9 @@
       "building": "Graf se vytváří, takže zobrazený obsah může být neúplný.",
       "retrying": "Při vytváření grafu došlo k potížím, zkouší se to znovu.",
       "failed": "Poslední vytvoření grafu selhalo, takže toto zobrazení může být zastaralé.",
+      "partial": "Část grafu se ještě sestavuje; některé odkazy mohou chybět.",
+      "waiting_on_memory": "Graf čeká na paměť na hostiteli, takže to, co vidíte, může být neúplné.",
+      "deferred_disk": "Graf čeká na místo na disku na hostiteli, takže to, co vidíte, může být neúplné.",
       "unknown": "Stav tohoto grafu se nepodařilo načíst."
     },
     "empty": {

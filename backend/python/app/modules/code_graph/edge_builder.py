@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations, RecordTypes
+from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.family_rules import FamilyRules, rules_for
 from app.modules.code_graph.guards import (
     CALLABLE_KINDS,
@@ -45,7 +46,6 @@ from app.modules.parsers.code_parser.models import (
     STAR_EXPORTS_MARK,
     STATIC,
 )
-from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -218,8 +218,6 @@ class EdgeBuildResult:
     duration_s: float = 0.0
     # Files a bounded build left alone (unreadable facts): they keep their edges and join the next selection.
     skipped_files: list[str] = field(default_factory=list)
-    # Of those, the files that only read a skipped one (they keep their edges so none is computed without its bindings).
-    partial_readers: list[str] = field(default_factory=list)
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
@@ -296,7 +294,8 @@ async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
 
 
 async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
-                        record_group_id: str, files: _RepoFiles, index: SymbolIndex | None = None) -> SymbolIndex:
+                        record_group_id: str, files: _RepoFiles, index: SymbolIndex | None = None,
+                        guard: Callable[[str], None] | None = None) -> SymbolIndex:
     """Keyset sweep of every block in the repo, folded into the index page by page.
 
     A growing offset makes each page rescan everything before it; seeking on
@@ -321,6 +320,8 @@ async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
         # A block of a record with no codeFiles row in this repo (an upload).
         await files.load(doc.get("recordId") for doc in page)
         await asyncio.to_thread(index.add_docs, page, files.paths, files.referenced)
+        if guard is not None:
+            guard("scan")
         if len(page) < _SCAN_PAGE:
             break
         after_key = page[-1].get("_key")
@@ -2947,6 +2948,11 @@ async def build_code_graph_edges(
     dry_run: bool = False,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
+    prior_selection: set[str] | None = None,
+    prior_skipped: set[str] = frozenset(),
+    persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
+    costs: BuildCosts | None = None,
+    guard: Callable[[str], None] | None = None,
 ) -> EdgeBuildResult:
     """Resolve and write the repo's cross-file edges.
 
@@ -2963,17 +2969,27 @@ async def build_code_graph_edges(
 
     ``fence`` is awaited before every write and raises if this build may no
     longer write -- its lease was lost and another build may own the repo.
+
+    This build holds the whole repo in memory. ``guard`` is called while it loads, before it has written anything, and
+    raises when the process has outgrown what the caller reserved (``bounded_build`` then builds the repo bounded).
+    ``persist_selection`` keeps the selection durably before the first write; a retry passes it back as
+    ``prior_selection`` and takes the union with a fresh one, with the files an earlier build left out
+    (``prior_skipped``), as the bounded build does.
     """
     started = time.monotonic()
+    started_ms = int(time.time() * 1000)
     log = log or logger
     fence = fence or _no_fence
+    scan_guard = {"guard": guard} if guard is not None else {}
+    guard = guard or (lambda _where: None)
 
     files = await _scan_repo_files(graph_provider, org_id, record_group_id)
     repo_paths = set(files.paths.values())
     # The CPU-bound phases run in a worker thread: this runs on the connectors
     # service's event loop, which a large repo held for minutes -- no HTTP, no
     # other syncs, no lease renewal, and Kafka sessions timing out.
-    index = await _index_blocks(graph_provider, org_id, record_group_id, files)
+    index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
+    guard("blocks indexed")
     ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
     builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
     builder.result.ts_configs_unread = len(ts_configs.unread)
@@ -2999,8 +3015,16 @@ async def build_code_graph_edges(
         reresolve = await asyncio.to_thread(
             _with_impl_partners, index, reresolve, touched_record_ids, changed_names, dropped)
         reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
+        # A retry: the edges the selection was taken from may be partly deleted by the build that died, so it also
+        # resolves what that build chose and what an earlier one could not build.
+        reresolve |= set(prior_selection or ()) | set(prior_skipped)
+    if persist_selection is not None and not dry_run:
+        if touched_record_ids is not None and costs is not None and prefer_full(len(reresolve), costs):
+            touched_record_ids, reresolve = None, set(index.blocks_by_record)   # past the crossover a full build is cheaper
+        await persist_selection(["*"] if touched_record_ids is None else sorted(reresolve))
     builder.result.files_touched = len(touched_record_ids or ())
     builder.result.files_reresolved = len(reresolve)
+    kept: set[str] = set()      # files that keep the edges they have: no readable facts, or they read one that had none
 
     if facts_source is not None:
         # Only a file with blocks has stored facts. A sync touches docs, tests left
@@ -3008,7 +3032,7 @@ async def build_code_graph_edges(
         # repo's first build aborted on every retry (B3). They stay re-resolved, so
         # an emptied file still loses its old edges.
         with_blocks = {r for r in reresolve if r in index.blocks_by_record}
-        unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log)
+        unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log, guard=guard)
         if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
                 and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
             raise EdgeBuildAbortedError(
@@ -3019,12 +3043,14 @@ async def build_code_graph_edges(
         # from its node residue alone used to delete every call and import
         # edge it owned and report the build a success.
         reresolve -= unknown
+        kept |= unknown
         builder.result.files_reresolved = len(reresolve)
 
     incremental = facts_source is not None and touched_record_ids is not None
     if incremental:
         builder.track_unloaded(reresolve, set(reresolve))
     edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
+    guard("resolved")
     # Tried apart: a file first read for its type table may later need its bindings too.
     tried_bindings: set[str] = set()
     tried_types: set[str] = set()
@@ -3044,7 +3070,7 @@ async def build_code_graph_edges(
         tried_bindings |= unbound
         tried_types |= missing_types
         if unbound:
-            unknown = await _load_facts(facts_source, index, org_id, unbound, builder.result, log)
+            unknown = await _load_facts(facts_source, index, org_id, unbound, builder.result, log, guard=guard)
             reresolve |= unbound - unknown
             unreadable |= unknown
         if missing_types - reresolve:
@@ -3057,6 +3083,7 @@ async def build_code_graph_edges(
         if not unbound and not missing_types and not stale:
             break
         reresolve -= stale
+        kept |= stale
         # Not the unreadable ones: the next round must still note who reads them.
         loaded = (builder.types_loaded | missing_types | reresolve) - unreadable
         result = replace(builder.result, pending_edges_seen=0, ambiguous_skipped=0,
@@ -3083,14 +3110,18 @@ async def build_code_graph_edges(
         for chunk in _chunks(edges):
             await fence()
             await graph_provider.batch_upsert_node_relations(
-                [builder.edge_document(key, meta, now) for key, meta in chunk])
+                [builder.edge_document(key, meta, now) for key, meta in chunk], keep_newer=True)
         await _write_external_refs(graph_provider, builder, index, reresolve, fence)
         source_keys = _source_keys_for(index, reresolve)
         await fence()
         removed = await _delete_previous_edges(
-            graph_provider, org_id, record_group_id, source_keys, builder.build_id
+            graph_provider, org_id, record_group_id, source_keys, builder.build_id,
+            # Strictly newer than this build's start is a newer owner's write; the start's own millisecond is not
+            # told apart (a build takes longer than one).
+            written_before=started_ms + 1, fence=fence,
         )
         builder.result.edges_removed = removed
+    builder.result.skipped_files = sorted(kept)
     builder.result.edges_written = len(edges)
     builder.result.duration_s = time.monotonic() - started
     return builder.result
@@ -3133,6 +3164,10 @@ def _resolve(builder: _Builder, index: SymbolIndex, reresolve: set[str]) -> list
     return builder.prune_dangling()
 
 
+# Files whose facts are read and installed at a time: a whole repo's facts are never loaded in one call.
+_FACT_BATCH = 256
+
+
 async def _load_facts(
     source: CodeFactsSource,
     index: SymbolIndex,
@@ -3140,32 +3175,41 @@ async def _load_facts(
     record_ids: set[str],
     result: EdgeBuildResult,
     log: logging.Logger,
+    guard: Callable[[str], None] | None = None,
 ) -> set[str]:
     """Swap the node residue for the blob's full facts on every re-resolved file.
 
     Runs after the re-resolve set is chosen, which only needs what the nodes
     carry. Returns the files whose facts could not be read or predate code
-    metadata; the caller leaves their edges alone.
+    metadata; the caller leaves their edges alone. Read a batch of files at a
+    time, and ``guard`` (when given) is asked after each: a repo whose facts do
+    not fit is found out while loading, not after.
     """
-    loaded = await source.load(org_id, record_ids)
     unknown: set[str] = set()
-    for record_id in record_ids:
-        facts = loaded.get(record_id)
-        if facts is None or not facts.recognised:
-            result.facts_missing += 1
-            unknown.add(record_id)
-            log.warning(
-                "No usable stored facts for record %s; keeping its existing edges",
-                record_id,
-            )
-            continue
-        result.facts_loaded += 1
-        for block_id in index.blocks_by_record.get(record_id, ()):
-            index.rows[block_id] = replace(
-                index.rows[block_id], pending_edges=facts.pending_edges.get(block_id, [])
-            )
-        if facts.type_table:
-            index.type_table_by_record[record_id] = facts.type_table
+    ordered = sorted(record_ids)
+    for start in range(0, len(ordered), _FACT_BATCH):
+        batch = ordered[start:start + _FACT_BATCH]
+        loaded = await source.load(org_id, set(batch))
+        for record_id in batch:
+            facts = loaded.get(record_id)
+            if facts is None or not facts.recognised:
+                result.facts_missing += 1
+                unknown.add(record_id)
+                log.warning(
+                    "No usable stored facts for record %s; keeping its existing edges",
+                    record_id,
+                )
+                continue
+            result.facts_loaded += 1
+            for block_id in index.blocks_by_record.get(record_id, ()):
+                index.rows[block_id] = replace(
+                    index.rows[block_id], pending_edges=facts.pending_edges.get(block_id, [])
+                )
+            if facts.type_table:
+                index.type_table_by_record[record_id] = facts.type_table
+        del loaded
+        if guard is not None:
+            guard("facts loaded")
     return unknown
 
 

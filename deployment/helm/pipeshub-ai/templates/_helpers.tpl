@@ -1500,6 +1500,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
             - name: CODE_EDGE_BUILD_MAX_PER_ORG
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
+            {{- if .Values.persistence.enabled }}
+            # The data volume (mounted at this path by the app pod): the code graph's scratch tables go in a folder under
+            # it, not in the container's ephemeral storage. Without persistence set codeGraphScratchDir to a mounted volume.
+            - name: PIPESHUB_DATA_DIR
+              value: /data/pipeshub
+            {{- end }}
             - name: CODE_GRAPH_SCRATCH_DIR
               value: {{ .Values.config.codeGraphScratchDir | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES

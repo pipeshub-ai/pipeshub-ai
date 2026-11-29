@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.repo_globals import RepoGlobals, take_repo_globals
@@ -79,40 +80,65 @@ def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
     return [(b, f) for r in sorted(records) for b in index.blocks_by_record.get(r, ()) for f in index.rows[b].pending_edges]
 
 
-def _mentions(value: object, paths: set[str], blocks: set[str]) -> bool:
-    if isinstance(value, str):
-        return value in paths or value in blocks
-    if isinstance(value, dict):
-        return any(_mentions(k, paths, blocks) or _mentions(v, paths, blocks) for k, v in value.items())
-    if isinstance(value, (tuple, list, set, frozenset)):
-        return any(_mentions(v, paths, blocks) for v in value)
-    return False
+_LOAD_CHUNK = 16     # files whose facts are read at a time while a unit is filled
 
 
-def readers_of(bindings: MemoryBindingStore, index: SymbolIndex, skipped: set[str]) -> set[str]:
-    """Records whose stored bindings refer to a skipped file or to a block in it.
+_IMPORT_RELATIONS = eb._MODULE_RELATIONS | {RecordRelations.IMPORTS.value}
 
-    A skipped file has no bindings of its own, so a file resolving through it (a re-export, an inherited base) would
-    get edges a whole build does not: those files keep the edges they have too, and are reported.
-    """
-    paths = {index.file_by_record.get(r) or "" for r in skipped} - {""}
-    blocks = {b for r in skipped for b in index.blocks_by_record.get(r, ())}
-    out: set[str] = set()
-    for table in bindings.maps.values():
-        for file_path in list(table):
-            if file_path in paths:
+
+def import_work(index: SymbolIndex, record_id: str) -> list[tuple[str, dict]]:
+    """The file's import facts in block order: all that binds anything, and the edges the file's imports write."""
+    return [(b, f) for b in index.blocks_by_record.get(record_id, ()) for f in index.rows[b].pending_edges
+            if f.get("relation") in _IMPORT_RELATIONS]
+
+
+def _cluster_root(index: SymbolIndex, block_id: str) -> str:
+    """A function nested in a function or method is resolved with its owner (the owner is credited with its calls)."""
+    for _ in range(16):
+        row = index.rows.get(block_id)
+        parent = index.rows.get(row.parent_block_id) if row is not None and row.parent_block_id else None
+        if row is None or parent is None or row.kind != "function" or parent.kind not in ("function", "method"):
+            return block_id
+        block_id = row.parent_block_id
+    return block_id
+
+
+def giant_steps(index: SymbolIndex, record_id: str, facts_per_step: int) -> list[tuple[list, list]]:
+    """The steps one oversized file is resolved in: ``(import facts, other facts)`` each, in the order that keeps the whole
+    build's result. The first step has the file's imports and its file-level facts (they all write from the file, so they
+    stay in one step in block order); the rest hold clusters of blocks, in block order, of about ``facts_per_step`` facts."""
+    blocks = list(index.blocks_by_record.get(record_id, ()))
+    file_level: list[tuple[str, dict]] = []
+    clusters: dict[str, list[tuple[str, dict]]] = {}
+    for block in blocks:
+        for fact in index.rows[block].pending_edges:
+            if fact.get("relation") in _IMPORT_RELATIONS:
                 continue
-            if _mentions(table.get(file_path), paths, blocks):
-                record = index.record_by_file.get(file_path)
-                if record:
-                    out.add(record)
-    return out - skipped
+            if fact.get("fromKind") == "record":
+                file_level.append((block, fact))
+            else:
+                clusters.setdefault(_cluster_root(index, block), []).append((block, fact))
+    position = {b: i for i, b in enumerate(blocks)}
+    steps: list[tuple[list, list]] = [(import_work(index, record_id), file_level)]
+    current: list[tuple[str, dict]] = []
+    for facts in clusters.values():
+        current.extend(facts)
+        if len(current) >= facts_per_step:
+            steps.append(([], current))
+            current = []
+    if current or len(steps) == 1:
+        steps.append(([], current))
+    # Within a step the facts keep the whole build's order (a cluster's blocks may be spread over the file).
+    return [(imp, sorted(fs, key=lambda bf: position[bf[0]]) if number else fs) for number, (imp, fs) in enumerate(steps)]
 
 
 _last_release = [0.0]
 
 
 _UNIT_STATE_FACTOR = 4
+# A unit warms the rows of the blocks its calls may name: for names defined at most this often, up to this many rows.
+_PREFETCH_NAME_MAX = 64
+_PREFETCH_ROWS_MAX = 20_000
 
 
 def process_rss() -> int:
@@ -131,11 +157,11 @@ def _prefetch(table: Any, keys: Any) -> None:
         warm(keys)
 
 
-def _release_memory(min_interval_s: float = 5.0) -> None:
+def release_memory(min_interval_s: float = 5.0) -> None:
     """Hand what a finished unit freed back to the OS: the allocator keeps freed arenas, and RSS would only ratchet up.
     At most every few seconds, so small units do not pay a full collection each."""
     now = time.monotonic()
-    if now - _last_release[0] < min_interval_s:
+    if min_interval_s and now - _last_release[0] < min_interval_s:
         return
     _last_release[0] = now
     gc.collect()
@@ -203,6 +229,10 @@ async def build_partitioned_edges(
                           if line.startswith(("RssAnon", "RssFile"))}
             print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "
                   f"{name} {fields}", flush=True)
+            if scratch is not None and name in ("blocks indexed", "repo globals taken", "partition"):
+                for row in scratch.report():
+                    if row["faults"] or row["used"] > 1_000_000:
+                        print(f"  SPILL {row}", flush=True)
         if os.environ.get("CODE_GRAPH_GC_COUNTS") and name in ("bindings batch", "partition"):
             import collections
             now = collections.Counter(type(o).__name__ for o in gc.get_objects())
@@ -275,27 +305,6 @@ async def build_partitioned_edges(
         learn_fact_bytes(records)
         return {r for r in records if file_bytes(r) > limit}
 
-    def prefetch_for(work: list[tuple[str, dict]], records: set[str]) -> None:
-        """Warm the cache for a unit in a few batched queries: the unit's own blocks, the names its facts refer to, and
-        the blocks defining those names (what the resolution ladder will otherwise read one lookup at a time)."""
-        if scratch is None:
-            return
-        own = [b for r in records for b in index.blocks_by_record.get(r, ())]
-        names = {f.get("toName") for _, f in work if f.get("toName")}
-        _prefetch(index.by_name, names)
-        candidates = [b for n in names for b in index.by_name.get(n, ())][:200_000]
-        for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block,
-                      index.callable_blocks, index.type_blocks):
-            _prefetch(table, own + candidates)
-        by_record = {index.record_by_block.get(b) for b in candidates} - {None}
-        _prefetch(index.blocks_by_record, by_record)
-        _prefetch(index.file_by_record, by_record)
-
-    def restore(keep: dict[str, object]) -> None:
-        for block_id, row in keep.items():
-            index.rows[block_id] = row
-        _forget_memos(index)
-
     # Repo-wide inputs, once (the vote streams the Go files' facts; nothing is kept).
     probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=scratch)
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
@@ -323,13 +332,12 @@ async def build_partitioned_edges(
         await persist_selection(["*"] if full else sorted(chosen))
     result.files_touched = len(touched_record_ids or ())
     result.files_reresolved = len(chosen)
-    skipped: set[str] = set()
-
     phase('repo globals taken')
-    async def unit_files(default: int) -> int:
-        """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""
+    async def facts_allowance() -> int | None:
+        """Bytes of facts one unit may hold (None without a budget): what the reservation still allows, over the factor
+        a unit's whole state is of its facts."""
         if budget is None:
-            return default
+            return None
         # A unit holds more than its facts: bindings, memos, edges and the resolution's working sets. Measured on real C++
         # (Chromium, 100k blocks) the process grew about 4 times the unit's accounted facts bytes; ``state_factor`` starts
         # there and follows what each unit really cost.
@@ -338,7 +346,12 @@ async def build_partitioned_edges(
             # What the reservation still allows: the cache and everything else have grown the process since the start.
             room = base_rss + budget.reservation - process_rss() - int(0.05 * budget.reservation)
             state = min(state, max(room, 0))
-        return budget.sizer.files_for(max(1, int(state / state_factor[0])), default)
+        return max(1, int(state / state_factor[0]))
+
+    async def unit_files(default: int) -> int:
+        """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""
+        allowance = await facts_allowance()
+        return default if allowance is None else budget.sizer.files_for(allowance, default)
 
     fact_bytes = [0.0]   # live bytes per pending fact, learned from a sample of each unit's facts
 
@@ -367,30 +380,161 @@ async def build_partitioned_edges(
             learn_fact_bytes(records)
             budget.sizer.observe(len(records), sum(file_bytes(r) for r in records))
 
+    async def load_window(window: list[str], only: set[str] | None) -> tuple[list[str], dict[str, object], int, list[str]]:
+        """Read the facts of a window of files a few at a time, and stop when the unit is full.
+
+        Returns the files to resolve together, the rows to put back, how much of the window this unit took (the rest is the
+        next unit's), and the files whose facts alone exceed what one unit may hold (a file is never skipped for its size:
+        ``resolve_giant`` takes it a few blocks at a time). The size is checked after every few files, while the unit is
+        being filled, so the unit never holds more than one file past its allowance.
+        """
+        todo = [r for r in window if only is None or r in only]
+        allowance = await facts_allowance()
+        taken: list[str] = []
+        giants: list[str] = []
+        keep: dict[str, object] = {}
+        used = 0
+        consumed = len(window)
+        at = 0
+        while at < len(todo):
+            chunk = todo[at:at + _LOAD_CHUNK]
+            at += len(chunk)
+            keep.update(await facts_for(set(chunk)))
+            if allowance is None:
+                taken.extend(chunk)
+                continue
+            learn_fact_bytes(set(chunk))
+            for record_id in chunk:
+                size = file_bytes(record_id)
+                if size > allowance:
+                    giants.append(record_id)
+                else:
+                    taken.append(record_id)
+                    used += size
+            if used >= allowance and at < len(todo):
+                consumed = window.index(todo[at])
+                break
+        return taken, keep, consumed, giants
+
+    def bound_builder() -> eb._Builder:
+        nonlocal build_id
+        b = unit_builder(None)
+        build_id = build_id or b.build_id
+        b.build_id = build_id
+        b.result = result
+        return b
+
+    async def bind_giant(record_id: str) -> None:
+        """Pre-pass of a file too big for a unit: only its imports bind anything, so only they are read."""
+        b = await _in_thread(unit_builder, None)
+        await _in_thread(b.resolve_imports, import_work(index, record_id))
+        own = index.file_by_record.get(record_id)
+        for name in BINDING_MAPS:
+            for path, value in dict.items(getattr(b, name)):
+                if path == own:
+                    bindings.put(path, {name: value})
+
+    async def resolve_giant(record_id: str, written_at: int) -> None:
+        """A file whose facts do not fit a unit: its blocks are resolved a group at a time, so the facts are never held
+        beyond one file's and the working state beyond one group's. The edges are the whole build's: imports and
+        file-level facts first, then each group of blocks (closures stay with their owner), the overrides last, and an
+        edge a group meets again that an earlier one wrote keeps the earlier one's data (the whole build keeps the first)."""
+        allowance = await facts_allowance() or 1
+        steps = giant_steps(index, record_id, max(1, int(allowance / max(fact_bytes[0], 1.0))))
+        written: set[int] = set()
+        heritage: dict[tuple, tuple] = {}     # the overrides are derived from the file's heritage edges, written by earlier steps
+        refs: dict[str, set[str]] = {}
+        last: eb._Builder | None = None
+        for number, (imports, facts) in enumerate(steps):
+            b = await _in_thread(bound_builder)
+            final = number == len(steps) - 1
+            if scratch is not None:
+                prefetch_for(facts + imports, set(), {block for block, _ in facts})
+
+            def resolve(b=b, imports=imports, facts=facts, final=final) -> list:
+                if imports:
+                    b.resolve_imports(imports)
+                bindings.install(b)
+                b.resolve_rest(facts)
+                b.resolving = None
+                if final:
+                    for key, meta in heritage.items():
+                        b.edges.setdefault(key, meta)
+                    b.link_overrides({record_id})
+                edges = b.prune_dangling()
+                return b.tag_callback_calls(edges, b.called_field_records(edges))
+
+            edges = [e for e in await _in_thread(resolve) if hash(e[0]) not in written]
+            heritage.update((key, meta) for key, meta in edges if key[2] in eb._TYPE_RELATIONS)
+            written.update(hash(e[0]) for e in edges)
+            for block, found in b.external_refs_by_block.items():
+                refs.setdefault(block, set()).update(found)
+            if not dry_run:
+                for chunk in eb._chunks(edges):
+                    await fence()
+                    await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, written_at) for k, m in chunk], keep_newer=True)
+            result.edges_written += len(edges)
+            last = b
+            _forget_memos(index)
+            release_memory()
+        if last is not None and not dry_run:
+            last.external_refs_by_block = refs
+            await eb._write_external_refs(graph_provider, last, index, {record_id}, fence)
+        phase('giant file resolved', steps=len(steps), edges=result.edges_written)
+
+    def prefetch_for(work: list[tuple[str, dict]], records: set[str], blocks: set[str] | None = None) -> None:
+        """Warm the cache for a unit in a few batched queries: the unit's own blocks, the names its facts refer to, and
+        the blocks defining those names (what the resolution ladder will otherwise read one lookup at a time)."""
+        if scratch is None:
+            return
+        own = list(blocks) if blocks is not None else [b for r in records for b in index.blocks_by_record.get(r, ())]
+        names = {f.get("toName") for _, f in work if f.get("toName")}
+        _prefetch(index.by_name, names)
+        # Only the names few blocks define: the ladder reads those candidates' rows. A name a thousand blocks define
+        # is left unresolved by a bare call or read through the file's own bindings, and loading every one of its rows
+        # for every unit costs a repo-sized read per unit (quadratic in the repo).
+        candidates: list[str] = []
+        for n in names:
+            defined = index.by_name.get(n, ())
+            if len(defined) <= _PREFETCH_NAME_MAX:
+                candidates.extend(defined)
+            if len(candidates) >= _PREFETCH_ROWS_MAX:
+                break
+        for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block,
+                      index.callable_blocks, index.type_blocks):
+            _prefetch(table, own + candidates)
+        by_record = {index.record_by_block.get(b) for b in candidates} - {None}
+        _prefetch(index.blocks_by_record, by_record)
+        _prefetch(index.file_by_record, by_record)
+
+    def restore(keep: dict[str, object]) -> None:
+        for block_id, row in keep.items():
+            index.rows[block_id] = row
+        _forget_memos(index)
+
     start = 0
     while start < len(order):                                      # phase 3: bindings (and type tables) of every file
         size = await unit_files(batch_files)
-        batch = set(order[start:start + size])
-        start += size
-        keep = await facts_for(batch)
-        too_big = await oversized(batch)
-        if too_big:
-            skipped |= too_big
-            batch -= too_big
-        observe(batch)
-        unit = scratch_factory() if scratch_factory else None
-        b = await _in_thread(unit_builder, unit)
-        await _in_thread(b.resolve_imports, _work(index, batch))
-        own = {index.file_by_record.get(r) for r in batch}
-        for name in BINDING_MAPS:
-            for path, value in dict.items(getattr(b, name)):
-                if path in own:
-                    bindings.put(path, {name: value})
+        loaded, keep, consumed, giants = await load_window(order[start:start + size], None)
+        start += consumed
+        for record_id in giants:
+            await bind_giant(record_id)
+        batch = set(loaded)
+        if batch:
+            observe(batch)
+            unit = scratch_factory() if scratch_factory else None
+            b = await _in_thread(unit_builder, unit)
+            await _in_thread(b.resolve_imports, _work(index, batch))
+            own = {index.file_by_record.get(r) for r in batch}
+            for name in BINDING_MAPS:
+                for path, value in dict.items(getattr(b, name)):
+                    if path in own:
+                        bindings.put(path, {name: value})
+            if unit:
+                unit.close()
         restore(keep)
-        _release_memory()
+        release_memory()
         phase('bindings batch', done=min(start, len(order)))
-        if unit:
-            unit.close()
 
     # Decided before the first write: a store that cannot serve a fifth of the files is presumed down.
     with_blocks = chosen & set(order)
@@ -399,24 +543,22 @@ async def build_partitioned_edges(
             and len(unknown) > eb._MAX_MISSING_FACTS_SHARE * len(with_blocks):
         raise eb.EdgeBuildAbortedError(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
-    readers = readers_of(bindings, index, skipped) if skipped else set()
-    result.partial_readers = sorted(readers)
-    chosen -= unknown | skipped | readers
+    chosen -= unknown
     result.facts_missing = len(unknown)
     now = int(time.time() * 1000)
     start = 0
     while start < len(order):                                      # phase 4
         size = await unit_files(partition_files)
-        part = set(order[start:start + size]) & chosen
-        start += size
+        window = order[start:start + size]
+        loaded, keep, consumed, giants = await load_window(window, chosen)
+        start += consumed
+        part = set(loaded)
+        for record_id in giants:
+            await resolve_giant(record_id, now)
         if not part:
+            restore(keep)
             continue
         rss_before = process_rss()
-        keep = await facts_for(part)
-        too_big = await oversized(part)
-        if too_big:
-            skipped |= too_big
-            part -= too_big
         observe(part)
         unit = scratch_factory() if scratch_factory else None
         b = await _in_thread(unit_builder, unit)
@@ -440,21 +582,20 @@ async def build_partitioned_edges(
         if not dry_run:
             for chunk in eb._chunks(edges):
                 await fence()
-                await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, now) for k, m in chunk])
+                await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, now) for k, m in chunk], keep_newer=True)
             await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
-        _release_memory()
+        release_memory()
         phase('partition', done=min(start, len(order)), edges=result.edges_written)
         if unit:
             unit.close()
 
-    chosen -= skipped | readers   # a file skipped by a late unit keeps its old edges too
     if build_id is not None and not dry_run:                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(
-            graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms, fence)
-    result.skipped_files = sorted(skipped | unknown | readers)
+            graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms + 1, fence)
+    result.skipped_files = sorted(unknown)
     return result
 
 

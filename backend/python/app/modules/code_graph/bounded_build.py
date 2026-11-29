@@ -6,15 +6,17 @@ for its size. The build itself is ``partitioned_build.build_partitioned_edges``.
 """
 from __future__ import annotations
 
+import errno
 import shutil
+import sqlite3
 from typing import TYPE_CHECKING
 
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.build_budget import BuildBudget
 from app.modules.code_graph.build_cost import BuildCosts
 from app.modules.code_graph.facts_source import NodeCodeFactsSource
-from app.modules.code_graph.partitioned_build import build_partitioned_edges
-from app.modules.code_graph.symbol_store import ScratchStore, scratch_dir, sweep_stale
+from app.modules.code_graph.partitioned_build import build_partitioned_edges, process_rss, release_memory
+from app.modules.code_graph.symbol_store import ScratchDiskUnavailable, ScratchStore, reserve_disk, scratch_dir, sweep_stale
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001
 
 if TYPE_CHECKING:
@@ -24,21 +26,25 @@ if TYPE_CHECKING:
     from app.modules.code_graph.build_state import BuildState
     from app.modules.code_graph.facts_source import CodeFactsSource
 
-__all__ = ["ScratchDiskUnavailable", "build_repo_edges"]
+__all__ = ["ScratchDiskUnavailable", "WorkingSetExceeded", "build_repo_edges"]
 
 # Measured on real C++ (Chromium, 400k blocks): the whole index lives in memory at about 5 KB a block, the scratch file
 # holds about 2.4 KB a block. Both are only starting estimates for admission; the units are sized from what is observed.
 _MEMORY_PER_BLOCK = 5_000
+# A repo is built in process when its estimated working set, with this margin, fits the reservation. The estimate is a
+# starting point: the in-process build is watched while it loads (``WorkingSetExceeded``) and handed to the bounded one
+# when it outgrows what it reserved.
+_IN_PROCESS_MARGIN = 1.2
 _SCRATCH_PER_BLOCK = 2_600
 _DISK_HEADROOM = 1.25
 # Of the reservation: a quarter is the scratch cache and a fifth one unit's state; the rest is slack, because the cache
 # and the unit are charged in estimated live bytes and the real heap is larger (measured on a 30k-block world).
-_CACHE_FRACTION = 0.25
-_UNIT_FRACTION = 0.2
+_CACHE_FRACTION = 0.6
+_UNIT_FRACTION = 0.12
 
 
-class ScratchDiskUnavailable(RuntimeError):
-    """The scratch volume cannot hold this build's tables now; the repo stays owed."""
+class WorkingSetExceeded(RuntimeError):
+    """The in-process build grew past its reservation before it wrote anything."""
 
 
 async def build_repo_edges(
@@ -62,26 +68,57 @@ async def build_repo_edges(
     blocks = await graph_provider.count_nodes_by_filters(
         collection=eb.CollectionNames.BLOCKS.value, filters={"orgId": org_id, "recordGroupId": record_group_id})
     budget = budget or BuildBudget()
-    reservation = budget.admit(blocks * _MEMORY_PER_BLOCK)
-    budget.unit_fraction, budget.hard_ceiling = _UNIT_FRACTION, True
-    folder = scratch_dir(directory)
-    sweep_stale(folder)
-    need = int(blocks * _SCRATCH_PER_BLOCK * _DISK_HEADROOM)
-    free = shutil.disk_usage(folder).free
-    if free < need:
-        raise ScratchDiskUnavailable(f"{free} bytes free in {folder}, a build of {blocks} blocks needs about {need}")
+    needed = int(blocks * _MEMORY_PER_BLOCK * _IN_PROCESS_MARGIN)
+    reservation = budget.admit(needed)
     state = state or None
     selection = state.selection if state is not None else None
     full_retry = selection is not None and "*" in selection
     prior = None if full_retry or selection is None else set(selection)
     costs = BuildCosts(state.full_duration_ms, state.incremental_duration_ms, state.incremental_records) if state else None
-    store = ScratchStore(folder, int(reservation * _CACHE_FRACTION))
+    touched = None if full_retry else touched_record_ids
+    skipped = set(state.skipped) if state else set()
+    if needed <= reservation:
+        # It fits: the build that has always run, at its own speed. Watched while it loads, before it writes.
+        base = process_rss()
+
+        def guard(where: str) -> None:
+            if process_rss() - base > reservation:
+                raise WorkingSetExceeded(f"the build outgrew its {reservation} byte reservation while {where}")
+
+        try:
+            return await eb.build_code_graph_edges(
+                graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
+                touched_record_ids=touched, deleted_names=deleted_names, dry_run=dry_run, log=log, fence=fence,
+                prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard)
+        except WorkingSetExceeded as exc:
+            (log or eb.logger).info("Code graph build for %s: %s; building it bounded instead", record_group_id, exc)
+            release_memory(0)
+            reservation = budget.admit(needed)
+    budget.unit_fraction, budget.hard_ceiling = _UNIT_FRACTION, True
+    folder = scratch_dir(directory)
+    sweep_stale(folder)
+    need = int(blocks * _SCRATCH_PER_BLOCK * _DISK_HEADROOM)
+    # Free space is shared by every build writing to this directory: claim ours against what the running ones claimed.
+    claim = reserve_disk(folder, need, shutil.disk_usage(folder).free)
+    try:
+        store = ScratchStore(folder, int(reservation * _CACHE_FRACTION), reservation=claim)
+    except BaseException:
+        claim.release()
+        raise
     try:
         return await build_partitioned_edges(
             graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
             batch_files=64, partition_files=64, budget=budget, scratch=store, log=log, fence=fence,
-            touched_record_ids=None if full_retry else touched_record_ids,
-            deleted_names=deleted_names, prior_selection=prior,
-            prior_skipped=set(state.skipped) if state else set(), persist_selection=persist_selection, costs=costs, dry_run=dry_run)
+            touched_record_ids=touched, deleted_names=deleted_names, prior_selection=prior, prior_skipped=skipped,
+            persist_selection=persist_selection, costs=costs, dry_run=dry_run)
+    except (sqlite3.OperationalError, OSError) as exc:
+        if _disk_is_full(exc):      # the volume filled while the build wrote its tables: nothing was deleted, try again later
+            raise ScratchDiskUnavailable(f"the scratch volume {folder} filled up during the build: {exc}") from exc
+        raise
     finally:
         store.close()
+
+
+def _disk_is_full(exc: BaseException) -> bool:
+    return (isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)) \
+        or (isinstance(exc, sqlite3.OperationalError) and "disk is full" in str(exc).lower())

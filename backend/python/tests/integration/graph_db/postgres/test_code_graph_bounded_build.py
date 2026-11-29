@@ -78,3 +78,95 @@ async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(p
     incremental = await _edges(p, record_ids)
     await build_code_graph_edges(graph_provider=p, org_id=p.org, record_group_id=group, facts_source=blobs)
     assert await _edges(p, record_ids) == incremental
+
+
+async def _docs(p: OrgBound, record_ids: dict[str, str]) -> list[dict]:
+    out: list[dict] = []
+    keys = [f"{CollectionNames.RECORDS.value}/{rid}" for rid in record_ids.values()]
+    for rid in record_ids.values():
+        rows = await p.get_documents_paginated(collection=BLOCKS, limit=1000, filters={"recordId": rid}, raise_on_error=True)
+        keys += [f"{BLOCKS}/{r.get('_key') or r.get('id')}" for r in rows]
+    for key in keys:
+        out += [e for e in await p.get_edges_from_node(key, RELATIONS) or [] if e.get("source") == CODE_GRAPH_SOURCE]
+    return out
+
+
+def _as_lapsed(edge: dict, when: int) -> dict:
+    doc = {f: edge.get(f) for f in ("_from", "_to", "relationshipType", "constraintName", "orgId", "recordGroupId", "source",
+                                     "confidence", "resolution", "line", "context") if edge.get(f) is not None}
+    doc.update(buildId="lapsed-owner-A", updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
+    return doc
+
+
+async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(pg_db) -> None:
+    """G-43: a lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
+    import time
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    await _bounded(p, group, blobs)
+    stored = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _docs(p, record_ids)}
+    assert stored
+    old = int(time.time() * 1000) - 3_600_000
+    await p.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()], keep_newer=True)
+    after = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _docs(p, record_ids)}
+    assert set(after) == set(stored)
+    for key, edge in after.items():
+        assert edge["buildId"] == stored[key]["buildId"] and edge["updatedAtTimestamp"] == stored[key]["updatedAtTimestamp"], key
+    await p.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()])        # the control: no condition
+    assert {e["buildId"] for e in await _docs(p, record_ids)} == {"lapsed-owner-A"}
+
+
+async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(pg_db) -> None:
+    """G-43 end to end on the product build: A's chunk lands between B's writes and B's final delete."""
+    import time
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    flags: list[bool] = []
+    real_upsert = p.batch_upsert_node_relations
+
+    async def record(edges, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        flags.append(bool(kwargs.get("keep_newer")))
+        return await real_upsert(edges, *args, **kwargs)
+
+    p.batch_upsert_node_relations = record
+    try:
+        await _bounded(p, group, blobs)
+    finally:
+        p.batch_upsert_node_relations = real_upsert
+    assert flags and len(set(flags)) == 1
+    keep_newer = flags[0]                      # a lapsed owner writes the way every build writes
+    whole = await _edges(p, record_ids)
+    late = [_as_lapsed(e, int(time.time() * 1000) - 60_000) for e in await _docs(p, record_ids)]
+    real = p.delete_edges_by_source_keys
+    fired: list[int] = []
+
+    async def inject(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if not fired:
+            fired.append(1)
+            await p.batch_upsert_node_relations(late, keep_newer=keep_newer)
+        return await real(*args, **kwargs)
+
+    p.delete_edges_by_source_keys = inject
+    try:
+        await _bounded(p, group, blobs)
+    finally:
+        p.delete_edges_by_source_keys = real
+    assert fired
+    assert await _edges(p, record_ids) == whole
+
+
+async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(pg_db) -> None:
+    """The build-level age fence on PostgreSQL (reverting ``older_than`` in the build fails this test)."""
+    import time
+    from app.modules.code_graph import edge_builder as eb
+    from app.modules.code_graph.partitioned_build import _delete_stale
+    p, group, _, record_ids, blobs = await _repo(pg_db)
+    await _bounded(p, group, blobs)
+    written = await _edges(p, record_ids)
+    files = await eb._scan_repo_files(p, p.org, group)
+    index = await eb._index_blocks(p, p.org, group, files)
+
+    async def no_fence() -> None:
+        return None
+
+    removed = await _delete_stale(p, p.org, group, index, set(index.blocks_by_record), "an-older-owner",
+                                  int(time.time() * 1000) - 3_600_000, no_fence)
+    assert removed == 0 and await _edges(p, record_ids) == written

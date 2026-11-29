@@ -4764,6 +4764,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: Optional[str] = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges - FULLY ASYNC. With ``count_created`` it returns how many edges the call created.
@@ -4792,7 +4793,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             FOR edge IN @edges
                 UPSERT {{ _from: edge._from, _to: edge._to, relationshipType: edge.relationshipType, constraintName: edge.constraintName }}
                 INSERT edge
-                UPDATE UNSET(edge, "createdAtTimestamp")
+                UPDATE (((@keepNewer AND (OLD.updatedAtTimestamp || 0) > (edge.updatedAtTimestamp || 0)) ? {{}} : UNSET(edge, "createdAtTimestamp")))
                 IN @@collection
                 {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN NEW"}
             """
@@ -4804,7 +4805,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             ):
                 if group:
                     results = await self.http_client.execute_aql(
-                        batch_query, {"edges": group, "@collection": target}, txn_id=transaction,
+                        batch_query, {"edges": group, "@collection": target, "keepNewer": keep_newer}, txn_id=transaction,
                     )
                     upserted += len(_created_ends(results, target)) if report else len(results or [])
 

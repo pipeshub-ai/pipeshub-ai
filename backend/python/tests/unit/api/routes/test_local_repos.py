@@ -512,3 +512,19 @@ def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_
     world.stats["data"]["stats"] = {"total": len(records.records), "indexingStatus": {"COMPLETED": len(records.records)}}
     status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert status["state"] == "ready" and status["indexing"]["excluded"] == {"sensitive": 1}
+
+
+@pytest.mark.parametrize("state", ["waiting_on_memory", "deferred_disk"])
+def test_a_repository_whose_graph_is_waiting_for_memory_or_disk_is_not_ready(world, monkeypatch, state):
+    """No graph exists yet and one will be built when the host has room: the repo must not read ready (G-43)."""
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=(state, None)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "indexing" and body["codeGraph"] == state
+
+
+def test_a_repository_whose_graph_is_partial_says_so_and_is_not_ready(world, monkeypatch):
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=("partial", 5)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "partial" and body["codeGraph"] == "partial" and "graph" in body["note"].lower()

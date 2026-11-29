@@ -10214,6 +10214,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         transaction: Optional[str] = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges.
@@ -10307,7 +10308,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     {endpoints}
                     MERGE (from)-[r:{rel_type} {{relationshipType: edge.relationshipType, constraintName: edge.constraintName}}]->(to)
                     ON CREATE SET r += edge.props{f", r.{_EDGE_NEW} = true" if report else ""}
-                    ON MATCH SET r += edge.updateProps
+                    ON MATCH SET r += CASE WHEN $keepNewer AND coalesce(r.updatedAtTimestamp, 0) > coalesce(edge.props.updatedAtTimestamp, 0)
+                        THEN {{}} ELSE edge.updateProps END
                     {f"WITH edge, from, to, r, coalesce(r.{_EDGE_NEW}, false) AS isNew" if report else ""}
                     {f"REMOVE r.{_EDGE_NEW}" if report else ""}
                     {("WITH edge, from, to, r, isNew" if report else "WITH from, to, r") if refresh else ""}
@@ -10316,7 +10318,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     """
                     result = await self.client.execute_query(
                         query,
-                        parameters={"edges": rows},
+                        parameters={"edges": rows, "keepNewer": keep_newer},
                         txn_id=transaction,
                     )
                     if report:

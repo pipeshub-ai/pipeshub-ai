@@ -1,0 +1,119 @@
+"""Which build the runner's entry point runs (G-43).
+
+A repo whose measured working set fits the reservation is built in process, at the speed it always had; only a repo
+that does not fit takes the bounded path. A build that starts in process and grows past the reservation while it loads
+(a fact-heavy file, an estimate that was too low) stops before it wrote anything and is built bounded instead.
+"""
+import pytest
+
+from app.modules.code_graph import bounded_build
+from app.modules.code_graph.build_budget import BuildBudget
+from app.modules.code_graph.edge_builder import EdgeBuildResult
+
+from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
+from .partition_worlds import edge_rows, project, whole_build
+
+MIB = 1 << 20
+FILES = {"a.py": "from b import g\n\ndef f():\n    return g()\n", "b.py": "def g():\n    return 1\n"}
+
+
+class _Headroom:
+    def __init__(self, free: int) -> None:
+        self.free = free
+
+    def available(self) -> int:
+        return self.free
+
+
+def _budget(free_mib: int) -> BuildBudget:
+    return BuildBudget(source=_Headroom(free_mib * MIB), share=0.5, floor_bytes=1 * MIB)
+
+
+async def _build(graph, budget, tmp_path, **kw):  # noqa: ANN001, ANN003, ANN202
+    kw.setdefault("touched_record_ids", None)
+    return await bounded_build.build_repo_edges(
+        graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, deleted_names=set(),
+        facts_source=graph, budget=budget, directory=str(tmp_path), **kw)
+
+
+@pytest.fixture
+def spies(monkeypatch):  # noqa: ANN001, ANN201
+    calls: list[str] = []
+
+    async def in_process(**_):  # noqa: ANN003
+        calls.append("in_process")
+        return EdgeBuildResult()
+
+    async def bounded(**_):  # noqa: ANN003
+        calls.append("bounded")
+        return EdgeBuildResult()
+
+    monkeypatch.setattr(bounded_build.eb, "build_code_graph_edges", in_process)
+    monkeypatch.setattr(bounded_build, "build_partitioned_edges", bounded)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_repo_that_fits_the_reservation_is_built_in_process(spies, tmp_path) -> None:
+    graph = FakeGraphProvider()
+    await project(graph, FILES)
+    await _build(graph, _budget(4096), tmp_path)
+    assert spies == ["in_process"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_that_does_not_fit_takes_the_bounded_path(spies, tmp_path, monkeypatch) -> None:
+    graph = FakeGraphProvider()
+    await project(graph, FILES)
+    monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 100 * MIB)      # the estimate says: far over the reservation
+    await _build(graph, _budget(256), tmp_path)
+    assert spies == ["bounded"]
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_outgrows_the_reservation_while_loading_falls_back_to_the_bounded_path(spies, tmp_path, monkeypatch) -> None:
+    graph = FakeGraphProvider()
+    await project(graph, FILES)
+
+    async def too_big(**kw):  # noqa: ANN003
+        spies.append("in_process")
+        kw["guard"]("loading facts")        # the process has grown past the reservation
+        return EdgeBuildResult()
+
+    monkeypatch.setattr(bounded_build.eb, "build_code_graph_edges", too_big)
+    monkeypatch.setattr(bounded_build, "process_rss", iter([0, 10**12, 10**12, 10**12]).__next__)
+    await _build(graph, _budget(256), tmp_path)
+    assert spies == ["in_process", "bounded"]
+
+
+@pytest.mark.asyncio
+async def test_the_in_process_build_writes_the_edges_the_bounded_build_writes(tmp_path, monkeypatch) -> None:
+    """Same graph either way: the choice is about speed and memory, never about what is written."""
+    files = {**FILES, "c.py": "from a import f\n\ndef h():\n    return f()\n"}
+    roomy, tight, want = FakeGraphProvider(), FakeGraphProvider(), FakeGraphProvider()
+    for g in (roomy, tight, want):
+        await project(g, files)
+    await _build(roomy, _budget(4096), tmp_path)
+    monkeypatch.setattr(bounded_build, "_MEMORY_PER_BLOCK", 100 * MIB)
+    await _build(tight, _budget(256), tmp_path)
+    assert edge_rows(roomy) == edge_rows(tight) == await whole_build(want)
+    assert edge_rows(roomy)
+
+
+@pytest.mark.asyncio
+async def test_the_in_process_build_keeps_its_selection_and_a_retry_takes_the_union(tmp_path) -> None:
+    """R2-2 holds in process too: the selection is written before the first edge, and a retry resolves the union of it,
+    the files an earlier build left out, and a fresh selection."""
+    from app.modules.code_graph.build_state import BuildState
+    files = {**FILES, "c.py": "def lonely():\n    return 0\n"}
+    graph = FakeGraphProvider()
+    await project(graph, files)
+    saved: list[list[str]] = []
+
+    async def persist(records: list[str]) -> None:
+        assert not graph.code_edges(), "the selection must be durable before the first edge is written"
+        saved.append(records)
+
+    state = BuildState(last_build=1, pending=True, requested_at=1, selection=("r002",), skipped=("r001",))
+    await _build(graph, _budget(4096), tmp_path, touched_record_ids={"r000"}, persist_selection=persist, state=state)
+    assert saved and {"r000", "r001", "r002"} <= set(saved[0])

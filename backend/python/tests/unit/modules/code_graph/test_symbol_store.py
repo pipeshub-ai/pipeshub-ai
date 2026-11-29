@@ -108,3 +108,23 @@ def test_the_cache_is_charged_in_live_bytes_not_pickled_bytes(scratch) -> None:
     tracemalloc.stop()
     assert d._overhead.ratio > 1.5, "the learned ratio never left its prior"
     assert 0.5 * real <= d._used <= 2.5 * real, (d._used, real)
+
+
+def test_a_rebalance_brings_every_table_down_to_its_new_cap(tmp_path) -> None:
+    """A table filled before the shares were fixed keeps no more than its new cap afterwards (G-43)."""
+    store = ScratchStore(str(tmp_path), cache_bytes=400_000)
+    try:
+        first = store.dict(0.9)            # filled while it was entitled to nearly everything
+        for i in range(1_000):
+            first[f"k{i}"] = "x" * 100
+        second = store.dict(0.1)
+        for i in range(1_000):
+            second[f"s{i}"] = "y" * 100
+        assert first._used > 200_000, "the table must hold more than it will be entitled to"
+        store.rebalance()
+        for table in (first, second):
+            assert table._used <= max(table._cap, 1) * 1.0 + 1, f"{table.origin} holds {table._used} of {table._cap}"
+        assert sum(t._used for t in store.tables) <= store.cache_bytes * 1.05
+        assert first["k0"] == "x" * 100 and first["k999"] == "x" * 100      # evicted entries are still there, on disk
+    finally:
+        store.close()

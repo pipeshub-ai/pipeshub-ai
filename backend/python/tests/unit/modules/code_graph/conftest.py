@@ -194,12 +194,14 @@ class FakeGraphProvider:
             self.blocks.pop(key, None)
         return True
 
-    async def batch_upsert_node_relations(self, edges, transaction=None) -> bool:
-        # Both providers update a matching edge in place.
+    async def batch_upsert_node_relations(self, edges, transaction=None, *, keep_newer=False) -> bool:
+        # Both providers update a matching edge in place; ``keep_newer`` leaves a newer one as it is.
         index = {(e["_from"], e["_to"], e["relationshipType"]): e for e in self.edges}
         for edge in edges:
             key = (edge["_from"], edge["_to"], edge["relationshipType"])
             if key in index:
+                if keep_newer and (index[key].get("updatedAtTimestamp") or 0) > (edge.get("updatedAtTimestamp") or 0):
+                    continue
                 index[key].update(edge)
             else:
                 self.edges.append(edge)

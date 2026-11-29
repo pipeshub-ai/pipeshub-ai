@@ -447,7 +447,7 @@ class CodeGraphMixin(PgBase):
 
     # ---- code links ----------------------------------------------------------------------------------------------
     async def batch_upsert_node_relations(
-        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False, keep_newer: bool = False
     ) -> bool | int:
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
             raise NotImplementedError("batch_upsert_node_relations(count_created=True) is not supported on the PostgreSQL graph store")
@@ -482,8 +482,9 @@ class CodeGraphMixin(PgBase):
             SELECT $1, $2, fcoll, fi, tcoll, ti, k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM src
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(graph.edges.doc || (
                 SELECT s.doc - 'createdAtTimestamp' FROM src s WHERE s.fcoll = graph.edges.from_coll AND s.fi = graph.edges.from_id
-                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)""",
-                                                  org, _LINKS, _j(rows), list(_LINK_ENDS)), transaction, write=True)
+                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)
+              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'updatedAtTimestamp')::numeric, 0) <= coalesce((excluded.doc->>'updatedAtTimestamp')::numeric, 0)""",
+                                                  org, _LINKS, _j(rows), list(_LINK_ENDS), keep_newer), transaction, write=True)
         return True
 
     async def get_neighbors_by_relationship_types(self, node_key: str, node_collection: str, relationship_types: list[str], direction: str,

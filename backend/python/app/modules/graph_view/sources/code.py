@@ -31,8 +31,8 @@ if TYPE_CHECKING:
     from ..models import ExpandQuery, ResolveRequest
 
 # Ranked low to high: a response says the least ready state among its repos.
-_STATUS_ORDER = ("ready", "stale", "waiting_on_indexing", "building", "retrying",
-                 "never_built", "too_large", "failed", "unknown")
+_STATUS_ORDER = ("ready", "stale", "waiting_on_indexing", "building", "partial", "waiting_on_memory", "deferred_disk",
+                 "retrying", "never_built", "too_large", "failed", "unknown")
 
 
 def edge_id(src: str, dst: str, kind: str, line: int | None) -> str:
@@ -142,4 +142,5 @@ class CodeSource:
                 states.append(graph_status(await store.read(self._org_id, group_id)).value)
             except Exception:  # a build state we cannot read must not fail a read of the graph
                 states.append("unknown")
-        return max(states, key=_STATUS_ORDER.index, default="ready")
+        # A status this ranking does not know is the least ready one: a reader is never told "ready" by an omission.
+        return max(states, key=lambda s: _STATUS_ORDER.index(s) if s in _STATUS_ORDER else len(_STATUS_ORDER), default="ready")

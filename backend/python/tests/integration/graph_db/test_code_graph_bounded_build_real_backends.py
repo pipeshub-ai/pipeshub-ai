@@ -122,3 +122,78 @@ async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(r
         graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs)
     assert await _all_edges(repo) == incremental
     assert CollectionNames.BLOCKS.value == BLOCKS
+
+
+async def _edge_docs(repo: _Repo) -> list[dict]:
+    """Every code-graph edge document of the repo, as stored."""
+    out: list[dict] = []
+    keys = [f"{RECORDS}/{rid}" for rid in repo.record_ids.values()]
+    for rid in repo.record_ids.values():
+        rows = await repo.graph.get_documents_paginated(
+            collection=BLOCKS, limit=1000, filters={"recordId": rid}, raise_on_error=True)
+        keys += [f"{BLOCKS}/{r.get('_key') or r.get('id')}" for r in rows]
+    for key in keys:
+        out += [e for e in await repo.graph.get_edges_from_node(key, RELATIONS) or [] if e.get("source") == CODE_GRAPH_SOURCE]
+    return out
+
+
+def _as_lapsed(edge: dict, when: int) -> dict:
+    doc = {f: edge.get(f) for f in ("_from", "_to", "relationshipType", "constraintName", "orgId", "recordGroupId", "source",
+                                     "confidence", "resolution", "line", "context") if edge.get(f) is not None}
+    doc.update(buildId="lapsed-owner-A", updatedAtTimestamp=when, createdAtTimestamp=when, confidence="INFERRED")
+    return doc
+
+
+async def test_a_conditional_upsert_never_replaces_an_edge_with_an_older_one(repo: _Repo) -> None:
+    """G-43: a lapsed owner's late chunk re-upserts keys the new owner wrote; it must leave them as they are."""
+    await _bounded(repo)
+    stored = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _edge_docs(repo)}
+    assert stored
+    old = int(time.time() * 1000) - 3_600_000
+    await repo.graph.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()], keep_newer=True)
+    after = {(e["_from"], e["_to"], e["relationshipType"]): e for e in await _edge_docs(repo)}
+    assert set(after) == set(stored)
+    for key, edge in after.items():
+        assert edge["buildId"] == stored[key]["buildId"] and edge["updatedAtTimestamp"] == stored[key]["updatedAtTimestamp"], key
+    # Without the condition the same write replaces them: the condition is what protects (the control of this test).
+    await repo.graph.batch_upsert_node_relations([_as_lapsed(e, old) for e in stored.values()])
+    assert {e["buildId"] for e in await _edge_docs(repo)} == {"lapsed-owner-A"}
+
+
+async def test_a_lapsed_owners_late_upsert_before_the_final_pass_costs_the_new_owner_no_edge(repo: _Repo) -> None:
+    """G-43 end to end: A's chunk lands between B's writes and B's final delete, on the product path."""
+    flags: list[bool] = []
+    real_upsert = repo.graph.batch_upsert_node_relations
+
+    async def record(edges, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        flags.append(bool(kwargs.get("keep_newer")))
+        return await real_upsert(edges, *args, **kwargs)
+
+    repo.graph.batch_upsert_node_relations = record
+    try:
+        await _bounded(repo)
+    finally:
+        repo.graph.batch_upsert_node_relations = real_upsert
+    # A lapsed owner writes the way every build writes: with the flag the build itself passes.
+    assert flags and len(set(flags)) == 1
+    keep_newer = flags[0]
+    whole = await _all_edges(repo)
+    stored = await _edge_docs(repo)
+    old = int(time.time() * 1000) - 60_000
+    late = [_as_lapsed(e, old) for e in stored]
+    real = repo.graph.delete_edges_by_source_keys
+    fired: list[int] = []
+
+    async def inject(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if not fired:
+            fired.append(1)
+            await repo.graph.batch_upsert_node_relations(late, keep_newer=keep_newer)     # what a lapsed owner's write is
+        return await real(*args, **kwargs)
+
+    repo.graph.delete_edges_by_source_keys = inject
+    try:
+        await _bounded(repo)
+    finally:
+        repo.graph.delete_edges_by_source_keys = real
+    assert fired, "the hook never ran: the build wrote no final pass"
+    assert await _all_edges(repo) == whole

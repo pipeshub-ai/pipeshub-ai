@@ -3737,6 +3737,9 @@
             "retrying": "Neuer Versuch",
             "failed": "Fehlgeschlagen",
             "too_large": "Zu groß",
+            "partial": "Teilweise erstellt",
+            "waiting_on_memory": "Wartet auf Arbeitsspeicher",
+            "deferred_disk": "Wartet auf Speicherplatz",
             "unknown": "Unbekannt"
           }
         },
@@ -7377,6 +7380,9 @@
       "building": "Der Graph wird erstellt, daher ist die Ansicht möglicherweise unvollständig.",
       "retrying": "Beim Erstellen des Graphen ist ein Problem aufgetreten; es wird erneut versucht.",
       "failed": "Der letzte Graph-Aufbau ist fehlgeschlagen, daher ist diese Ansicht möglicherweise veraltet.",
+      "partial": "Ein Teil des Graphen wird noch erstellt; einige Verknüpfungen können fehlen.",
+      "waiting_on_memory": "Der Graph wartet auf Arbeitsspeicher auf dem Host, daher kann die Ansicht unvollständig sein.",
+      "deferred_disk": "Der Graph wartet auf Speicherplatz auf dem Host, daher kann die Ansicht unvollständig sein.",
       "unknown": "Der Zustand dieses Graphen konnte nicht gelesen werden."
     },
     "empty": {

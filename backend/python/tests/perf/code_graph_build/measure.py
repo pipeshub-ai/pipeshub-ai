@@ -76,6 +76,8 @@ async def main() -> None:
     ap.add_argument("--part", type=int, default=500)
     ap.add_argument("--scratch", default=None)
     ap.add_argument("--max-blocks", type=int, default=10**9)
+    ap.add_argument("--cache-fraction", type=float, default=None, help="--runner: share of the reservation the scratch cache may hold")
+    ap.add_argument("--unit-fraction", type=float, default=None, help="--runner: share of the reservation one unit's state may hold")
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
     if os.environ.get("CODE_GRAPH_TRACEMALLOC"):
@@ -103,9 +105,9 @@ async def main() -> None:
     orig_write = prov.batch_upsert_node_relations
     wt = {"secs": 0.0}
 
-    async def timed_write(edges, transaction=None):
+    async def timed_write(edges, transaction=None, **kwargs):
         t0 = time.monotonic()
-        r = await orig_write(edges, transaction)
+        r = await orig_write(edges, transaction, **kwargs)
         wt["secs"] += time.monotonic() - t0
         return r
     prov.batch_upsert_node_relations = timed_write
@@ -114,7 +116,12 @@ async def main() -> None:
     scratch_bytes = 0
     try:
         if a.runner:
+            from app.modules.code_graph import bounded_build
             from app.modules.code_graph.bounded_build import build_repo_edges
+            if a.cache_fraction is not None:
+                bounded_build._CACHE_FRACTION = a.cache_fraction
+            if a.unit_fraction is not None:
+                bounded_build._UNIT_FRACTION = a.unit_fraction
             res = await build_repo_edges(graph_provider=prov, org_id=ORG, record_group_id=GROUP, touched_record_ids=None,
                                          deleted_names=set(), facts_source=prov, directory=a.scratch)
         elif a.partitioned:
@@ -151,7 +158,7 @@ async def main() -> None:
     peak_kb = int([l for l in open("/proc/self/status") if l.startswith("VmHWM")][0].split()[1])
     out = {
         "files": a.files, "facts": not a.no_facts, "base_rss_mb": round(base_rss), "error": err,
-        "wall_s": round(total, 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
+        "wall_s": round(total, 1), "cpu_s": round(time.process_time(), 1), "peak_rss_mb": round(peak_kb / 1024), "phases": ph.rows,
         "edge_write_s": round(wt["secs"], 2), "edges_written": prov.edges_written, "edge_digest": f"{prov.edge_digest:016x}",
         "scratch_mb": round(scratch_bytes / 1e6), "partitioned": a.partitioned,
         "write_chunks": prov.write_calls, "max_write_chunk": prov.max_write_chunk,
