@@ -4,6 +4,7 @@ that answers it."""
 from __future__ import annotations
 
 import copy
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,11 @@ from app.agent_loop_lib.core.messages import (
 )
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.factory import inject_ask_user_question_resume
+from app.utils.chat_helpers import CitationRefMapper
+from app.utils.citations import (
+    EARLIER_TURN_REF,
+    normalize_citations_and_chunks_for_agent,
+)
 from tests.unit.agents.adapter.conftest import make_context
 
 _QUESTION = "Create a page in Testspace, then ask me whether to add a footer comment"
@@ -280,3 +286,151 @@ async def test_nothing_is_said_covered_when_nothing_is_put_back() -> None:
     with bind_ledger(ledger):  # type: ignore[arg-type]
         await parked_turn.restore_question(_context(store, user_id="someone-else"), history)
     assert ledger.covered == []
+
+
+# A run that looked a record up, then asked to fetch a web page and stopped on the approval card.
+_RECORD = "https://app.example/record/rec-heron/preview#blockIndex=0"
+_UNSHOWN = "https://app.example/record/rec-other/preview#blockIndex=4"
+_WIKI = "https://en.wikipedia.org/wiki/Heron"
+_WIKI_BLOCKS = [f"{_WIKI}#:~:text=Human%20interaction", f"{_WIKI}#:~:text=Herons%20are"]
+_ASKED = "Look up who owns project Heron, then quote the first sentence of the Wikipedia page on herons."
+_SEARCH = ToolCall(id="s1", name="knowledgegraph__search", arguments={"query": "who owns project Heron"})
+_FETCH = ToolCall(id="f1", name="dynamic__fetch_url", arguments={"url": _WIKI})
+_WAITING = "Waiting for your approval to run Open a web page."
+
+
+async def _stopped_on_the_card(store: _Store) -> str:
+    """The run before the card, as the model had it: the record's block under its ref, which the model cited too.
+    Returns that ref, as its request numbered it."""
+    first = _context(store)
+    mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    ref = mapper.get_or_create_ref(_RECORD)
+    mapper.get_or_create_ref(_UNSHOWN)
+    agent = SimpleNamespace(visible_tools=set(), context=await _history(
+        UserMessage(content=_ASKED),
+        AssistantMessage(content="", tool_calls=[_SEARCH]),
+        ToolMessage(content=f"[{ref}] Project Heron's owner is Mira Holt.", tool_call_id="s1"),
+        AssistantMessage(content=f"The owner is Mira Holt [source]({ref}). Now the page.", tool_calls=[_FETCH]),
+        ToolMessage(content=_WAITING, tool_call_id="f1"),
+    ))
+    await parked_turn.keep(first, agent, call_id="f1", ttl_seconds=60)  # type: ignore[arg-type]
+    return ref
+
+
+async def _the_card_as_the_history_has_it() -> ContextManager:
+    return await _history(
+        UserMessage(content=_ASKED),
+        AssistantMessage(content="", tool_calls=[_SEARCH]),
+        ToolMessage(content="Found 1 result", tool_call_id="s1"),
+        AssistantMessage(content="", tool_calls=[_FETCH]),
+        ToolMessage(content=_WAITING, tool_call_id="f1"),
+    )
+
+
+def _shown(messages: list[Message], call_id: str) -> str:
+    return next(m.content for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == call_id)
+
+
+async def test_a_kept_turn_keeps_what_its_refs_stood_for_and_no_other() -> None:
+    store = _Store()
+    ref = await _stopped_on_the_card(store)
+
+    assert store.values[_KEY]["refs"] == {ref: _RECORD}
+
+
+async def test_after_the_card_a_fact_from_the_record_never_cites_the_page_the_card_fetched() -> None:
+    """The answer to the card is a new request, which numbers its refs afresh, and the allowed call runs before the turn
+    is put back: the page's blocks take the numbers the record's ref had. Each ref of the turn put back still stands for
+    what it stood for, so the fact the model took from the record cites the record (here nothing: this request has
+    none of its blocks), and the fact from the page cites the page."""
+    store = _Store()
+    earlier = await _stopped_on_the_card(store)
+    second = _context(store)
+    mapper = second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    page = [mapper.get_or_create_ref(url) for url in _WIKI_BLOCKS]
+    assert earlier in page
+    history = await _the_card_as_the_history_has_it()
+
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+
+    messages = await history.messages()
+    (record_ref,) = re.findall(r"\[(ref\d+)\]", _shown(messages, "s1"))
+    assert mapper.ref_to_url[record_ref] == _RECORD
+    said = next(m for m in messages if isinstance(m, AssistantMessage) and m.text)
+    assert said.text == f"The owner is Mira Holt [source]({record_ref}). Now the page."
+    # The model cites each fact by the ref it was shown it under.
+    answer = f"Project Heron's owner is Mira Holt [source]({record_ref}).\n\"Herons are long-legged birds.\" [source]({page[1]})"
+    text, citations = normalize_citations_and_chunks_for_agent(
+        answer, [], virtual_record_id_to_result={}, records=[], ref_to_url=mapper.ref_to_url,
+        web_records=[{"url": url, "content": "Herons are long-legged birds.", "title": "Heron - Wikipedia"} for url in _WIKI_BLOCKS],
+    )
+    owner, quote = text.split("\n")
+    assert "Mira Holt" in owner and "](" not in owner
+    assert quote.endswith(f"[1]({_WIKI_BLOCKS[1]})")
+    assert [c["metadata"]["webUrl"] for c in citations] == [_WIKI_BLOCKS[1]]
+
+
+async def test_a_turn_put_back_before_this_request_numbered_anything_starts_its_refs() -> None:
+    store = _Store()
+    await _stopped_on_the_card(store)
+    second = _context(store)
+    history = await _the_card_as_the_history_has_it()
+
+    await parked_turn.restore(second, history, call_id="f1")
+
+    assert second.tool_state["citation_ref_mapper"].ref_to_url == {"ref1": _RECORD}
+    assert _shown(await history.messages(), "s1") == "[ref1] Project Heron's owner is Mira Holt."
+
+
+async def test_a_turn_kept_before_refs_were_cites_nothing_of_what_it_showed() -> None:
+    store = _Store()
+    await _stopped_on_the_card(store)
+    del store.values[_KEY]["refs"]
+    second = _context(store)
+    mapper = second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    for url in _WIKI_BLOCKS:
+        mapper.get_or_create_ref(url)
+    history = await _the_card_as_the_history_has_it()
+
+    await parked_turn.restore(second, history, call_id="f1")
+
+    assert _shown(await history.messages(), "s1") == f"[{EARLIER_TURN_REF}] Project Heron's owner is Mira Holt."
+    assert mapper.ref_to_url == {"ref1": _WIKI_BLOCKS[0], "ref2": _WIKI_BLOCKS[1]}
+
+
+async def test_a_turn_whose_refs_cannot_be_carried_is_not_put_back(monkeypatch) -> None:
+    import app.utils.citations as citations
+
+    def _broken(*_: Any) -> str:  # noqa: ANN401
+        raise ValueError("the turn's own words")
+
+    store = _Store()
+    await _stopped_on_the_card(store)
+    monkeypatch.setattr(citations, "carry_request_refs", _broken)
+    history = await _the_card_as_the_history_has_it()
+
+    assert await parked_turn.restore(_context(store), history, call_id="f1") is None
+    assert _shown(await history.messages(), "s1") == "Found 1 result"
+
+
+async def test_a_ref_the_kept_results_cut_split_is_never_carried_as_a_shorter_one() -> None:
+    store = _Store()
+    first = _context(store)
+    mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    for n in range(12):
+        mapper.get_or_create_ref(f"https://app.example/record/rec-{n + 1}/preview#blockIndex=0")
+    page = "x" * (20_000 - len("[ref1")) + "[ref12] the twelfth record."
+    agent = SimpleNamespace(visible_tools=set(), context=await _history(
+        UserMessage(content=_ASKED),
+        AssistantMessage(content="", tool_calls=[_SEARCH]),
+        ToolMessage(content=page, tool_call_id="s1"),
+        AssistantMessage(content="", tool_calls=[_FETCH]),
+        ToolMessage(content=_WAITING, tool_call_id="f1"),
+    ))
+    await parked_turn.keep(first, agent, call_id="f1", ttl_seconds=60)  # type: ignore[arg-type]
+    assert store.values[_KEY]["refs"] == {}
+    history = await _the_card_as_the_history_has_it()
+
+    await parked_turn.restore(_context(store), history, call_id="f1")
+
+    assert _shown(await history.messages(), "s1").endswith(f"[{EARLIER_TURN_REF}…\n[result cut]")

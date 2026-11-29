@@ -186,6 +186,37 @@ def rewrite_request_refs(text: str, ref_to_url: Mapping[str, str] | None) -> tup
     return _REQUEST_REF_RE.sub(_replace, text), expanded, unresolved
 
 
+def request_refs_in(text: str) -> set[str]:
+    """The ``refN`` ids `text` carries, as `rewrite_request_refs` finds them; a ref a preview cap cut is none."""
+    return {
+        m.group("web") or m.group("bare")
+        for m in _REQUEST_REF_RE.finditer(text)
+        if not (m.group("webcut") or m.group("cut"))
+    }
+
+
+def carry_request_refs(text: str, ref_to_url: Mapping[str, str] | None, mint: Callable[[str], str]) -> str:
+    """`text` from an earlier request, with its refs made refs of this one.
+
+    A turn kept for the request that answers its card (`parked_turn`) is put back as the model had
+    it, refs and all, and this request numbers its own refs afresh: an earlier ``ref1`` would cite
+    whatever this request numbers the same. So each ref `ref_to_url` (the earlier request's) knows
+    becomes the ref `mint` gives its URL here, written as it was (``refN`` or its tiny URL); any
+    other is made uncitable, as `rewrite_request_refs` makes it.
+    """
+    def _replace(m: re.Match[str]) -> str:
+        if m.group("webcut") or m.group("cut"):
+            return f"{EARLIER_TURN_REF}…"
+        group = "web" if m.group("web") else "bare"
+        url = (ref_to_url or {}).get(m.group(group))
+        if not url:
+            return EARLIER_TURN_REF
+        start, end = m.start(group) - m.start(), m.end(group) - m.start()
+        return m.group(0)[:start] + mint(url) + m.group(0)[end:]
+
+    return _REQUEST_REF_RE.sub(_replace, text)
+
+
 def _expand_multi_ref_links(text: str) -> str:
     """Split ``[label](ref1, ref2)`` style links into separate ``[label](ref1) [source](ref2)`` links.
 

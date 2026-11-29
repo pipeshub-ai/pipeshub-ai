@@ -14,6 +14,12 @@ It goes back where its copy is, found by its own tool calls: other people may ha
 (a room), and their rows stay as the history gives them. A part of the turn whose copy the history no
 longer carries (removed, or blanked because the person can't read what it used any more) is never
 put back.
+
+Its citation refs (`ref1`) are numbered per request, and the request that answers numbers its own
+afresh: the call the person allowed runs first, so its results take the numbers the turn's refs had.
+So the turn is kept with what its refs stood for, and put back with each made a ref of the answering
+request for the same source (`carry_request_refs`): a fact the model took from a record never cites
+the page the card fetched.
 """
 from __future__ import annotations
 
@@ -35,6 +41,8 @@ from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agent_loop_lib.agent import Agent
     from app.agent_loop_lib.context.manager import ContextManager
     from app.agents.agent_loop.context import AgentContext
@@ -216,11 +224,64 @@ def _kept(message: Any) -> Any:  # noqa: ANN401
     if isinstance(message, ToolMessage):
         text = _text(message.content)
         if len(text) > _MAX_RESULT_CHARS:
-            text = text[:_MAX_RESULT_CHARS] + "\n[result cut]"
+            # "…" marks a ref the cut split ("ref1" of "ref12") as cut, so it is never carried as a shorter one.
+            text = text[:_MAX_RESULT_CHARS] + "…\n[result cut]"
         return message.model_copy(update={"content": text})
     if isinstance(message, (AssistantMessage, UserMessage)) and isinstance(message.content, list):
         return message.model_copy(update={"content": [p for p in message.content if isinstance(p, TextPart)]})
     return message
+
+
+def _mapped(value: Any, fn: "Callable[[str], str]") -> Any:  # noqa: ANN401
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, TextPart):
+        return value.model_copy(update={"text": fn(value.text)})
+    if isinstance(value, list):
+        return [_mapped(item, fn) for item in value]
+    if isinstance(value, dict):
+        return {key: _mapped(item, fn) for key, item in value.items()}
+    return value
+
+
+def _with_texts(message: Any, fn: "Callable[[str], str]") -> Any:  # noqa: ANN401
+    """`message` with `fn` applied to each text the run wrote in it: a result, the model's words and its calls'
+    arguments, a message a loop added. The person's own words are theirs, never a request's refs."""
+    if isinstance(message, ToolMessage) or (isinstance(message, UserMessage) and message.injected):
+        return message.model_copy(update={"content": _mapped(message.content, fn)})
+    if isinstance(message, AssistantMessage):
+        calls = [call.model_copy(update={"arguments": _mapped(call.arguments, fn)}) for call in message.tool_calls or []]
+        return message.model_copy(update={"content": _mapped(message.content, fn), "tool_calls": calls or message.tool_calls})
+    return message
+
+
+def _refs_of(context: "AgentContext", turn: list[Any]) -> dict[str, str]:
+    """What each citation ref of the turn stands for, as this request numbered them."""
+    from app.utils.citations import request_refs_in
+
+    used: set[str] = set()
+
+    def _note(text: str) -> str:
+        used.update(request_refs_in(text))
+        return text
+
+    for message in turn:
+        _with_texts(message, _note)
+    known = context.citation_ref_to_url() or {}
+    return {ref: known[ref] for ref in sorted(used) if ref in known}
+
+
+def _carried(context: "AgentContext", part: list[Any], refs: object) -> list[Any]:
+    """A part of the kept turn with its refs made this request's, each for the source it stood for (`refs`, as the turn
+    was kept); a ref it doesn't name (a turn kept before refs were) can't be cited."""
+    from app.utils.chat_helpers import CitationRefMapper
+    from app.utils.citations import carry_request_refs
+
+    known = {k: v for k, v in refs.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(refs, dict) else {}
+    mapper = context.tool_state.get("citation_ref_mapper")
+    if not isinstance(mapper, CitationRefMapper):
+        mapper = context.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    return [_with_texts(m, lambda text: carry_request_refs(text, known, mapper.get_or_create_ref)) for m in part]
 
 
 async def keep(context: "AgentContext", agent: "Agent", *, call_id: Optional[str], ttl_seconds: int) -> None:
@@ -244,6 +305,7 @@ async def keep(context: "AgentContext", agent: "Agent", *, call_id: Optional[str
             "messages": [m.model_dump(mode="json") for m in turn],
             "parts": [len(part) for part in parts],
             "visibleTools": sorted(agent.visible_tools or []),
+            "refs": _refs_of(context, turn),
         }
         if len(json.dumps(record, default=str)) > _MAX_BYTES:
             log_event(logger, "parked_turn.not_kept", reason="too_large")
@@ -302,7 +364,14 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     if overlapping or not any(call_id in ids for _, _, ids in placed):
         log_event(logger, "parked_turn.not_restored", reason="not_in_history")
         return None
-    for (start, stop), part, _ in sorted(placed, key=lambda p: p[0][0], reverse=True):
+    try:
+        # In the order the model had them, so the refs this request gives them follow that order.
+        placed = [(span, _carried(context, part, raw.get("refs")), ids) for span, part, ids in sorted(placed, key=lambda p: p[0][0])]
+    except Exception as e:
+        # Its refs could cite another source here: the history stays as it is.
+        log_failure(logger, "parked_turn.refs_failed", e, include_error_text=False)
+        return None
+    for (start, stop), part, _ in reversed(placed):
         messages[start:stop] = part
     await history.clear()
     for message in messages:
