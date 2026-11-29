@@ -1009,6 +1009,8 @@ mongodb:
     enabled: false
 
 redis:
+  # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
+  # A managed Redis (MemoryDB, ElastiCache) must run engine 6.2 or later as well.
   # Set to false (with redis.external.enabled=true, or redis.builtin.enabled=true)
   # to skip deploying the bundled Bitnami subchart entirely. Wired via
   # `condition: redis.enabled` in Chart.yaml, so this must stay a plain boolean
