@@ -24768,6 +24768,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             LET groupAccessPermissionEdge = (
                 FOR group, belongsEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                 FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
+                FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
                 FOR record, permEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                 FILTER record._key == @recordId
                 {app_record_filter}
@@ -24781,6 +24782,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // Hop 1: User -> Group
                 FOR group, userToGroupEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                 FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
+                FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
 
                 // Hop 2: Group -> RecordGroup
                 FOR recordGroup, groupToRecordGroupEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
@@ -24801,6 +24803,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 // Hop 1: User -> Group (permission)
                 FOR group, userToGroupEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)
+                    FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
 
                 // Hop 2: Group -> Parent RecordGroup (permission)
                 FOR parentRecordGroup, groupToRgEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
@@ -24906,6 +24909,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         FILTER team_grant._to == kb._id
                         FILTER team_grant.type == "TEAM"
                         FILTER DOCUMENT(team_grant._from) != null
+                        FILTER DOCUMENT(team_grant._from).orgId == @orgId
                         // Check if user is a member of this team
                         FOR team_member IN @@permission
                             FILTER team_member._from == userDoc._id
@@ -24959,6 +24963,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "userId": user_id,
                 "recordId": record_id,
                 "user_apps_ids": user_apps_ids,
+                "orgId": org_id,
                 "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
                 "@users": CollectionNames.USERS.value,
                 "records": CollectionNames.RECORDS.value,
@@ -25473,6 +25478,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND DOCUMENT(user_group_perm._to) != null
                         AND user_group_perm.role != null
                         AND user_group_perm.role != ""
+                        // Only a principal of the target's own organization counts. The two documents are read into
+                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
+                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
+                        LET org_member_doc = DOCUMENT(user_group_perm._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
                         FOR group_target_perm IN permission
                             FILTER group_target_perm._from == user_group_perm._to
                             AND group_target_perm._to == target_id
@@ -25495,6 +25506,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND DOCUMENT(user_role_perm._to) != null
                         AND user_role_perm.role != null
                         AND user_role_perm.role != ""
+                        // Only a principal of the target's own organization counts. The two documents are read into
+                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
+                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
+                        LET org_member_doc = DOCUMENT(user_role_perm._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
                         FOR role_target_perm IN permission
                             FILTER role_target_perm._from == user_role_perm._to
                             AND role_target_perm._to == target_id
@@ -25642,6 +25659,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND DOCUMENT(user_group_perm._to) != null
                         AND user_group_perm.role != null
                         AND user_group_perm.role != ""
+                        // Only a principal of the target's own organization counts. The two documents are read into
+                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
+                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
+                        LET org_member_doc = DOCUMENT(user_group_perm._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
                         FOR group_target_perm IN permission
                             FILTER group_target_perm._from == user_group_perm._to
                             AND group_target_perm._to == target_id
@@ -25664,6 +25687,12 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         AND DOCUMENT(user_role_perm._to) != null
                         AND user_role_perm.role != null
                         AND user_role_perm.role != ""
+                        // Only a principal of the target's own organization counts. The two documents are read into
+                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
+                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
+                        LET org_member_doc = DOCUMENT(user_role_perm._to)
+                        LET org_target_doc = DOCUMENT(target_id)
+                        FILTER (org_target_doc.orgId != null AND (org_member_doc.orgId == org_target_doc.orgId OR (NOT_NULL(org_member_doc.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == org_member_doc.connectorId RETURN kh_pa.orgId) == org_target_doc.orgId)))
                         FOR role_target_perm IN permission
                             FILTER role_target_perm._from == user_role_perm._to
                             AND role_target_perm._to == target_id

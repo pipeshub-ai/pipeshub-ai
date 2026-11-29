@@ -13922,7 +13922,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             // Group/Role access: User -> Group or Role -> Record
             OPTIONAL MATCH (u)-[userGroupPerm:PERMISSION {type: "USER"}]->(g)-[groupRecPerm:PERMISSION]->(rec)
-            WHERE (g:Group OR g:Role)
+            WHERE (g:Group OR g:Role) AND (g.orgId = $org_id OR (coalesce(g.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g.connectorId}) WHERE kh_pa.orgId = $org_id }))
             WITH u, rec, kh_ancestors, kh_kbs, directAccess,
                  [x IN COLLECT({type: "GROUP", source: g, role: groupRecPerm.role}) WHERE x.role IS NOT NULL] AS groupAccess
 
@@ -13934,7 +13934,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_ancestors) {
                 UNWIND [a IN kh_ancestors WHERE a.depth = 1 | a.node] AS rg
                 MATCH (g2)-[groupRgPerm:PERMISSION]->(rg)
-                WHERE (g2:Group OR g2:Role) AND groupRgPerm.type IN ["GROUP", "ROLE"]
+                WHERE (g2:Group OR g2:Role) AND (g2.orgId = $org_id OR (coalesce(g2.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g2.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupRgPerm.type IN ["GROUP", "ROLE"]
                   AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g2) }
                 RETURN [x IN COLLECT({type: "RECORD_GROUP", source: rg, role: groupRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS recordGroupAccess
             }
@@ -13943,7 +13943,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_ancestors) {
                 UNWIND [a IN kh_ancestors WHERE a.depth >= 2 | a.node] AS parentRg
                 MATCH (g3)-[groupParentRgPerm:PERMISSION]->(parentRg)
-                WHERE (g3:Group OR g3:Role) AND groupParentRgPerm.type IN ["GROUP", "ROLE"]
+                WHERE (g3:Group OR g3:Role) AND (g3.orgId = $org_id OR (coalesce(g3.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g3.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupParentRgPerm.type IN ["GROUP", "ROLE"]
                   AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g3) }
                 RETURN [x IN COLLECT(DISTINCT {type: "NESTED_RECORD_GROUP", source: parentRg, role: groupParentRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS nestedRgAccess
             }
@@ -13966,7 +13966,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_ancestors) {
                 UNWIND [a IN kh_ancestors WHERE a.depth >= 2 | a.node] AS inheritedRg2
                 MATCH (g4)-[groupInheritedRgPerm:PERMISSION]->(inheritedRg2)
-                WHERE (g4:Group OR g4:Role) AND groupInheritedRgPerm.type IN ["GROUP", "ROLE"]
+                WHERE (g4:Group OR g4:Role) AND (g4.orgId = $org_id OR (coalesce(g4.orgId, '') = '' AND EXISTS { MATCH (kh_pa:App {id: g4.connectorId}) WHERE kh_pa.orgId = $org_id })) AND groupInheritedRgPerm.type IN ["GROUP", "ROLE"]
                   AND EXISTS { (u)-[:PERMISSION {type: "USER"}]->(g4) }
                 RETURN [x IN COLLECT({type: "GROUP_INHERITED_RECORD_GROUP", source: inheritedRg2, role: groupInheritedRgPerm.role}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS groupInheritedRgAccess
             }
@@ -13989,7 +13989,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_kbs) {
                 UNWIND kh_kbs AS kb
                 MATCH (u)-[kbPerm:PERMISSION {type: "USER"}]->(kb)
-                WHERE __KB_EDGE_OK__
+                WHERE kb.orgId = $org_id AND __KB_EDGE_OK__
                 RETURN [x IN COLLECT({type: "KNOWLEDGE_BASE", source: kb, role: kbPerm.role, folder: null}) WHERE x.source IS NOT NULL AND x.role IS NOT NULL] AS kbDirectAccess
             }
 
@@ -13997,6 +13997,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL (u, kh_kbs) {
                 UNWIND kh_kbs AS kb2
                 MATCH (team:Teams)-[team_grant:PERMISSION {type: "TEAM"}]->(kb2)
+                WHERE team.orgId = $org_id
                 MATCH (u)-[team_member:PERMISSION {type: "USER"}]->(team)
                 RETURN [x IN COLLECT({
                      type: "KNOWLEDGE_BASE_TEAM",
@@ -27081,6 +27082,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (grp:Group)-[p3:PERMISSION]->(target)
                 WHERE p3.role IS NOT NULL AND p3.role <> ''
+                  AND {cypher_group_or_role_of_org('grp', 'target.orgId')}
                   AND EXISTS {{ (principal)-[:PERMISSION {{type: 'USER'}}]->(grp) }}
                 RETURN collect(DISTINCT p3.role) AS group_roles
             }}
@@ -27090,6 +27092,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (role:Role)-[p5:PERMISSION]->(target)
                 WHERE p5.role IS NOT NULL AND p5.role <> ''
+                  AND {cypher_group_or_role_of_org('role', 'target.orgId')}
                   AND EXISTS {{ (principal)-[:PERMISSION {{type: 'USER'}}]->(role) }}
                 RETURN collect(DISTINCT p5.role) AS role_roles
             }}
@@ -27216,6 +27219,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (grp:Group)-[p3:PERMISSION]->(target)
                 WHERE p3.role IS NOT NULL AND p3.role <> ''
+                  AND {cypher_group_or_role_of_org('grp', 'target.orgId')}
                   AND EXISTS {{ (principal)-[:PERMISSION {{type: 'USER'}}]->(grp) }}
                 RETURN collect(DISTINCT p3.role) AS group_roles
             }}
@@ -27225,6 +27229,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WITH principal, target
                 MATCH (role:Role)-[p5:PERMISSION]->(target)
                 WHERE p5.role IS NOT NULL AND p5.role <> ''
+                  AND {cypher_group_or_role_of_org('role', 'target.orgId')}
                   AND EXISTS {{ (principal)-[:PERMISSION {{type: 'USER'}}]->(role) }}
                 RETURN collect(DISTINCT p5.role) AS role_roles
             }}
