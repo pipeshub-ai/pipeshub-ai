@@ -31,6 +31,10 @@ import {
   SAML_NOT_AVAILABLE,
 } from '../../../../../src/ee/modules/auth/routes/saml.routes';
 import { setSignInGate } from '../../../../../src/libs/edition/sign-in-gate';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../../../src/libs/context/orgContext';
 import { ErrorMiddleware } from '../../../../../src/libs/middlewares/error.middleware';
 import { setOrgRepository } from '../../../../../src/libs/repositories/org';
 import { setOrgAuthConfigRepository } from '../../../../../src/libs/repositories/org-auth-config';
@@ -239,7 +243,11 @@ describe('ee/auth SAML licence gate', () => {
     container.bind('AuthMiddleware').toConstantValue({
       authenticate: (req: any, _res: unknown, next: () => void) => {
         req.user = { userId: ADMIN, orgId: ORG };
-        next();
+        // As the real middleware does: the request runs as the signed-in admin's org.
+        runWithOrgContext(
+          makeOrgContext({ orgId: ORG, userId: ADMIN, kind: 'user', source: 'jwt' }),
+          next,
+        );
       },
       scopedTokenValidator:
         () => (_req: unknown, _res: unknown, next: () => void) =>
@@ -249,7 +257,7 @@ describe('ee/auth SAML licence gate', () => {
       signInViaSAML: async (_req: unknown, res: express.Response) => {
         res.status(200).send('to the identity provider');
       },
-      updateSamlStrategiesWithCallback: async () => undefined,
+      registerSamlStrategy: () => undefined,
     });
     container
       .bind('SamlDesktopHandoffService')

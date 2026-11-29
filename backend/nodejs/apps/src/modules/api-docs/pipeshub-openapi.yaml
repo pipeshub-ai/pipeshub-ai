@@ -378,7 +378,7 @@ tags:
   - name: SMTP Configuration
     description: Configure SMTP email server for sending notifications and invitations.
   - name: Authentication Configuration
-    description: Configure the Google and Microsoft sign-in providers.
+    description: Configure the Google, Microsoft and SAML single sign-on providers.
   - name: Platform Settings
     description: Platform-wide settings including file upload limits, feature flags, and custom system prompts.
   - name: Control Plane
@@ -4763,6 +4763,7 @@ components:
             - password
             - google
             - microsoft
+            - samlSso
             - github
           description: |
             Type of authentication method:
@@ -4770,12 +4771,16 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
+            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+              be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
               `/userAccount/initAuth` never lists it and `/userAccount/authenticate` answers `400`
 
-            `samlSso`, `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a
-            policy is saved. A stored policy that still names one is read without it (`azureAd`
-            reads as `microsoft`), with `password` added to the first step.
+            `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
+            saved. A stored policy that still names one is read without it (`azureAd` reads as
+            `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
+            while the licence does not cover SSO, and read the same way until a key covers it.
       required:
         - type
     AuthStep:
@@ -4818,6 +4823,13 @@ components:
           description: List of authentication steps in order
           minItems: 1
           maxItems: 3
+        unavailableMethods:
+          type: array
+          items:
+            type: string
+          description: |
+            Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
+            install's licence key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -4951,8 +4963,9 @@ components:
         - `google`: `"google-id-token-string"`, or `{ credential: "google-id-token-string" }`
         - `microsoft`: `{ idToken: "..." }`; an `accessToken` may be sent alongside but is not read
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0
-        and are answered `400`. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) is answered `400` here: it signs in through `/saml/signIn`. Generic OAuth
+        (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are answered `400`.
+        Azure AD accounts sign in with `microsoft`.
 
         Any top-level field not listed here is refused with `400`.
       # The method-to-credentials pairing is only in the description: a top-level oneOf makes
@@ -35731,8 +35744,9 @@ paths:
           `{ "credentials": { "credential": "google-id-token-string" } }`
         - `microsoft`: `{ "credentials": { "idToken": "..." } }` (only `idToken` is read)
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0;
-        this endpoint answers `400` for them. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) signs in through `/saml/signIn`, so this endpoint answers `400` for it.
+        Generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are also
+        answered `400`. Azure AD accounts sign in with `microsoft`.
 
         **Multi-Step Response:**
 
@@ -35788,7 +35802,8 @@ paths:
           description: |
             Bad request. Possible causes:
             - The body fails validation (`VALIDATION_ERROR`): `method` or `credentials` missing or empty, a credential field that is not a string, a malformed or over-long `email`, an unknown top-level field, or a body that is not a JSON object
-            - `method` is not one the session's current step allows, including a method removed in 1.0 (`samlSso`, `oauth`, `azureAd`)
+            - `method` is not one the session's current step allows, including a method removed in 1.0 (`oauth`, `azureAd`)
+            - `samlSso`, which completes through `/saml/signIn`
             - `github`, which has no sign-in flow
             - Wrong or missing password. A wrong password, an email with no account and a locked account all get the same message
             - Microsoft: no `idToken` (an `accessToken` alone is not read), or no client ID saved for it
@@ -36612,9 +36627,13 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), a step left with no method is dropped, and when a
-          removed method was left out `password` is added to the first step
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          cover SSO; a step left with no method is dropped, and when a method was left out
+          `password` is added to the first step
         - `allowedMethods`: Array of methods allowed for that step
+
+        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        covers SSO), so a settings page can leave them out.
 
         **Example Response:**
 
@@ -36689,8 +36708,8 @@ paths:
         - Organization Auth Config
       summary: Get what the 1.0 upgrade turned off for this workspace
       description: |
-        Lists the sign-in methods the 1.0 upgrade removed from this workspace's policy
-        (SAML SSO and generic OAuth), and the people who have signed in but never set a
+        Lists the sign-in methods the 1.0 upgrade's migration removed from this workspace's
+        policy (SAML SSO and generic OAuth, when it ran), and the people who have signed in but never set a
         password. Those people need email OTP, Google, Microsoft, or a password: they can use
         "Forgot password" (needs email set up), or the server operator can create a single-use
         set-password link with `node dist/scripts/set-password-link.js <email>`.
@@ -36717,7 +36736,10 @@ paths:
                     items:
                       type: string
                       enum: [samlSso, oauth]
-                    description: The sign-in methods the upgrade removed from the stored policy.
+                    description: |
+                      The sign-in methods the upgrade removed from the stored policy when it ran.
+                      Later releases no longer remove `samlSso`: SAML is offered again while the
+                      licence key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -36817,6 +36839,221 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn:
+    get:
+      tags:
+        - User Account
+      summary: Start SAML single sign-on
+      description: |
+        Starts SAML sign-in for the sign-in session `sessionToken` names (from
+        `/userAccount/initAuth`), and redirects the browser to the identity provider with an
+        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        at the step the session is on.
+
+        The client, PKCE challenge and session are kept on the server under the AuthnRequest's
+        ID, so the response that answers it is held to them whatever RelayState comes back. A
+        `web` or `desktop` client must send `code_challenge` (S256, 43 characters); a desktop
+        client also sends `state` (`phd.` and up to 124 URL-safe characters).
+      operationId: samlSignIn
+      security: []
+      parameters:
+        - name: sessionToken
+          in: query
+          required: true
+          schema: { type: string }
+        - name: client
+          in: query
+          schema: { type: string, enum: [web, desktop] }
+        - name: code_challenge
+          in: query
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        - name: state
+          in: query
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirect to the identity provider
+        '400':
+          description: No `sessionToken`, or SAML is not allowed at the session's current step
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The sign-in session has ended or names no organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML is not in the organization's policy, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The organization has no sign-in configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The organization's SAML settings are incomplete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn/callback:
+    post:
+      tags:
+        - User Account
+      summary: SAML assertion consumer service
+      description: |
+        Where the identity provider posts the SAML response (`application/x-www-form-urlencoded`,
+        `SAMLResponse` and `RelayState`). Add this address to the identity provider as the ACS
+        URL; the SP entity ID and audience is `SAML_SP_ENTITY_ID` (by default the frontend
+        URL).
+
+        The assertion must be signed with the saved certificate, at most 5 minutes old, and is
+        accepted once. A response that names a request (`InResponseTo`) must answer one this
+        server sent and not yet answered; one that names none is an IdP-initiated sign-in. The
+        email is the attribute the admin configured, and nothing else.
+
+        Always answers with a redirect. On success it is to
+        `/auth/sign-in/samlSso/success?code=...` (with `state` for a desktop sign-in), where the
+        one-time code is redeemed at `/saml/exchange`. When a further sign-in step remains,
+        nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
+        with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
+        `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
+        `missing_org_context`, `account_changed`, `logout_unsupported` or `unknown`.
+      operationId: samlSignInCallback
+      security: []
+      requestBody:
+        description: The SAML response the identity provider posts
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                SAMLResponse: { type: string }
+                RelayState: { type: string }
+      responses:
+        '302':
+          description: Redirect to the success page with a one-time code, or to the login page with `saml_error`
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a SAML sign-in code
+      description: |
+        Redeems the one-time code a SAML sign-in handed to the browser for its access and
+        refresh tokens. A code lasts 120 seconds and is redeemed once, in one step: of two
+        concurrent redeems only one gets the tokens. A sign-in started from the web app needs
+        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
+        redeems without one. A failed attempt spends the code.
+      operationId: samlExchange
+      security: []
+      requestBody:
+        description: The one-time code, and the PKCE verifier of a sign-in started from the web app
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The code is unknown, used or expired, or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/desktop/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a desktop SAML sign-in code
+      description: |
+        The same as `/saml/exchange`, for the desktop app, which always sends `codeVerifier`.
+      operationId: samlDesktopExchange
+      security: []
+      requestBody:
+        description: The one-time code and the PKCE verifier
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, codeVerifier]
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The code is unknown, used or expired, or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /orgAuthConfig/updateAuthMethod:
     post:
       tags:
@@ -36833,7 +37070,11 @@ paths:
         - No duplicate methods within the same step
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
-        - `samlSso` and `oauth` were removed in 1.0 and are refused; use `microsoft` in place of `azureAd`
+        - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
+        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+          otherwise), and only in a policy of one step
+        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+          that leaves it out (the settings page does not show it) puts it back in the same step
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -36847,6 +37088,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
+        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -36906,10 +37148,13 @@ paths:
               no steps or more than 3, a step with no methods, a method twice in one step or in two
               steps, an unknown method type, an `order` that is missing, repeated or not a number,
               or a body that is not a JSON object
-            - A method removed in 1.0 (`samlSso`, `oauth`) or the old name `azureAd`
-              (`VALIDATION_ERROR`): `"samlSso" sign-in was removed in PipesHub 1.0. Use password,
+            - A method removed in 1.0 (`oauth`) or the old name `azureAd`
+              (`VALIDATION_ERROR`): `"oauth" sign-in was removed in PipesHub 1.0. Use password,
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
+            - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
+            - A policy of more than one step while a saved `samlSso` is held back, since it would
+              be kept in it (`HTTP_BAD_REQUEST`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36930,6 +37175,10 @@ paths:
             The caller is not an admin of this organization, or the bearer token is an OAuth
             access token, a personal access token or a service token rather than an interactive
             user session
+
+            Also returned when the policy names `samlSso` and the install's licence key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            does not cover it. ...`)
           content:
             application/json:
               schema:
@@ -79166,6 +79415,177 @@ paths:
             The caller is not an admin of this organization
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/authConfig/sso:
+    post:
+      tags:
+        - Authentication Configuration
+      summary: Configure SAML single sign-on
+      description: |
+        Saves the SAML identity provider settings, replacing any saved before. Available while
+        the install's licence key covers SSO. Every API process reads the settings for each
+        sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
+      operationId: setSamlAuthConfig
+      security:
+        - bearerAuth: []
+        - oauth2: [config:write]
+      requestBody:
+        description: The SAML identity provider settings
+        required: true
+        content:
+          application/json:
+              schema:
+                type: object
+                required: [entryPoint, certificate, emailKey]
+                properties:
+                  entryPoint:
+                    type: string
+                    description: The identity provider's single sign-on URL
+                  certificate:
+                    type: string
+                    description: The identity provider's signing certificate (PEM or base64); PEM markers and whitespace are removed before it is stored
+                  emailKey:
+                    type: string
+                    description: The assertion attribute holding the account's email. Only this attribute is read; a sign-in without a valid email in it is refused
+                  enableJit:
+                    type: boolean
+                    default: true
+                  samlPlatform:
+                    type: string
+                    description: The identity provider's name, shown on the sign-in button
+      responses:
+        '200':
+          description: SAML settings saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+                    example: Sso config created successfully
+        '400':
+          description: A field is missing or empty (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token is not an
+            interactive session or lacks `config:write`, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration
+      description: |
+        The saved SAML settings and the SP entity ID, or only the SP entity ID when nothing is
+        saved. Available while the install's licence key covers SSO.
+      operationId: getSamlAuthConfig
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token lacks
+            `config:read`, or the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/internal/authConfig/sso:
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration (Internal)
+      description: |
+        The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
+        with a scoped token. Not held back by the licence: the sign-in routes check it.
+      operationId: getSamlAuthConfigInternal
+      security:
+        - scopedToken: []
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+        '401':
+          description: Scoped token missing, invalid, expired, or lacking `fetch:config`
           content:
             application/json:
               schema:

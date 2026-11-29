@@ -26,7 +26,14 @@ describe('getSamlErrorDescription', () => {
     );
   });
 
-  it('spells out an unknown code', () => {
-    expect(getSamlErrorDescription('some_new_code')).toBe('some new code');
+  it('never shows text from the address: anything outside the fixed codes reads as unknown', () => {
+    const unknown = getSamlErrorDescription('unknown');
+    for (const code of ['some_new_code', 'Your account is locked, call 555-0100', 'toString', '__proto__']) {
+      expect(getSamlErrorDescription(code)).toBe(unknown);
+    }
+  });
+
+  it('describes a sign-in that has a step after single sign-on', () => {
+    expect(getSamlErrorDescription('sign_in_next_step')).toContain('another step after single sign-on');
   });
 });

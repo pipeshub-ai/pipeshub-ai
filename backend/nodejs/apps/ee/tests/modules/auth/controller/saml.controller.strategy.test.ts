@@ -10,6 +10,8 @@ import passport from 'passport';
 import {
   SamlController,
   SAML_LOGOUT_UNSUPPORTED_MESSAGE,
+  SAML_MAX_ASSERTION_AGE_MS,
+  samlCacheProvider,
 } from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import { AuthMethodType } from '../../../../../src/modules/auth/types/auth-method';
 import { ConfigurationManagerServiceCommand } from '../../../../../src/libs/commands/configuration_manager/cm.service.command';
@@ -22,25 +24,26 @@ import {
 } from '../../../../../src/libs/errors/http.errors';
 import { setOrgRepository } from '../../../../../src/libs/repositories/org';
 import { setOrgAuthConfigRepository } from '../../../../../src/libs/repositories/org-auth-config';
+import { InProcessCacheService } from '../../../../../src/libs/services/redis.service';
 
-// Unique to this file: the controller keeps loaded IdP configs in module state.
-const LOADED = '64b000000000000000005a01';
-const FETCH_FAILS = '64b000000000000000005a03';
-const INCOMPLETE = '64b000000000000000005a04';
-const THROWS = '64b000000000000000005a05';
+const ORG = '64b000000000000000005a01';
+const OTHER = '64b000000000000000005a02';
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const SAML_ONLY = [
+  { order: 1, allowedMethods: [{ type: AuthMethodType.SAML_SSO }] },
+];
 
 const relay = (value: unknown) =>
   Buffer.from(JSON.stringify(value)).toString('base64');
-const samlPolicy = (
-  orgId: string,
-  authSteps: unknown = [
-    { order: 1, allowedMethods: [{ type: AuthMethodType.SAML_SSO }] },
-  ],
-) => ({ _id: 'cfg', orgId, isDeleted: false, authSteps });
+const config = {
+  cmBackend: 'http://cm',
+  scopedJwtSecret: 'secret',
+  authBackend: 'http://auth',
+  frontendUrl: 'http://fe',
+  samlIssuer: 'pipeshub',
+};
 
-describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
-  let controller: SamlController;
+describe('ee/auth/SamlController: per-request IdP settings, replay protection and the email attribute', () => {
   let logger: {
     info: sinon.SinonStub;
     warn: sinon.SinonStub;
@@ -48,10 +51,20 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
     debug: sinon.SinonStub;
   };
   let session: { getSession: sinon.SinonStub };
+  let cache: InProcessCacheService;
+  let controller: SamlController;
+  /** The configuration store every "API process" reads. */
+  let saved: Record<string, unknown> | null;
+  let policy: unknown;
   let passportUse: sinon.SinonStub;
-  let execute: sinon.SinonStub;
-  let installOrg: string | null;
-  let policy: (orgId: string) => unknown;
+
+  const make = () =>
+    new SamlController(
+      config as never,
+      logger as never,
+      session as never,
+      cache,
+    );
 
   beforeEach(() => {
     logger = {
@@ -60,36 +73,29 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
       error: sinon.stub(),
       debug: sinon.stub(),
     };
-    session = { getSession: sinon.stub().resolves({ orgId: LOADED }) };
-    controller = new SamlController(
-      {
-        cmBackend: 'http://cm',
-        scopedJwtSecret: 'secret',
-        authBackend: 'http://auth',
-        frontendUrl: 'http://fe',
-        samlIssuer: 'pipeshub',
-      } as never,
-      logger as never,
-      session as never,
-    );
-    installOrg = LOADED;
-    policy = (orgId) => samlPolicy(orgId);
-    setOrgRepository({
-      getFirstLive: async () => (installOrg ? { _id: installOrg } : null),
-    } as never);
-    setOrgAuthConfigRepository({
-      getLive: async (orgId: string) => policy(orgId),
-    } as never);
-    execute = sinon
+    session = {
+      getSession: sinon
+        .stub()
+        .resolves({ orgId: ORG, authConfig: SAML_ONLY, currentStep: 0 }),
+    };
+    cache = new InProcessCacheService();
+    controller = make();
+    saved = {
+      certificate: 'cert-1',
+      entryPoint: 'https://idp/1',
+      emailKey: 'upn',
+    };
+    policy = { _id: 'cfg', orgId: ORG, authSteps: SAML_ONLY };
+    setOrgRepository({ getFirstLive: async () => ({ _id: ORG }) } as never);
+    setOrgAuthConfigRepository({ getLive: async () => policy } as never);
+    sinon
       .stub(ConfigurationManagerServiceCommand.prototype, 'execute')
-      .resolves({
-        statusCode: 200,
-        data: {
-          certificate: 'cert',
-          entryPoint: 'https://idp',
-          emailKey: 'upn',
-        },
-      } as never);
+      .callsFake(
+        async () =>
+          (saved === null
+            ? { statusCode: 500, data: {} }
+            : { statusCode: 200, data: saved }) as never,
+      );
     passportUse = sinon.stub(passport, 'use');
   });
 
@@ -99,142 +105,141 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
     setOrgAuthConfigRepository();
   });
 
-  async function loadStrategy(): Promise<any> {
-    installOrg = LOADED;
-    await controller.updateSamlStrategiesWithCallback();
-    expect(passportUse.calledOnce).to.equal(true);
-    return passportUse.firstCall.args[0];
-  }
+  describe('the options each request is checked with', () => {
+    it('turn on replay protection: InResponseTo when present, each assertion once, a bounded age, signed assertions', async () => {
+      const req: any = { body: {}, query: {} };
+      const options = await controller.samlOptionsFor(req);
+      expect(options).to.include({
+        validateInResponseTo: 'ifPresent',
+        rejectReplayedAssertions: true,
+        maxAssertionAgeMs: SAML_MAX_ASSERTION_AGE_MS,
+        wantAssertionsSigned: true,
+        wantAuthnResponseSigned: false,
+        issuer: 'pipeshub',
+        callbackUrl: 'http://auth/api/v1/saml/signIn/callback',
+      });
+      expect(SAML_MAX_ASSERTION_AGE_MS).to.be.greaterThan(0);
+      // One provider on the shared cache, the same object on every request.
+      const again = await controller.samlOptionsFor({
+        body: {},
+        query: {},
+      } as never);
+      expect(again.cacheProvider).to.equal(options.cacheProvider);
+      expect(options.cacheProvider.saveIfAbsentAsync).to.be.a('function');
+      expect(options.cacheProvider.consumeAsync).to.be.a('function');
+      expect(options.generateUniqueId).to.equal(undefined);
+    });
 
-  it('registers nothing before the install has an organisation', async () => {
-    installOrg = null;
-    await controller.updateSamlStrategiesWithCallback();
-    expect(passportUse.called).to.equal(false);
-    expect(execute.called).to.equal(false);
-  });
+    it('send the AuthnRequest under the ID its started sign-in was saved under', async () => {
+      const options = await controller.samlOptionsFor({
+        body: {},
+        query: {},
+        samlRequestId: '_abc',
+      } as never);
+      expect(options.generateUniqueId?.()).to.equal('_abc');
+    });
 
-  it('registers nothing for a config that failed to load or is incomplete, and keeps the default email key', async () => {
-    const answers: Array<[string, () => void, string]> = [
-      [
-        FETCH_FAILS,
-        () => execute.resolves({ statusCode: 500, data: {} }),
-        `SAML config fetch failed for org ${FETCH_FAILS}`,
-      ],
-      [
-        INCOMPLETE,
-        () =>
-          execute.resolves({
-            statusCode: 200,
-            data: { certificate: 'cert', entryPoint: '' },
-          }),
-        '',
-      ],
-      [
-        THROWS,
-        () => execute.rejects(new Error('cm down')),
-        `SAML config load failed for org ${THROWS}`,
-      ],
-    ];
-    for (const [orgId, answer, warning] of answers) {
-      installOrg = orgId;
-      answer();
-      await controller.updateSamlStrategiesWithCallback();
-      expect(passportUse.called, orgId).to.equal(false);
-      expect(controller.getSamlEmailKeyByOrgId(orgId), orgId).to.equal('email');
-      if (warning) {
-        expect(
-          logger.warn.args.some((args) => String(args[0]).includes(warning)),
-          warning,
-        ).to.equal(true);
+    it('come from the settings saved now, for every API process, with no reload after a save', async () => {
+      const podA = make();
+      const podB = make();
+      expect(
+        (await podA.samlOptionsFor({ body: {}, query: {} } as never)).idpCert,
+      ).to.equal('cert-1');
+      expect(
+        (await podB.samlOptionsFor({ body: {}, query: {} } as never)).idpCert,
+      ).to.equal('cert-1');
+      // An admin saves new settings through one process.
+      saved = {
+        certificate: 'cert-2',
+        entryPoint: 'https://idp/2',
+        emailKey: 'mail',
+      };
+      for (const pod of [podA, podB]) {
+        const req: any = { body: {}, query: {} };
+        const options = await pod.samlOptionsFor(req);
+        expect(options).to.include({
+          idpCert: 'cert-2',
+          entryPoint: 'https://idp/2',
+        });
+        expect(req.samlIdp).to.deep.equal({ orgId: ORG, emailKey: 'mail' });
       }
-    }
-  });
+    });
 
-  it('loads a complete IdP config even before the policy allows SAML, so turning it on needs no reload', async () => {
-    policy = (orgId) =>
-      samlPolicy(orgId, [{ order: 1, allowedMethods: [{ type: 'password' }] }]);
-    await loadStrategy();
-    expect(controller.getSamlEmailKeyByOrgId(LOADED)).to.equal('upn');
+    it('refuse an organisation without complete settings', async () => {
+      saved = { certificate: 'cert', entryPoint: '', emailKey: 'upn' };
+      await controller.samlOptionsFor({ body: {}, query: {} } as never).then(
+        () => expect.fail('accepted'),
+        (err: Error) =>
+          expect(err.message).to.equal(
+            `SAML is not configured for organization ${ORG}`,
+          ),
+      );
+      saved = null;
+      await controller.samlOptionsFor({ body: {}, query: {} } as never).then(
+        () => expect.fail('accepted'),
+        (err: Error) => expect(err.message).to.include('not configured'),
+      );
+    });
+
+    it('use the organisation RelayState names, else the install one', async () => {
+      const named: any = {
+        body: { RelayState: relay({ orgId: OTHER }) },
+        query: {},
+      };
+      await controller.samlOptionsFor(named);
+      expect(named.samlIdp.orgId).to.equal(OTHER);
+      const tile: any = { body: {}, query: {} };
+      await controller.samlOptionsFor(tile);
+      expect(tile.samlIdp.orgId).to.equal(ORG);
+    });
   });
 
   describe('the registered strategy', () => {
-    const options = (strategy: any, req: unknown) =>
+    const strategy = () => {
+      controller.registerSamlStrategy();
+      return passportUse.lastCall.args[0];
+    };
+    const options = (s: any, req: unknown) =>
       new Promise<{ err: Error | null; opts?: any }>((resolve) =>
-        strategy._options.getSamlOptions(
-          req,
-          (err: Error | null, opts?: unknown) => resolve({ err, opts }),
+        s._options.getSamlOptions(req, (err: Error | null, opts?: unknown) =>
+          resolve({ err, opts }),
         ),
       );
 
-    it('refuses a request whose RelayState names no org', async () => {
-      const strategy = await loadStrategy();
-      const { err } = await options(strategy, { body: {}, query: {} });
-      expect(err?.message).to.equal('Missing orgId in SAML RelayState');
-    });
-
-    it('refuses an org whose IdP config did not load', async () => {
-      const strategy = await loadStrategy();
-      const { err } = await options(strategy, {
-        body: { RelayState: relay({ orgId: INCOMPLETE }) },
-        query: {},
-      });
-      expect(err?.message).to.equal(
-        `SAML is not configured for organization ${INCOMPLETE}`,
+    it('hands node-saml the settings read for the request, and reports a failure as an error', async () => {
+      const s = strategy();
+      expect(s._options.passReqToCallback).to.equal(true);
+      expect((await options(s, { body: {}, query: {} })).opts.idpCert).to.equal(
+        'cert-1',
       );
+      saved = null;
+      expect(
+        (await options(s, { body: {}, query: {} })).err?.message,
+      ).to.include('not configured');
+      expect((await options(s, null)).err).to.be.instanceOf(TypeError);
     });
 
-    it('uses the IdP of the org in the RelayState', async () => {
-      const strategy = await loadStrategy();
-      const { err, opts } = await options(strategy, {
-        body: {},
-        query: { RelayState: relay({ orgId: LOADED }) },
-      });
-      expect(err).to.equal(null);
-      expect(opts).to.include({
-        entryPoint: 'https://idp',
-        idpCert: 'cert',
-        issuer: 'pipeshub',
-        wantAuthnResponseSigned: false,
-        identifierFormat: null,
-        disableRequestedAuthnContext: true,
-      });
-      expect(strategy._options.passReqToCallback).to.equal(true);
-      expect(opts.callbackUrl).to.equal(
-        'http://auth/api/v1/saml/signIn/callback',
-      );
-    });
-
-    it('reports a request it cannot read as an error instead of throwing', async () => {
-      const strategy = await loadStrategy();
-      const { err } = await options(strategy, null);
-      expect(err).to.be.instanceOf(TypeError);
-    });
-
-    it('tags the verified profile with the org and session from the RelayState', async () => {
-      const strategy = await loadStrategy();
+    it('tags the verified profile with the organisation whose IdP checked it, not the one RelayState names', async () => {
+      const s = strategy();
       const done = sinon.stub();
       const profile: Record<string, unknown> = { nameID: 'ada@example.com' };
-      await strategy._signonVerify(
+      await s._signonVerify(
         {
-          body: { RelayState: relay({ orgId: LOADED, sessionToken: 'sess' }) },
+          body: { RelayState: relay({ orgId: OTHER }) },
+          samlIdp: { orgId: ORG, emailKey: 'upn' },
         },
         profile,
         done,
       );
       expect(done.firstCall.args).to.deep.equal([
         null,
-        { nameID: 'ada@example.com', orgId: LOADED, sessionToken: 'sess' },
+        { nameID: 'ada@example.com', orgId: ORG },
       ]);
-
-      const failed = sinon.stub();
-      await strategy._signonVerify(null, {}, failed);
-      expect(failed.firstCall.args[0]).to.be.instanceOf(TypeError);
     });
 
-    it('refuses every IdP logout request', async () => {
-      const strategy = await loadStrategy();
+    it('refuses every IdP logout request', () => {
       const done = sinon.stub();
-      strategy._logoutVerify({}, {}, done);
+      strategy()._logoutVerify({}, {}, done);
       expect(done.firstCall.args[0].message).to.equal(
         SAML_LOGOUT_UNSUPPORTED_MESSAGE,
       );
@@ -267,7 +272,7 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
     });
 
     it('refuses an org without an auth configuration', async () => {
-      policy = () => null;
+      policy = null;
       expect((await signIn({ sessionToken: 'sess' })).error).to.be.instanceOf(
         NotFoundError,
       );
@@ -279,7 +284,7 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
         [{}],
         [{ allowedMethods: [{ type: 'password' }] }],
       ]) {
-        policy = (orgId) => ({ ...samlPolicy(orgId), authSteps });
+        policy = { _id: 'cfg', orgId: ORG, authSteps };
         const { error } = await signIn({ sessionToken: 'sess' });
         expect(error, JSON.stringify(authSteps)).to.be.instanceOf(
           ForbiddenError,
@@ -287,37 +292,15 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
       }
     });
 
-    it('refuses an org that allows SAML but whose IdP config is not loaded', async () => {
-      session.getSession.resolves({ orgId: INCOMPLETE });
+    it('refuses an org that allows SAML but has no complete IdP settings, and starts nothing', async () => {
+      saved = { certificate: 'cert', entryPoint: '', emailKey: 'upn' };
       const { error, req } = await signIn({ sessionToken: 'sess' });
       expect(error).to.be.instanceOf(InternalServerError);
       expect(req.query.RelayState).to.equal(undefined);
-    });
-
-    it('drops a malformed desktop state and challenge but keeps the claimed client', async () => {
-      await loadStrategy();
-      sinon.stub(passport, 'authenticate').returns(sinon.stub() as never);
-      const { error, req } = await signIn({
-        sessionToken: 'sess',
-        client: 'desktop',
-        state: 'bad state!',
-        code_challenge: 'short',
-      });
-      expect(error).to.equal(undefined);
-      expect(
-        JSON.parse(
-          Buffer.from(req.query.RelayState, 'base64').toString('utf8'),
-        ),
-      ).to.deep.equal({
-        orgId: LOADED,
-        sessionToken: 'sess',
-        spInitiated: true,
-        client: 'desktop',
-      });
+      expect(req.samlRequestId).to.equal(undefined);
     });
 
     it('ignores a client value other than web or desktop, along with its challenge', async () => {
-      await loadStrategy();
       sinon.stub(passport, 'authenticate').returns(sinon.stub() as never);
       const { req } = await signIn({
         sessionToken: 'sess',
@@ -328,69 +311,75 @@ describe('ee/auth/SamlController strategy loading and sign-in refusals', () => {
         JSON.parse(
           Buffer.from(req.query.RelayState, 'base64').toString('utf8'),
         ),
-      ).to.deep.equal({
-        orgId: LOADED,
-        sessionToken: 'sess',
-        spInitiated: true,
-      });
+      ).to.deep.equal({ orgId: ORG });
+      expect(
+        await controller.takeStartedRequest(req.samlRequestId),
+      ).to.deep.equal({ orgId: ORG, sessionToken: 'sess' });
+      expect(await controller.takeStartedRequest(req.samlRequestId)).to.equal(
+        null,
+      );
     });
   });
 
-  describe('RelayState and email helpers', () => {
-    it('prefers the posted RelayState and reads an unparsable one as empty', () => {
-      expect(
-        controller.parseRelayState({
-          body: { RelayState: relay({ orgId: 'a' }) },
-          query: { RelayState: relay({ orgId: 'b' }) },
-        } as never),
-      ).to.deep.equal({ orgId: 'a' });
-      expect(controller.parseRelayState({ query: {} } as never)).to.deep.equal(
-        {},
-      );
-      expect(
-        controller.parseRelayState({
-          body: { RelayState: 'not-json' },
-        } as never),
-      ).to.deep.equal({});
-      expect(logger.warn.lastCall.args[0]).to.equal(
-        'Failed to parse RelayState',
-      );
-    });
-
-    it('takes the configured email attribute first, then the known fallbacks, and never an invalid email', () => {
-      controller.updateOrgIdToSamlEmailKey('org-email-key', 'workEmail');
+  describe('the email attribute', () => {
+    it('is the attribute the admin configured, and only that one', () => {
       expect(
         controller.getSamlEmail(
-          { workEmail: 'ada@example.com', email: 'other@example.com' },
-          'org-email-key',
+          { upn: 'ada@example.com', email: 'other@example.com' },
+          'upn',
         ),
       ).to.equal('ada@example.com');
       expect(
-        controller.getSamlEmail(
-          { workEmail: 'not-an-email', mail: 'mail@example.com' },
-          'org-email-key',
-        ),
-      ).to.equal('mail@example.com');
+        controller.getSamlEmail({ upn: ['ada@example.com'] }, 'upn'),
+      ).to.equal('ada@example.com');
+    });
+
+    it('refuses a missing or non-email value instead of falling back to another claim', () => {
       expect(
         controller.getSamlEmail(
-          { nameID: 'id@example.com' },
-          'org-without-key',
+          { upn: 'not-an-email', mail: 'mail@example.com' },
+          'upn',
         ),
-      ).to.equal('id@example.com');
+      ).to.equal(null);
       expect(
         controller.getSamlEmail(
-          { email: 'nope', nameID: 'still nope' },
-          'org-without-key',
+          { mail: 'mail@example.com', nameID: 'id@example.com' },
+          'upn',
+        ),
+      ).to.equal(null);
+      expect(
+        controller.getSamlEmail(
+          { upn: ['a@example.com', 'b@example.com'] },
+          'upn',
         ),
       ).to.equal(null);
     });
+  });
 
-    it('decodes base64 text with non-ASCII characters', () => {
-      expect(
-        controller.b64DecodeUnicode(
-          Buffer.from('Zoë', 'utf8').toString('base64'),
-        ),
-      ).to.equal('Zoë');
+  describe('the cache node-saml keeps request and assertion IDs in', () => {
+    it('saves an assertion ID once and gives a request ID to one consumer', async () => {
+      const provider = samlCacheProvider(cache);
+      const until = Date.now() + 60_000;
+      expect(await provider.saveIfAbsentAsync('a1', 'x', until)).to.equal(true);
+      expect(await provider.saveIfAbsentAsync('a1', 'x', until)).to.equal(
+        false,
+      );
+      await provider.saveAsync('_req', 'instant');
+      expect(await provider.getAsync('_req')).to.equal('instant');
+      const taken = await Promise.all([
+        provider.consumeAsync('_req'),
+        provider.consumeAsync('_req'),
+      ]);
+      expect(taken.filter((v) => v !== null)).to.deep.equal(['instant']);
+      expect(await provider.removeAsync(null)).to.equal(null);
     });
+  });
+
+  it('decodes base64 text with non-ASCII characters', () => {
+    expect(
+      controller.b64DecodeUnicode(
+        Buffer.from('Zoë', 'utf8').toString('base64'),
+      ),
+    ).to.equal('Zoë');
   });
 });

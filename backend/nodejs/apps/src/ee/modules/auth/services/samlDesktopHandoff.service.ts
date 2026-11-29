@@ -72,10 +72,10 @@ export class SamlDesktopHandoffService {
     if (!/^[0-9a-f]{64}$/.test(code)) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
     }
-    const key = `${KEY_PREFIX}${code}`;
-    const record = await this.redisService.get<HandoffRecord>(key);
-    // Deleted before the verifier check, so a wrong guess burns a PKCE code.
-    await this.redisService.delete(key);
+    // One step: of two redeems of a code, only one gets its record. Taken before the verifier check, so a wrong guess burns a PKCE code.
+    const record = await this.redisService.take<HandoffRecord>(
+      `${KEY_PREFIX}${code}`,
+    );
     if (!record) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
     }

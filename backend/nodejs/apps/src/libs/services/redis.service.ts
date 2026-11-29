@@ -155,6 +155,43 @@ export class RedisService implements ICacheService {
     }
   }
 
+  async take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    try {
+      // GETDEL: the read and the delete are one command, so a value is given to one caller only.
+      const value = await this.client.getdel(
+        this.buildKey(key, options.namespace),
+      );
+      return value === null ? null : (JSON.parse(value) as T);
+    } catch (error) {
+      throw new RedisCacheError('Failed to take cached value', {
+        key,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    try {
+      const result = await this.client.set(
+        this.buildKey(key, options.namespace),
+        JSON.stringify(value),
+        'EX',
+        options.ttl ?? this.defaultTTL,
+        'NX',
+      );
+      return result === 'OK';
+    } catch (error) {
+      throw new RedisCacheError('Failed to set cached value', {
+        key,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
   async increment(key: string, options: CacheOptions = {}): Promise<number> {
     try {
       const fullKey = this.buildKey(key, options.namespace);
@@ -241,6 +278,24 @@ export class InProcessCacheService implements ICacheService {
   delete(key: string, options: CacheOptions = {}): Promise<void> {
     this.entries.delete(this.key(key, options.namespace));
     return Promise.resolve();
+  }
+
+  take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    const k = this.key(key, options.namespace);
+    const e = this.live(k);
+    this.entries.delete(k);
+    return Promise.resolve(e === undefined ? null : (JSON.parse(e.value) as T));
+  }
+
+  setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    if (this.live(this.key(key, options.namespace)) !== undefined) {
+      return Promise.resolve(false);
+    }
+    return this.set(key, value, options).then(() => true);
   }
 
   /** INCR whose expiry is set when the counter is created; later increments do not extend it (RedisService.increment refreshes the TTL on every call). */

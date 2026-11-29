@@ -7,19 +7,29 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import passport from 'passport';
-import { SamlController } from '../../../../../src/ee/modules/auth/controller/saml.controller';
+import {
+  SamlController,
+  SAML_REQUEST_NAMESPACE,
+} from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import { AuthMethodType } from '../../../../../src/modules/auth/types/auth-method';
 import { ConfigurationManagerServiceCommand } from '../../../../../src/libs/commands/configuration_manager/cm.service.command';
+import { BadRequestError } from '../../../../../src/libs/errors/http.errors';
 import { setOrgRepository } from '../../../../../src/libs/repositories/org';
 import { setOrgAuthConfigRepository } from '../../../../../src/libs/repositories/org-auth-config';
+import { InProcessCacheService } from '../../../../../src/libs/services/redis.service';
 
 const ORG = '64b000000000000000000a01';
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const SAML_ONLY = [
+  { order: 1, allowedMethods: [{ type: AuthMethodType.SAML_SSO }] },
+];
 
-describe('ee/auth/SamlController.signInViaSAML RelayState', () => {
+describe('ee/auth/SamlController.signInViaSAML: what a started sign-in keeps', () => {
   let controller: SamlController;
+  let cache: InProcessCacheService;
+  let session: Record<string, unknown>;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     const logger: any = { info() {}, warn() {}, error() {}, debug() {} };
     const config: any = {
       cmBackend: 'http://cm',
@@ -28,19 +38,15 @@ describe('ee/auth/SamlController.signInViaSAML RelayState', () => {
       frontendUrl: 'http://fe',
       samlIssuer: 'pipeshub',
     };
-    const sessionService: any = { getSession: async () => ({ orgId: ORG }) };
-    controller = new SamlController(config, logger, sessionService);
+    session = { orgId: ORG, authConfig: SAML_ONLY, currentStep: 0 };
+    const sessionService: any = { getSession: async () => session };
+    cache = new InProcessCacheService();
+    controller = new SamlController(config, logger, sessionService, cache);
 
-    const samlConfig = {
-      _id: 'cfg',
-      orgId: ORG,
-      isDeleted: false,
-      authSteps: [
-        { order: 1, allowedMethods: [{ type: AuthMethodType.SAML_SSO }] },
-      ],
-    };
     setOrgRepository({ getFirstLive: async () => ({ _id: ORG }) } as any);
-    setOrgAuthConfigRepository({ getLive: async () => samlConfig } as any);
+    setOrgAuthConfigRepository({
+      getLive: async () => ({ _id: 'cfg', orgId: ORG, authSteps: SAML_ONLY }),
+    } as any);
     sinon
       .stub(ConfigurationManagerServiceCommand.prototype, 'execute')
       .resolves({
@@ -51,8 +57,6 @@ describe('ee/auth/SamlController.signInViaSAML RelayState', () => {
           emailKey: 'email',
         },
       } as any);
-    sinon.stub(passport, 'use');
-    await controller.updateSamlStrategiesWithCallback();
     sinon.stub(passport, 'authenticate').returns(sinon.stub() as any);
   });
 
@@ -62,7 +66,7 @@ describe('ee/auth/SamlController.signInViaSAML RelayState', () => {
     setOrgAuthConfigRepository();
   });
 
-  const relayStateFor = async (query: Record<string, string>) => {
+  const start = async (query: Record<string, string>) => {
     const req: any = {
       query: { sessionToken: 'sess', ...query },
       body: {},
@@ -71,56 +75,86 @@ describe('ee/auth/SamlController.signInViaSAML RelayState', () => {
     const next = sinon.stub();
     await controller.signInViaSAML(req, {} as any, next);
     expect(next.called, String(next.firstCall?.args[0])).to.equal(false);
-    return JSON.parse(
+    const relayState = JSON.parse(
       Buffer.from(req.query.RelayState, 'base64').toString('utf8'),
     );
+    const saved = await cache.get(req.samlRequestId, {
+      namespace: SAML_REQUEST_NAMESPACE,
+    });
+    return { req, relayState, saved };
   };
 
-  it('carries the challenge for a web sign-in', async () => {
-    expect(
-      await relayStateFor({ client: 'web', code_challenge: CHALLENGE }),
-    ).to.deep.equal({
+  it('keeps the challenge of a web sign-in on the server, under the AuthnRequest ID, not in RelayState', async () => {
+    const { req, relayState, saved } = await start({
+      client: 'web',
+      code_challenge: CHALLENGE,
+    });
+    expect(req.samlRequestId).to.match(/^_[0-9a-f]{40}$/);
+    expect(saved).to.deep.equal({
       orgId: ORG,
       sessionToken: 'sess',
-      spInitiated: true,
       client: 'web',
       codeChallenge: CHALLENGE,
     });
+    expect(relayState).to.deep.equal({ orgId: ORG, client: 'web' });
   });
 
-  it('carries state and challenge for a desktop sign-in', async () => {
-    expect(
-      await relayStateFor({
-        client: 'desktop',
-        state: 'phd.abc',
-        code_challenge: CHALLENGE,
-      }),
-    ).to.deep.equal({
+  it('keeps state and challenge of a desktop sign-in; RelayState carries the state only to report errors', async () => {
+    const { relayState, saved } = await start({
+      client: 'desktop',
+      state: 'phd.abc',
+      code_challenge: CHALLENGE,
+    });
+    expect(saved).to.deep.equal({
       orgId: ORG,
       sessionToken: 'sess',
-      spInitiated: true,
       client: 'desktop',
       state: 'phd.abc',
       codeChallenge: CHALLENGE,
     });
+    expect(relayState).to.deep.equal({
+      orgId: ORG,
+      client: 'desktop',
+      state: 'phd.abc',
+    });
   });
 
-  it('marks a plain start as SP-initiated so the callback cannot treat it as IdP-initiated', async () => {
-    expect(await relayStateFor({})).to.deep.equal({
-      orgId: ORG,
-      sessionToken: 'sess',
-      spInitiated: true,
-    });
+  it('records a plain start too, so the callback knows this server sent it', async () => {
+    const { saved, relayState } = await start({});
+    expect(saved).to.deep.equal({ orgId: ORG, sessionToken: 'sess' });
+    expect(relayState).to.deep.equal({ orgId: ORG });
   });
 
   it('keeps a claimed client with a malformed challenge so the callback can refuse it', async () => {
-    expect(
-      await relayStateFor({ client: 'web', code_challenge: 'short' }),
-    ).to.deep.equal({
+    const { saved } = await start({ client: 'web', code_challenge: 'short' });
+    expect(saved).to.deep.equal({
       orgId: ORG,
       sessionToken: 'sess',
-      spInitiated: true,
       client: 'web',
     });
+  });
+
+  it('refuses to start SAML at a step of the session that does not allow it', async () => {
+    session = {
+      orgId: ORG,
+      currentStep: 0,
+      authConfig: [
+        { order: 1, allowedMethods: [{ type: 'password' }] },
+        { order: 2, allowedMethods: [{ type: AuthMethodType.SAML_SSO }] },
+      ],
+    };
+    setOrgAuthConfigRepository({
+      getLive: async () => ({
+        _id: 'cfg',
+        orgId: ORG,
+        authSteps: session.authConfig,
+      }),
+    } as any);
+    const req: any = { query: { sessionToken: 'sess' }, body: {}, headers: {} };
+    const next = sinon.stub();
+    await controller.signInViaSAML(req, {} as any, next);
+    expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
+    expect(req.samlRequestId).to.equal(undefined);
+    expect((passport.authenticate as sinon.SinonStub).called).to.equal(false);
   });
 });

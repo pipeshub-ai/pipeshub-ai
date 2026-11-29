@@ -6,18 +6,23 @@
 // The shared instance, without loading the app's i18n setup (pages that use this may mock react-i18next).
 import i18n from 'i18next';
 
-/** Backend SAML error codes → short user-facing descriptions. */
+/** The `saml_error` codes the server sends, each with a short description. */
 const SAML_ERROR_DESCRIPTIONS: Record<string, string> = {
-  jit_Disabled: 'JIT provisioning is disabled for your organisation',
   jit_disabled: 'JIT provisioning is disabled for your organisation',
-  Saml_sso_disabled: 'SAML SSO is not enabled for your organisation',
   saml_sso_disabled: 'SAML SSO is not enabled for your organisation',
   auth_failed: 'SAML authentication failed. Please try again',
   sign_in_restart: 'Sign-in could not be completed. Please start again from the login page',
+  sign_in_next_step:
+    "Your organisation's sign-in has another step after single sign-on, which this page can't continue. Ask your admin to make SAML a one-step sign-in.",
+  missing_org_context: 'SAML is not set up for this workspace. Contact your administrator',
+  logout_unsupported: "Signing out through your identity provider isn't supported. To sign out, use Sign out in PipesHub",
   unknown: 'An unexpected error occurred during sign-in. Please try again',
 };
 
+/** A description for a code the server sends; anything else (an address someone made up) reads as an unknown error. */
 export function getSamlErrorDescription(code: string): string {
   if (code === 'account_changed') return i18n.t('auth.login.samlAccountChangedDescription');
-  return SAML_ERROR_DESCRIPTIONS[code] ?? code.replace(/_/g, ' ');
+  return Object.hasOwn(SAML_ERROR_DESCRIPTIONS, code)
+    ? SAML_ERROR_DESCRIPTIONS[code]
+    : SAML_ERROR_DESCRIPTIONS.unknown;
 }

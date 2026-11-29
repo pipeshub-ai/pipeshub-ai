@@ -68,6 +68,8 @@ describe('SamlSsoSuccessPage (browser sign-in)', () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
     expect(exchangeSamlCode).toHaveBeenCalledWith('abc', undefined);
     expect(setTokens).toHaveBeenCalledWith('at', 'rt');
+    // The code is out of the address bar and history before it is redeemed.
+    expect(window.location.search).toBe('');
   });
 
   it('sends the user back to login when the code is missing', async () => {

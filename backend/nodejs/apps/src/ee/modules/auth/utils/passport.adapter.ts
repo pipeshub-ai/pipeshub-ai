@@ -27,7 +27,8 @@ export interface SamlProfile {
   nameID?: string;
   email?: string;
   orgId?: string;
-  sessionToken?: string;
+  /** The request this response answers, verified by node-saml; absent for an IdP-initiated sign-in. */
+  inResponseTo?: string;
   [attribute: string]: unknown;
 }
 
@@ -46,7 +47,33 @@ export interface SamlOptions {
   /** `null` leaves the NameID format out of the request. */
   identifierFormat: string | null;
   wantAuthnResponseSigned: boolean;
+  wantAssertionsSigned: boolean;
   disableRequestedAuthnContext: boolean;
+  /** `ifPresent`: a response that names a request must answer one this server issued; an IdP-initiated one names none. */
+  validateInResponseTo: 'never' | 'ifPresent' | 'always';
+  /** Each assertion ID is accepted once, recorded in `cacheProvider`. */
+  rejectReplayedAssertions: boolean;
+  maxAssertionAgeMs: number;
+  requestIdExpirationPeriodMs: number;
+  cacheProvider: SamlCacheProvider;
+  /** The ID of the AuthnRequest this request sends, so its PKCE record can be found again. */
+  generateUniqueId?: () => string;
+}
+
+/** node-saml's CacheProvider, with the atomic steps replay protection needs. */
+export interface SamlCacheProvider {
+  saveAsync(
+    key: string,
+    value: string,
+  ): Promise<{ value: string; createdAt: number } | null>;
+  getAsync(key: string): Promise<string | null>;
+  removeAsync(key: string | null): Promise<string | null>;
+  consumeAsync(key: string): Promise<string | null>;
+  saveIfAbsentAsync(
+    key: string,
+    value: string,
+    expiresAtMs: number,
+  ): Promise<boolean>;
 }
 
 export interface MultiSamlStrategyOptions {

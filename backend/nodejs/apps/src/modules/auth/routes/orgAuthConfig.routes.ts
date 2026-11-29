@@ -15,6 +15,7 @@ import {
 } from '../../../edition';
 import { findSignInRemovalNotice } from '../services/signInRemoval.service';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
+import { currentOrgContext } from '../../../libs/context/orgContext';
 import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
 import { withHeldMethodsKept } from '../utils/removedSignInMethods';
 import {
@@ -177,7 +178,7 @@ export function createOrgAuthConfigRouter(container: Container) {
         if (unavailable.length > 0) {
           // The admin never saw the held-back methods, so a save keeps what is stored of them.
           const stored = await getOrgAuthConfigRepository().get(
-            String(req.user?.orgId),
+            String(currentOrgContext().orgId),
           );
           const kept = withHeldMethodsKept(
             steps,

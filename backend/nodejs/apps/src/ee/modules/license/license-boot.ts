@@ -20,7 +20,7 @@ import {
 } from '../../../libs/edition/edition-boot';
 import type { SeatGuard } from '../../../libs/edition/seat-guard';
 import type { SignInGate } from '../../../libs/edition/sign-in-gate';
-import { loadSamlStrategies, mountSaml } from '../auth/routes/saml.routes';
+import { mountSaml } from '../auth/routes/saml.routes';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import type { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
@@ -518,9 +518,6 @@ export const licenseEditionBoot: EditionBoot = {
     }
     // SAML is mounted whatever the licence; its routes answer "not available" until a key covers SSO.
     if (containers.auth) mountSaml(app, containers.auth);
-  },
-  afterListen: async (_logger, containers) => {
-    if (containers.auth) await loadSamlStrategies(containers.auth);
   },
   startWorkers: () => {
     startLicenseCheck();

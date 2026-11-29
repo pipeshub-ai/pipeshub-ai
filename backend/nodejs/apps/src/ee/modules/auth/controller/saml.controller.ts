@@ -3,9 +3,11 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
+import { randomBytes } from 'crypto';
 import {
   MultiSamlStrategy,
   passport,
+  SamlCacheProvider,
   SamlOptions as SamlConfig,
   SamlProfile as Profile,
   SamlVerifiedCallback as VerifiedCallback,
@@ -35,6 +37,8 @@ import { forOrg } from '../../../../libs/context/orgContext';
 import { getOrgRepository } from '../../../../libs/repositories/org';
 import { getOrgAuthConfigRepository } from '../../../../libs/repositories/org-auth-config';
 import type { AuthStepDto } from '../../../../libs/repositories/org-auth-config/types';
+import type { ICacheService } from '../../../../libs/services/cache/cacheService.interface';
+import { assertMethodAllowedAtStep } from '../../../../modules/auth/utils/authMethodGuard';
 import {
   isValidCodeChallenge,
   isValidDesktopState,
@@ -45,9 +49,17 @@ export const samlSsoCallbackUrl = 'api/v1/saml/signIn/callback';
 export const SAML_LOGOUT_UNSUPPORTED_MESSAGE =
   "Signing out through your identity provider isn't supported. To sign out, use Sign out in PipesHub.";
 
-export const isValidEmail = (email: string) => {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-};
+/** How long a started sign-in may take at the identity provider. */
+export const SAML_REQUEST_TTL_SECONDS = 10 * 60;
+/** An assertion is accepted at most this long after the identity provider issued it, and once. */
+export const SAML_MAX_ASSERTION_AGE_MS = 5 * 60 * 1000;
+/** Where a started sign-in's client, PKCE challenge and session are kept, under the AuthnRequest ID. */
+export const SAML_REQUEST_NAMESPACE = 'saml_request';
+/** node-saml's request IDs and the IDs of assertions already accepted. */
+export const SAML_LIBRARY_NAMESPACE = 'saml_cache';
+
+export const isValidEmail = (email: unknown): email is string =>
+  typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 /** Whether some step of the policy allows SAML. */
 export const policyAllowsSaml = (
@@ -63,97 +75,153 @@ export const orgSignInPolicy = (orgId: string) =>
     getOrgAuthConfigRepository().getLive(orgId),
   );
 
+/** Only the organisation, and for a desktop sign-in its deep-link state, which says where to report an error. Unsigned. */
 export interface SamlRelayState {
   orgId?: string;
-  sessionToken?: string;
   client?: string;
   state?: string;
-  codeChallenge?: string;
-  spInitiated?: boolean;
 }
 
-/** In-memory map of orgId → SAML email attribute key, populated at startup. */
-const orgIdToSamlEmailKey: Record<string, string> = {};
+/** What `signInViaSAML` saved for the AuthnRequest it sent; the callback trusts this, never RelayState. */
+export interface SamlStartedRequest {
+  orgId: string;
+  sessionToken: string;
+  client?: 'web' | 'desktop';
+  state?: string;
+  codeChallenge?: string;
+}
 
-/** In-memory map of orgId → SAML IdP credentials, populated at startup. */
-const orgSamlConfigs: Map<string, { entryPoint: string; cert: string }> =
-  new Map();
+/** The IdP settings of an organisation, read from the configuration store on each request. */
+export interface SamlIdpConfig {
+  entryPoint: string;
+  cert: string;
+  emailKey: string;
+}
+
+/** Set on the request by `samlOptionsFor`: the organisation whose IdP checked this response. */
+export interface SamlRequestContext {
+  samlIdp?: { orgId: string; emailKey: string };
+  samlRequestId?: string;
+}
+
+/** node-saml's cache on the API's shared cache (Redis, or PostgreSQL), so every API process sees one set of IDs. */
+export function samlCacheProvider(cache: ICacheService): SamlCacheProvider {
+  const namespace = SAML_LIBRARY_NAMESPACE;
+  return {
+    async saveAsync(key, value) {
+      await cache.set(key, value, { namespace, ttl: SAML_REQUEST_TTL_SECONDS });
+      return { value, createdAt: Date.now() };
+    },
+    getAsync: (key) => cache.get<string>(key, { namespace }),
+    removeAsync: (key) =>
+      key === null
+        ? Promise.resolve(null)
+        : cache.take<string>(key, { namespace }),
+    consumeAsync: (key) => cache.take<string>(key, { namespace }),
+    saveIfAbsentAsync: (key, value, expiresAtMs) =>
+      cache.setIfAbsent(key, value, {
+        namespace,
+        ttl: Math.max(1, Math.ceil((expiresAtMs - Date.now()) / 1000)),
+      }),
+  };
+}
 
 @injectable()
 export class SamlController {
+  private readonly cacheProvider: SamlCacheProvider;
+
   constructor(
     @inject('AppConfig') private config: AppConfig,
     @inject('Logger') private logger: Logger,
     @inject('SessionService') private sessionService: SessionService,
-  ) {}
-
-  /**
-   * Loads the install organisation's SAML IdP settings and registers a single
-   * MultiSamlStrategy that dispatches to the IdP of the orgId carried in the
-   * RelayState. Loaded whether or not the policy allows SAML yet, so turning
-   * it on in the policy needs no reload; each sign-in checks the policy.
-   */
-  async updateSamlStrategiesWithCallback(): Promise<void> {
-    const org = await getOrgRepository().getFirstLive();
-    if (!org) {
-      this.logger.warn(
-        'No organisation yet — skipping SAML strategy registration',
-      );
-      return;
-    }
-    const orgId = String(org._id);
-
-    const userContext = { orgId, _id: '' };
-    try {
-      const commandOptions: ConfigurationManagerCommandOptions = {
-        uri: `${this.config.cmBackend}/${SSO_AUTH_CONFIG_PATH}`,
-        method: HttpMethod.GET,
-        headers: {
-          Authorization: `Bearer ${await generateFetchConfigAuthToken(
-            userContext,
-            this.config.scopedJwtSecret,
-          )}`,
-          'Content-Type': 'application/json',
-        },
-      };
-
-      const response = await new ConfigurationManagerServiceCommand(
-        commandOptions,
-      ).execute();
-
-      if (response.statusCode !== 200) {
-        this.logger.warn(`SAML config fetch failed for org ${orgId}`, {
-          statusCode: response.statusCode,
-        });
-        return;
-      }
-
-      const { certificate, entryPoint, emailKey } = response.data;
-
-      if (!certificate || !entryPoint || !emailKey) {
-        this.logger.info(`No complete SAML config for org ${orgId} — skipping`);
-        return;
-      }
-
-      orgIdToSamlEmailKey[orgId] = emailKey;
-      orgSamlConfigs.set(orgId, { entryPoint, cert: certificate });
-
-      this.logger.info(`SAML strategy loaded for org ${orgId}`);
-    } catch (e) {
-      this.logger.warn(`SAML config load failed for org ${orgId}`, {
-        error: e,
-      });
-      return;
-    }
-
-    this.registerMultiSamlStrategy();
+    @inject('RedisService') private cache: ICacheService,
+  ) {
+    this.cacheProvider = samlCacheProvider(cache);
   }
 
   /**
-   * Registers a single MultiSamlStrategy with Passport. The strategy reads the
-   * orgId from the RelayState on every request and dispatches to the correct IdP.
+   * The organisation's IdP settings from the configuration store, or null when
+   * they are incomplete. Read for every request, so a save reaches every API
+   * process at once.
    */
-  private registerMultiSamlStrategy(): void {
+  async idpConfig(orgId: string): Promise<SamlIdpConfig | null> {
+    const commandOptions: ConfigurationManagerCommandOptions = {
+      uri: `${this.config.cmBackend}/${SSO_AUTH_CONFIG_PATH}`,
+      method: HttpMethod.GET,
+      headers: {
+        Authorization: `Bearer ${await generateFetchConfigAuthToken(
+          { orgId, _id: '' },
+          this.config.scopedJwtSecret,
+        )}`,
+        'Content-Type': 'application/json',
+      },
+    };
+    const response = await new ConfigurationManagerServiceCommand(
+      commandOptions,
+    ).execute();
+    if (response.statusCode !== 200) {
+      this.logger.warn(`SAML config fetch failed for org ${orgId}`, {
+        statusCode: response.statusCode,
+      });
+      return null;
+    }
+    const { certificate, entryPoint, emailKey } = (response.data ??
+      {}) as Record<string, unknown>;
+    if (
+      typeof certificate !== 'string' ||
+      certificate === '' ||
+      typeof entryPoint !== 'string' ||
+      entryPoint === '' ||
+      typeof emailKey !== 'string' ||
+      emailKey === ''
+    ) {
+      return null;
+    }
+    return { entryPoint, cert: certificate, emailKey };
+  }
+
+  /** The organisation a SAML request is for: the one RelayState names, else the install's own. */
+  private async requestOrgId(req: Request): Promise<string | null> {
+    const named = this.parseRelayState(req).orgId;
+    if (typeof named === 'string' && named !== '') return named;
+    const org = await getOrgRepository().getFirstLive();
+    return org ? String(org._id) : null;
+  }
+
+  /** The options node-saml checks this request with, from the IdP settings saved now. */
+  async samlOptionsFor(req: Request & SamlRequestContext): Promise<SamlConfig> {
+    const orgId = await this.requestOrgId(req);
+    if (!orgId) throw new Error('No organisation for this SAML request');
+    const idp = await this.idpConfig(orgId);
+    if (!idp)
+      throw new Error(`SAML is not configured for organization ${orgId}`);
+    req.samlIdp = { orgId, emailKey: idp.emailKey };
+    const requestId = req.samlRequestId;
+    return {
+      entryPoint: idp.entryPoint,
+      idpCert: idp.cert,
+      callbackUrl: `${this.config.authBackend}/${samlSsoCallbackUrl}`,
+      issuer: this.config.samlIssuer,
+      identifierFormat: null,
+      // The response envelope may go unsigned; the assertion inside it may not.
+      wantAuthnResponseSigned: false,
+      wantAssertionsSigned: true,
+      disableRequestedAuthnContext: true,
+      // An Okta tile sends no InResponseTo; anything that names a request must answer one sent from here.
+      validateInResponseTo: 'ifPresent',
+      rejectReplayedAssertions: true,
+      maxAssertionAgeMs: SAML_MAX_ASSERTION_AGE_MS,
+      requestIdExpirationPeriodMs: SAML_REQUEST_TTL_SECONDS * 1000,
+      cacheProvider: this.cacheProvider,
+      ...(requestId ? { generateUniqueId: () => requestId } : {}),
+    };
+  }
+
+  /**
+   * Registers the one MultiSamlStrategy. It holds no settings of its own: each
+   * request reads the organisation's IdP settings and the shared cache.
+   */
+  registerSamlStrategy(): void {
     passport.use(
       new MultiSamlStrategy(
         {
@@ -162,40 +230,18 @@ export class SamlController {
             req: Request,
             done: (err: Error | null, options?: SamlConfig) => void,
           ) => {
-            try {
-              const relayState = this.parseRelayState(req);
-              const orgId = relayState?.orgId;
-
-              if (!orgId) {
-                return done(new Error('Missing orgId in SAML RelayState'));
-              }
-
-              const samlCfg = orgSamlConfigs.get(orgId);
-              if (!samlCfg) {
-                return done(
-                  new Error(`SAML is not configured for organization ${orgId}`),
-                );
-              }
-
-              done(null, {
-                entryPoint: samlCfg.entryPoint,
-                idpCert: samlCfg.cert,
-                callbackUrl: `${this.config.authBackend}/${samlSsoCallbackUrl}`,
-                issuer: this.config.samlIssuer,
-                identifierFormat: null,
-                wantAuthnResponseSigned: false,
-                disableRequestedAuthnContext: true,
-              });
-            } catch (err) {
-              done(err as Error);
-            }
+            this.samlOptionsFor(req).then(
+              (options) => done(null, options),
+              (err: unknown) =>
+                done(err instanceof Error ? err : new Error(String(err))),
+            );
           },
         },
         async (req: Request, profile: Profile, done: VerifiedCallback) => {
           try {
-            const relayStateDecoded = this.parseRelayState(req);
-            profile.orgId = relayStateDecoded.orgId;
-            profile.sessionToken = relayStateDecoded.sessionToken;
+            // The organisation whose IdP certificate verified the assertion, not what RelayState claims.
+            profile.orgId = (req as Request & SamlRequestContext).samlIdp
+              ?.orgId;
             return done(null, profile);
           } catch (err) {
             return done(err as Error);
@@ -213,17 +259,6 @@ export class SamlController {
     this.logger.info('MultiSamlStrategy registered');
   }
 
-  /** Update the in-memory orgId → emailKey mapping. */
-  updateOrgIdToSamlEmailKey(orgId: string, samlEmailKey: string) {
-    orgIdToSamlEmailKey[orgId] = samlEmailKey;
-  }
-
-  /** Return the configured email attribute key for the given org. */
-  getSamlEmailKeyByOrgId(orgId: string) {
-    const entry = orgIdToSamlEmailKey[orgId];
-    return entry ? entry : 'email';
-  }
-
   b64DecodeUnicode(str: string) {
     return decodeURIComponent(
       atob(str)
@@ -235,10 +270,19 @@ export class SamlController {
     );
   }
 
+  /** Takes the started sign-in a response answers; each one is used once. */
+  takeStartedRequest(requestId: string): Promise<SamlStartedRequest | null> {
+    return this.cache.take<SamlStartedRequest>(requestId, {
+      namespace: SAML_REQUEST_NAMESPACE,
+    });
+  }
+
   /**
    * Initiates the SAML SSO redirect. Requires a valid session token (created by
-   * initAuth) to resolve the org deterministically. Verifies SAML is enabled for
-   * the org before redirecting to the IdP.
+   * initAuth) to resolve the org deterministically, and SAML at the step the
+   * session is on. The client, PKCE challenge and session are saved under the
+   * AuthnRequest ID, so a response to this request is held to them whatever
+   * RelayState comes back.
    */
   async signInViaSAML(
     req: AuthSessionRequest,
@@ -272,8 +316,14 @@ export class SamlController {
           'SAML SSO is not enabled for this organization',
         );
       }
+      // The same rule as password and OTP: SAML only at the step the session is on.
+      assertMethodAllowedAtStep(
+        session.authConfig as AuthStepDto[] | undefined,
+        Number(session.currentStep ?? 0),
+        AuthMethodType.SAML_SSO,
+      );
 
-      if (!orgSamlConfigs.has(orgId)) {
+      if (!(await this.idpConfig(orgId))) {
         throw new InternalServerError(
           'SAML is not configured for this organization. Contact your administrator.',
         );
@@ -281,22 +331,26 @@ export class SamlController {
 
       const { state, code_challenge: codeChallenge } = req.query;
       const claimedClient = req.query.client;
-      const relayStateObj: SamlRelayState = {
-        orgId,
-        sessionToken,
-        spInitiated: true,
-      };
-      // Keep a claimed web/desktop client even without a valid challenge.
-      // Dropping it would look like IdP-initiated and issue a code with no PKCE.
+      const started: SamlStartedRequest = { orgId, sessionToken };
+      const relayStateObj: SamlRelayState = { orgId };
       if (claimedClient === 'web' || claimedClient === 'desktop') {
+        started.client = claimedClient;
         relayStateObj.client = claimedClient;
         if (isValidCodeChallenge(codeChallenge)) {
-          relayStateObj.codeChallenge = codeChallenge;
+          started.codeChallenge = codeChallenge;
         }
         if (claimedClient === 'desktop' && isValidDesktopState(state)) {
+          started.state = state;
           relayStateObj.state = state;
         }
       }
+      const requestId = `_${randomBytes(20).toString('hex')}`;
+      await this.cache.set(requestId, started, {
+        namespace: SAML_REQUEST_NAMESPACE,
+        ttl: SAML_REQUEST_TTL_SECONDS,
+      });
+      (req as AuthSessionRequest & SamlRequestContext).samlRequestId =
+        requestId;
       req.query.RelayState = Buffer.from(
         JSON.stringify(relayStateObj),
       ).toString('base64');
@@ -326,33 +380,16 @@ export class SamlController {
     }
   };
 
-  /** Extract a validated email from the SAML profile using the org's configured mapping. */
-  getSamlEmail = (samlUser: any, orgId: string): string | null => {
-    const configuredEmailKey = this.getSamlEmailKeyByOrgId(orgId);
-    const primaryEmail = samlUser[configuredEmailKey];
-
-    if (primaryEmail && isValidEmail(primaryEmail)) {
-      return primaryEmail;
-    }
-
-    const fallbackKeys = [
-      'email',
-      'mail',
-      'userPrincipalName',
-      'primaryEmail',
-      'contactEmail',
-      'preferred_username',
-      'mailPrimaryAddress',
-      'nameID',
-    ];
-
-    for (const key of fallbackKeys) {
-      const val = samlUser[key];
-      if (val && isValidEmail(val)) {
-        return val;
-      }
-    }
-
-    return null;
+  /**
+   * The account's email: the attribute the admin configured, and nothing else.
+   * Null when it is missing or not an email, so the sign-in is refused.
+   */
+  getSamlEmail = (
+    samlUser: Record<string, unknown>,
+    emailKey: string,
+  ): string | null => {
+    const raw = samlUser[emailKey];
+    const value = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+    return isValidEmail(value) ? value : null;
   };
 }

@@ -11,85 +11,8 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FieldLabel } from '@/app/(main)/workspace/authentication/components/forms/field-label';
 import type { XmlUploadFieldDef } from '@/app/(main)/workspace/authentication/constants';
+import { parseSamlMetadata } from '../../../../../../lib/auth/saml-metadata';
 
-// ── SAML metadata XML parser ──────────────────────────────────
-
-type SamlErrorKind = 'malformed' | 'not-saml' | 'invalid-url' | 'invalid-cert';
-
-interface SamlParseResult {
-  values: Record<string, string> | null;
-  errorKind: SamlErrorKind | null;
-}
-
-const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
-
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function parseSamlMetadata(xmlText: string): SamlParseResult {
-  let doc: Document;
-  try {
-    const parser = new DOMParser();
-    doc = parser.parseFromString(xmlText, 'application/xml');
-  } catch {
-    return { values: null, errorKind: 'malformed' };
-  }
-
-  if (doc.querySelector('parsererror')) {
-    return { values: null, errorKind: 'malformed' };
-  }
-
-  // Confirm this is actually SAML metadata before extracting any fields
-  const entityDescriptor = doc.querySelector('EntityDescriptor');
-  if (!entityDescriptor) {
-    return { values: null, errorKind: 'not-saml' };
-  }
-
-  const result: Record<string, string> = {};
-
-  // SSO entry point — prefer HTTP-POST, fall back to HTTP-Redirect
-  try {
-    const ssoPost = doc.querySelector('SingleSignOnService[Binding$="HTTP-POST"]');
-    const ssoRedirect = doc.querySelector('SingleSignOnService[Binding$="HTTP-Redirect"]');
-    const ssoEl = ssoPost ?? ssoRedirect;
-    if (ssoEl) {
-      const location = ssoEl.getAttribute('Location') ?? '';
-      if (location && !isValidHttpUrl(location)) {
-        return { values: null, errorKind: 'invalid-url' };
-      }
-      if (location) result.entryPoint = location;
-    }
-  } catch {
-    return { values: null, errorKind: 'malformed' };
-  }
-
-  // X.509 certificate (first one found under IDPSSODescriptor)
-  try {
-    const idpDescriptor = doc.querySelector('IDPSSODescriptor');
-    if (idpDescriptor) {
-      const certEl = idpDescriptor.querySelector('X509Certificate');
-      if (certEl) {
-        const raw = certEl.textContent?.replace(/\s+/g, '').trim() ?? '';
-        if (raw) {
-          if (!BASE64_RE.test(raw)) {
-            return { values: null, errorKind: 'invalid-cert' };
-          }
-          result.certificate = `-----BEGIN CERTIFICATE-----\n${raw}\n-----END CERTIFICATE-----`;
-        }
-      }
-    }
-  } catch {
-    return { values: null, errorKind: 'malformed' };
-  }
-
-  return { values: result, errorKind: null };
-}
 
 // ── Component ─────────────────────────────────────────────────
 
