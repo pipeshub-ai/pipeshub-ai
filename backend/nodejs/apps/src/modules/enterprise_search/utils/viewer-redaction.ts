@@ -341,8 +341,7 @@ export const readableRecordIds = async (
     await Promise.all(waits);
     return {
       ...known,
-      failed:
-        out.failed === true || keys.some((k) => known.unsettled?.has(k)),
+      failed: out.failed === true || keys.some((k) => known.unsettled?.has(k)),
     };
   } finally {
     for (const k of mine) if (pending.get(k) === asking) pending.delete(k);

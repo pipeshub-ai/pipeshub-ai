@@ -5920,7 +5920,8 @@ export async function readerView<M extends object>(
         appConfig as AppConfig,
         viewer,
         list as unknown as ViewerMessage[],
-        (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
+        (m) =>
+          rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
         { known: settled },
       )) as unknown as R[]);
   if (judged.perRecord) {
