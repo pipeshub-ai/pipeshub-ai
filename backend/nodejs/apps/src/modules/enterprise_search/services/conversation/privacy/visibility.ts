@@ -485,7 +485,8 @@ const defaultDeps = (): VisibilityDeps => ({
       (opts.appConfig ?? appConfigOf?.()) as AppConfig,
       reader,
       rows as unknown as ViewerMessage[],
-      (m) => rowAuthorOf(m as ReaderRow, ownerId),
+      // A collaborator's turn the harness stored names them by `senderId` alone: theirs, not the owner's.
+      (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
       {
         known: opts.known,
         timeoutMs: opts.timeoutMs,
@@ -5919,7 +5920,7 @@ export async function readerView<M extends object>(
         appConfig as AppConfig,
         viewer,
         list as unknown as ViewerMessage[],
-        (m) => rowAuthorOf(m as ReaderRow, ownerId),
+        (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
         { known: settled },
       )) as unknown as R[]);
   if (judged.perRecord) {
@@ -6141,22 +6142,23 @@ async function hiddenBefore(
   const placeOf = (row: ReaderRow): number | undefined =>
     typeof row.seq === 'number' ? row.seq : undefined;
   let placed: ReaderRow[] = rows.filter((row) => placeOf(row) !== undefined);
-  if (placed.length === 0) {
-    const ids = rows
-      .map((row) => idOf(row._id))
-      .filter((id): id is string => id !== undefined);
+  // Every row that carries no place is placed by its stored id, also beside rows that do (a page as a response gives
+  // its own rows without theirs, and the turn edges read with it keep theirs): else the page's own rows would count as
+  // rows before it.
+  const ids = rows
+    .filter((row) => placeOf(row) === undefined)
+    .map((row) => idOf(row._id))
+    .filter((id): id is string => id !== undefined);
+  if (ids.length > 0) {
     try {
-      placed =
-        ids.length === 0
-          ? []
-          : [
-              ...(
-                await beforeDeadline(
-                  deadline,
-                  ctx.deps.labels(viewer.orgId, ids),
-                )
-              ).values(),
-            ].filter((row) => placeOf(row) !== undefined);
+      placed = [
+        ...placed,
+        ...[
+          ...(
+            await beforeDeadline(deadline, ctx.deps.labels(viewer.orgId, ids))
+          ).values(),
+        ].filter((row) => placeOf(row) !== undefined),
+      ];
     } catch {
       return 'unchecked';
     }
