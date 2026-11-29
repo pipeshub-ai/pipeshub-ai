@@ -228,7 +228,10 @@ def _record_opened(storage: Path, port: str, **env: str) -> subprocess.Completed
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
-def test_recovery_mode_is_ready_but_not_a_finished_open(tmp_path: Path) -> None:
+@pytest.mark.parametrize("env", [{"QDRANT__STORAGE__RECOVERY_MODE": "maintenance"},
+                                 # entrypoint.sh restarts an OOM-killed open in recovery mode, set for Qdrant alone
+                                 {"QDRANT_ALLOW_RECOVERY_MODE": "true"}])
+def test_recovery_mode_is_ready_but_not_a_finished_open(tmp_path: Path, env: dict[str, str]) -> None:
     """Recovery mode loads dummy shards and still answers /readyz: the pod is ready, the migration did not happen."""
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -236,7 +239,7 @@ def test_recovery_mode_is_ready_but_not_a_finished_open(tmp_path: Path) -> None:
     (storage / OPENED).write_text("1.15.5\n")
     ready = _Readyz(200)
     try:
-        out = _record_opened(storage, ready.port, QDRANT__STORAGE__RECOVERY_MODE="maintenance")
+        out = _record_opened(storage, ready.port, **env)
     finally:
         ready.close()
     assert out.returncode == 0, out.stderr

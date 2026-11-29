@@ -369,9 +369,14 @@ not start one on a volume a newer release opened.
 `./install.sh` walks only the volume of the project it manages (`pipeshub-ai`, or `PIPESHUB_PROJECT`). A hot-reload
 stack (`hot-reload/docker-compose.dev.*.yml`) is its own Compose project, so when its guard refuses an older volume,
 `./install.sh --upgrade` does not reach that volume, and pointing `PIPESHUB_PROJECT` at the hot-reload project would
-start the base stack on its data. The volume holds development data: remove it and index again
-(`docker compose -f hot-reload/docker-compose.dev.<store>.yml down`, then
-`docker volume rm <project>_qdrant_storage`, where `<project>` is the name `docker compose ls` shows for it).
+start the base stack on its data. The volume holds development data, so the supported path is to remove it and
+index again. Removing it deletes every collection in it for good, so copy anything you need first:
+
+1. Find the hot-reload project's name before you stop anything: `docker compose ls -a` lists every project,
+   stopped ones included, with the compose files each was started from.
+2. Stop it by that name: `docker compose -p <project> -f hot-reload/docker-compose.dev.<store>.yml down`.
+3. Remove its Qdrant volume: `docker volume rm <project>_qdrant_storage`. This cannot be undone.
+4. Start the hot-reload stack again and index the sources again.
 
 ---
 

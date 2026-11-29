@@ -57,7 +57,9 @@ record_opened() {
   bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
     _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
   # Recovery mode answers /readyz on dummy shards without opening the collections: ready, but not a finished open.
-  [ -z "${QDRANT__STORAGE__RECOVERY_MODE:-}" ] || return 0
+  # The image's entrypoint.sh enters it on its own when QDRANT_ALLOW_RECOVERY_MODE is true and Qdrant is killed while it
+  # initialises, setting QDRANT__STORAGE__RECOVERY_MODE for Qdrant alone, so while it is allowed, ready is no proof.
+  [ -z "${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
   started="$(first_line "$marker")"
   [ -n "$started" ] && [ "$(first_line "$opened")" != "$started" ] || return 0
   printf '%s\n' "$started" >"$opened.tmp" && mv -f "$opened.tmp" "$opened"

@@ -3203,13 +3203,6 @@ upgrade_qdrant_storage() {
   [[ -z "${holders// /}" ]] \
     || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
 
-  # An unmarked volume gets the release this walk starts from before it is copied, so the copy says what it holds and,
-  # restored, its own record wins over .env. Not as a finished open: that release may be a guess (1.15.5), so the walk
-  # opens it again first, here and after a restore.
-  if [[ "$from_src" != "the volume's record" ]]; then
-    qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
-      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
-  fi
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
   mkdir -p "$MONGO_BACKUP_DIR"
@@ -3226,11 +3219,23 @@ upgrade_qdrant_storage() {
     read -r reply
     [[ "${reply:-Y}" =~ ^[Nn] ]] && { do_backup=false; backup=""; }
   fi
+  # Agreed to go on: an unmarked volume gets the release this walk starts from, just before it is copied, so the copy
+  # says what it holds and, restored, its own record wins over .env. Not as a finished open: that release may be a
+  # guess (1.15.5), so the walk opens it again first, here and after a restore. Not before the prompts: a run stopped
+  # there must leave the volume unmarked, so PIPESHUB_QDRANT_STORAGE_VERSION can still name its release.
+  local marked_here=false
+  if [[ "$from_src" != "the volume's record" ]]; then
+    qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+    marked_here=true
+  fi
   if $do_backup; then
     info "Copying ${volume} to ${backup}..."
     if ! (umask 077; docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint tar \
         "qdrant/qdrant:v${from}" -C /qdrant/storage -cf - . >"$backup"); then
       rm -f "$backup"
+      ! $marked_here || qdrant_volume_remove "$volume" "$image" "$QDRANT_MARKER" \
+        || die "The copy of ${volume} failed, and the record of ${from} written on it could not be removed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
       die "The copy of ${volume} failed; nothing was changed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
     fi
     success "Qdrant volume copied to ${backup}"

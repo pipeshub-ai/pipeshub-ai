@@ -1648,6 +1648,10 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(run "" "")"
   check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,3p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|open 1.15.5|"
 
+  out="$(FLAG_YES=false; run "" "" <<<"n")"
+  check "declining the upgrade without a backup stops it" "$out" "DIE Stopped; nothing was changed"
+  check_exact "and writes neither record" "$([[ -e "$RECORD" || -e "$FINISHED" ]] && echo written || echo none)" "none"
+
   # A walk that stops on its counts, its pre-walk copy restored (the copy holds what the volume held before the first
   # step: the record written above and nothing else), and install.sh run again.
   out="$(COUNTS_20="docs 1968"; run "" "")"
