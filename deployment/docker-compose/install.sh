@@ -1603,11 +1603,19 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
   fi
   if engines_ensure_images "${1:-}"; then
     success "Engine images ready: $(printf '%s' "$ENGINE_IMAGES" | tr '\n' ' ')"
-    engines_set_env HARNESS_ENGINE_RUNS true
-    engines_set_env PIPESHUB_ENGINES on
-    # migrate_sandbox_to_broker switched to the broker only once it was healthy; any other launch has not looked.
-    [[ "${SANDBOX_PLAN:-}" == migrate ]] || ENGINES_CHECK_BROKER_AFTER_LAUNCH=true
-    engines_warn_without_gvisor
+    if [[ "${SANDBOX_PLAN:-}" == migrate ]]; then
+      # migrate_sandbox_to_broker switched to the broker only once it was healthy.
+      engines_set_env HARNESS_ENGINE_RUNS true
+      engines_set_env PIPESHUB_ENGINES on
+      engines_warn_without_gvisor
+    else
+      # No step has seen this broker healthy, and it cannot be checked before the launch starts the stores it needs:
+      # the stack starts with engines off, and engines_check_broker_after_launch turns them on once it is healthy. A
+      # launch that fails or a broker that never gets healthy leaves them off.
+      engines_set_env HARNESS_ENGINE_RUNS false
+      engines_set_env PIPESHUB_ENGINES off
+      ENGINES_CHECK_BROKER_AFTER_LAUNCH=true
+    fi
   else
     warn "Coding engines: ${ENGINES_FAIL}."
     engines_set_env HARNESS_ENGINE_RUNS false
@@ -1617,17 +1625,20 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
 }
 
 
-# After the launch: engines turned on before it stay on only once the broker reports healthy. Otherwise they go off
-# and only the app restarts, so it does not keep accepting engine runs the broker cannot start; the launch goes on.
+# After the launch: engines engines_prepare_for_launch held off go on once the broker reports healthy, and only the
+# app restarts to take them. A broker that never gets healthy leaves them off; the launch goes on.
 engines_check_broker_after_launch() {
   $ENGINES_CHECK_BROKER_AFTER_LAUNCH || return 0
   ENGINES_CHECK_BROKER_AFTER_LAUNCH=false
-  wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" && return 0
-  warn "Coding engines: the sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s, and engines run only in its sandboxes. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
-  engines_set_env HARNESS_ENGINE_RUNS false
-  engines_set_env PIPESHUB_ENGINES off
-  engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
-  warn "PipesHub runs with coding engines off; once the broker is healthy, ./install.sh --enable-engines turns them on."
+  if ! wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS"; then
+    warn "Coding engines: the sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s, and engines run only in its sandboxes. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
+    warn "PipesHub runs with coding engines off; once the broker is healthy, ./install.sh --enable-engines turns them on."
+    return 0
+  fi
+  engines_set_env HARNESS_ENGINE_RUNS true
+  engines_set_env PIPESHUB_ENGINES on
+  engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai with coding engines on (output above)."
+  engines_warn_without_gvisor
 }
 
 # List working directories of RUNNING containers in a Compose project that were

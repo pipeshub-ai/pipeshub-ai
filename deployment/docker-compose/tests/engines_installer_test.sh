@@ -178,7 +178,9 @@ if [[ "$1" == compose ]]; then
             printf 'HARNESS_ENGINE_RUNS=%s\nSANDBOX_MODE=%s\nAGENT_HARNESS_WORKER_ENABLED=%s\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' \
               "$(envval HARNESS_ENGINE_RUNS "$envfile" false)" "$(envval SANDBOX_MODE "$envfile" docker)" \
               "$(envval AGENT_HARNESS_WORKER_ENABLED "$envfile" true)" \
-              "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
+              "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid"
+            # Every start of the app, in order, with what it ran with.
+            grep '^HARNESS_ENGINE_RUNS=' "$STATE/cenv.$cid" >>"$STATE/app-starts" ;;
           sandbox-broker)
             printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
           docker-socket-proxy)
@@ -1030,24 +1032,35 @@ eq "exits 0" "$RC" "0"
 contains "with a warning that engine runs are refused" "$OUT" "Coding engines are on, but gVisor is not installed"
 
 echo "== EN-31 a launch turns engines on only once the broker reports healthy =="
+new_install broker-launch-ok repo
+upgrade_ready
+: >"$STATE/app-starts"
+run_install --upgrade --enable-engines --no-pull
+eq "a healthy broker: exits 0" "$RC" "0"
+eq "the stack starts with engines off, then the app alone restarts with them on" \
+  "$(tr '\n' '|' <"$STATE/app-starts")" "HARNESS_ENGINE_RUNS=false|HARNESS_ENGINE_RUNS=true|"
+eq "that restart is the last up" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
+contains "engines are on in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
+contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=on'
 new_install broker-launch repo
 upgrade_ready
+: >"$STATE/app-starts"
 RUN_ENV=(BROKER_HEALTH=unhealthy)
 run_install --upgrade --enable-engines --no-pull
 RUN_ENV=()
-eq "the upgrade goes on" "$RC" "0"
+eq "an unhealthy broker: the upgrade goes on" "$RC" "0"
 contains "naming the broker" "$OUT" "the sandbox broker did not become healthy within"
+eq "the app only ever ran with engines off" "$(sort -u "$STATE/app-starts")" "HARNESS_ENGINE_RUNS=false"
 contains "engines are off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
-contains "and PIPESHUB_ENGINES too" "$(cat "$WORK/.env")" $'\nPIPESHUB_ENGINES=off'
-contains "the app was restarted with them off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
-eq "by restarting the app alone, last" "$(ups | tail -1)" "-d --no-deps pipeshub-ai"
 contains "with the finish hint" "$OUT" "./install.sh --enable-engines turns them on"
-new_install broker-launch-ok repo
+new_install broker-launch-fails repo
 upgrade_ready
+RUN_ENV=(FAIL_UP=pipeshub-ai)
 run_install --upgrade --enable-engines --no-pull
-eq "a healthy broker: exits 0" "$RC" "0"
-contains "engines stay on" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=true'
-lacks "and the app is not restarted again" "$(ups | tail -1)" "--no-deps pipeshub-ai"
+RUN_ENV=()
+lacks "a launch that fails: refused" "$RC" "0"
+contains "leaves engines off in .env" "$(cat "$WORK/.env")" $'\nHARNESS_ENGINE_RUNS=false'
+lacks "and never says they are on" "$OUT" "Coding engines are on"
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi
