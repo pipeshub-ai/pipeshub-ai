@@ -645,6 +645,8 @@ class TestChatStreamKnowledge:
         """The storage tools as the turn would run them: its filters, its knowledge, its identity."""
         provider = MagicMock()
         provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={})
+        # The person asking, whom the turn's source bounds (a saved agent's sources) are resolved for.
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": call["user_info"]["userId"]})
         tool = StoragePatternMatch({
             "org_id": "org-1", "user_id": call["user_info"]["userId"], "graph_provider": provider,
             "filters": call["query_info"]["filters"], "agent_knowledge": call["query_info"]["knowledge"],
