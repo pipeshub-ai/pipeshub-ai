@@ -306,6 +306,64 @@ class TestCountedOnlyOnCommit:
         assert _records(stats) == {"new": 100, "failed": 150}
 
 
+class TestSliceTimeoutRetries:
+    @staticmethod
+    def _neo4j_processor() -> DataSourceEntitiesProcessor:
+        from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+        from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
+        from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+        provider = Neo4jProvider(MagicMock(), MagicMock())
+        provider.client = Neo4jClient(
+            uri="bolt://localhost:7687", username="neo4j", password="pw", database="neo4j",
+            logger=MagicMock(), explicit_transactions=True, honour_explicit_requests=True,
+        )
+        store = GraphDataStore(MagicMock(), provider)
+        store.get_existing_record_keys = AsyncMock(side_effect=lambda ids: set(ids))
+        store.compare_and_set_indexing_status = AsyncMock(side_effect=lambda ids, _e, _n: list(ids))
+        proc = _make_processor()
+        proc.data_store_provider = store
+        return proc
+
+    @staticmethod
+    def _txn_timeout() -> Exception:
+        from neo4j.exceptions import ClientError
+
+        return ClientError._hydrate_neo4j(
+            code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
+            message="The transaction has been terminated after 120000 ms.",
+        )
+
+    async def test_a_timed_out_slice_retries_with_longer_backoff_without_redoing_committed_slices(self) -> None:
+        proc = self._neo4j_processor()
+        _Store(proc, t2=self._txn_timeout())
+
+        assert dsep._slice_timeout_delay(0) > graph_data_store._RETRY_MAX_DELAY
+        with _run() as stats, patch.object(dsep, "_slice_timeout_delay", MagicMock(return_value=0)) as delay, \
+                patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            await proc.on_new_records(_batch(150))
+
+        assert slices.await_count == 3, "slice 1 committed once; only slice 2 was retried"
+        assert delay.call_count == 1
+        assert _records(stats) == {"new": 150}
+
+    async def test_an_exhausted_slice_timeout_counts_only_uncommitted_records_failed(self) -> None:
+        from neo4j.exceptions import ClientError
+
+        proc = self._neo4j_processor()
+        attempts = dsep._SLICE_TIMEOUT_RETRY_ATTEMPTS
+        _Store(proc, **{f"t{n}": self._txn_timeout() for n in range(2, attempts + 2)})
+
+        with _run() as stats, patch.object(dsep, "_slice_timeout_delay", MagicMock(return_value=0)) as delay, \
+                patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices, \
+                pytest.raises(ClientError):
+            await proc.on_new_records(_batch(150))
+
+        assert delay.call_count == attempts - 1
+        assert slices.await_count == 1 + attempts
+        assert _records(stats) == {"new": 100, "failed": 50}
+
+
 class TestFailures:
     async def test_a_batch_that_fails_for_good_counts_what_did_not_commit(self) -> None:
         proc = _make_processor()

@@ -190,6 +190,9 @@ def _classify_link(link: BaseException) -> str | None:
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
                          *_types("openai", "APITimeoutError"))):
         return "timeout"
+    neo4j_code = getattr(link, "code", None)
+    if isinstance(neo4j_code, str) and neo4j_code.startswith("Neo.ClientError.Transaction.TransactionTimedOut"):
+        return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
     # Our own HTTPException 5xx wraps our own failure: keep walking, it is not an upstream answer.

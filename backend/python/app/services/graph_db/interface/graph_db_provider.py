@@ -846,6 +846,12 @@ class IGraphDBProvider(ABC):
         failed block passed to ``begin_transaction``."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether *error* means the transaction timed out and rolled back cleanly
+        inside an explicit transaction block, so that slice can be retried after a
+        longer backoff. Answers False outside an explicit transaction."""
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         """Whether *error* came from colliding with a concurrent writer (a
         deadlock, a lock timeout, a write-write conflict). Unlike

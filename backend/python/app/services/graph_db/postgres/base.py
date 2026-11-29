@@ -7,6 +7,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.db.errors import DbTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
@@ -306,6 +307,14 @@ class PgBase:
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return self.is_write_conflict(error)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """An explicit PostgreSQL transaction aborted on statement/pool timeout before commit."""
+        opens_explicit = getattr(self, "opens_explicit_transaction", None)
+        is_explicit = opens_explicit(explicit) if callable(opens_explicit) else explicit is not False
+        if not is_explicit:
+            return False
+        return isinstance(error, DbTimeout) and not self.is_write_conflict(error)
 
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)

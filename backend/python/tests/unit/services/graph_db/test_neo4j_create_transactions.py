@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from neo4j.exceptions import Neo4jError
+from neo4j.exceptions import ClientError, Neo4jError
 
 from app.agents.constants.mcp_server_constants import get_mcp_instance_path
 from app.api.routes.agent import create_agent
@@ -36,6 +36,13 @@ if TYPE_CHECKING:
 
 def _deadlock() -> Neo4jError:
     return Neo4jError._hydrate_neo4j(code="Neo.TransientError.Transaction.DeadlockDetected", message="deadlock")
+
+
+def _txn_timeout() -> ClientError:
+    return ClientError._hydrate_neo4j(
+        code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
+        message="The transaction has been terminated.",
+    )
 
 
 class _Server:
@@ -154,6 +161,17 @@ class TestTheOptIn:
         provider = _provider(_Server(), honour=honour)
         assert provider.is_transient_error(_deadlock(), explicit=explicit) is retry
         assert provider.is_write_conflict(_deadlock())
+
+    @pytest.mark.parametrize(("honour", "explicit", "retry"), [
+        (True, True, True), (True, None, False), (False, True, False),
+    ])
+    def test_a_transaction_timeout_is_retryable_only_after_a_real_transaction(
+        self, honour: bool, explicit: bool | None, retry: bool,
+    ) -> None:
+        provider = _provider(_Server(), honour=honour)
+        err = _txn_timeout()
+        assert provider.is_transaction_timeout(err, explicit=explicit) is retry
+        assert provider.is_transient_error(err, explicit=explicit) is False
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("value", "honour"), [(None, True), ("true", True), ("false", False), ("FALSE", False)])

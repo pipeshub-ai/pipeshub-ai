@@ -21,12 +21,14 @@ from uuid import uuid4
 from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.services.permissions.structure_generation import note_structure_change
 from app.connectors.core.base.connector.connector_service import (
+    ActionItem,
     ConnectorSyncSkippedError,
     IncompleteSyncError,
     action_items_json,
     connector_sync_lock,
     dispose_connector,
     note_sync_started,
+    replace_action_item,
 )
 from app.connectors.core.base.data_store.graph_data_store import ensure_written
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
@@ -49,14 +51,101 @@ from app.utils.logging_fields import bind_log_fields, log_event, reset_log_field
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from app.connectors.core.base.connector.connector_service import (
-        ActionItem,
-        BaseConnector,
-    )
+    from app.connectors.core.base.connector.connector_service import BaseConnector
     from app.connectors.core.sync.sync_dispatcher import SyncEventDispatcher, SyncSpec
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
 _cleanup_tasks: set[asyncio.Task] = set()
+
+_SYNC_FAILED_ACTION_CODE = "sync_failed"
+
+_FAILURE_DETAILS_BY_CLASS: dict[str, tuple[str, str, str]] = {
+    "timeout": (
+        "The graph store timed out under load; a resync continues from where this run stopped",
+        "Sync timed out writing to the store",
+        "The graph store timed out under load; a resync continues from where this run stopped.",
+    ),
+    "unavailable": (
+        "The store or upstream service was unavailable; a resync continues from where this run stopped",
+        "Sync failed: service unavailable",
+        "The store or upstream service was unavailable; run a resync to try again.",
+    ),
+    "conflict": (
+        "Concurrent updates conflicted in the store; a resync continues from where this run stopped",
+        "Sync failed due to a write conflict",
+        "Concurrent updates conflicted in the store; run a resync to try again.",
+    ),
+    "rate_limited": (
+        "The source rate-limited sync requests; run a resync later to continue",
+        "Sync rate-limited by the source",
+        "The source rate-limited requests during sync; run a resync later to continue.",
+    ),
+    "auth_expired": (
+        "Authorization failed during sync; check the connector credentials and resync",
+        "Sync authorization failed",
+        "Authorization failed while syncing; check the connector credentials and run a resync.",
+    ),
+    "forbidden": (
+        "Access was denied during sync; check permissions and resync",
+        "Sync access denied",
+        "Access was denied while syncing; check connector permissions and run a resync.",
+    ),
+    "misconfigured": (
+        "Connector or service configuration prevented the sync; check settings and resync",
+        "Sync failed due to configuration",
+        "Configuration prevented the sync from completing; check settings and run a resync.",
+    ),
+}
+
+
+def _failure_details(cls: str) -> tuple[str, str, str]:
+    """Safe user-facing (summary reason, item title, item message) derived only from error_class."""
+    return _FAILURE_DETAILS_BY_CLASS.get(
+        cls,
+        (
+            f"Sync failed ({cls}); a resync continues from where this run stopped",
+            "Last sync failed",
+            f"The sync ended with an error ({cls}); run a resync to continue from where it stopped.",
+        ),
+    )
+
+
+def _record_failure_reason(connector: object, error: BaseException) -> None:
+    """Record a safe error-class summary and action item when a run failed without its own summary."""
+    cls = error_class.classify_error(error)
+    reason, title, message = _failure_details(cls)
+    if getattr(connector, "last_sync_summary", None) is None:
+        connector.last_sync_summary = {"errorClass": cls, "reason": reason}
+    replace_action_item(
+        connector,
+        _SYNC_FAILED_ACTION_CODE,
+        ActionItem(
+            code=_SYNC_FAILED_ACTION_CODE,
+            severity="error",
+            title=title,
+            message=message,
+            params={"errorClass": cls},
+        ),
+    )
+
+
+def _remaining_items_without_sync_failure(raw_items: object) -> list[ActionItem] | None:
+    """Return remaining stored ActionItems after stripping ``sync_failed``, or None if none was present."""
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except ValueError:
+            return None
+    if not isinstance(raw_items, list):
+        return None
+    if not any(isinstance(item, dict) and item.get("code") == _SYNC_FAILED_ACTION_CODE for item in raw_items):
+        return None
+    kept: list[ActionItem] = []
+    for item in raw_items:
+        if isinstance(item, dict) and item.get("code") != _SYNC_FAILED_ACTION_CODE:
+            with contextlib.suppress(Exception):
+                kept.append(ActionItem.model_validate(item))
+    return kept
 
 
 class SyncStartNotRecorded(RuntimeError):
@@ -819,6 +908,7 @@ async def run_sync_task(
     processor, seen = None, None
     scope_generation: int | None = None
     start_failed = False
+    stored_action_items: object = None
     # One id per run, stamped on every record-event this sync publishes so
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
@@ -877,6 +967,8 @@ async def run_sync_task(
             doc = await graph_provider.get_document(
                 document_key=connector_id, collection=CollectionNames.APPS.value
             )
+            if isinstance(doc, dict):
+                stored_action_items = doc.get(ConnectorStateKeys.ACTION_ITEMS)
             full_owed = bool((doc or {}).get(ConnectorStateKeys.PENDING_FULL_SYNC))
             # Only when set: writing the field on every sync put it on every app
             # doc, and main's strict Arango app schema rejects any doc carrying it.
@@ -964,6 +1056,8 @@ async def run_sync_task(
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         if error is not None:
             error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
+            if not start_failed:
+                _record_failure_reason(connector, error)
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,
@@ -976,6 +1070,10 @@ async def run_sync_task(
                 logger, "sync_run.end", level=logging.WARNING if full_sync_cut_short else logging.INFO,
                 outcome="partial" if full_sync_cut_short else "success", **end_fields,
             )
+        if outcome is SyncRunOutcome.SUCCEEDED and getattr(connector, "last_action_items", None) is None:
+            cleaned = _remaining_items_without_sync_failure(stored_action_items)
+            if cleaned is not None:
+                connector.last_action_items = cleaned
         # Run the finalizer as its own task: a second cancel (another stop
         # request, appDisabled, shutdown) aimed at this task must not be able to
         # kill the IDLE write and leave the connector stuck SYNCING, nor skip

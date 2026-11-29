@@ -1367,6 +1367,25 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return False  # the memory pool refused it; the same statement is refused again
         return isinstance(error, TransientError)
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether an explicit Neo4j transaction timed out and rolled back cleanly
+        (``Neo.ClientError.Transaction.TransactionTimedOut*``). Auto-commit blocks
+        may have committed earlier statements and return False."""
+        if self.client is None or not self.client.opens_explicit_transaction(explicit):
+            return False
+        if isinstance(error, GraphMemoryLimitError):
+            return False
+        seen: set[int] = set()
+        link: BaseException | None = error
+        while link is not None and id(link) not in seen:
+            if isinstance(link, ClientError):
+                code = getattr(link, "code", None)
+                if isinstance(code, str) and code.startswith("Neo.ClientError.Transaction.TransactionTimedOut"):
+                    return True
+            seen.add(id(link))
+            link = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         """A deadlock or lock timeout, in either transaction mode. Other
         transient errors (memory limits, a terminated transaction, an

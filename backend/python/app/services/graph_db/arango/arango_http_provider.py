@@ -2221,6 +2221,21 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         return isinstance(error, Exception) and (isinstance(error, RecordSchemaNarrowError) or _is_write_conflict(error) or _is_lock_timeout(error)
                                                  or _is_deadlock(error))
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """An explicit stream transaction whose query hit the server's maxRuntime (errorNum 1500),
+        so the transaction aborts and rolls back cleanly. Client/HTTP timeouts return False
+        because a commit in flight has an unknown outcome."""
+        if not self.opens_explicit_transaction(explicit):
+            return False
+        seen: set[int] = set()
+        link: BaseException | None = error
+        while link is not None and id(link) not in seen:
+            if isinstance(link, ArangoQueryError) and link.error_num == 1500:
+                return True
+            seen.add(id(link))
+            link = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
+        return False
+
     def is_write_conflict(self, error: BaseException) -> bool:
         return self.is_transient_error(error)
 

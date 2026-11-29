@@ -1902,6 +1902,16 @@ class TestRetryOnArangoWriteConflict:
         assert store.is_transient_error(RuntimeError("unique constraint violated - [1210]")) is False
         assert store.is_transient_error(asyncio.CancelledError()) is False
 
+    def test_is_transaction_timeout_delegates_to_graph_provider(self) -> None:
+        provider = MagicMock()
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        store = GraphDataStore(MagicMock(), provider)
+        err = RuntimeError("timeout")
+        assert store.is_transaction_timeout(err, explicit=True) is True
+        provider.is_transaction_timeout.assert_called_once_with(err, explicit=True)
+        provider.is_transaction_timeout = MagicMock(return_value="truthy")
+        assert store.is_transaction_timeout(err, explicit=True) is False
+
     @pytest.mark.asyncio
     async def test_a_write_conflict_reruns_the_method(self) -> None:
         processor = _Processor(_arango_store(), [RuntimeError(ARANGO_BATCH_CONFLICT)])

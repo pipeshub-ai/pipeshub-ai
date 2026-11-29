@@ -19424,6 +19424,14 @@ class TestArangoPersonMigrationAndReaper:
         with pytest.raises(ArangoQueryError):
             await connected_provider.reap_stale_external_app_relations("c1", transaction="t1")
 
+    def test_transaction_timeout_predicate_respects_explicit_mode(self, connected_provider) -> None:
+        from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+        timeout_err = ArangoQueryError("Query failed", 500, '{"errorNum": 1500}')
+        assert connected_provider.is_transaction_timeout(timeout_err, explicit=True) is True
+        assert connected_provider.is_transaction_timeout(timeout_err, explicit=None) is True
+        assert connected_provider.is_transaction_timeout(timeout_err, explicit=False) is False
+        assert connected_provider.is_transaction_timeout(TimeoutError("http timeout"), explicit=True) is False
+
     @pytest.mark.asyncio
     async def test_reaper_only_touches_flagged_edges(self, connected_provider):
         """A real app member's membership edge must never be a candidate."""

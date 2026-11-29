@@ -318,3 +318,12 @@ async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypa
     monkeypatch.setattr(p, "_q", conflict)
     with bind(OrgContext("org-1", None, "job", "job:t", "t")), pytest.raises(SerializationConflict):
         await p.reap_stale_external_app_relations("app1", transaction="t1")
+
+
+def test_postgres_transaction_timeout_predicate() -> None:
+    from app.core.db.errors import DbTimeout, LockTimeout
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    assert p.is_transaction_timeout(DbTimeout("statement timeout"), explicit=True) is True
+    assert p.is_transaction_timeout(DbTimeout("statement timeout"), explicit=False) is False
+    assert p.is_transaction_timeout(LockTimeout("lock timeout"), explicit=True) is False
+    assert p.is_transient_error(LockTimeout("lock timeout"), explicit=True) is True

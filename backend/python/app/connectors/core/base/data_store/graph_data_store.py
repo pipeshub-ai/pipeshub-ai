@@ -1023,6 +1023,9 @@ class GraphTransactionStore(TransactionStore):
     def is_transient_error(self, error: BaseException) -> bool:
         return self.graph_provider.is_transient_error(error)
 
+    def is_transaction_timeout(self, error: BaseException) -> bool:
+        return self.graph_provider.is_transaction_timeout(error, explicit=self.explicit) is True
+
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None:
         key = await self.graph_provider.upsert_person_by_source_key(
             person, transaction=self.txn, raise_on_error=raise_on_error
@@ -1150,6 +1153,8 @@ class GraphTransactionStore(TransactionStore):
         except Exception as e:
             if self.graph_provider.is_transient_error(e) is True:
                 raise  # the transaction is aborted; its owner runs it again
+            if self.graph_provider.is_transaction_timeout(e, explicit=self.explicit) is True:
+                raise  # the transaction timed out and rolled back; its owner runs it again
             if isinstance(e, GraphMemoryLimitError):
                 raise  # the transaction is aborted and sending it again fails the same way
             self.logger.error(
@@ -1734,6 +1739,9 @@ class GraphDataStore(DataStoreProvider):
             # already committed and running it again would repeat them
             return self.graph_provider.opens_explicit_transaction(explicit) is True
         return self.graph_provider.is_transient_error(error, explicit=explicit)
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        return self.graph_provider.is_transaction_timeout(error, explicit=explicit) is True
 
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str

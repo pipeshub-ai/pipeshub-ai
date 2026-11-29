@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import random
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from app.connectors.core.base.data_store.data_store import (
 )
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_store.graph_data_store import (
+    _error_kind,
     ends_explicit_transaction,
     is_transient_conflict,
     is_retryable,
@@ -311,6 +313,19 @@ _DELETE_CONFLICT_ATTEMPTS = 3
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
 _RECORDS_PER_TRANSACTION = 100
+
+# Timeout retries happen per slice rather than across the whole on_new_records
+# call, with longer waits so concurrent indexing load can drain before retrying.
+_SLICE_TIMEOUT_RETRY_ATTEMPTS = 4
+_SLICE_TIMEOUT_BASE_DELAY = 10.0
+_SLICE_TIMEOUT_MAX_DELAY = 40.0
+_SLICE_TIMEOUT_JITTER = 0.2
+
+
+def _slice_timeout_delay(failed_attempt: int) -> float:
+    """Seconds to wait before retrying a timed-out slice transaction."""
+    nominal = min(_SLICE_TIMEOUT_MAX_DELAY, _SLICE_TIMEOUT_BASE_DELAY * (2 ** failed_attempt))
+    return nominal * random.uniform(1 - _SLICE_TIMEOUT_JITTER, 1 + _SLICE_TIMEOUT_JITTER)
 
 
 class _DeleteFailed(Exception):
@@ -691,7 +706,10 @@ class DataSourceEntitiesProcessor:
         if (
             is_transient_conflict(error)
             or is_write_conflict(error)
-            or (isinstance(provider, DataStoreProvider) and provider.is_transient_error(error) is True)
+            or (isinstance(provider, DataStoreProvider) and (
+                provider.is_transient_error(error) is True
+                or provider.is_transaction_timeout(error, explicit=True) is True
+            ))
         ):
             return True
         return getattr(tx_store, "explicit", False) is True and ends_explicit_transaction(error)
@@ -3683,6 +3701,34 @@ class DataSourceEntitiesProcessor:
             ])
         return records_to_publish, pending_moves, moved_virtual_record_ids, title_changes, published
 
+    def _is_slice_timeout(self, error: BaseException) -> bool:
+        store = self.data_store_provider
+        return isinstance(store, DataStoreProvider) and store.is_transaction_timeout(error, explicit=True) is True
+
+    async def _write_slice_retrying_timeouts(
+        self,
+        batch_slice: list[tuple[Record, list[Permission]]],
+        narrowed_connectors: set[str],
+        *,
+        replace_permissions: bool,
+    ) -> tuple[list[Record], list[PendingMove], list[tuple[str, str | None]], dict[str, Record], bool]:
+        """Run one slice transaction, retrying only this slice on an explicit-transaction timeout."""
+        for attempt in range(_SLICE_TIMEOUT_RETRY_ATTEMPTS):
+            try:
+                return await self._write_records_slice(
+                    batch_slice, narrowed_connectors, replace_permissions=replace_permissions,
+                )
+            except Exception as e:
+                if not self._is_slice_timeout(e) or attempt >= _SLICE_TIMEOUT_RETRY_ATTEMPTS - 1:
+                    raise
+                delay = _slice_timeout_delay(attempt)
+                self.logger.warning(
+                    "Slice write timed out in on_new_records (attempt %d/%d, size=%d), retrying in %.1fs (%s)",
+                    attempt + 1, _SLICE_TIMEOUT_RETRY_ATTEMPTS, len(batch_slice), delay, _error_kind(e),
+                )
+                await asyncio.sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
     def _quarantine_record(self, record: Record, error: SchemaValidationError) -> None:
         """Skip a record whose write the schema refused: it cannot succeed on a re-run."""
         self._report_schema_rejection(error)
@@ -3714,7 +3760,9 @@ class DataSourceEntitiesProcessor:
             for start in range(0, len(records_with_permissions), _RECORDS_PER_TRANSACTION):
                 batch_slice = records_with_permissions[start:start + _RECORDS_PER_TRANSACTION]
                 try:
-                    written = [await self._write_records_slice(batch_slice, narrowed_connectors, replace_permissions=replace_permissions)]
+                    written = [await self._write_slice_retrying_timeouts(
+                        batch_slice, narrowed_connectors, replace_permissions=replace_permissions,
+                    )]
                     # Right after the commit: a step that can raise must not come between.
                     settled += len(batch_slice)
                 except SchemaValidationError:
@@ -3724,7 +3772,9 @@ class DataSourceEntitiesProcessor:
                     written = []
                     for item in batch_slice:
                         try:
-                            one = await self._write_records_slice([item], narrowed_connectors, replace_permissions=replace_permissions)
+                            one = await self._write_slice_retrying_timeouts(
+                                [item], narrowed_connectors, replace_permissions=replace_permissions,
+                            )
                         except SchemaValidationError as e:
                             self._quarantine_record(item[0], e)
                             settled += 1

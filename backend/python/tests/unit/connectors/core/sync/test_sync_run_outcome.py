@@ -224,3 +224,51 @@ async def test_a_connector_that_reports_no_items_leaves_the_stored_ones() -> Non
     await run_sync_task(_connector(_ok), "c1", gp, _LOG)
 
     assert Keys.ACTION_ITEMS not in _idle_write(gp)
+
+
+async def test_a_failed_run_records_a_safe_summary_and_action_item_without_driver_text() -> None:
+    import json
+
+    from neo4j.exceptions import ClientError
+
+    secret = "sensitive-record-key-in-driver-text"
+    gp = _graph_provider()
+
+    async def times_out() -> None:
+        raise ClientError._hydrate_neo4j(
+            code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
+            message=f"Transaction timed out on {secret}",
+        )
+
+    with pytest.raises(ClientError):
+        await run_sync_task(_connector(times_out), "c1", gp, _LOG)
+
+    idle = _idle_write(gp)
+    summary = json.loads(idle[Keys.LAST_SYNC_SUMMARY])
+    items = json.loads(idle[Keys.ACTION_ITEMS])
+    assert idle[Keys.LAST_SYNC_OUTCOME] == "failed"
+    assert summary["errorClass"] == "timeout"
+    assert summary["reason"]
+    assert secret not in idle[Keys.LAST_SYNC_SUMMARY]
+    assert secret not in idle[Keys.ACTION_ITEMS]
+    assert items[0]["code"] == "sync_failed"
+    assert items[0]["severity"] == "error"
+    assert items[0]["params"] == {"errorClass": "timeout"}
+
+
+async def test_a_subsequent_successful_run_clears_a_stored_sync_failed_action_item() -> None:
+    import json
+
+    gp = _graph_provider()
+    gp.get_document = AsyncMock(return_value={
+        "id": "c1",
+        "status": "SYNCING",
+        Keys.ACTION_ITEMS: json.dumps([
+            {"code": "sync_failed", "severity": "error", "title": "Timed out", "message": "Retry"},
+        ]),
+    })
+
+    await run_sync_task(_connector(_ok), "c1", gp, _LOG)
+
+    idle = _idle_write(gp)
+    assert Keys.ACTION_ITEMS in idle and idle[Keys.ACTION_ITEMS] is None

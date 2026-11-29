@@ -48,6 +48,10 @@ class DataStoreProvider(ABC):
         and can simply be run again (a deadlock or a write-write conflict)."""
         return False
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether *error* means an explicit transaction timed out and rolled back cleanly."""
+        return False
+
     @abstractmethod
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str
@@ -577,6 +581,10 @@ class TransactionStore(BaseDataStore):
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""
+        return False
+
+    def is_transaction_timeout(self, error: BaseException) -> bool:
+        """Whether *error* means this transaction timed out and rolled back cleanly."""
         return False
 
     async def publish_with_commit(self, producer: Any, topic: str, messages: list[tuple[str | None, dict]]) -> bool:  # noqa: ANN401
