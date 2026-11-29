@@ -32,7 +32,7 @@ function close(...servers: http.Server[]) {
 }
 
 type Leave = 'before-headers' | 'at-headers' | 'mid-body' | 'after-end'
-function client(port: number, leave: Leave, leaveAfterMs = 150) {
+function client(port: number, leave: Leave, leaveAfter: number | Promise<unknown> = 150) {
   return new Promise<{ status?: number; bytes: number; ended: boolean; leftAt: number }>((resolve) => {
     let bytes = 0
     let status: number | undefined
@@ -53,22 +53,26 @@ function client(port: number, leave: Leave, leaveAfterMs = 150) {
     })
     req.on('error', () => undefined)
     if (leave === 'before-headers') {
-      setTimeout(() => {
+      const leaveNow = () => {
         req.destroy()
         resolve({ status, bytes, ended: false, leftAt: Date.now() })
-      }, leaveAfterMs)
+      }
+      if (typeof leaveAfter === 'number') setTimeout(leaveNow, leaveAfter)
+      else void leaveAfter.then(leaveNow)
     }
   })
 }
 
-function gateway(connectorUrl: string) {
+function gateway(connectorUrl: string, forwardDelayMs = 0) {
   const a = express()
   a.get(
     '/stream/:recordId',
     (req: any, _res, next) => {
       req.user = { userId: 'u1', orgId: 'o1' }
       req.context = { requestId: 'q' }
-      next()
+      // A busy host reaches the proxy late; the test can say how late.
+      if (forwardDelayMs > 0) setTimeout(next, forwardDelayMs)
+      else next()
     },
     getRecordBuffer(connectorUrl) as any,
   )
@@ -242,20 +246,28 @@ describe('the record stream proxy when the client leaves', function () {
     }
   })
 
-  it('100 clients leave before the answer at once: every upstream request closes before it is answered', async () => {
-    const { st, up } = upstream(200, 2000, 1024 * 1024)
-    const u = await up
-    const gw = await gateway(`http://127.0.0.1:${u.port}`)
-    try {
-      await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', 300)))
-      const t0 = Date.now()
-      while (st.closedAt.length < st.requests && Date.now() - t0 < 1500) await tick(20)
-      console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
-      expect(st.requests).to.equal(100)
-      expect(st.closedAt.length).to.equal(100)
-      expect(st.answeredAt.length).to.equal(0)
-    } finally {
-      close(gw.server, u.server)
-    }
-  })
+  // The clients leave once the upstream has been asked by all of them: a client that leaves before its request reached the upstream is another
+  // case (see the middleware test above), and on a loaded host 100 connections need longer than any fixed wait to get there.
+  for (const forwardDelayMs of [0, 700]) {
+    it(`100 clients leave before the answer at once: every upstream request closes before it is answered (the proxy forwards after ${forwardDelayMs} ms)`, async () => {
+      const { st, up } = upstream(200, 4000, 1024 * 1024)
+      const u = await up
+      const gw = await gateway(`http://127.0.0.1:${u.port}`, forwardDelayMs)
+      try {
+        const asked = (async () => {
+          const t = Date.now()
+          while (st.requests < 100 && Date.now() - t < 20000) await tick(10)
+        })()
+        await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', asked)))
+        const t0 = Date.now()
+        while (st.closedAt.length < st.requests && Date.now() - t0 < 5000) await tick(20)
+        console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
+        expect(st.requests).to.equal(100)
+        expect(st.closedAt.length).to.equal(100)
+        expect(st.answeredAt.length).to.equal(0)
+      } finally {
+        close(gw.server, u.server)
+      }
+    })
+  }
 })
