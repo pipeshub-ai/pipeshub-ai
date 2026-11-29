@@ -197,9 +197,7 @@ async def test_a_flipped_bit_in_a_multi_chunk_object_is_never_indexed_and_what_r
         err4, st4 = await deliver(srv.url, rec.id, False, seen, rec)
         print("a later delivery (manual reindex):", type(err4).__name__ if err4 else None, "parsed intact:", bool(seen) and seen[-1] == data)
     assert not verdict["parser_got_partial"] and verdict["delivery1_error"], verdict
-    out = capsys.readouterr().out
-    with open(__file__ + f".{damage}.{where}.out", "w") as fh:  # noqa: PTH123
-        fh.write(out)
+    capsys.readouterr()
 
 
 async def test_a_damaged_object_of_one_chunk_gets_an_error_status_not_a_200(world, capsys):
