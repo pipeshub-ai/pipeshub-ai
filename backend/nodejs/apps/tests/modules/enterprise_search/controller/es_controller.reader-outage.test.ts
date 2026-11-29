@@ -115,4 +115,31 @@ describe("a reader's read while the access service cannot answer", () => {
     expect(perRead[5], 'the sixth read asked nothing').to.equal(0)
     expect(new Set(asked)).to.deep.equal(new Set(['http://localhost:8000/api/v1/chat/records/access', 'http://localhost:8000/api/v1/chat/artifacts/permissions']))
   })
+
+  it('a service that answers nothing holds the read to one sync and one check deadline, the rows before the page included', async function () {
+    this.timeout(15_000)
+    // Never answers: each request ends only at the budget its command was given, as the real command aborts it.
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+      return new Promise((_resolve, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), this.timeoutMs),
+      )
+    })
+    // A page of the newest turn: the rows before it are read and checked beside the page's own.
+    stubChat(rows())
+    const started = Date.now()
+    const r: any = { status: sinon.stub(), json: sinon.stub() }
+    r.status.returns(r)
+    await getChat()(
+      { headers: { authorization: 'Bearer t' }, body: {}, params: { conversationId: SESSION }, query: { page: '1', limit: '2' }, user: { userId: READER, orgId: ORG }, context: { requestId: 'r' }, on: sinon.stub() },
+      r,
+      sinon.stub(),
+    )
+    const took = Date.now() - started
+    const answers = r.json.firstCall.args[0].conversation.messages.filter((m: any) => m.messageType === 'bot_response')
+    expect(answers.length).to.be.greaterThan(0)
+    for (const a of answers) expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    // The view's permission sync (3 s budget), then one 2.5 s deadline for the page's check and the rows before it
+    // together: about 5.5 s, never a second check's 2.5 s after the first.
+    expect(took, `${took} ms`).to.be.greaterThan(5_000).and.lessThan(7_000)
+  })
 })
