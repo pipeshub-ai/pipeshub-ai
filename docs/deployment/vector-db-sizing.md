@@ -149,6 +149,64 @@ Where the figures come from:
 There is no warning while the index itself is under 1 GiB, whatever the limit,
 so small installs never see one.
 
+## Disk and io_uring
+
+Memory decides speed while the working set fits. Whatever does not fit, and
+every full-precision vector a query rescores, is read from disk, so the disk's
+random-read rate (IOPS) sets the floor once memory runs short.
+
+- **Disk class.** Qdrant recommends local SSDs with at least 50,000 IOPS for
+  on-disk vector storage, and measured a network-mounted disk with about 6,400
+  IOPS as too slow
+  ([capacity planning](https://qdrant.tech/documentation/capacity-planning/)).
+  Default cloud volumes are a baseline, not a target: AWS gp3 starts at 3,000
+  IOPS, and a GCP `pd-balanced` volume of a few hundred GB gives about 4,000.
+  On such a disk, size memory to hold the whole working set above and treat
+  the disk as a fallback; if that is not possible, use local NVMe or an SSD
+  class provisioned for IOPS (`pd-ssd`, Hyperdisk, gp3/io2 with provisioned
+  IOPS). Measure a disk with `fio` before relying on it
+  ([optimizing Qdrant](https://qdrant.tech/documentation/ops-optimization/optimize/)).
+- **io_uring.** From Qdrant 1.19, `storage.performance.io_uring: auto` reads
+  every structure with a cold (on-disk) placement through io_uring, so a query's
+  disk reads are issued together instead of one page fault at a time; structures
+  meant to sit in RAM keep using mmap
+  ([Qdrant and io_uring](https://qdrant.tech/articles/io_uring/)). It helps only
+  when reads actually reach the disk, most on a network disk with high latency.
+  Compose sets it from `QDRANT_IO_URING` (default `auto`; `disabled` turns it
+  off) and Helm sets it in `qdrant.env`. Qdrant 1.15 to 1.18 ignore the key, so
+  it takes effect once the bundled image is 1.19 or later. An empty or unknown
+  value stops Qdrant 1.20 at start (`enum IoUringMode does not have variant
+  constructor`).
+- **Seccomp.** Docker's default seccomp profile refuses `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register` (they fail with EPERM). Qdrant then
+  falls back to mmap without a word: nothing in its log, even at trace level,
+  and nothing in its telemetry. Compose therefore runs Qdrant, and only Qdrant,
+  with `deployment/docker-compose/seccomp/qdrant-io-uring.json`: Docker's default
+  profile (from `moby/profiles`) plus those three calls. Every other service keeps
+  Docker's own profile. The profile is a copy, so a later Docker release that
+  changes its default does not change it.
+- **Kubernetes.** Under `hardened`, the chart gives Qdrant `seccompProfile:
+  RuntimeDefault`. The container runtime's default profile may refuse io_uring
+  as Docker's does, and some node images turn it off in the kernel
+  (`/proc/sys/kernel/io_uring_disabled` set to 2). To allow it, copy the profile
+  above to each node under the kubelet's seccomp root (usually
+  `/var/lib/kubelet/seccomp/`) and set `qdrant.ioUring.localhostProfile:
+  qdrant-io-uring.json`. That applies the profile to the Qdrant container only
+  and keeps the rest of its hardened security context (chart README, "Qdrant
+  and io_uring").
+  `Unconfined` also works but removes every syscall filter; do not use it.
+
+To check whether Qdrant uses io_uring, look for io_uring file descriptors in its
+process; their submission counters grow as searches read from disk:
+
+```bash
+docker compose exec qdrant sh -c 'for f in /proc/[0-9]*/fd/*; do
+  case "$(readlink "$f")" in *io_uring*) grep -H SqHead "${f%/fd/*}/fdinfo/${f##*/}";; esac; done'
+```
+
+No output means Qdrant reads through mmap: the image is older than 1.19, the
+setting is `disabled`, or the seccomp profile refuses io_uring.
+
 ## Keeping the quantized vectors in RAM (`always_ram`)
 
 Qdrant can hold the quantized vectors in its own process memory instead of the

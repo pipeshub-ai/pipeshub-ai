@@ -13,6 +13,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
 - [Durable agent harness topology](#durable-agent-harness-topology)
@@ -315,6 +316,39 @@ about the replica-set config and runs without transactions).
   your secret store. A single-node set starts with a new key if the volume is
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
+
+## Qdrant storage upgrades
+
+Qdrant converts its storage one minor release at a time (the latest patch of each) and cannot downgrade it. An
+older release still opens newer storage without an error and runs on it, so the volume records the release that
+last opened it in `/qdrant/storage/.pipeshub-qdrant-version`, and every Compose file's `qdrant` command runs a
+storage guard (`deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh`) before Qdrant. The guard:
+
+- starts Qdrant and rewrites the record when the image is the recorded release, a newer patch of it, or one minor
+  newer;
+- refuses (exit 78, reason in `docker compose -p <project> logs qdrant`) an image older than the record, or more
+  than one minor newer;
+- refuses a volume that has collections but no record unless the image is Qdrant 1.16 or older: such a volume
+  comes from before the record, when PipesHub shipped 1.15. If a later release opened it, set
+  `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
+- records the image on a volume without collections.
+
+`./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
+
+1. Takes the volume's release from its record, then from `QDRANT_STORAGE_VERSION` in `.env`, then from the image of
+   the project's existing `qdrant` container, and otherwise 1.15.5.
+2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
+   `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
+   pinned one, in a throwaway container with no network, each until every collection has loaded. The volume
+   records each release before it opens it, so a rerun after a failed or interrupted step resumes from that
+   release and never opens the volume with an older one.
+3. Counts the points of every collection under the release it started from and under the pinned release, and
+   stops before starting PipesHub if they differ. A release in between that counts differently is reported and the
+   walk goes on: 1.18.3 has reported fewer points than 1.17.1 and 1.19.2 on the same storage.
+
+Starting a Compose file directly (`docker compose up -d`) gets the guard but not the walk: on an older volume it
+refuses, and `./install.sh --upgrade` does the walk. A Compose file from before the guard has no check at all, so do
+not start one on a volume a newer release opened.
 
 ---
 

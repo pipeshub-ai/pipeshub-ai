@@ -1470,6 +1470,60 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   [[ -n "$heal" && -n "$conv" && "$heal" -lt "$conv" ]] && pass "before MongoDB restarts with a key" || fail "before MongoDB restarts with a key"
 )
 
+echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
+  info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
+  die() { echo "DIE $*"; exit 1; }
+  volume_exists() { true; }
+  PROJECT_NAME=qa; COMPOSE_FILES=(); FLAG_YES=true; BOLD=""; RESET=""
+  ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"; RECORD="$TMP_ROOT/qdrant.marker"
+  OPENED="$TMP_ROOT/qdrant.opened"
+  docker() { [[ "$*" == *" config --images qdrant"* ]] && echo "${PINNED:-qdrant/qdrant:v1.20.2}"; return 0; }
+  qdrant_volume_marker() { cat "$RECORD" 2>/dev/null || true; }
+  qdrant_volume_write_marker() { echo "$3" >"$RECORD"; }
+  run_qdrant_step() { echo "$2" >"$RECORD"; echo "$2" >>"$OPENED"; }
+  stop_qdrant_probe() { :; }
+  # Counts per opened release: COUNTS_<minor> overrides the default.
+  qdrant_probe_counts() { local v; v="$(tail -1 "$OPENED")"; v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"; }
+  run() { : >"$OPENED"; : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
+          if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
+          (upgrade_qdrant_storage) 2>&1; }
+
+  out="$(run "" "")"
+  check_exact "an unrecorded volume walks from 1.15.5 through every minor" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
+  check_exact "and records the pinned release" "$(cat "$RECORD") $(cat "$ENV_FILE")" "1.20.2 QDRANT_STORAGE_VERSION=1.20.2"
+
+  out="$(run 1.17.1 1.15.5)"
+  check_exact "a rerun resumes from the volume's record, not .env" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
+
+  out="$(run "" 1.20.2)"
+  check_exact "an unrecorded volume .env puts at 1.20.2 is not opened by an older release" "$(cat "$OPENED")" ""
+  check_exact "and gets the record the guard needs" "$(cat "$RECORD")" "1.20.2"
+
+  out="$(run 1.20.2 "")"
+  check_exact "a volume recorded at the pinned release is left alone" "$(cat "$OPENED")" ""
+
+  out="$(run 1.21.0 "")"
+  check "a volume a newer release opened stops the install" "$out" "DIE Qdrant 1.21.0 last opened"
+
+  out="$(COUNTS_18="docs 1968"; run "" "")"
+  check "a count that differs only on an intermediate release is reported" "$out" "WARN Qdrant 1.18.3 counts different points"
+  check "and the walk finishes" "$out" "differed only on the way"
+  check_exact "under the pinned release" "$(cat "$RECORD")" "1.20.2"
+
+  out="$(PINNED=qdrant/qdrant:v1.18.3; run 1.16.3 "")"
+  check_exact "a pinned release that is also a step is opened once" "$(tr '\n' ' ' <"$OPENED")" "1.16.3 1.17.1 1.18.3 "
+
+  out="$(run 1.18.3 "")"
+  check_exact "a rerun from 1.18.3 opens only what is above it" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
+
+  out="$(COUNTS_20="docs 1968"; run "" "")"
+  check "a count that still differs under the pinned release stops the install" "$out" "DIE Stopped before starting PipesHub"
+)
+
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
 FAIL="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
 printf "Results: %s passed, %s failed\n" "$PASS" "$FAIL"

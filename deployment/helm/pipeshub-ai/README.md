@@ -370,6 +370,88 @@ both sides yourself:
 kubectl rollout restart statefulset/pipeshub-ai-qdrant deployment/pipeshub-ai -n <namespace>
 ```
 
+## Upgrading Qdrant
+
+The chart runs Qdrant `v1.20.2-unprivileged`. Qdrant converts its storage one minor release at a time and has no
+downgrade: 1.17 refuses storage that 1.16 has not moved off RocksDB, and 1.18 removes RocksDB
+([Qdrant upgrades](https://qdrant.tech/documentation/upgrades/)). A release on an older Qdrant (1.15 before this
+chart) therefore steps through the latest patch of every minor in between, waiting at each step until every Qdrant
+pod is Ready. With a replication factor of 2 (the chart's default for more than one replica) Qdrant serves
+throughout; a single replica is down while its pod restarts. Neither Qdrant nor its own Helm chart walks the steps
+for you, so the loop below does: it reads the release the StatefulSet runs and upgrades one minor at a time from
+there.
+
+```bash
+NS=pipeshub REL=pipeshub-ai
+FLAGS=(-f my-values.yaml)   # the -f files and --set values you install with
+running="$(kubectl -n "$NS" get statefulset "$REL-qdrant" \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="qdrant")].image}')"
+from="$(printf '%s' "$running" | sed -n 's/.*:v\{0,1\}1\.\([0-9]*\)\..*/\1/p')"
+echo "running $running (minor ${from:?not a Qdrant 1.x tag})"
+for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92 \
+            v1.17.1-unprivileged@sha256:9ccb41c57d4297b082bfadeeb985359234c0497e6456a11b824a63a0e7a9cf65 \
+            v1.18.3-unprivileged@sha256:affb67e1d6f2f93d7d20b90d238a7d4b974d36351c162e73bda794e4b2e03483 \
+            v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b \
+            v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277; do
+  minor="${step#v1.}"; minor="${minor%%.*}"
+  [ "$minor" -gt "$from" ] || continue
+  helm upgrade "$REL" deployment/helm/pipeshub-ai -n "$NS" "${FLAGS[@]}" \
+    --set qdrant.image.tag="${step%@*}" --set qdrant.image.digest="${step#*@}" || break
+  kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h || break
+done
+```
+
+Use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
+so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the
+last step, later upgrades need no `qdrant.image` flags. The app is upgraded at the first step and runs against each
+release in between; it reads the server's version and uses only what that release supports.
+
+Take a volume snapshot of every Qdrant PVC first. Compare each collection's exact point count
+(`POST /collections/{name}/points/count` with `{"exact": true}` and the API key) before the first step and after
+the last; they should match. Do not stop on a difference at a step in between: 1.18.3 has counted fewer points
+than 1.17.1 and 1.19.2 on the same storage.
+
+Two checks keep a release from skipping a step:
+
+- **At `helm upgrade`,** the chart reads the image the release's Qdrant StatefulSet runs (Helm `lookup`) and
+  fails the upgrade, before anything changes, when the new image is an older minor or more than one minor newer.
+  The message names the next step's tag and digest. A plain `helm upgrade` of a release on Qdrant 1.15 therefore
+  stops there and points to the loop. `helm template`, a client-side `--dry-run` and GitOps controllers such as
+  Argo CD cannot read the cluster and skip this check; a tag that names no release (a mirror's own tag, a digest
+  alone) skips it too. `qdrant.storageGuard.checkRunningImage: false` turns it off.
+- **On every Qdrant start,** a `qdrant-storage-guard` init container (`files/qdrant-storage-guard.sh`, the same
+  script Compose runs) checks the pod's volume. It keeps the release that last opened the volume in
+  `/qdrant/storage/.pipeshub-qdrant-version` and refuses an image older than that release, or more than one minor
+  newer; the pod then stays in `Init:CrashLoopBackOff` and `kubectl logs <pod> -c qdrant-storage-guard` says why.
+  The StatefulSet updates one pod at a time and waits for it, so the other replicas keep serving on the release
+  they run. Set `qdrant.image` back to that release, or step as above, and the pod starts. A volume with
+  collections and no record predates the guard and is taken to be Qdrant 1.15, which only a 1.15 or 1.16 image may
+  open. If a later release already opened it (for example a release upgraded before the guard existed), set
+  `qdrant.storageGuard.unmarkedVersion` to that release; it is read only while the volume has no record.
+
+Qdrant's own clients talk to 1.20 unchanged; from 1.20 the nodes authenticate to each other with the release's API
+key, which the chart already sets (a cluster holding only a read-only key would lose peer traffic).
+
+### Qdrant and io_uring
+
+From 1.19 Qdrant reads its on-disk structures through io_uring (`QDRANT__STORAGE__PERFORMANCE__IO_URING: auto` in
+`qdrant.env`), which issues a query's disk reads together instead of one page fault at a time. The container
+runtime's default seccomp profile usually refuses the io_uring calls, and Qdrant then reads through mmap without a
+log line; under `hardened` the pod runs that default profile. To allow io_uring:
+
+1. Put `deployment/docker-compose/seccomp/qdrant-io-uring.json` (Docker's default profile plus `io_uring_setup`,
+   `io_uring_enter` and `io_uring_register`) on every node Qdrant may run on, under the kubelet's seccomp root:
+   usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. A node image or DaemonSet that lays down files, or the
+   [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), can do it; the
+   chart does not, since writing to the node takes a privileged pod.
+2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root).
+
+Only the Qdrant container gets the profile; the rest of its securityContext is unchanged, and Pod Security
+`restricted` allows a Localhost profile. A node without the file cannot start the pod (`CreateContainerError`), so
+pin Qdrant to prepared nodes with `qdrant.nodeSelector` if not every node has it. Some node images also turn
+io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); the profile does not change that.
+`docs/deployment/vector-db-sizing.md` ("Disk and io_uring") shows how to check that Qdrant uses it.
+
 ## Secret Management Modes
 
 - `inline` (default): chart creates Kubernetes Secret from values
