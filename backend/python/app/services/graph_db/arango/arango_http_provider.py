@@ -860,19 +860,36 @@ def _aql_has_child(v: str) -> str:
             f" FILTER kh_kxe.relationshipType IN {_HIERARCHY_AQL} LIMIT 1 RETURN 1) > 0)")
 
 
+def _aql_has_stub_child(v: str) -> str:
+    """Whether ``v`` has a live stub (placeholder) hierarchy child: only then can a stub no walk from the App reaches be a way in
+    (`_kh_v3_open_stubs`), so a page with none asks no more about them."""
+    return (f"(LENGTH(FOR kh_hs, kh_hse IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
+            f" FILTER kh_hse.relationshipType IN {_HIERARCHY_AQL} AND kh_hs.isPlaceholder == true AND kh_hs.isDeleted != true LIMIT 1 RETURN 1) > 0)")
+
+
+def _aql_unreached_stub_child(v: str) -> str:
+    """Whether ``v`` has a live stub child that no walk from the App reaches: the stubs `_kh_v3_open_stubs` may add to its frontier."""
+    return (f"(LENGTH(FOR kh_us, kh_use IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
+            f" FILTER kh_use.relationshipType IN {_HIERARCHY_AQL} AND kh_us.isPlaceholder == true AND kh_us.isDeleted != true"
+            f" AND {_aql_read_by_app('kh_us')} FILTER NOT {_aql_row_from_app('kh_us')} LIMIT 1 RETURN 1) > 0)")
+
+
 def _aql_frontier(v: str, from_app: str, *, hiding: bool = True) -> str:
     """The children of ``v`` whose listing the batch check decides when ``v`` is opened, as keys: those a browse of ``v`` asks it about
     (`_aql_undecided`: the first ``_KH_UNDECIDED_MAX`` by key), and those a browse of each stub it lists on the way down
     asks about: a stub below ``v`` by hops through stubs alone, each passing the browse rule read from ``from_app``, or below a stub child of ``v``
-    its own walk from the App reaches (the browse lists it whatever the hop from ``v`` says), read from that stub's reach. Opening ``v`` lists
+    its own walk from the App reaches (the browse lists it whatever the hop from ``v`` says), read from that stub's reach, or a stub child of ``v`` in
+    ``@kh_open`` (a stub no walk from the App reaches that the check admits as a start: opening it is allowed, so it counts as one reached, read from a
+    reach that is not the App's). Opening ``v`` lists
     something where the check admits one of them and its own rules list nothing, so an arrow, the sidebar and a stub's listing ask the check
     about these and nothing else. Only a node with a hierarchy child walks."""
     relations, h = CollectionNames.NODE_RELATIONS.value, _HIERARCHY_AQL
 
     # One walk, from ``v`` with its reach and from each stub child of ``v`` its own walk from the App reaches, with that reach.
     starts = (f"APPEND([{{n: {v}, r: {from_app}}}], (FOR kh_fr, kh_fre IN 1..1 OUTBOUND {v} {relations} FILTER kh_fre.relationshipType IN {h}"
-              f" AND kh_fr.isPlaceholder == true AND {v}.hideChildren != true AND {_aql_read_by_app('kh_fr')} AND {_aql_row_from_app('kh_fr')}"
-              f" RETURN {{n: kh_fr, r: true}}))")
+              f" AND kh_fr.isPlaceholder == true AND {v}.hideChildren != true AND {_aql_read_by_app('kh_fr')}"
+              f" AND (HAS(@kh_open, kh_fr._key) OR {_aql_row_from_app('kh_fr')})"
+              f" RETURN {{n: kh_fr, r: NOT HAS(@kh_open, kh_fr._key)}}))")
     has_child = f"LENGTH(FOR kh_fx, kh_fxe IN 1..1 OUTBOUND {v} {relations} FILTER kh_fxe.relationshipType IN {h} LIMIT 1 RETURN 1) > 0"
     return (f"UNIQUE(FLATTEN(FOR kh_fg IN ({has_child} ? [1] : []) FOR kh_fz IN {starts} LET kh_fa = kh_fz.r"
             f" FOR kh_fy, kh_fe, kh_fp IN 0..50 OUTBOUND kh_fz.n {relations}"
@@ -21334,6 +21351,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         }
         payload: dict[str, Any] = {}
         undecided: list[str] = []      # a browse's children its rules leave to the check
+        has_stubs = False      # whether the start has a stub child (`_kh_v3_with_undecided`)
         access = {"grantee_ids": grantee_ids, "gated_app_ids": gated_app_ids, "by_connector": every}
         # Browse lists the user's chain-tops beside the start's own children: under
         # their own record group, else under the App.
@@ -21375,7 +21393,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 visible = _Visible(nodes=list(dict.fromkeys([
                     *await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction), *placed])))
             else:
-                nodes, undecided = await self._kh_v3_with_undecided("step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
+                nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
+                    "step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
                 visible = _Visible(nodes=nodes)
         elif flatten:
             matches = None
@@ -21394,7 +21413,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 app, bind, granted_ids, transaction, matches=matches, max_depth=max_depth,
             )
         else:
-            nodes, undecided = await self._kh_v3_with_undecided(
+            nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
                 "step_app", {**bind, "kh_declared_stop": False}, app["handle"], placed, org_id, transaction, hiding=hiding)
             visible = _Visible(nodes=nodes)
 
@@ -21405,6 +21424,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 lists_placeholders=self._kh_lists_placeholders(flatten=flatten, filters=filters),
                 exact_arrows=not flatten,
                 row_ctx=row_ctx, start_handle=start_handle, transaction=transaction, access=access, hiding=hiding,
+                start_has_stubs=has_stubs,
             )
         descending = self._kh_v2_sort_direction(sort_dir) == "DESC"
         cut = resume = None
@@ -21443,14 +21463,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
     async def _kh_v3_with_undecided(
         self, step: str, bind: dict[str, Any], start: str, placed: list[str], org_id: str, transaction: str | None, *, hiding: bool = True,
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], bool]:
         """The children of ``start`` a browse lists whatever the check says: those its rules select (``step``, one hop) and the chain-tops
         ``placed`` under it; and every child they leave undecided, which the page lists where the batch check admits it
-        (`_kh_v3_browse_undecided`), so a browse lists every child the viewer may open, by whatever arm of the check. Read in one statement."""
+        (`_kh_v3_browse_undecided`), so a browse lists every child the viewer may open, by whatever arm of the check; and whether ``start`` has a stub
+        child at all (the page asks the check about the stubs no walk reaches only then, `_kh_v3_open_stubs`). Read in one statement."""
         found = (await self._kh_v3_run(f"{step}_undecided", {**bind, "kh_frontier": [start], "kh_placed": placed, "org_id": org_id}, transaction,
                                        hiding=hiding)
-                 or [{"walked": [], "undecided": []}])[0]
-        return list(dict.fromkeys([*(h for h in found["walked"] if h != start), *placed])), found["undecided"]
+                 or [{"walked": [], "undecided": [], "stubs": False}])[0]
+        return list(dict.fromkeys([*(h for h in found["walked"] if h != start), *placed])), found["undecided"], bool(found.get("stubs"))
 
     async def _kh_v3_undecided_order(
         self, handles: list[str], app_id: str, org_id: str, *, sort_field: str, descending: bool, after: dict[str, Any] | None, direction: str,
@@ -21458,7 +21479,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> list[dict[str, Any]]:
         """The undecided children ``handles`` past ``after`` in the page's order, nearest the boundary first, as ``{id, sortKey, nullRank, h}``:
         their sort keys read as the page reads its rows' (`_kh_v3_slim_aql`). No more than the first window holds are asked about at once, in no order."""
-        if len(handles) <= self._KH_UNDECIDED_MAX:
+        # Few enough for the first window to ask about every one: no sort key is read, and no cut is made. A window smaller than the arrow
+        # sample (never the shipped one) cuts below it, and a cut is compared with the page's rows, so those are read with their keys.
+        if len(handles) <= min(self._KH_UNDECIDED_MAX, self._KH_UNDECIDED_WINDOW_MAX):
             return [{"id": h.split("/", 1)[1], "h": h} for h in handles]
         slim = await self.http_client.execute_aql(
             self._kh_v3_slim_aql((), sort_field, hiding=hiding),
@@ -21663,6 +21686,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         start_handle: str | None = None,
         access: dict[str, Any] | None = None,
         hiding: bool = True,
+        start_has_stubs: bool = True,
     ) -> dict[str, Any]:
         """Filter the visible nodes, order them in the merge comparator's order,
         resume after ``after`` and project the page (``limit + 1`` rows, nearest
@@ -21700,7 +21724,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     # `sidebar_rows`; an unused bind fails the statement).
                     **({"kh_placeholders": lists_placeholders, "granted": row_ctx["granted"],
                         "kh_scope": row_ctx["kh_scope"]} if lists_placeholders or (sidebar and not exact_arrows) else {}),
-                    **({"kh_start": start_handle} if lists_placeholders else {}),
+                    **({"kh_start": start_handle, "kh_open_stubs": await self._kh_v3_open_stubs(
+                        [start_handle], app_id, org_id, row_ctx, access, transaction, hiding=hiding) if start_has_stubs else []}
+                       if lists_placeholders else {}),
                     **(row_ctx if sidebar and not exact_arrows else {}),
                     **({"kh_only": visible.only} if restricted else {}),
                 },
@@ -21720,7 +21746,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         # (`_aql_frontier`), as opening it lists that child; decided here, before the page is cut, so the counts read the same rows.
         asked = [r[0] for r in slim if len(r) > 3 and r[3]]
         if asked:
-            probes = await self._kh_v3_frontiers(asked, app_id, org_id, row_ctx, transaction, hiding=hiding)
+            probes = await self._kh_v3_frontiers(asked, app_id, org_id, row_ctx, transaction, hiding=hiding, access=access)
             admitted = await self._kh_v3_admitted(
                 {k for kids in probes.values() for k in kids}, org_id=org_id, access=access, transaction=transaction)
             slim = [r for r in slim if not (len(r) > 3 and r[3]) or any(k in admitted for k in probes.get(r[0], []))]
@@ -21761,7 +21787,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # A row whose rules list nothing (`khAsk`, a row with a child) asks the check about its frontier with the page
             # (`_kh_v3_settle_held_arrows`), read apart for those rows alone.
             ask = {i: window[i][1] for i, r in by_index.items() if r.pop("khAsk", False) and not r.get("hasChildren")}
-            kids = await self._kh_v3_frontiers(list(ask.values()), app_id, org_id, row_ctx, transaction, hiding=hiding) if ask else {}
+            kids = await self._kh_v3_frontiers(list(ask.values()), app_id, org_id, row_ctx, transaction, hiding=hiding, access=access) if ask else {}
             for i, r in by_index.items():
                 r["khKids"] = kids.get(ask.get(i), [])
             for index, (_, _, _, sort_key) in enumerate(window):
@@ -21777,15 +21803,51 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "nGroup": counts["recordGroup"],
         }
 
+    # The stubs read and asked about at a time (`_kh_v3_open_stubs`): the window a browse reads its undecided children by.
+    _KH_OPEN_STUBS_WINDOW = IGraphDBProvider._KH_UNDECIDED_WINDOW_MAX
+
+    async def _kh_v3_open_stubs(
+        self, parents: list[str], app_id: str, org_id: str, row_ctx: dict[str, Any], access: dict[str, Any] | None, transaction: str | None,
+        *, hiding: bool = True,
+    ) -> list[str]:
+        """The handles of the stub children of ``parents`` that no walk from the App reaches and that a browse still opens: the batch check admits
+        them as a start (`_kh_v3_scoped_start_access`), as a browse of one does. A browse lists such a stub where opening it lists something, as it
+        lists one the walk reaches, so the page and the arrows of its parent count it. Hidden by navigation, a stub is no way in."""
+        if not parents or access is None:
+            return []
+        # Read a window of stubs at a time, by key (`_KH_OPEN_STUBS_WINDOW`, the page budget of a browse's undecided children), and ask the
+        # check about each window: no statement or check call holds more, however many placeholder children the parents have.
+        window, after, opened = self._KH_OPEN_STUBS_WINDOW, "", []
+        while True:
+            page = await self._kh_v3_run(
+                "open_stubs", {"kh_page": parents, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_after": after, "kh_n": window},
+                transaction, hiding=hiding) or []
+            keys = [h.split("/", 1)[1] for h in page]
+            admitted = await self._kh_v3_admitted(keys, org_id=org_id, access=access, transaction=transaction)
+            opened += [h for h, k in zip(page, keys, strict=True) if k in admitted]
+            if len(page) < window:
+                return opened
+            after = keys[-1]
+
     async def _kh_v3_frontiers(
         self, handles: list[str], app_id: str, org_id: str, row_ctx: dict[str, Any], transaction: str | None, *, hiding: bool = True,
+        access: dict[str, Any] | None = None,
     ) -> dict[str, list[str]]:
         """The frontier (`_aql_frontier`) of each node of ``handles``, read from its own reach: what the check decides when it is opened. One
         statement for the rows that ask, apart from the page's, so that a page with none plans and runs no frontier."""
-        found = await self._kh_v3_run("frontier", {
-            "kh_page": handles, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"]}, transaction,
-            hiding=hiding)
-        return {f["h"]: f["kids"] for f in found}
+        def read(of: list[str], opened: list[str]) -> Awaitable[list[dict[str, Any]]]:
+            return self._kh_v3_run("frontier", {
+                "kh_page": of, "app_id": app_id, "org_id": org_id, "granted": row_ctx["granted"], "kh_scope": row_ctx["kh_scope"],
+                "kh_open": dict.fromkeys((k.split("/", 1)[1] for k in opened), True)}, transaction, hiding=hiding)
+
+        found = {f["h"]: f for f in await read(handles, [])}
+        # Where a node has a stub child no walk from the App reaches (`stubs`), the check is asked whether it opens it, and the frontier of those
+        # nodes is read again with the stubs it opens: a page whose nodes have none reads and asks nothing more.
+        again = [h for h, f in found.items() if f.get("stubs")]
+        opened = await self._kh_v3_open_stubs(again, app_id, org_id, row_ctx, access, transaction, hiding=hiding) if again else []
+        if opened:
+            found.update({f["h"]: f for f in await read(again, opened)})
+        return {h: f["kids"] for h, f in found.items()}
 
     async def _kh_v3_org_hides(self, org_id: str, transaction: str | None) -> bool:
         """Whether the organisation holds a live group that hides its children: where it does not, no node lies below one, and the listing's
@@ -22006,7 +22068,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             else:
                 pre, has_children = "", "true" if sidebar else "false"
             return f"""(
-                FOR kh_h IN {f"UNION_DISTINCT(kh_handles, {reached_stubs})" if stubs else "kh_handles"}
+                FOR kh_h IN {f"UNION_DISTINCT(kh_handles, {reached_stubs}, @kh_open_stubs)" if stubs else "kh_handles"}
                     FILTER STARTS_WITH(kh_h, "{collection}/")
                     FOR kh_n IN {collection}
                         FILTER kh_n._id == kh_h AND kh_n.orgId == @org_id
@@ -22456,7 +22518,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # The undecided children read the App and the grants as the step does (`_aql_opens_below_hidden`).
             step_body = queries[step].removeprefix("LET kh_opens = @kh_opens")
             queries[f"{step}_undecided"] = (f'LET kh_app = DOCUMENT("{apps}", @app_id) LET kh_opens = @kh_opens LET kh_walked = ({step_body})\n'
-                                            f"RETURN {{walked: kh_walked, undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
+                                            f"RETURN {{walked: kh_walked, stubs: {_aql_has_stub_child('DOCUMENT(@kh_frontier[0])')},"
+                                            f" undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
         # A browse answers a declared group's arrow exactly; a flatten reads arrows by the stricter rule.
         template = queries["enrich"]
         exact_row = template.replace("KH_ROW_FIELDS", ArangoHTTPProvider._kh_v3_row_aql(exact=True, hiding=hiding)).replace(
@@ -22500,9 +22563,27 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 LET node = DOCUMENT(kh_h)
                 FILTER node != null
                 LET kh_rfa = {_aql_row_from_app("node")}
-                RETURN {{h: kh_h, kids: {_aql_frontier("node", "kh_rfa", hiding=hiding)}}}
+                RETURN {{h: kh_h, kids: {_aql_frontier("node", "kh_rfa", hiding=hiding)}, stubs: {_aql_unreached_stub_child("node")}}}
             """
         queries["enrich_exact_stubs"] = stubs_pass.replace("KH_OWN_PATH", _aql_row_from_app("node"))
+        # The stub children of a page's parents that no walk from the App reaches (`_kh_v3_open_stubs`): the page asks the check whether it admits each as
+        # the start of a browse, as opening one does.
+        queries["open_stubs"] = f"""
+            LET kh_app = DOCUMENT("{apps}", @app_id)
+            LET kh_opens = {_AQL_APP_OPENS}
+            FOR kh_h IN @kh_page
+                LET kh_v = DOCUMENT(kh_h)
+                FILTER kh_v != null AND kh_v.hideChildren != true
+                FOR kh_sc, kh_sce IN 1..1 OUTBOUND kh_v {relations}
+                    FILTER kh_sce.relationshipType IN {_HIERARCHY_AQL} AND kh_sc.isPlaceholder == true AND kh_sc.isDeleted != true
+                        AND kh_sc._key > @kh_after AND kh_sc.orgId == @org_id AND {_aql_read_by_app("kh_sc")}
+                    {f'FILTER NOT {_aql_in_hidden_group("kh_sc", "os")} AND NOT {_aql_hidden_above("kh_sc", "os", from_depth=0)}' if hiding else ""}
+                    FILTER NOT {_aql_row_from_app("kh_sc")}
+                    COLLECT kh_k = kh_sc._key, kh_i = kh_sc._id
+                    SORT kh_k
+                    LIMIT @kh_n
+                    RETURN kh_i
+            """
         # A browse sidebar's record (`_kh_v3_slim_aql`): its arrow, the page row's own test read from the record's own reach (walked only for a
         # record with a hierarchy child), and whether, where that lists nothing, the check decides it on its frontier (`_kh_v3_settle_held_arrows`).
         kid = _aql_has_child("kh_sd")

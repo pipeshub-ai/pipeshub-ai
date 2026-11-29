@@ -922,6 +922,23 @@ grants: [[u, d], [u, S], [u, C]]
 gates: [[u, A]]
 """))
 
+# DECLMEMBERSTUB (not in KH_WORLDS: Neo4j's legacy browse does not list it, docs/knowledge-hub-browse.md; checked by its own tests): a stub under a declared group the viewer is granted, below a seed the walk from the App does not reach, filed in a declared group the viewer
+# cannot read, over a record that belongs to the granted one. The check admits the stub as the start of a browse, and opening it lists the record, so
+# the declared group lists the stub with an arrow, though no walk from the App reaches the stub and the browse rule does not pass it on.
+DECLMEMBERSTUB = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE}
+  - {id: p, kind: group, connector: A, rule: STRICT, parents: [A], belongs: [A]}
+  - {id: g, kind: group, connector: A, rule: OPEN, parents: [p], belongs: [A]}
+  - {id: x, kind: group, connector: A, rule: STRICT, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: d, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [g], inherits: [g], belongs: [g]}
+  - {id: s, kind: record, connector: A, rule: OPEN, placeholder: true, parents: [d], inherits: [d], belongs: [x]}
+  - {id: r, kind: record, connector: A, rule: RESTRICTED, parents: [s], belongs: [d]}
+grants: [[u, g], [u, d]]
+gates: [[u, A]]
+"""))
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,

@@ -34,10 +34,12 @@ from tests.permissions.kh_layer import (
     listing,
 )
 from tests.permissions.kh_layer import _Config as _KhConfig
+from tests.permissions.kh_stub_worlds import WORLDS as STUB_WORLDS
 from tests.permissions.kh_worlds import (
     APPCHAIN,
     CHAIN,
     CHAINLINK,
+    DECLMEMBERSTUB,
     DECLPAG,
     FOLDERSTUB,
     KH_WORLDS,
@@ -342,6 +344,26 @@ async def test_a_stub_is_listed_under_a_declaration_exactly_when_opening_it_list
     assert under_d is not None and ("s" in under_d) == bool(under_s), (under_d, under_s)
     assert under_d.get("s", False) == bool(under_s), (under_d, under_s)
     print(f"{kh_layer.name} STUBREACH: d lists {under_d}, s lists {under_s}")
+
+
+async def test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member(kh_layer) -> None:
+    """DECLMEMBERSTUB: d, a declared group u is granted below a seed, lists its stub s (filed in a group u cannot read) with an arrow, and opening s lists r."""
+    await kh_layer.preload([DECLMEMBERSTUB])
+    with bind(OrgContext((await kh_layer._ns(DECLMEMBERSTUB)).org, None, "job", "job:test", "t")):
+        bad = _bad(await check_world(kh_layer, DECLMEMBERSTUB, "declmemberstub", browse_apps=True))
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "d", "recordGroup") == {"s": True}
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "s", "record") == {"r": False}
+    assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("name", sorted(STUB_WORLDS))
+async def test_a_stub_only_the_check_opens_is_listed_exactly_where_opening_it_lists_something(kh_layer, name) -> None:
+    """the worlds of `tests/permissions/kh_stub_worlds.py` held to the oracle on PostgreSQL, in the state of the copy this layer is in."""
+    world = STUB_WORLDS[name]
+    await kh_layer.preload([world])
+    bad = _bad(await check(kh_layer, world, f"stub-{name}"))
+    assert not bad, f"{kh_layer.name}\n{_describe(bad)}"
+    assert kh_layer.not_ready == 0, "the world was refused as not copied"
 
 
 async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provider, pg_db) -> None:

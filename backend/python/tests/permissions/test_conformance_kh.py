@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -33,12 +34,16 @@ from .kh_layer import (
     refused_by_cap,
     world_part,
 )
+from .kh_stub_worlds import WORLDS as STUB_WORLDS
+from .kh_stub_worlds import many_stubs, stub_undecided_world
 from .kh_worlds import (
     APPSIDE,
+    ARROW,
     CAPSTUB,
     CROSSREACH,
     DECLDEEP,
     DECLHIDE,
+    DECLMEMBERSTUB,
     DECLPAG,
     DECLSTUB,
     DEEP_CHAIN,
@@ -130,6 +135,11 @@ def _assert_each_store(results: list[tuple[GraphCheckLayer, list[KhFinding] | Ex
         raise ExceptionGroup(f"{len(problems)} stores failed", problems)
     if problems:
         raise problems[0]
+
+
+def _legacy(layer: object) -> bool:
+    """Whether ``layer`` browses with Neo4j's opt-out legacy browse (``KH_BROWSE_MODE=legacy``)."""
+    return getattr(layer, "name", "") == "neo4j" and Neo4jProvider.kh_browse_mode() == "legacy"
 
 
 def _split(layer: object) -> bool:
@@ -657,6 +667,213 @@ async def test_generated_worlds_count_what_the_viewer_may_read(graph_layers, kin
             graph_layers, partial(check_worlds, worlds=worlds[mine.start:mine.stop], tag=f"{kind}-{seed}", first=mine.start))
         where = f"{{store}} {kind} seed {seed} worlds {mine.start}-{mine.stop - 1}"
         _assert_each_store(results, where, where)
+
+
+@pytest.mark.parametrize("window", [None, 1, "undecided"], ids=["default-window", "one-stub-window", "undecided-window-1"])
+async def test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member(graph_layers, monkeypatch, window) -> None:
+    """DECLMEMBERSTUB: d is a declared group u is granted, below a seed the walk from the App does not reach; its child s is a stub filed in a
+    group u cannot read, over r, a member of d. The check admits s as the start of a browse and opening it lists r, so d lists s with an arrow, on
+    every store (ArangoDB left it out: its stub candidates were only the stubs a walk from the App reaches). ``one-stub-window``: ArangoDB reads
+    and asks about those stubs a window at a time, so a window of one reads the page that is full and then the one after it."""
+    if window == "undecided":
+        # the window the browse reads its undecided children by, below the arrow sample: it cut a page whose handles carried no sort key
+        monkeypatch.setattr(IGraphDBProvider, "_KH_UNDECIDED_WINDOW_MAX", 1)
+    elif window is not None:
+        monkeypatch.setattr(ArangoHTTPProvider, "_KH_OPEN_STUBS_WINDOW", window)
+
+    async def run(layer: GraphCheckLayer) -> list[KhFinding]:
+        await layer.preload([DECLMEMBERSTUB])
+        try:
+            if _legacy(layer):
+                # The opt-out legacy browse reads a stub's way only from the walk from the App and the rule: a known divergence, pinned so that a
+                # change to it is seen (docs/knowledge-hub-browse.md, "Known divergences").
+                assert await children_of(layer, DECLMEMBERSTUB, "u", "d", "recordGroup") == {}
+                return []
+            assert await children_of(layer, DECLMEMBERSTUB, "u", "g", "recordGroup") == {"d": True}
+            assert await children_of(layer, DECLMEMBERSTUB, "u", "d", "recordGroup") == {"s": True}
+            assert await children_of(layer, DECLMEMBERSTUB, "u", "s", "record") == {"r": False}
+            return await check_world(layer, DECLMEMBERSTUB, "declmemberstub")
+        finally:
+            await layer.release([DECLMEMBERSTUB])
+
+    _assert_each_store(await on_every_store(graph_layers, run), "{store} declmemberstub", "{store}")
+
+
+# The listing a viewer must get from the worlds of `kh_stub_worlds` where the answer is certain on every store but legacy (viewer, node, parent type).
+STUB_EXPECT = {
+    "hiddenkids": [("u", "d", "recordGroup", {})],
+    "hidegroup": [("u", "d", "recordGroup", {})],
+    "delstub": [("u", "d", "recordGroup", {})],
+    "refusedstub": [("u", "s", "record", None)],
+    "stubchain": [("u", "d", "recordGroup", {"s1": True}), ("u", "s1", "record", {"s2": True}), ("u", "s2", "record", {"r": False})],
+}
+# What legacy may not do, whatever it leaves out: list a row the oracle refuses.
+OVER = {"over", "browse_extra"}
+
+
+@pytest.mark.parametrize("window", [None, 1, 3], ids=["default-window", "window-1", "window-3"])
+@pytest.mark.parametrize("name", sorted(STUB_WORLDS))
+async def test_a_stub_only_the_check_opens_is_listed_exactly_where_opening_it_lists_something(graph_layers, monkeypatch, name, window) -> None:
+    """ten worlds around the stubs a browse of a declared group opens only because the check admits them as a start: every real child hidden
+    (no way in), navigation hiding the stub, a deleted stub, a stub also reached by a walk from the App (one row), a chain of stubs, a stub the check
+    refuses as a start, second viewers with less access, a stub of another connector, and ten stubs over four members read ``window`` at a time. Each
+    world is held to the oracle on every store (a row the oracle refuses or a stub with nothing readable below it fails); legacy is held to no
+    over-admit alone."""
+    if window is not None:
+        monkeypatch.setattr(ArangoHTTPProvider, "_KH_OPEN_STUBS_WINDOW", window)
+    world = STUB_WORLDS[name]
+
+    async def run(layer: GraphCheckLayer) -> list[KhFinding]:
+        await layer.preload([world])
+        try:
+            if _legacy(layer):
+                return [f for f in await check_world(layer, world, f"stub-{name}") if f.kind in OVER]
+            for viewer, node, parent_type, want in STUB_EXPECT.get(name, []):
+                assert await children_of(layer, world, viewer, node, parent_type) == want, (layer.name, node, want)
+            if name == "many10":
+                rows = await browse_pages(layer, world, "u", "d", "recordGroup", 3)
+                ns = await layer._ns(world)
+                assert sorted((ns.local(i.id), bool(i.hasChildren)) for i in rows[0]) == [(f"s{i:04d}", True) for i in (1, 4, 8, 9)], layer.name
+            return await check_world(layer, world, f"stub-{name}")
+        finally:
+            await layer.release([world])
+
+    _assert_each_store(await on_every_store(graph_layers, run), "{store} " + name, "{store} " + name)
+
+
+async def test_a_folder_with_more_stubs_than_a_window_reads_and_asks_a_window_at_a_time(graph_layers, monkeypatch) -> None:
+    """No fixed cap: d holds 2005 stubs, every third over a member of d. Every `open_stubs` statement and every batch-check call on ArangoDB
+    holds at most the window (`_KH_OPEN_STUBS_WINDOW`), and the browse lists each admitted stub once, with its arrow."""
+    members = set(range(0, 2005, 3))
+    world = many_stubs(2005, members)
+    statements: list[tuple[int, int]] = []
+    checked: list[int] = []
+    real_run, real_admitted = ArangoHTTPProvider._kh_v3_run, ArangoHTTPProvider._kh_v3_admitted
+
+    async def run_spy(self, name, bind, *a, **k):
+        out = await real_run(self, name, bind, *a, **k)
+        if name == "open_stubs":
+            statements.append((bind["kh_n"], len(out)))
+        return out
+
+    async def admitted_spy(self, ids, **k):
+        ids = list(ids)
+        checked.append(len(ids))
+        return await real_admitted(self, ids, **k)
+
+    monkeypatch.setattr(ArangoHTTPProvider, "_kh_v3_run", run_spy)
+    monkeypatch.setattr(ArangoHTTPProvider, "_kh_v3_admitted", admitted_spy)
+    for layer in graph_layers:
+        if _legacy(layer):
+            continue
+        await layer.preload([world])
+        try:
+            rows = await browse_pages(layer, world, "u", "d", "recordGroup", 50)
+            assert rows is not None, layer.name
+            ns = await layer._ns(world)
+            ids = [ns.local(i.id) for i in rows[0]]
+            assert len(ids) == len(set(ids)), (layer.name, "a row twice")
+            assert sorted(ids) == sorted(f"s{i:04d}" for i in members), (layer.name, len(ids), len(members))
+            assert all(bool(i.hasChildren) for i in rows[0]), layer.name
+            if layer.name == "arango":
+                window = ArangoHTTPProvider._KH_OPEN_STUBS_WINDOW
+                assert statements and all(n == window and got <= window for n, got in statements), statements[:5]
+                assert max(checked) <= window, max(checked)
+        finally:
+            await layer.release([world])
+            statements.clear()
+            checked.clear()
+
+
+@pytest.mark.parametrize(("n", "most", "page"), [(3, 1, 7), (3, 2, 2), (250, None, 50), (2100, None, 100), (450, 300, 100)],
+                         ids=["3-window1", "3-window2", "250-default", "2100-default", "450-window300"])
+async def test_the_undecided_children_of_a_stub_are_listed_once_across_a_window(graph_layers, monkeypatch, n, most, page) -> None:
+    """opening a stub whose ``n`` children the rules leave to the check lists each once and counts each once, across the undecided window
+    (`_KH_UNDECIDED_WINDOW_MAX`), including a window below the arrow sample (`_KH_UNDECIDED_MAX`: it cut a page whose handles carried no sort key)."""
+    if most is not None:
+        monkeypatch.setattr(IGraphDBProvider, "_KH_UNDECIDED_WINDOW_MAX", most)
+    world = stub_undecided_world(n)
+    for layer in graph_layers:
+        if _legacy(layer):
+            continue
+        await layer.preload([world])
+        try:
+            got = await browse_pages(layer, world, "u", "s", "record", page)
+            assert got is not None, layer.name
+            ns = await layer._ns(world)
+            ids = [ns.local(i.id) for i in got[0]]
+            assert len(ids) == len(set(ids)), (layer.name, "a row twice")
+            assert sorted(ids) == [f"r{i:04d}" for i in range(n)], (layer.name, len(ids))
+            assert set(got[1]) == {n} and set(got[2]) == {n}, (layer.name, sorted(set(got[1])), sorted(set(got[2])))
+        finally:
+            await layer.release([world])
+
+
+# The statements and batch checks of one warm ArangoDB browse (`execute_aql` and `check_access` calls), (world, node, parent type): (statements,
+# checks). Measured with the stub lookups (before them: 17 and 1 in the three worlds with a stub, 20 and 2 with none): the first three
+# hold a stub child, so the lookups run (a statement for the page and for the frontier, and a check for what they find); the fourth has none,
+# so they are skipped and the count is the one it had before them. Two statements of headroom, so that an extra one is seen, not a few.
+ARANGO_BROWSE_BUDGET = {
+    "refusedstub-d": (STUB_WORLDS["refusedstub"], "d", "recordGroup", (24, 2)),
+    "hiddenkids-d": (STUB_WORLDS["hiddenkids"], "d", "recordGroup", (31, 3)),
+    "declmemberstub-d": (DECLMEMBERSTUB, "d", "recordGroup", (27, 2)),
+    "nostub-arrow-g": (ARROW, "g", "recordGroup", (20, 2)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(ARANGO_BROWSE_BUDGET))
+async def test_an_arangodb_browse_costs_no_more_statements_and_checks_than_its_budget(graph_layers, monkeypatch, case) -> None:
+    """the stub lookups (`_kh_v3_open_stubs`) are a statement per page and per frontier and a check per window. A browse with no stub child
+    skips them (one flag in the statements it already runs); one with stubs stays within the measured budget, so the cost cannot grow unseen."""
+    world, node, parent_type, (max_statements, max_checks) = ARANGO_BROWSE_BUDGET[case]
+    for layer in graph_layers:
+        if layer.name != "arango":
+            continue
+        calls = {"statements": 0, "checks": 0}
+        http = layer._provider.http_client
+        real_execute, real_check = http.execute_aql, ArangoHTTPProvider.check_access
+
+        async def execute_spy(*a, _real=real_execute, **k):
+            calls["statements"] += 1
+            return await _real(*a, **k)
+
+        async def check_spy(self, *a, _real=real_check, **k):
+            calls["checks"] += 1
+            return await _real(self, *a, **k)
+
+        await layer.preload([world])
+        try:
+            await browse_pages(layer, world, "u", node, parent_type)       # warm: schema, plans, the shared reads
+            monkeypatch.setattr(http, "execute_aql", execute_spy)
+            monkeypatch.setattr(ArangoHTTPProvider, "check_access", check_spy)
+            await browse_pages(layer, world, "u", node, parent_type)
+            monkeypatch.undo()
+            assert calls["statements"] <= max_statements and calls["checks"] <= max_checks, (case, calls, (max_statements, max_checks))
+        finally:
+            monkeypatch.undo()
+            await layer.release([world])
+
+
+async def test_the_world_seed_80413_made_for_the_stub_under_a_declared_group_is_listed(graph_layers) -> None:
+    """Regression: world 24 of the adversarial generator at seed 80413 (viewer u2), the world that found the under-admit: a stub A-c17 under a
+    declared group A-c16 below a seed. It is checked on every store, whatever seed the run uses. Legacy leaves the stub out (the documented
+    divergence): there that one finding is the whole answer."""
+    world = gen.generate("adversarial", 80413, 50)[24]
+    assert world.node("A-c17").placeholder and world.node("A-c16").model == "RECORD_GROUP_LEVEL", "the generator no longer makes world 24 of seed 80413"
+
+    async def run(layer: GraphCheckLayer) -> list[KhFinding]:
+        await layer.preload([world])
+        try:
+            found = await check_world(layer, world, "adversarial-80413-24")
+            if _legacy(layer):
+                known = [f for f in found if f.kind == "browse_gap" and "the stub A-c17" in f.detail]
+                assert len(known) == 1 and not [f for f in _bad(found) if f not in known], _describe(_bad(found))
+                return []
+            return found
+        finally:
+            await layer.release([world])
+
+    _assert_each_store(await on_every_store(graph_layers, run), "{store} world 24 of seed 80413", "{store} world 24 of seed 80413")
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

@@ -83,11 +83,13 @@ class _Hub:
             "enrich": [{"i": 0, "row": row}],
             "enrich_exact": [{"i": 0, "row": {**row, "khStub": True, "khAsk": True}}],
             # the frontier of a row whose rules list nothing, read apart
-            "frontier": [{"h": "records/r1", "kids": ["k1"]}],
+            "frontier": [{"h": "records/r1", "kids": ["k1"], "stubs": True}],
+            # a stub child no walk from the App reaches, which the check is asked about (`_kh_v3_open_stubs`)
+            "open_stubs": ["records/s9"],
             "enrich_exact_stubs": [{"i": 0, "hasChildren": False}],
             # one hop of a browse's rules and the children they leave undecided, in one statement
-            "step_app_undecided": [{"walked": ["records/r1"], "undecided": ["records/u1"]}],
-            "step_browse_undecided": [{"walked": ["records/r3"], "undecided": ["records/u1"]}],
+            "step_app_undecided": [{"walked": ["records/r1"], "undecided": ["records/u1"], "stubs": True}],
+            "step_browse_undecided": [{"walked": ["records/r3"], "undecided": ["records/u1"], "stubs": True}],
             "check:targets": [target],
             "check:seeds": [{"node": "p1", "seed": "s2"}],
             "slim": [["records/r1", "record", "a"]],
