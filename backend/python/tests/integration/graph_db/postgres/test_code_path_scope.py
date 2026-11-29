@@ -289,5 +289,6 @@ async def test_both_scoped_lookups_read_the_code_files_by_the_path_index(pg_prov
         await con.close()
 
 
-async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider) -> None:
-    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip)
+@pytest.mark.parametrize("how", ["batch_upsert_nodes", "batch_update_nodes", "update_node"])
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how)

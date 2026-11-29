@@ -4496,6 +4496,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         {_AQL_CODE_FILE_SCOPE}
                         RETURN 1
                 """, {"@collection": collection, "@code_files": CollectionNames.CODE_FILES.value, "key": key, "updates": updates}, txn_id=transaction)
+                if done:
+                    await self._stamp_repo_keys_of([key], transaction)
                 return bool(done)
             return await self.http_client.update_document(collection, key, updates, txn_id=transaction) is not None
         except Exception:
@@ -4641,6 +4643,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 """
                 bind_vars["@code_files"] = CollectionNames.CODE_FILES.value
             result = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=transaction)
+            if result and collection == CollectionNames.RECORDS.value and (changed := _scope_changed_keys(arango_nodes)):
+                await self._stamp_repo_keys_of(changed, transaction)
 
             # Check if all updates succeeded
             if result and isinstance(result, list):

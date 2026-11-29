@@ -283,5 +283,6 @@ async def test_both_scoped_lookups_use_an_index_on_the_path(arango) -> None:
             assert "IndexNode" in kinds and "EnumerateCollectionNode" not in kinds, (where, kinds)
 
 
-async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(arango) -> None:
-    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org))
+@pytest.mark.parametrize("how", ["batch_upsert_nodes", "batch_update_nodes", "update_node"])
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(arango, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org), how)

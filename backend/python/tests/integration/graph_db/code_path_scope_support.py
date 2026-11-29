@@ -330,7 +330,7 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
         assert found == {1: [world["records"][1]], 2: [world["records"][2]]}, (org, found)
 
 
-async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBProvider, logger: Any, strip: Any, how: str = "batch_upsert_nodes") -> None:  # noqa: ANN401
     """A group an older build wrote has no ``repoKey``. When the current build then writes a code record into it (after the store settled), the same
     write stamps the key of the group and of its parent, so a repo-by-name lookup finds the file: no later backfill is needed."""
     import uuid as _uuid
@@ -344,7 +344,12 @@ async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBP
     code_group = world["groups"][1][1]
     with for_org(org, job="code-path-scope-test"):
         doc = await g.get_document(world["records"][1], "records")          # the current build writes the record again
-        await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
+        if how == "batch_update_nodes":
+            await g.batch_update_nodes([{"id": world["records"][1], "connectorId": connector, "recordGroupId": code_group}], "records")
+        elif how == "update_node":
+            await g.update_node(world["records"][1], "records", {"connectorId": connector, "recordGroupId": code_group})
+        else:
+            await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
         found = {name: await records_at(g, org, connector, world, name) for name in ("acme/repo1", "repo1")}
         groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", list(world["groups"][1]), raise_on_error=True)}
     assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
