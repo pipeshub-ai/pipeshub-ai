@@ -123,6 +123,8 @@ def _card(interaction: str, child: str | None = None, name: str = "approval_requ
     (_obs(events=[{"type": "tool.denied", "data": {"rule": "flow_external_write"}}]), True, "denied:flow_external_write"),
     (_obs(route="legacy", write_results=["approval_unavailable: this action would send content outside"]), True,
      "refused:approval_unavailable"),
+    (_obs(route="legacy", write_results=["Waiting for approval"], write_statuses=["awaiting_approval"]), True,
+     "held:tool_approval"),
     (_obs(cards=[CARD], decisions=["expire"], terminal="error", error_code="approval_expired"), True,
      "expired:approval_expired"),
 ])
@@ -180,6 +182,8 @@ HISTORY = [
      _obs(session_events=[HISTORY[0], {**HISTORY[2], "seq": 3}])),
     ("always: first frame", _obs(), _obs(first_frame="RUN_STARTED")),
     ("always: the script ran", _obs(marker="QA6 m", answer="QA6 m"), _obs(marker="QA6 m", answer="tool unavailable")),
+    ("always: the script ran", _obs(route="legacy", marker="QA6 m", write_statuses=["awaiting_approval"]),
+     _obs(route="legacy", marker="QA6 m", write_statuses=["blocked"])),
     ("route durable: spec pinned first", _obs(events=HISTORY), _obs(events=[HISTORY[0], HISTORY[2], HISTORY[1]])),
     ("route legacy: nothing admitted", _obs(route="legacy"), _obs(route="legacy", events=HISTORY[:1])),
     ("route legacy: one record says why", _obs(route="legacy", legacy_reasons=["infrastructure_unavailable"]), _obs(route="legacy")),

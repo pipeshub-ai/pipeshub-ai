@@ -14,7 +14,7 @@ from typing import Any
 
 from harness_core.contracts.generated.enums import HOLD_RULES, RULE_LAYERS
 from matrix import Expected
-from observe import Observation, Observed, observed, pinned_specs, spawned
+from observe import AWAITING_APPROVAL, Observation, Observed, observed, pinned_specs, spawned
 from plan import ROLE_KEY, RowPlan
 
 Json = dict[str, Any]
@@ -62,8 +62,11 @@ def _finished_with_result(_plan: RowPlan, obs: Observation) -> list[str]:
 
 
 def _scripted_answer(_plan: RowPlan, obs: Observation) -> list[str]:
-    """A turn that finished is the script's turn: its answer is the script's, not a step that lost the script."""
+    """A turn that finished is the script's turn: its answer is the script's, not a step that lost the script. A turn
+    today's loop parked on its approval gate's card has not answered yet: the script goes on once the card is."""
     if obs.terminal != "finished" or not obs.marker or obs.marker in obs.answer:
+        return []
+    if AWAITING_APPROVAL in obs.write_statuses:
         return []
     return [f"the answer is {obs.answer[:80]!r}, not the script's ({obs.marker})"]
 

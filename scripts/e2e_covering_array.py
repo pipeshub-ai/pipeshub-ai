@@ -49,6 +49,10 @@ CANDIDATES = 40
 AGENT_DURABLE = routing_table.e2e_modes(kind="agent")
 ENGINE_MODES = routing_table.e2e_engine_modes()
 SINKS = {"mcp", "toolset"}
+# Main's per-tool approval rules (app/agents/agent_loop/tool_approvals.py `_STARTING_RULES`, MCP #4003): where nobody
+# set a tool's rule, an MCP tool's write asks the person and a toolset's runs. On today's loop the web app's turn
+# (the lane's, driver.WEB_CLIENT) holds such a call on that gate's own card and parks the turn, which no row answers.
+ASKING_WRITES = {"mcp"}
 # A conversation grant is held to the destination a call names (UX1, app/harness/flow_destination.py): the toolset's
 # write names its project; the fake MCP server's write names none, so its card offers "Allow once" only.
 DESTINATION_FAMILIES = {"toolset"}
@@ -119,8 +123,11 @@ def oracle(r: dict) -> dict:
         outcome, effects = "answered", 0
     elif child_refused(r):
         outcome, effects = f"denied:{CHILD_MODEL_REFUSAL}", 0
+    elif route == "legacy" and r["flow_guard"] != "off":
+        # The flow guard refuses before main's approval gate can hold the call (flow_guard.build_legacy_flow_guard).
+        outcome, effects = "refused:approval_unavailable", 0
     elif route == "legacy":
-        outcome, effects = ("refused:approval_unavailable", 0) if r["flow_guard"] != "off" else ("written", 1)
+        outcome, effects = ("held:tool_approval", 0) if r["tool_family"] in ASKING_WRITES else ("written", 1)
     elif r["flow_guard"] == "org_deny":
         outcome, effects = "denied:flow_external_write", 0
     elif not prompt_expected(r):
