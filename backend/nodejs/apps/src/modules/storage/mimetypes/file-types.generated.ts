@@ -237,5 +237,32 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'yml',
 ];
 
+// Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`).
+export const CHAT_ATTACHMENT_MIME_TO_CANONICAL: Readonly<
+  Record<string, string>
+> = {
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation+xml':
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint': 'application/vnd.ms-powerpoint',
+  'application/x-mspowerpoint': 'application/vnd.ms-powerpoint',
+  'application/powerpoint': 'application/vnd.ms-powerpoint',
+  'application/x-ppt': 'application/vnd.ms-powerpoint',
+  'zz-application/zz-winassoc-ppt': 'application/vnd.ms-powerpoint',
+};
+
+export const CHAT_ATTACHMENT_EXTENSION_TO_MIME: Readonly<
+  Record<string, string>
+> = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+};
+
+export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 26214400,
+  'application/vnd.ms-powerpoint': 26214400,
+};
+
 export const CONTENT_SHA256 =
-  '5d46a4fb688efcac075a7d8f6d3db19b7d90a50babbf0c9be209ca77025aae2a';
+  '8ca06f8792973cb15d9099a3c5fa8f46e1deecb9d4f5f49891f1c71265ff2cd2';

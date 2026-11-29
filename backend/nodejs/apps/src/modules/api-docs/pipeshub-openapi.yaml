@@ -13080,7 +13080,7 @@ components:
         parseMode:
           type: string
           minLength: 1
-          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`).
+          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`, `presentation` for a .pptx or .ppt).
         ocrMode:
           type: string
           minLength: 1
@@ -52021,10 +52021,12 @@ paths:
       summary: Upload chat attachments (assistant)
       description: |
         Multipart upload of files for the assistant chat UI: PDF, JPEG, PNG, plain text,
-        Markdown/MDX, DOCX, XLSX, CSV or TSV (the MIME types listed on `files`).
+        Markdown/MDX, DOCX, XLSX, PowerPoint (PPTX, PPT), CSV or TSV (the MIME types listed on `files`).
         The gateway checks each file's declared MIME type, then forwards a JSON payload to the
-        query service at `POST /api/v1/chat/attachments/upload`. **Multer** enforces at most **10**
-        files and **5 MiB** per file (oversized requests fail before the handler runs).
+        query service at `POST /api/v1/chat/attachments/upload`. At most **10** files; a
+        presentation may be up to **25 MiB** and any other file up to **5 MiB**, and one upload
+        carries at most **50 MiB** in all (larger requests fail before the handler runs). If the
+        client disconnects, the upload is cancelled and nothing is kept.
 
         Form fields: required file part(s) named **`files`**; optional text field **`conversationId`**
         (existing thread id, or omit / leave empty for uploads not yet tied to a conversation).
@@ -52060,7 +52062,11 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
                   items:
                     type: string
                     format: binary
@@ -52080,17 +52086,36 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A presentation is refused before it is stored, judged by its bytes rather than its name,
+            when it is not a PowerPoint file, is password-protected, has more than 200 slides, or is
+            damaged; where LibreOffice is not installed a `.ppt` is refused with advice to save it as
+            `.pptx`. The `detail` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/UploadTooLarge'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now. Nothing is kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or presentation that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
           content:
             application/json:
               schema:
@@ -60447,7 +60472,8 @@ paths:
       summary: Upload agent chat attachments
       description: |
         Multipart upload of chat attachment files (the MIME types listed on `files`) for
-        agent chat: up to 10 files, 5 MiB each. Proxies to the AI backend. Optional
+        agent chat: up to 10 files, 5 MiB each (25 MiB for a presentation, 50 MiB per upload in all).
+        Proxies to the AI backend; a client that disconnects cancels the upload. Optional
         `conversationId` associates uploads with an existing agent thread.
       operationId: uploadAgentConversationChatAttachments
       x-pipeshub-sdk: true
@@ -60487,7 +60513,11 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
                   items:
                     type: string
                     format: binary
@@ -60508,17 +60538,36 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A presentation is refused before it is stored, judged by its bytes rather than its name,
+            when it is not a PowerPoint file, is password-protected, has more than 200 slides, or is
+            damaged; where LibreOffice is not installed a `.ppt` is refused with advice to save it as
+            `.pptx`. The `detail` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/UploadTooLarge'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now. Nothing is kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or presentation that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
           content:
             application/json:
               schema:

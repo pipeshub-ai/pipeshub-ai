@@ -13,6 +13,8 @@ export const SUPPORTED_FILE_TYPES = [
   'MD',
   'DOCX',
   'XLSX',
+  'PPTX',
+  'PPT',
   'CSV',
 ] as const;
 
@@ -25,6 +27,12 @@ export const ACCEPTED_MIME_TYPES: Record<string, string> = {
   'text/markdown': 'MD',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPTX',
+  'application/vnd.ms-powerpoint': 'PPT',
+  // What some browsers and apps label a .ppt with; the server stores it as application/vnd.ms-powerpoint.
+  'application/x-mspowerpoint': 'PPT',
+  'application/powerpoint': 'PPT',
+  'application/x-ppt': 'PPT',
   'text/csv': 'CSV',
   'text/tab-separated-values': 'CSV',
 };
@@ -39,6 +47,8 @@ export const ACCEPTED_EXTENSIONS = [
   'md',
   'docx',
   'xlsx',
+  'pptx',
+  'ppt',
   'csv',
   'tsv',
 ] as const;
@@ -50,11 +60,28 @@ export const PASTE_MIME_TO_EXT: Record<string, string> = {
   'image/jpg': 'jpg',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-powerpoint': 'ppt',
   'text/csv': 'csv',
   'text/tab-separated-values': 'tsv',
   'text/plain': 'txt',
   'text/markdown': 'md',
 };
+
+/** Maximum size of one attachment that is not a presentation (5 MB). */
+export const ATTACHMENT_DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** A presentation carries its pictures and fonts, so it may be larger: the server's cap for .pptx and .ppt. */
+export const PRESENTATION_MAX_BYTES = 25 * 1024 * 1024;
+
+const PRESENTATION_TYPES = new Set<string>(['PPTX', 'PPT']);
+
+/** The largest an attachment of this file's type may be, as the server enforces it. */
+export function attachmentMaxBytes(file: Pick<File, 'type' | 'name'>): number {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const label = ACCEPTED_MIME_TYPES[file.type] ?? ext.toUpperCase();
+  return PRESENTATION_TYPES.has(label) ? PRESENTATION_MAX_BYTES : ATTACHMENT_DEFAULT_MAX_BYTES;
+}
 
 export function isFileTypeSupported(file: Pick<File, 'type' | 'name'>): boolean {
   if (Object.keys(ACCEPTED_MIME_TYPES).includes(file.type)) return true;

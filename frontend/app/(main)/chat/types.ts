@@ -4,6 +4,7 @@ import type { CitationMaps, StreamingCitationData } from "./components/message-a
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import {
   ACCEPTED_MIME_TYPES,
+  ATTACHMENT_DEFAULT_MAX_BYTES,
   SUPPORTED_FILE_TYPES,
 } from "./utils/attachment-file-types";
 import type { CutShortReason, InteractionDecision, RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
@@ -542,8 +543,8 @@ export interface AttachmentRef {
 export const CHAT_ATTACHMENT_ACCEPTED_MIMETYPES =
   Object.keys(ACCEPTED_MIME_TYPES);
 
-/** Maximum file size for a single chat attachment (5 MB). */
-export const CHAT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+/** Maximum size of a chat attachment that is not a presentation (5 MB); see `attachmentMaxBytes`. */
+export const CHAT_ATTACHMENT_MAX_BYTES = ATTACHMENT_DEFAULT_MAX_BYTES;
 
 /** Maximum number of attachments per message. */
 export const CHAT_ATTACHMENT_MAX_FILES = 10;

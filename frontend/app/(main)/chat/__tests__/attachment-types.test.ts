@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { isFileTypeSupported } from '../utils/attachment-file-types';
+import {
+  ACCEPTED_EXTENSIONS,
+  ACCEPTED_MIME_TYPES,
+  PRESENTATION_MAX_BYTES,
+  SUPPORTED_FILE_TYPES,
+  attachmentMaxBytes,
+  isFileTypeSupported,
+} from '../utils/attachment-file-types';
 
 function makeFile(name: string, type: string): Pick<File, 'type' | 'name'> {
   return { name, type };
@@ -28,9 +35,44 @@ describe('isFileTypeSupported', () => {
     expect(isFileTypeSupported(makeFile('report.docx', ''))).toBe(true);
   });
 
-  it('rejects unsupported legacy types (.doc / .xls / .ppt)', () => {
+  it('rejects unsupported legacy types (.doc / .xls)', () => {
     expect(isFileTypeSupported(makeFile('legacy.doc', 'application/msword'))).toBe(false);
     expect(isFileTypeSupported(makeFile('legacy.xls', 'application/vnd.ms-excel'))).toBe(false);
-    expect(isFileTypeSupported(makeFile('deck.pptx', ''))).toBe(false);
+  });
+
+  it('accepts .pptx and .ppt by MIME type, by an alias, and by extension when MIME is empty', () => {
+    const pptx = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    expect(isFileTypeSupported(makeFile('deck.pptx', pptx))).toBe(true);
+    expect(isFileTypeSupported(makeFile('deck.ppt', 'application/vnd.ms-powerpoint'))).toBe(true);
+    expect(isFileTypeSupported(makeFile('deck.ppt', 'application/x-mspowerpoint'))).toBe(true);
+    expect(isFileTypeSupported(makeFile('deck.pptx', ''))).toBe(true);
+    expect(isFileTypeSupported(makeFile('OLD.PPT', ''))).toBe(true);
+  });
+
+  it('still rejects macro decks, shows and Keynote', () => {
+    expect(isFileTypeSupported(makeFile('macro.pptm', ''))).toBe(false);
+    expect(isFileTypeSupported(makeFile('talk.key', ''))).toBe(false);
+    expect(
+      isFileTypeSupported(makeFile('macro.pptm', 'application/vnd.ms-powerpoint.presentation.macroEnabled.12')),
+    ).toBe(false);
+  });
+
+  it('lists PowerPoint in the picker accept list and the supported types the toast names', () => {
+    const accept = [...Object.keys(ACCEPTED_MIME_TYPES), ...ACCEPTED_EXTENSIONS.map((ext) => `.${ext}`)];
+    expect(accept).toContain('.pptx');
+    expect(accept).toContain('.ppt');
+    expect(accept).toContain('application/vnd.ms-powerpoint');
+    expect(SUPPORTED_FILE_TYPES).toContain('PPTX');
+    expect(SUPPORTED_FILE_TYPES).toContain('PPT');
+  });
+});
+
+describe('attachmentMaxBytes', () => {
+  it('lets a presentation be 25 MB and keeps every other file at 5 MB', () => {
+    expect(PRESENTATION_MAX_BYTES).toBe(25 * 1024 * 1024);
+    expect(attachmentMaxBytes(makeFile('deck.pptx', ''))).toBe(25 * 1024 * 1024);
+    expect(attachmentMaxBytes(makeFile('deck', 'application/vnd.ms-powerpoint'))).toBe(25 * 1024 * 1024);
+    expect(attachmentMaxBytes(makeFile('report.pdf', 'application/pdf'))).toBe(5 * 1024 * 1024);
+    expect(attachmentMaxBytes(makeFile('notes.txt', ''))).toBe(5 * 1024 * 1024);
   });
 });

@@ -31,3 +31,28 @@ def test_the_python_pptx_the_chat_reader_imports_is_in_the_runtime_lock() -> Non
 
     assert re.search(r"^python-pptx==\d", lock, re.MULTILINE)
     assert re.search(r"^docling==\d", lock, re.MULTILINE)
+
+
+_REPO = Path(file_types.__file__).resolve().parents[4]
+
+
+def test_the_composer_accepts_every_registry_chat_type_by_mime_and_extension() -> None:
+    """The browser's allowlist is hand-kept (the frontend cannot import the registry): it must name each type."""
+    source = (_REPO / "frontend/app/(main)/chat/utils/attachment-file-types.ts").read_text()
+    for ft in file_types.chat_attachment_types():
+        assert f"'{ft.mimes[0]}'" in source, ft.mimes[0]
+        for ext in ft.extensions:
+            assert f"'{ext}'" in source, ext
+
+
+def test_both_upload_operations_in_the_spec_list_every_registry_chat_type() -> None:
+    import yaml
+
+    spec = yaml.safe_load((_REPO / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text())
+    operations = {
+        op.get("operationId"): op for path in spec["paths"].values() for op in path.values() if isinstance(op, dict)
+    }
+    for operation_id in ("uploadConversationChatAttachments", "uploadAgentConversationChatAttachments"):
+        files = operations[operation_id]["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]["files"]
+        for ft in file_types.chat_attachment_types():
+            assert f"`{ft.mimes[0]}`" in files["description"], (operation_id, ft.mimes[0])
