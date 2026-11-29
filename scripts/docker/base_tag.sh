@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Content hash for the base images. The hash covers Dockerfile.base, the
-# Python lockfile and pyproject.toml, and nothing else: an application-code
-# change must not move these tags.
+# hashed Python locks python-deps installs, their installer and pyproject.toml,
+# and nothing else: an application-code change must not move these tags.
 set -euo pipefail
 
 ROOT="${BASE_TAG_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -16,8 +16,11 @@ from pathlib import Path
 root = Path(os.environ["BASE_TAG_ROOT"])
 files = (
     "Dockerfile.base",
-    "backend/python/uv.lock",
     "backend/python/pyproject.toml",
+    "backend/python/requirements/install.sh",
+    "backend/python/requirements/build.lock",
+    "backend/python/requirements/runtime.lock",
+    "backend/python/requirements/vcs.lock",
 )
 digest = hashlib.sha256()
 for rel in files:

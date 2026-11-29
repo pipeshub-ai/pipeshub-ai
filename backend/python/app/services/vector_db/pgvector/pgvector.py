@@ -11,7 +11,7 @@ import asyncio
 import dataclasses
 import time
 import uuid
-from datetime import UTC, datetime
+import weakref
 from typing import TYPE_CHECKING
 
 import asyncpg
@@ -63,6 +63,7 @@ from app.services.vector_db.pgvector.errors import (
     OrgRequired,
     PgVectorError,
     PgVectorUnsupportedError,
+    SearchBusy,
     SpaceMismatch,
     classify_pg_search_error,
 )
@@ -72,6 +73,7 @@ from app.services.vector_db.pgvector.sampler import Sample, Sampler
 from app.services.vector_db.pgvector.scope import (
     ambient_or_required,
     ambient_org,
+    current_statement_timeout_ms,
     org_scope,
     require_org,
 )
@@ -80,6 +82,9 @@ from app.services.vector_db.pgvector.visibility import Scope, scope_of
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from datetime import datetime
+
     from app.config.configuration_service import ConfigurationService
     from app.core.db import KernelDB, Tx
 
@@ -97,6 +102,20 @@ _CAPABILITIES = VectorDBCapabilities(
 MAX_SEARCH_LIMIT = 1000   # results one request asks for at most; a leg is twice that many rows, as the prefetch of the other providers
 _MAX_LEG = 2 * MAX_SEARCH_LIMIT
 MAX_SCROLL_LIMIT = 10_000   # rows one scroll page returns at most: the ceiling the other backends have (OpenSearch caps a page at 10,000)
+# The legs of a search run together, a pooled connection each. Per database and event loop (each loop has its own pool, and providers built
+# per call share one database), at most pool_max // 2 searches run their legs at once: the others wait here, before their budgets start,
+# instead of running out of time waiting for a connection inside them (which answered busy or degraded under load).
+_LEG_GATES: weakref.WeakKeyDictionary[KernelDB, weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _leg_gate(db: KernelDB) -> asyncio.Semaphore:
+    loops = _LEG_GATES.setdefault(db, weakref.WeakKeyDictionary())
+    loop = asyncio.get_running_loop()
+    if (gate := loops.get(loop)) is None:
+        gate = loops[loop] = asyncio.Semaphore(max(1, db.cfg.pool_max // 2))
+    return gate
+
+
 UNKNOWN_MODEL = "unknown"      # the model name of a space adopted from points that do not name theirs
 
 
@@ -199,6 +218,8 @@ class PgVectorService(IVectorDBService):
                 task.cancel()
             if self._sampler is not None:
                 await self._sampler.close()
+            if self._sizer is not None:
+                self._sizer.close()
             self._sizer = self._sampler = None
             if self._own_placement:
                 self.placement, self._own_placement = None, False
@@ -238,6 +259,16 @@ class PgVectorService(IVectorDBService):
     async def orgs_of_virtual_records(self, virtual_record_ids: list[str]) -> dict[str, set[str]] | None:
         _, catalog = self._assert_connected()
         return await catalog.orgs_of_vrids(virtual_record_ids)
+
+    async def other_orgs_hold_virtual_record(self, virtual_record_id: str, org_id: str) -> bool:
+        """A vetted function answers it (true or false, never which org): a scroll here reads one org only."""
+        db, _ = self._assert_connected()
+
+        async def read(tx: Tx) -> bool:
+            return await tx.fetchval("/* pipeshub:pgvector.vrid_held_elsewhere */ SELECT retrieval.vrid_held_elsewhere($1)", virtual_record_id)
+
+        with org_scope(org_id):
+            return bool(await db.run(read, custom_plan=True))
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_pg_search_error(error)
@@ -312,7 +343,10 @@ class PgVectorService(IVectorDBService):
         space = await catalog.active_space(org, real_time=True) if org else None
         if space is None:
             return VectorCollectionInfo(name=collection_name, exists=True)
-        points = await db.run(lambda tx: reads.count(tx, org, row.collection_id, space.space_id), custom_plan=True)
+        points = await db.run(
+            lambda tx: reads.count(tx, org, row.collection_id, space.space_id),
+            custom_plan=True, timeout_ms=current_statement_timeout_ms(),
+        )
         return VectorCollectionInfo(
             name=collection_name, exists=True, dense_dimension=space.dim, points_count=points
         )
@@ -372,7 +406,9 @@ class PgVectorService(IVectorDBService):
         if any(s.role == "active" for s in spaces):
             # The org's space is another model's or dimension: while the org holds no point it takes the space this write defines,
             # named as a first write names it (the database decides; a point that exists or lands meanwhile makes it refuse).
-            await catalog.replace_empty_space(org, model or UNKNOWN_MODEL, dim)
+            observed_empty_at = time.time()
+            if await catalog.replace_empty_space(org, model or UNKNOWN_MODEL, dim):
+                await self._announce_space_replaced(org, model, observed_empty_at)
             # Whatever the answer, read the spaces again: a concurrent writer of this very model may have won the replacement.
             catalog.forget(org=org)
             found = _match(await catalog.org_spaces(org), dim, model)
@@ -390,6 +426,20 @@ class PgVectorService(IVectorDBService):
                 f"the organisation's embedding space is {space.effective_model} with dimension {space.dim}, not {model or 'unnamed'}-model vectors of dimension {dim}"
             )
         return found
+
+    def add_space_replaced_listener(self, listener: Callable[[str, str | None, float], Awaitable[object]]) -> None:
+        """Call ``listener(org, model, observed_empty_at)`` after an org's empty space was replaced by a write's own.
+
+        The holder of the configuration store (not this provider) uses it to drop a pin that described the old space.
+        """
+        self.__dict__.setdefault("_space_replaced_listeners", []).append(listener)
+
+    async def _announce_space_replaced(self, org: str, model: str | None, observed_empty_at: float) -> None:
+        for listener in self.__dict__.get("_space_replaced_listeners", []):
+            try:
+                await listener(org, model, observed_empty_at)
+            except Exception:  # a pin that could not be checked is claimed or refused by the write that follows
+                logger.warning("a space-replaced listener failed", exc_info=True)
 
     @staticmethod
     async def _claim_name(catalog: Catalog, org: str, space: OrgSpace, model: str | None) -> OrgSpace:
@@ -442,8 +492,9 @@ class PgVectorService(IVectorDBService):
 
     async def group_clock_skew(self, org_id: str, *, min_ahead_seconds: float = 30.0) -> tuple[int, float]:
         """``(rows, seconds)``: how many of the org's group rows were computed more than ``min_ahead_seconds`` after the database's clock, and by how
-        much the furthest is. A rewrite writes at the database's time and a group row is replaced only by a later one, so a row ahead of the clock
-        refuses every rewrite of its virtual record until the clock passes it.
+        much the furthest is: rows a writer timed with its own clock, which was ahead (a write that names no time takes the database's). A row more
+        than 30 s ahead orders against nothing: the next write of its group, a rewrite included, replaces it (`writes.write_groups`). A row less far
+        ahead refuses an earlier writer, a rewrite included, until the clock passes it, which takes at most 30 s.
 
         shortcut: reads the org's group rows without an index on ``computed_at``; it is an operator command, so run it when asked, not per request."""
         db, _ = self._assert_connected()
@@ -484,7 +535,10 @@ class PgVectorService(IVectorDBService):
             if space is None:
                 return 0
             compiled = compile_filter(count_filter, first_param=4)
-            return int(await db.run(lambda tx: reads.count_filtered(tx, org, coll.collection_id, space.space_id, compiled), custom_plan=True))
+            return int(await db.run(
+                lambda tx: reads.count_filtered(tx, org, coll.collection_id, space.space_id, compiled),
+                custom_plan=True, timeout_ms=current_statement_timeout_ms(),
+            ))
 
     async def retrieve_points(self, collection_name: str, ids: list[str]) -> list[VectorPoint]:
         """The points with these ids in the request's org, in the order asked; ids that name no point (or are no UUID) are left out.
@@ -499,6 +553,24 @@ class PgVectorService(IVectorDBService):
         found = await db.run(lambda tx: reads.retrieve(tx, org, coll.collection_id, space.space_id, wanted), custom_plan=True)
         position = {str(i): n for n, i in enumerate(wanted)}
         return sorted(found, key=lambda p: position.get(str(p.id), len(position)))
+
+    async def scroll_with_vectors(self, collection_name: str, scroll_filter: FilterExpression, limit: int, offset: str | None = None) -> ScrollResult:
+        """``scroll`` returning each point whole: its payload, its dense vector (the halfvec column) and its sparse terms (the postings)."""
+        db, catalog = self._assert_connected()
+        org = _filter_org(scroll_filter)
+        if not 1 <= limit <= MAX_SCROLL_LIMIT:
+            raise ValueError(f"scroll limit must be between 1 and {MAX_SCROLL_LIMIT}")
+        coll = await catalog.require_collection(collection_name)
+        with org_scope(org):
+            space = await catalog.active_space(org, real_time=True)
+            if space is None:
+                return ScrollResult(points=[], next_offset=None)
+            compiled = compile_filter(scroll_filter, first_param=5)
+            points, nxt = await db.run(
+                lambda tx: reads.scroll(tx, org, coll.collection_id, space.space_id, compiled, limit, offset, None, vectors=True),
+                custom_plan=True,
+            )
+        return ScrollResult(points=points, next_offset=nxt)
 
     async def existing_point_ids(self, collection_name: str, ids: list[str]) -> set[str]:
         """Which of these ids have a live point in the request's org, reading no payload; real time like ``retrieve_points``."""
@@ -521,7 +593,7 @@ class PgVectorService(IVectorDBService):
         searched; an empty accessible list in the filter finds nothing. The requests of a call run a few at a time. A leg that cannot run
         in its tier is answered by the bounded exact path, counted, logged and flagged on every result (``SearchResult.degraded``).
         A leg is ``min(2 * limit, 2000)`` rows (the lexical leg at most 1,000). A lexical leg that runs out of time or fails answers nothing and
-        flags the result. The legs run as separate statements, one unit of work each."""
+        flags the result. An answer that is empty because no leg could run raises :class:`SearchBusy`, never an empty list. The legs run as separate statements, one unit of work each."""
         coll = await self._assert_connected()[1].require_collection(collection_name)
         gate = asyncio.Semaphore(self._cfg.search.request_concurrency)
 
@@ -556,32 +628,37 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         with org_scope(org):
             if scope.apps is not None and cfg.eliminate_all_apps:
-                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id))
+                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id, scope.apps))
             space = await catalog.active_space(org)
             if space is None:
                 return []
             if req.dense_query is not None and len(req.dense_query) != space.dim:
                 raise SpaceMismatch(f"the query has {len(req.dense_query)} dimensions; the organisation's embedding space has {space.dim}")
             leg = min(max(2 * req.limit, 1), _MAX_LEG)
-            legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
-            if sparse is not None:
-                legs.append(org_context.spawn_in_request(
-                    lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
-            try:
-                answers = list(await asyncio.gather(*legs))
-            except BaseException:
-                for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
-                    t.cancel()
-                await asyncio.gather(*legs, return_exceptions=True)
-                raise
-            dense_rows, degraded = answers[0]
-            rows = [[pid for _, pid in dense_rows]]
-            if sparse is not None:
-                rows.append([pid for _, pid in answers[1][0]])
-                degraded = degraded or answers[1][1]
-            if degraded:
-                degraded_notice.note(degraded)          # the provider contract: an empty answer is flagged too
+            async with _leg_gate(db):
+                legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
+                if sparse is not None:
+                    legs.append(org_context.spawn_in_request(
+                        lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
+                try:
+                    answers = list(await asyncio.gather(*legs))
+                except BaseException:
+                    for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
+                        t.cancel()
+                    await asyncio.gather(*legs, return_exceptions=True)
+                    raise
+            rows = [[pid for _, pid in leg_rows] for leg_rows, _ in answers]
+            # the provider contract: an empty answer is flagged too. Every leg's reason is noted: an exact dense leg (quantization, complete) must not hide a
+            # word search that ran out of time beside it. The hits carry the first one.
+            reasons = [reason for _, reason in answers if reason]
+            for reason in reasons:
+                degraded_notice.note(reason)
+            degraded = reasons[0] if reasons else None
             ranked = fusion.rrf(rows, req.limit)
+            # The dense leg sees every candidate, so its empty answer is complete (the lexical leg's only when there is no dense query).
+            # Empty because that leg could not run is not "nothing matched": busy, which the search retry answers as a timeout.
+            if not ranked and (answers[0][1] == "overload" if req.dense_query is not None else answers[-1][1] in ("timeout", "error")):
+                raise SearchBusy("the search could not run within its budget; try again")
             if not req.with_payload:
                 return [SearchResult(id=pid, score=score, degraded=degraded) for pid, score in ranked]
             points = {p.id: p for p in await db.run(
@@ -670,10 +747,11 @@ class PgVectorService(IVectorDBService):
     async def upsert_points(
         self, collection_name: str, points: list[VectorPoint], *, computed_at: datetime | None = None
     ) -> None:
-        """``computed_at``: when the membership arrays the points carry were read from the graph (default: now). A group's arrays are
-        replaced only by a writer with a later time, so an index run that read its arrays before the membership sync wrote newer ones
-        passes the time it read them and loses to the sync; without it the call time is used, which is right for a run that reads the
-        graph and writes at once and makes the last writer win otherwise."""
+        """``computed_at``: when the membership arrays the points carry were read from the graph (default: the database's clock when the call starts,
+        never a host's). A group's arrays are replaced only by a writer with a later time, so an index run that read its arrays before the membership
+        sync wrote newer ones passes the time it read them and loses to the sync; without it the call time is used, which is right for a run that
+        reads the graph and writes at once and makes the last writer win otherwise. Every batch of the call writes at that one time: a sync that
+        commits between two batches keeps its newer arrays."""
         if not points:
             return
         db, catalog = self._assert_connected()
@@ -681,7 +759,9 @@ class PgVectorService(IVectorDBService):
         if len(orgs) != 1:
             raise OrgMismatch("a batch of points must belong to one organisation")
         coll = await catalog.require_collection(collection_name)
-        computed_at = computed_at or datetime.now(UTC)
+        if computed_at is None:
+            with org_scope(next(iter(orgs))):
+                computed_at = await self.fence_time()
         for start in range(0, len(points), writes.UPSERT_BATCH):
             batch = writes.prepare(points[start:start + writes.UPSERT_BATCH])
             if len(set(batch.dims)) != 1:
@@ -739,7 +819,6 @@ class PgVectorService(IVectorDBService):
         payload. One transaction."""
         db, catalog = self._assert_connected()
         coll = await catalog.require_collection(collection_name)
-        t = computed_at or datetime.now(UTC)
         membership = writes.membership_of(payload)
         group_filter = compile_filter(expr, first_param=3) if expr is not None else None
         merge_filter = compile_filter(expr, first_param=5) if expr is not None else None
@@ -754,7 +833,7 @@ class PgVectorService(IVectorDBService):
             if membership and selected:
                 keys = await writes.group_keys_of_ids(tx, org, coll.collection_id, selected)
                 if keys:
-                    await writes.write_groups(tx, org, coll.collection_id, dict.fromkeys(keys, membership), t, allow_empty=True)
+                    await writes.write_groups(tx, org, coll.collection_id, dict.fromkeys(keys, membership), computed_at, allow_empty=True)
             if merge_ids is not None and not merge_ids:
                 return                                           # the filter matched no point
             await writes.merge_payload(tx, org, coll.collection_id, payload, None if merge_ids is not None else merge_filter, merge_ids, replace=replace)

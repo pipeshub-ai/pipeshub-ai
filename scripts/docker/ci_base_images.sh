@@ -2,7 +2,7 @@
 # Base images for a CI build of this checkout. Prints PYTHON_DEPS_IMAGE=… and
 # RUNTIME_BASE_IMAGE=… lines; append them to $GITHUB_ENV.
 #
-# The images must match this tree's Dockerfile.base and uv.lock, so they are
+# The images must match this tree's Dockerfile.base and Python locks, so they are
 # looked up by content hash (scripts/docker/base_tag.sh), GHCR first, then
 # Docker Hub. The floating python-deps/runtime tags follow main and are not
 # used: a pull request that changes the base would be tested on main's base.

@@ -62,9 +62,9 @@ async def test_each_lookup_reads_its_vetted_function_and_a_value_out_of_bounds_t
     await a.find_organizations(a.org, ["acme"])
     await a.get_person_by_source_key("c1:u1", a.org)
     await a.upsert_person_by_source_key(Person(source_key="c1:u1", org_id=a.org))
-    await a.get_entity_id_by_email("ann@x.com")
-    await a.bulk_get_entity_ids_by_email(["ann@x.com"])
-    await a.get_user_by_email("ann@x.com")
+    await a.get_entity_id_by_email("ann@x.com", org_id=a.org)
+    await a.bulk_get_entity_ids_by_email(["ann@x.com"], org_id=a.org)
+    await a.get_user_by_email("ann@x.com", org_id=a.org)
     await a.get_users_by_emails(["ann@x.com"])
     await a.find_people(a.org, "ann@x.com")
     await a.find_people(a.org, "ann")
@@ -74,16 +74,57 @@ async def test_each_lookup_reads_its_vetted_function_and_a_value_out_of_bounds_t
     await a.page_records_for_vector_membership_backfill("c" * 300, None, 10)
     await a.page_records_for_vector_membership_backfill("c1", None, 5000)
     await a.get_person_by_source_key("k" * 500, a.org)
-    await a.get_user_by_email("e" * 2000)
+    await a.get_user_by_email("e" * 2000, org_id=a.org)
     await a.find_people(a.org, "n" * 500)
     assert sent == ["page_records_for_vector_membership_backfill", "page_records_for_vector_membership_backfill", "get_person_by_source_key", "get_user_by_email", "find_people"]
+
+
+async def test_the_entity_index_pages_a_connectors_records_by_the_vetted_page_in_byte_order_for_the_org_alone(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = world
+    await a.batch_upsert_nodes([{"_key": "only-a", "orgId": a.org, "connectorId": "c-a", "recordName": "x"}], "records")
+    sent = spy(monkeypatch)
+    assert [r["_key"] for r in await a.page_entity_index_source("records", "c1", None, 10)] == ["R3", "r1", "r2"]
+    assert [r["_key"] for r in await a.page_entity_index_source("records", "c1", "R3", 1)] == ["r1"]
+    assert [r["_key"] for r in await b.page_entity_index_source("records", "c-a", None, 10)] == [] and [r["_key"] for r in await a.page_entity_index_source("records", "c-a", None, 10)] == ["only-a"]
+    assert sent == ["records_page_by_connector_for_index"] * 4
+    sent.clear()
+    assert [r["_key"] for r in await a.page_entity_index_source("records", "c1", "R3", 5000)] == ["r1", "r2"]          # a page over the function's bound: the statement, in the same order
+    assert [r["_key"] for r in await a.page_entity_index_source("organizations", a.org, None, 10)] == ["o1"]
+    assert sent == ["page_entity_index_source_c", "page_entity_index_source"]
+
+
+async def test_the_stage_sweeps_read_stale_states_and_unheld_revisions_by_the_vetted_functions_for_the_org_alone(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = world
+    for p in (a, b):
+        await p.batch_upsert_nodes([{"_key": "s1", "orgId": p.org, "virtualRecordId": "v1", "rev": "1", "stage": "x", "status": "PENDING", "updatedAtMs": 100},
+                                    {"_key": "s2", "orgId": p.org, "virtualRecordId": "v1", "rev": "2", "stage": "x", "status": "RUNNING", "updatedAtMs": 50},
+                                    {"_key": "s3", "orgId": p.org, "virtualRecordId": "v2", "rev": "1", "stage": "x", "status": "DONE", "updatedAtMs": 10}], "stageStates")
+        await p.batch_upsert_nodes([{"_key": "r1", "orgId": p.org, "connectorId": "c1", "virtualRecordId": "v1", "contentRev": "2"}], "records")
+    await a.batch_upsert_nodes([{"_key": "only-a", "orgId": a.org, "virtualRecordId": "v3", "rev": "1", "stage": "x", "status": "PENDING", "updatedAtMs": 5}], "stageStates")
+    sent = spy(monkeypatch)
+    assert [d["id"] for d in await a.stage_states_stale(["PENDING", "RUNNING"], 1000, 10)] == ["only-a", "s2", "s1"]
+    assert [d["id"] for d in await b.stage_states_stale(["PENDING", "RUNNING"], 1000, 10)] == ["s2", "s1"]
+    assert await a.stage_states_unheld_revisions(["v1", "v2", "v3"], updated_before_ms=1000) == [("v1", "1"), ("v2", "1"), ("v3", "1")]
+    assert await b.stage_states_unheld_revisions(["v1", "v3"], updated_before_ms=1000) == [("v1", "1")]
+    assert sent == ["stage_states_stale_vetted"] * 2 + ["stage_states_unheld_vetted"] * 2
+    sent.clear()
+    assert [d["id"] for d in await a.stage_states_stale(["PENDING"] * 21, 1000, 10)] == ["only-a", "s1"]          # a status repeated past the function's item bound
+    assert sent == ["stage_states_stale_vetted"]
+    sent.clear()
+    assert len(await a.stage_states_unheld_revisions(["v1", *(f"x{i}" for i in range(1500))], updated_before_ms=1000)) == 1          # a list over the function's bound is read in chunks
+    assert sent == ["stage_states_unheld_vetted"] * 2
+    sent.clear()
+    await a.stage_states_stale(["s" * 200], 1000, 10)
+    await a.stage_states_stale(["PENDING"], 1000, 5000)
+    assert await a.stage_states_unheld_revisions(["v" * 300, "v3"], updated_before_ms=1000) == [("v3", "1")]
+    assert sent == ["stage_states_stale", "stage_states_stale", "stage_states_unheld_revisions"]
 
 
 async def test_a_full_page_of_matches_is_read_by_the_plain_statement(world, monkeypatch: pytest.MonkeyPatch) -> None:
     a, _ = world
     monkeypatch.setattr("app.services.graph_db.postgres.identity._PRINCIPALS_PAGE", 0)      # a page can never be short
     sent = spy(monkeypatch)
-    assert await a.get_entity_id_by_email("ANN@x.com") == "u1"          # the user, before the group and the person of the address
+    assert await a.get_entity_id_by_email("ANN@x.com", org_id=a.org) == "u1"          # the user, before the group and the person of the address
     assert sent == ["principals_by_email", "get_entity_id_by_email"]
 
 
@@ -96,11 +137,11 @@ async def test_each_lookup_answers_for_the_org_alone(world, pg_db) -> None:
     assert [r["_key"] for r in await a.page_records_for_vector_membership_backfill("c1", None, 10)] == ["R3", "r1", "r2"]          # byte order
     assert await b.get_person_by_source_key("c1:only", b.org) is None and (await a.get_person_by_source_key("c1:only", a.org)).id == "only-a"
     assert [p["id"] for p in await b.find_people(b.org, "only aaron")] == [] and [p["id"] for p in await a.find_people(a.org, "aar")] == ["only-a"]
-    assert await b.get_entity_id_by_email("only@a.com") is None and await a.get_entity_id_by_email("only@a.com") == "only-a"
-    assert await b.bulk_get_entity_ids_by_email(["only@a.com"]) == {} and await a.bulk_get_entity_ids_by_email(["only@a.com"]) == {"only@a.com": ("only-a", "person", "USER")}
+    assert await b.get_entity_id_by_email("only@a.com", org_id=b.org) is None and await a.get_entity_id_by_email("only@a.com", org_id=a.org) == "only-a"
+    assert await b.bulk_get_entity_ids_by_email(["only@a.com"], org_id=b.org) == {} and await a.bulk_get_entity_ids_by_email(["only@a.com"], org_id=a.org) == {"only@a.com": ("only-a", "person", "USER")}
     assert [o["id"] for o in await a.find_organizations(a.org, ["acme"])] == ["o1"] and await a.find_organizations(b.org, ["acme"]) == []
     # each org sees its own rows with the ids and keys they share
-    assert (await a.get_user_by_email("ANN@x.com")).id == "u1" and (await b.get_user_by_email("ANN@x.com")).id == "u1"
+    assert (await a.get_user_by_email("ANN@x.com", org_id=a.org)).id == "u1" and (await b.get_user_by_email("ANN@x.com", org_id=b.org)).id == "u1"
     assert [p["id"] for p in await b.find_people(b.org, "ann lee")] == ["p1"]
 
 
@@ -140,8 +181,9 @@ async def seed_external(p: OrgBound) -> None:
     await p.batch_upsert_nodes([{"_key": "s1", "orgId": p.org, "connectorId": "c1", "stage": "indexing", "status": "PENDING", "virtualRecordId": "v1", "rev": "1"},
                                 {"_key": "s2", "orgId": p.org, "connectorId": "c1", "stage": "indexing", "status": "PENDING", "virtualRecordId": "v2", "rev": "1"}], "stageStates")
     await p.batch_upsert_nodes([{"_key": "r1", "orgId": p.org, "connectorId": "c1", "virtualRecordId": "v1", "contentRev": "1", "indexingStatus": "NOT_STARTED"},
-                                {"_key": "r2", "orgId": p.org, "connectorId": "c1", "virtualRecordId": "v1", "contentRev": "1", "isDeleted": True},
+                                {"_key": "r2", "orgId": p.org, "connectorId": "c1", "virtualRecordId": "v1", "contentRev": "1"},
                                 {"_key": "r3", "orgId": p.org, "connectorId": "c2", "virtualRecordId": "v1", "contentRev": "1"}], "records")
+    await p.batch_update_nodes([{"id": "r2", "isDeleted": True}], "records")      # a targeted update trashes: an upsert leaves trash state alone
 
 
 async def test_groups_roles_and_the_stage_sweep_read_their_vetted_functions_for_the_org_alone(world, monkeypatch: pytest.MonkeyPatch) -> None:

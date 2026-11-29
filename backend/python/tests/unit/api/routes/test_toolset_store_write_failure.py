@@ -33,10 +33,16 @@ from app.api.routes.toolsets import (
     update_toolset_oauth_config,
 )
 from app.config.configuration_service import ConfigurationService
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes import test_mcp_servers as mcp_tests
 from tests.unit.api.routes import test_toolsets_full_coverage as toolset_tests
 from tests.unit.api.routes.test_mcp_servers import _mock_request
-from tests.unit.api.routes.test_toolsets import _make_registry, _make_request
+from tests.unit.api.routes.test_toolsets import (
+    _make_registry,
+    _make_request,
+    assert_oauth_app_save_failed,
+    oauth_app_save_failure,
+)
 from tests.unit.api.routes.test_toolsets_full_coverage import _make_oauth_registry
 from tests.unit.config.test_configuration_service import _build_service
 
@@ -126,6 +132,14 @@ async def test_authenticate_with_the_store_up_is_unchanged() -> None:
 
 # --- every other toolset route that answered "saved" ----------------------------------------
 
+
+@pytest.fixture
+def bound_o1() -> Iterator[str]:
+    """The credential routes read the request's org from the binding the auth middleware makes."""
+    yield from bind_test_org("o1")
+
+
+@pytest.mark.usefixtures("bound_o1")
 async def test_update_credentials_write_failure_is_500() -> None:
     cs = _failing_writes()
     cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {}})
@@ -146,6 +160,7 @@ async def test_authenticate_agent_write_failure_is_500() -> None:
     assert (exc.value.status_code, exc.value.detail) == (500, "Failed to save agent credentials.")
 
 
+@pytest.mark.usefixtures("bound_o1")
 async def test_update_agent_credentials_write_failure_is_500() -> None:
     cs = _failing_writes()
     cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {}})
@@ -213,16 +228,17 @@ async def test_delete_oauth_config_write_failure_is_500() -> None:
 
 
 @pytest.mark.parametrize("existing_id", [None, "oc-1"], ids=["create", "update"])
-async def test_oauth_app_write_failure_returns_no_id(existing_id: str | None) -> None:
+async def test_oauth_app_write_failure_raises_500(existing_id: str | None) -> None:
     cs = _failing_writes()
     cs.get_config = AsyncMock(return_value=[{"_id": "oc-1", "orgId": "o1", "config": {}}])
-    with patch(f"{T}._get_oauth_config_from_registry", return_value=_oauth_registry_entry()):
-        result = await _create_or_update_toolset_oauth_config(
+    with patch(f"{T}._get_oauth_config_from_registry", return_value=_oauth_registry_entry()), \
+         pytest.raises(HTTPException) as exc:
+        await _create_or_update_toolset_oauth_config(
             toolset_type="jira", auth_config={"type": "OAUTH", "clientId": "cid", "clientSecret": "csec"},
             instance_name="My Jira", user_id="u1", org_id="o1", config_service=cs,
             registry=MagicMock(), base_url="http://localhost:3000", oauth_config_id=existing_id,
         )
-    assert result is None
+    assert_oauth_app_save_failed(exc)
 
 
 async def test_update_oauth_config_route_write_failure_is_500_and_signs_nobody_out() -> None:
@@ -232,7 +248,8 @@ async def test_update_oauth_config_route_write_failure_is_500_and_signs_nobody_o
     with patch(f"{T}._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
          patch(f"{T}._get_oauth_config_by_id", new_callable=AsyncMock, return_value={"_id": "oc-1"}), \
          patch(f"{T}.resolve_oauth_base_url", new_callable=AsyncMock, return_value="http://localhost:3000"), \
-         patch(f"{T}._create_or_update_toolset_oauth_config", new_callable=AsyncMock, return_value=None), \
+         patch(f"{T}._create_or_update_toolset_oauth_config", new_callable=AsyncMock,
+               side_effect=oauth_app_save_failure()), \
          patch(f"{T}._load_toolset_instances", new_callable=AsyncMock, return_value=[dict(OAUTH_INSTANCE)]), \
          patch(f"{T}._deauth_all_instance_users", new_callable=AsyncMock, return_value=1) as deauth:
         with pytest.raises(HTTPException) as exc:
@@ -250,11 +267,11 @@ async def _create_api_token_instance(cs: Any) -> dict:  # noqa: ANN401
         return await create_toolset_instance(req, config_service=cs)
 
 
-async def test_create_instance_with_an_unreadable_list_is_500_and_overwrites_nothing() -> None:
+async def test_create_instance_with_an_unreadable_list_is_503_and_overwrites_nothing() -> None:
     cs, store, _stored = _service(reads=False)
     with pytest.raises(HTTPException) as exc:
         await _create_api_token_instance(cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
 
 
@@ -265,38 +282,39 @@ async def test_create_instance_with_a_readable_list_keeps_the_others() -> None:
     assert [i["_id"] for i in stored[DEFAULT_TOOLSET_INSTANCES_PATH]] == ["i0", result["instance"]["_id"]]
 
 
-async def test_update_instance_with_an_unreadable_list_is_500_not_404() -> None:
+async def test_update_instance_with_an_unreadable_list_is_503_not_404() -> None:
     cs, store, _stored = _service(reads=False)
     req = _make_request(body_dict={"instanceName": "Renamed"})
     req.app.state.toolset_registry = _make_registry("jira")
     with patch(f"{T}._check_user_is_admin", new_callable=AsyncMock, return_value=True):
         with pytest.raises(HTTPException) as exc:
             await update_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
 
 
-async def test_delete_instance_with_an_unreadable_list_is_500_and_keeps_credentials() -> None:
+async def test_delete_instance_with_an_unreadable_list_is_503_and_keeps_credentials() -> None:
     cs, store, _stored = _service(reads=False)
     req = _make_request()
     req.app.state.toolset_registry = _make_registry("jira")
     with patch(f"{T}._check_user_is_admin", new_callable=AsyncMock, return_value=True):
         with pytest.raises(HTTPException) as exc:
             await delete_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
     store.delete_key.assert_not_awaited()
 
 
 async def test_new_oauth_app_with_an_unreadable_list_overwrites_nothing() -> None:
     cs, store, _stored = _service(reads=False)
-    with patch(f"{T}._get_oauth_config_from_registry", return_value=_oauth_registry_entry()):
-        result = await _create_or_update_toolset_oauth_config(
+    with patch(f"{T}._get_oauth_config_from_registry", return_value=_oauth_registry_entry()), \
+         pytest.raises(HTTPException) as exc:
+        await _create_or_update_toolset_oauth_config(
             toolset_type="jira", auth_config={"type": "OAUTH", "clientId": "cid", "clientSecret": "csec"},
             instance_name="My Jira", user_id="u1", org_id="o1", config_service=cs,
             registry=MagicMock(), base_url="http://localhost:3000",
         )
-    assert result is None
+    assert_oauth_app_save_failed(exc)
     store.create_key.assert_not_awaited()
 
 
@@ -354,6 +372,7 @@ async def test_delete_oauth_config_with_readable_lists_removes_only_that_app() -
     assert stored[OAUTH_APPS_PATH] == [{"_id": "oc-9", "orgId": "o9"}]
 
 
+@pytest.mark.usefixtures("bound_o1")
 @pytest.mark.parametrize("agent", [False, True], ids=["user", "agent"])
 async def test_credential_update_with_an_unreadable_record_is_500_not_missing(agent: bool) -> None:
     cs, store, _stored = _service(reads=False)
@@ -489,7 +508,7 @@ async def _sign_in(cs: MagicMock) -> AsyncMock:
     with patches[0], patches[1], patches[2] as register, patches[3], patches[4], patches[5], patches[6]:
         await _build_oauth_authorization_url(
             cs, helpers._oauth_instance(), "inst-1", "user-1", "org-1", None,
-            initiated_by="user-1", owner_type="user",
+            request=MagicMock(), initiated_by="user-1", owner_type="user",
         )
     return register
 

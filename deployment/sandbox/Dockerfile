@@ -1,25 +1,20 @@
-# syntax=docker/dockerfile:1
-# Code-execution sandbox. Python and Node are pinned by digest; Python
-# packages come from requirements.txt; npm packages are pinned below.
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
-ARG NODE_IMAGE=node:24-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.8.22@sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1
+# Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
 
-FROM ${UV_IMAGE} AS uv
-FROM ${NODE_IMAGE} AS node-bins
+# Pinned to a patch release: 3.12.11 fixed tarfile's 'data' filter bypasses (CVE-2025-4517 and related). Bump
+# deliberately, never below 3.12.11; the digest pins it (SEC-SC-11) and is that release's.
+FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 
-FROM ${PYTHON_IMAGE}
 LABEL maintainer="pipeshub" \
       description="Unified sandbox for Python, TypeScript, SQLite, and PostgreSQL code execution"
-ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# iptables: containers on the egress bridge install their firewall at start,
-# then drop to `sandbox` via setpriv. Without iptables, networked runs fall
-# back to no network.
-RUN rm -f /etc/apt/apt.conf.d/docker-clean
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends \
+# System deps: Cairo/Pango for SVG/PDF rendering, SQLite, PostgreSQL client, curl.
+# iptables: containers on the egress bridge install their egress firewall at start
+# (app/agent_loop_lib/sandbox/coding/egress_firewall.py), then drop to `sandbox`
+# with no capabilities via setpriv (util-linux). Without iptables, networked runs
+# fall back to no network.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
         libcairo2 \
         libpango-1.0-0 \
         libpangocairo-1.0-0 \
@@ -27,45 +22,60 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         sqlite3 \
         postgresql-client \
         curl \
+        gnupg \
         tzdata \
         iptables \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=node-bins /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-bins /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
-    ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
-    ln -sf /usr/local/bin/node /usr/bin/node
+# Node.js 24 LTS matches the application runtime (22 is the minimum).
+# Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    node --version
 
-COPY --from=uv /uv /uvx /bin/
-COPY requirements.txt /tmp/requirements.txt
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv pip install --system -r /tmp/requirements.txt && \
-    rm -rf /tmp/*
+# Global Node tools, from a committed lock (integrity-checked by npm ci)
+COPY tsx/package.json tsx/package-lock.json /opt/tsx/
+RUN npm ci --prefix /opt/tsx --omit=dev --ignore-scripts --no-audit --no-fund && \
+    ln -s /opt/tsx/node_modules/.bin/tsx /usr/local/bin/tsx && \
+    npm cache clean --force
 
-RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    npm install -g tsx@4.23.15 && npm cache clean --force
+# Python data-science and document-generation packages (requirements.in), installed from the hashed
+# lock: wheels only, every file checked against its sha256, nothing resolved at build time (SEC-SC-07).
+COPY requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
+        --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements.lock && \
+    rm /tmp/requirements.lock
 
-RUN mkdir -p /src /output /install && chmod 777 /src /output /install
+# Non-root user. The runtime also pins this user explicitly so an image built
+# on this one cannot silently replace the image default with root.
 RUN useradd --create-home --shell /bin/bash sandbox
-WORKDIR /home/sandbox
-# Installed as root, then handed to sandbox. A cache mount is not writable
-# by a non-root USER, and the packages only need to be readable at runtime.
-RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    npm init -y && \
-    npm install --save \
-        fs-extra@11.4.1 \
-        sharp@0.35.5 \
-        @types/node@22.20.5 \
-        csv-stringify@6.9.0 \
-        json2csv@5.0.7 \
-        papaparse@5.7.0 \
-        pptxgenjs@4.0.1 \
-        docx@9.11.0 \
-        exceljs@4.4.0 \
-        pdfkit@0.20.2 \
-        pdf-lib@1.17.1 \
-    && npm cache clean --force \
-    && chown -R sandbox:sandbox /home/sandbox
+
+# Directories the sandbox user needs to write into at runtime.
+# /src   — container cwd; programs write output files here
+# /output — $OUTPUT_DIR; alternate artifact output path
+# /install — npm install --prefix target for TypeScript packages
+# /deps, /node_modules — pip install --target and the packages a run reads
+# The root is read-only at run time (SEC-A-04): each of these is the container's
+# own anonymous volume, which starts as this directory and its owner.
+RUN mkdir -p /src /output /install /deps /node_modules && \
+    chown sandbox:sandbox /src /output /install /deps /node_modules && \
+    chmod 750 /src /output /install /deps /node_modules
 USER sandbox
+WORKDIR /home/sandbox
+
+# Pre-install Node packages in the sandbox user's home. The office-document
+# creation libraries (pptxgenjs/docx/exceljs/pdfkit/pdf-lib) are deliberately
+# pre-installed: the builtin skill packs steer agents to Node for document
+# CREATION, and if only the Python equivalents are pre-installed the model
+# takes the zero-friction path (python-pptx et al.) despite the guidance.
+# Versions are locked so the execution environment cannot drift between builds.
+COPY --chown=sandbox:sandbox package.json package-lock.json remove-unused-image-size.mjs ./
+RUN npm ci --omit=dev --ignore-scripts && \
+    node remove-unused-image-size.mjs && \
+    rm package-lock.json remove-unused-image-size.mjs && \
+    node -e "const ExcelJS=require('exceljs'); const PptxGenJS=require('pptxgenjs'); new ExcelJS.Workbook(); new PptxGenJS().addSlide().addText('sandbox dependency check',{x:1,y:1,w:4,h:1});" && \
+    npm cache clean --force
+
 WORKDIR /src

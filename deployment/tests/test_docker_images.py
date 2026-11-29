@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,45 +44,6 @@ def stage_body(text: str, name: str) -> str:
     rest = text[match.end() :]
     nxt = re.search(r"(?m)^FROM ", rest)
     return rest[: nxt.start()] if nxt else rest
-
-
-def normalize_requirement(name: str, specifier: str) -> tuple[str, str]:
-    canonical = re.sub(r"[-_.]+", "-", name).lower()
-    return canonical, ",".join(sorted(specifier.replace(" ", "").split(",")))
-
-
-def check_uv_lock_matches_pyproject() -> None:
-    """The image installs uv.lock with --frozen, which never compares it to pyproject.toml.
-
-    A dependency added to pyproject.toml without re-locking builds fine and then
-    fails at import time inside the container. `uv lock --check` catches this in
-    CI but needs the network; this compares the lock's recorded inputs offline.
-    """
-    python_dir = ROOT / "backend" / "python"
-    project = tomllib.loads((python_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    lock = tomllib.loads((python_dir / "uv.lock").read_text(encoding="utf-8"))
-    root = next((p for p in lock["package"] if p["name"] == project["name"]), None)
-    if root is None:
-        fail(f"uv.lock has no entry for {project['name']}; run `uv lock` in backend/python")
-
-    locked = {
-        normalize_requirement(dep["name"], dep.get("specifier", ""))
-        for dep in root["metadata"]["requires-dist"]
-        if "marker" not in dep
-    }
-    for requirement in project["dependencies"]:
-        if ";" in requirement:
-            continue
-        match = re.match(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(@.*|[^@]*)$", requirement)
-        if not match:
-            fail(f"cannot parse pyproject dependency {requirement!r}")
-        name, spec = match.group(1), match.group(2).strip()
-        if spec.startswith("@"):
-            if normalize_requirement(name, "")[0] not in {n for n, _ in locked}:
-                fail(f"uv.lock is stale: {name} is not locked; run `uv lock` in backend/python")
-            continue
-        if normalize_requirement(name, spec) not in locked:
-            fail(f"uv.lock is stale for {requirement!r}; run `uv lock` in backend/python")
 
 
 def main() -> None:
@@ -124,26 +84,17 @@ def main() -> None:
     for label, text in (("Dockerfile", app), ("Dockerfile.base", base), ("Dockerfile.dev", dev), ("sandbox", sandbox)):
         if re.search(r"node:20|setup_20", text):
             fail(f"{label} still installs Node 20")
-        if "FROM python:" in text or "FROM node:" in text:
-            # Upstream images are pinned on ARG lines, not written as a bare FROM.
-            fail(f"{label} has an unpinned FROM python: or FROM node:")
+        # Upstream images are named on FROM lines, where Dependabot moves tag and digest together.
+        for ref in re.findall(r"(?m)^FROM (?:--platform=\S+ )?((?:python|node):\S+)", text):
+            if "@sha256:" not in ref:
+                fail(f"{label} has {ref} not pinned by digest")
 
-    for text, label in ((app, "Dockerfile"), (base, "Dockerfile.base"), (dev, "Dockerfile.dev"), (sandbox, "sandbox")):
-        for arg in ("PYTHON_IMAGE", "NODE_IMAGE", "UV_IMAGE"):
-            match = re.search(rf"^ARG {arg}=(\S+)", text, re.M)
-            if not match:
-                continue
-            if "@sha256:" not in match.group(1):
-                fail(f"{label} {arg} is not pinned by digest")
-
-    if "uv export --frozen" not in base or "--require-hashes" not in base:
-        fail("Dockerfile.base must install from a hashed uv export")
-    for label, text in (("Dockerfile", app), ("Dockerfile.base", base)):
-        # uv.lock has a git source (etcd3) with no hash; --require-hashes rejects the raw export.
-        if re.search(r"--require-hashes -r /tmp/requirements\.txt", text):
-            fail(f"{label} passes the raw uv export to --require-hashes; split out git sources first")
-        if "--require-hashes" in text and "requirements-git.txt" not in text:
-            fail(f"{label} must install git sources separately from the hashed requirements")
+    for label, text in (("Dockerfile", app), ("Dockerfile.base", base), ("Dockerfile.dev", dev)):
+        # The hashed locks (SEC-SC-07) through their installer; the app image runs from source, not an install.
+        if not re.search(r"(?m)requirements/install\.sh runtime( &&|;|$)", text):
+            fail(f"{label} must install python-deps with requirements/install.sh runtime")
+        if re.search(r"\buv (pip|export|sync)\b", text):
+            fail(f"{label} installs with uv; use requirements/install.sh")
     if "playwright install chromium" not in base or "patchright install chromium" not in base:
         fail("Chromium for both Playwright and Patchright is installed in the python-deps base")
     if "bge-large-en-v1.5" not in base or "bge-reranker-base" not in base:
@@ -170,11 +121,14 @@ def main() -> None:
         fail(".hadolint.yaml is missing")
 
     nvmrc = ROOT / ".nvmrc"
-    node_major = re.search(r"^ARG NODE_IMAGE=node:(\d+)-", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
+    node_major = re.search(r"^FROM node:(\d+)-", app, re.M)
     if node_major is None:
-        fail("Dockerfile must pin ARG NODE_IMAGE=node:<major>-...")
-    elif not nvmrc.is_file() or nvmrc.read_text(encoding="utf-8").strip() != node_major.group(1):
-        fail(f".nvmrc must contain {node_major.group(1)}, the Node major of the images")
+        fail("Dockerfile must build from FROM node:<major>-...")
+    # .nvmrc names the minimum Node (CONTRIBUTING.md); the images may run a newer major, never an older one.
+    elif not nvmrc.is_file() or not nvmrc.read_text(encoding="utf-8").strip().isdigit():
+        fail(".nvmrc must hold a Node major")
+    elif int(nvmrc.read_text(encoding="utf-8").strip()) > int(node_major.group(1)):
+        fail(f".nvmrc names a Node above {node_major.group(1)}, the Node major of the images")
 
     for compose in COMPOSE_FILES:
         text = compose.read_text(encoding="utf-8")
@@ -193,8 +147,6 @@ def main() -> None:
             # mongosh startup alone takes 1-4s on a loaded host; app depends_on mongodb being healthy.
             if not timeout or int(timeout.group(1)) < 10 or "start_period:" not in block:
                 fail(f"{compose.relative_to(ROOT)} mongodb healthcheck needs timeout >= 10s and a start_period")
-
-    check_uv_lock_matches_pyproject()
 
     workflow_dir = ROOT / ".github" / "workflows"
     for path in workflow_dir.glob("*.yml"):

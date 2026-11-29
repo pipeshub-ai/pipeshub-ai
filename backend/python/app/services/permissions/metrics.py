@@ -45,8 +45,8 @@ SHADOW_COMPARED = METRICS_BACKEND.counter(
 )
 SHADOW_SKIPPED = METRICS_BACKEND.counter(
     "pipeshub_acl_shadow_skipped_total",
-    "Searches the shadow filter did not compare, by reason (sampled_out, busy, scopes_unavailable, no_current_connector, unsupported, too_large, "
-    "timeout, error)",
+    "Searches the shadow filter did not compare, by reason (sampled_out, served, busy, scopes_unavailable, no_current_connector, unsupported, "
+    "too_large, timeout, error)",
     ["reason"],
 )
 SHADOW_SECONDS = METRICS_BACKEND.histogram(
@@ -70,4 +70,9 @@ SERVING_UNREADABLE_ROWS = METRICS_BACKEND.gauge(
     "pipeshub_acl_serving_unreadable_group_rows",
     "pgvector group rows that carry a trusted stamp but a NULL list the stamp's rule needs: a served search hides their points (a data fault; the operator view reports it)",
     ["store", "org"],
+)
+EXPLAIN_MISMATCH = METRICS_BACKEND.counter(
+    "pipeshub_explain_mismatch_total",
+    "Admin access explanations whose reference walk disagreed with the graph check (the answer keeps the graph's verdict and says unexplained), by the graph's verdict",
+    ["graph"],
 )

@@ -3,13 +3,13 @@
 # Build context: repository root (same as the root Dockerfile).
 #
 # Three targets, tagged by scripts/docker/base_tag.sh from a hash of this file,
-# backend/python/uv.lock and backend/python/pyproject.toml:
+# backend/python/requirements/ and backend/python/pyproject.toml:
 #
-#   python-deps-<hash>   site-packages, from the lockfile, plus NLTK, the
+#   python-deps-<hash>   site-packages, from the hashed lock, plus NLTK, the
 #                        fastembed BM25 model and Chromium. No embedding or
 #                        reranker weights.
 #   runtime-<hash>       apt runtime stack, Node 24, LibreOffice, Chromium's
-#                        system libraries, cypher-shell. No Python packages.
+#                        system libraries, git, ripgrep, cypher-shell. No Python packages.
 #   models-bge-<hash>    python-deps plus BAAI/bge-large-en-v1.5 and
 #                        BAAI/bge-reranker-base. Only the full app image copies
 #                        this layer. Slim downloads those models on first use.
@@ -25,20 +25,19 @@
 # CI publishes the hash tags (and, from main, the floating names above) to
 # Docker Hub and GHCR. See .github/workflows/base-images.yml.
 
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
-ARG NODE_IMAGE=node:24-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.8.22@sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1
-
 # Default builds python-deps from scratch. Override with a previously published
-# image so uv only installs what the lock added.
+# image so pip only installs what the lock added.
 ARG PYTHON_DEPS_BASE=build-base
 
-FROM ${UV_IMAGE} AS uv
+# Node from the official image, not NodeSource, so the runtime and the build
+# stages run the same Node build.
+# Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-bins
 
 # -----------------------------------------------------------------------------
 # Build tools. Not copied into the runtime image.
 # -----------------------------------------------------------------------------
-FROM ${PYTHON_IMAGE} AS build-base
+FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS build-base
 ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -67,12 +66,23 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 # /root/.rustup must live in the image layer, not a cache mount, or a later
 # stage cannot run cargo when a dependency has no wheel.
+# A pinned rustup-init, checked against its published sha256, installs a pinned toolchain (SEC-D-11).
+ARG RUSTUP_VERSION=1.29.3
+ARG RUST_TOOLCHAIN=1.99.0
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/root/.cargo/git,sharing=locked \
-    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+    set -eu; \
+    case "$(uname -m)" in \
+      x86_64) triple=x86_64-unknown-linux-gnu; sum=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
+      aarch64) triple=aarch64-unknown-linux-gnu; sum=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;; \
+      *) echo "no pinned rustup-init for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${triple}/rustup-init"; \
+    echo "${sum}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"; \
+    rm /tmp/rustup-init
 ENV PATH="/root/.cargo/bin:${PATH}"
-
-COPY --from=uv /uv /uvx /bin/
 
 # -----------------------------------------------------------------------------
 # Target: python-deps — publish as pipeshubai/pipeshub-ai-base:python-deps-<hash>
@@ -80,29 +90,27 @@ COPY --from=uv /uv /uvx /bin/
 FROM ${PYTHON_DEPS_BASE} AS python-deps
 WORKDIR /app/python
 
-COPY backend/python/pyproject.toml backend/python/uv.lock ./
+COPY backend/python/pyproject.toml ./
+COPY backend/python/requirements/ ./requirements/
 
 # FASTEMBED_CACHE_PATH is set so fastembed writes somewhere the app image can
 # copy. The default is /tmp, which the cleanup below deletes.
 ENV FASTEMBED_CACHE_PATH=/root/.cache/fastembed \
     PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright \
     PATCHRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright \
-    ORT_DISABLE_TELEMETRY=1
+    ORT_DISABLE_TELEMETRY=1 \
+    PIP_ROOT_USER_ACTION=ignore
 
-# Hashes come from uv.lock (uv export emits them unless --no-hashes is set).
-# Git sources (etcd3) have no hash; the lock pins them to a commit, so they
-# install separately with --no-deps and their dependencies stay hash-checked.
-# --no-emit-project skips the application itself; the app image copies that
+# The hashed lock (SEC-SC-07): exactly its versions and files, torch and
+# torchvision as their CPU builds (no nvidia-* libraries), nothing resolved at
+# build time. Git sources (vcs.lock) are pinned to a commit and installed with
+# --no-deps by install.sh. No --project: the app image copies the application
 # source later and runs it from /app/python.
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/root/.cargo/git,sharing=locked \
     rustup default stable && \
-    uv export --frozen --no-dev --no-editable --no-emit-project --no-header --quiet -o /tmp/requirements.txt && \
-    { grep -E '^[A-Za-z0-9_.-]+ @ git\+' /tmp/requirements.txt > /tmp/requirements-git.txt || true; } && \
-    grep -vE '^[A-Za-z0-9_.-]+ @ git\+' /tmp/requirements.txt > /tmp/requirements-hashed.txt && \
-    uv pip install --system --require-hashes -r /tmp/requirements-hashed.txt && \
-    if [ -s /tmp/requirements-git.txt ]; then uv pip install --system --no-deps -r /tmp/requirements-git.txt; fi && \
+    sh requirements/install.sh runtime && \
     python -c "import nltk; nltk.download('punkt', quiet=True)" && \
     python -c "from langchain_qdrant import FastEmbedSparse; FastEmbedSparse(model_name='Qdrant/BM25')" && \
     python -m playwright install chromium && \
@@ -142,9 +150,8 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 
 # -----------------------------------------------------------------------------
 # Target: runtime-base — publish as pipeshubai/pipeshub-ai-base:runtime-<hash>
-# Apt packages land in runtime-apt; the published stage adds Node and cypher-shell.
 # -----------------------------------------------------------------------------
-FROM ${PYTHON_IMAGE} AS runtime-apt
+FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS runtime-base
 ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -187,6 +194,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libxcb1 \
     libxext6 \
     fonts-liberation \
+    # git: the worker's repository_fetch (WP-63) clones public repositories outside the sandbox.
+    git \
+    # ripgrep: storage search runs grep stages through it (multi-threaded).
+    ripgrep \
     && if apt-cache show libasound2t64 >/dev/null 2>&1; then \
          apt-get install -y --no-install-recommends libasound2t64; \
        else \
@@ -194,12 +205,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
        fi \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# Node from the official image, not NodeSource, so the runtime and the build
-# stages run the same Node build.
-FROM ${NODE_IMAGE} AS node-bins
-
-FROM runtime-apt AS runtime-base
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --from=node-bins /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-bins /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \

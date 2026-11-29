@@ -75,10 +75,21 @@ class OrgView:
         out = [c.line() for c in self.connectors]
         if self.group_rows_ahead:
             rows, ahead = self.group_rows_ahead
-            out.append(f"! group_rows_ahead: {rows} pgvector group row(s) were computed up to {int(ahead)} s after the database's clock; a rewrite of their "
-                       "virtual records is refused (the roots stay pending) until the clock passes them, or they are indexed again")
+            out.append(f"! group_rows_ahead: {rows} pgvector group row(s) were computed up to {int(ahead)} s after the database's clock by a writer whose "
+                       "clock was ahead; the next write of their groups (a rewrite included) replaces them, so their roots clear on the next rewrite. "
+                       "Check the clock of the hosts that pass their own time")
         out += [f"! {n}" for n in self.notes]
         return out
+
+
+def status_line(app: Mapping[str, Any]) -> str:
+    """One line for `status`: the pending roots and the sweep's last error."""
+    try:
+        roots = f"{len(parse(app.get(PENDING_KEY)))} pending root(s)"
+    except PendingUnreadable:
+        roots = "pending roots unreadable"
+    state = read_state(app.get(SWEEP_KEY))
+    return roots + (f", last error ({state.failures} in a row): {state.error}" if state.failures else ", no error")
 
 
 def connector_view(connector_id: str, app: Mapping[str, Any], *, clock: Callable[[], float] = time.time, store_time: float | None = None) -> ConnectorView:

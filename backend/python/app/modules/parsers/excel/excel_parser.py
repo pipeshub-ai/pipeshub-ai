@@ -1,8 +1,11 @@
 import asyncio
+import functools
 import json
 import logging
 import re
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, time
 from typing import Any
 
@@ -39,8 +42,6 @@ from app.modules.parsers.excel.prompt_template import (
     TableHeaders,
     excel_header_detection_prompt,
     excel_header_generation_prompt,
-    row_text_prompt,
-    row_text_prompt_for_csv,
     sheet_summary_prompt,
     table_summary_prompt,
 )
@@ -55,19 +56,35 @@ from app.modules.parsers.excel.workbook_model import (
     load_workbook_model,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
+from app.services.paid_cache.access import cached_model_call
+from app.services.paid_cache.keys import (
+    KIND_EXCEL_HEADERS,
+    KIND_TABLE_SUMMARY,
+)
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.aimodels import coerce_message_content_to_text
-from app.utils.concurrency import max_table_rows_for_llm
+from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
+from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
+from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
+from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.indexing_helpers import format_rows_with_index, generate_simple_row_text
+from app.utils.error_class import log_failure
+from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_metrics import note_rows_over_budget
+from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
 from app.utils.opik import get_llm_invoke_config
 from app.utils.streaming import (
-    invoke_with_row_descriptions_and_reflection,
     invoke_with_structured_output_and_reflection,
 )
-from app.utils.table_enrichment import fallback_table_summary
+from app.utils.table_enrichment import (
+    PlainRowText,
+    RetryBudget,
+    describe_row_dicts,
+    fallback_table_summary,
+    stored_row_texts,
+)
+from app.utils.table_row_memory import with_row_digest
 from app.utils.user_errors import EXCEL_TOO_LARGE, UNREADABLE_FILE
 
 __all__ = ["ExcelParser", "get_cell_background_color", "get_cell_font_color"]
@@ -508,11 +525,12 @@ class ExcelParser:
         self.workbook = None
         self.file_binary = None
         self._output = _OutputBudget(OUTPUT_BUDGET_FACTOR * EXCEL_MAX_TEXT_CHARS)
+        # Lets the event loop run during the loops below that have no await of their own.
+        self._pacer = CooperativeYield()
 
         # Store prompts
         self.sheet_summary_prompt = sheet_summary_prompt
         self.table_summary_prompt = table_summary_prompt
-        self.row_text_prompt = row_text_prompt
 
         # Configure retry parameters
         self.max_retries = 3
@@ -526,7 +544,9 @@ class ExcelParser:
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
             document_parser = self.new_document_parser()
-            llm, _ = await get_llm_for_role(self.config_service, "indexing", reasoning_effort="low")
+            llm, _ = await get_llm_for_role(
+                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
@@ -579,6 +599,8 @@ class ExcelParser:
             if error.cause == "timed_out":
                 # the pool stopped the worker: a workbook that takes this long is refused, not retried
                 raise _too_large(f"the load ran past {EXCEL_LOAD_MAX_SECONDS} s") from None
+            if error.cause == "at_memory_limit":
+                raise _too_large(f"the load stayed at its {EXCEL_LOAD_MAX_BYTES}-byte allowance") from None
             raise
         except LoaderFailure as failure:
             raise _loader_error(failure) from None
@@ -872,7 +894,9 @@ class ExcelParser:
             # attribute no longer exists.
             if isinstance(sheet, SheetModel):
                 # Compact model: the extent is known without building a set of positions.
-                non_empty_positions = sheet.value_positions()
+                # One synchronous pass over every cell key, so it cannot take a yield: it
+                # runs on a thread.
+                non_empty_positions = await asyncio.to_thread(sheet.value_positions)
                 effective_max_row: int = non_empty_positions.max_row
                 effective_max_col: int = non_empty_positions.max_col
             else:
@@ -902,6 +926,8 @@ class ExcelParser:
                     f"(openpyxl reported {sheet.max_row}\u00d7{sheet.max_column})"
                 )
 
+            pacer = self._pacer
+
             def get_visited_range(row: int, col: int) -> tuple[int, int, int, int] | None:
                 for start_row, end_row, start_col, end_col in visited_ranges:
                     if start_row <= row <= end_row and start_col <= col <= end_col:
@@ -914,6 +940,8 @@ class ExcelParser:
                 # Step 1: Find table boundaries (max_row, max_col)
                 max_col = start_col
                 for col in range(start_col, effective_max_col + 1):
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for r in range(start_row, effective_max_row + 1):
                         cell = sheet.cell(row=r, column=col)
@@ -921,11 +949,15 @@ class ExcelParser:
                             has_data = True
                             max_col = col
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data:
                         break
 
                 max_row = start_row
                 for row in range(start_row+1, effective_max_row + 1):
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for col in range(start_col, max_col + 1):
                         cell = sheet.cell(row=row, column=col)
@@ -933,11 +965,15 @@ class ExcelParser:
                             has_data = True
                             max_row = row
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data and row != start_row+1:
                         break
 
                 # Step 1.5: Expand left to include additional columns
                 for col in range(start_col - 1, 0, -1):  # Go left from start_col to column 1
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for row in range(start_row, max_row + 1):  # Check within rectangular region
                         cell = sheet.cell(row=row, column=col)
@@ -945,6 +981,8 @@ class ExcelParser:
                             has_data = True
                             start_col = col  # Update start_col to include this column
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data:
                         break  # Found empty column, stop expanding left
 
@@ -959,6 +997,8 @@ class ExcelParser:
                         cell = sheet.cell(row=row_idx, column=col)
                         cell_data = self._process_cell(cell, None, row_idx, col)
                         row_values.append(cell_data["value"])
+                        if pacer.due():
+                            await pacer.pause()
                     first_rows.append(row_values)
                 # only the values are kept; the cell dicts are garbage
                 self._output.release_cells(len(first_rows) * column_count)
@@ -1000,6 +1040,8 @@ class ExcelParser:
                             cell = sheet.cell(row=row_idx, column=col)
                             cell_data = self._process_cell(cell, None, row_idx, col)
                             row_values.append(cell_data["value"])
+                            if pacer.due():
+                                await pacer.pause()
                         all_rows.append(row_values)
                     self._output.release_cells(len(all_rows) * column_count)
 
@@ -1062,6 +1104,8 @@ class ExcelParser:
                         header = headers[col_idx]
                         cell_data = self._process_cell(cell, header, row_idx, col)
                         row_data.append(cell_data)
+                        if pacer.due():
+                            await pacer.pause()
                     table_data.append(row_data)
 
                 return {
@@ -1079,11 +1123,15 @@ class ExcelParser:
             row = 1
             populated_rows: set[int] | None = getattr(non_empty_positions, "rows", None)
             while row <= effective_max_row:
+                if pacer.due():
+                    await pacer.pause()
                 if populated_rows is not None and row not in populated_rows:
                     row += 1  # no position of an empty row can start a table
                     continue
                 col = 1
                 while col <= effective_max_col:
+                    if pacer.due():
+                        await pacer.pause()
                     visited_range = get_visited_range(row, col)
                     if visited_range is not None:
                         _start_row, end_row, start_col, end_col = visited_range
@@ -1309,8 +1357,16 @@ class ExcelParser:
             )
 
             # Use centralized utility with reflection
-            parsed_response = await invoke_with_structured_output_and_reflection(
-                llm, messages, ExcelHeaderDetection
+            parsed_response = await cached_model_call(
+                KIND_EXCEL_HEADERS,
+                llm=llm,
+                template=excel_header_detection_prompt,
+                rendered=rows_text,
+                params={"flow": "detect"},
+                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, ExcelHeaderDetection),
+                encode=lambda detected: detected.model_dump(),
+                decode=ExcelHeaderDetection.model_validate,
+                config_service=self.config_service,
             )
 
             if parsed_response is not None:
@@ -1395,8 +1451,17 @@ class ExcelParser:
                     self.logger.info("Calling LLM for header generation (initial attempt)")
 
                 # Use centralized utility with reflection for parse errors
-                parsed_response = await invoke_with_structured_output_and_reflection(
-                    llm, messages, TableHeaders
+                parsed_response = await cached_model_call(
+                    KIND_EXCEL_HEADERS,
+                    llm=llm,
+                    template=excel_header_generation_prompt,
+                    rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
+                    params={"flow": "generate", "columns": column_count},
+                    call=functools.partial(invoke_with_structured_output_and_reflection, llm, messages, TableHeaders),
+                    encode=lambda generated: generated.model_dump(),
+                    decode=TableHeaders.model_validate,
+                    cacheable=lambda generated: len(generated.headers) == column_count,
+                    config_service=self.config_service,
                 )
 
                 if parsed_response is not None and parsed_response.headers:
@@ -1563,79 +1628,120 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             messages = self.table_summary_prompt.format_messages(
                 headers=[_cut_for_prompt(h, _PROMPT_SAMPLE_CHARS) for h in table["headers"]], sample_data=json.dumps(sample_data, indent=2, ensure_ascii=False)
             )
-            response = await self._call_llm(messages)
-            # Gemini and similar return content as a list of blocks, not a string.
-            summary = coerce_message_content_to_text(response.content)
-            if '</think>' in summary:
-                summary = summary.split('</think>')[-1]
+            truncated = False
+
+            async def paid_summary() -> str:
+                nonlocal truncated
+                response = await self._call_llm(messages)
+                truncated = is_truncated(response)
+                # Gemini and similar return content as a list of blocks, not a string.
+                text = coerce_message_content_to_text(response.content)
+                if '</think>' in text:
+                    text = text.split('</think>')[-1]
+                return text
+
+            summary = await cached_model_call(
+                KIND_TABLE_SUMMARY,
+                llm=self.llm,
+                template=self.table_summary_prompt,
+                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
+                call=paid_summary,
+                encode=lambda text: text,
+                decode=str,
+                cacheable=lambda text: bool(text.strip()) and not truncated,
+                config_service=self.config_service,
+            )
             self.logger.info("Table summary generated")
-            return summary
+            return summary or ""
 
         except NonRetryableError:
             raise
         except Exception as e:
-            self.logger.warning("Table summary unavailable (%s); using a plain one", e)
+            log_failure(self.logger, "table_summary.failed", e, include_error_text=False, parser="excel")
             return fallback_table_summary(table["headers"], len(table["data"]))
 
+    @contextmanager
+    def _row_prompt_guard(self, rows_data: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+        """The rows as they go into a prompt, with their cost charged to the output budget.
+
+        The prompt is built and copied several times (cut values, json, numbered text, messages):
+        it is charged before it is built and given back once the call is made.
+        """
+        prompt_chars = sum(
+            min(len(v), _PROMPT_ROW_VALUE_CHARS) for row in rows_data for v in row.values() if isinstance(v, str)
+        )
+        prompt_charge = _PROMPT_COPIES * prompt_chars
+        self._output.charge(prompt_charge)
+        try:
+            yield [
+                {
+                    k: _cut_for_prompt(v, _PROMPT_ROW_VALUE_CHARS) if isinstance(v, str) else v
+                    for k, v in row.items()
+                }
+                for row in rows_data
+            ]
+        finally:
+            self._output.release(prompt_charge)
+
+    async def _simple_row_text(self, row_data: dict[Any, Any]) -> str:
+        """``generate_simple_row_text`` for one row, in slices with a yield between them.
+
+        The text of a 16,000-column row is one long join; the same pieces joined by ``", "`` per slice
+        give the same string, so the event loop is not held for the whole row.
+        """
+        if len(row_data) <= _ROW_SLICE_CELLS:
+            return generate_simple_row_text(row_data)
+        items = list(row_data.items())
+        pieces: list[str] = []
+        for start in range(0, len(items), _ROW_SLICE_CELLS):
+            pieces.append(generate_simple_row_text(dict(items[start : start + _ROW_SLICE_CELLS])))
+            if self._pacer.due(_ROW_SLICE_CELLS):
+                await self._pacer.pause()
+        return ", ".join(pieces)
+
     async def get_rows_text(
-        self, rows: list[list[dict[str, Any]]], table_summary: str
+        self,
+        rows: list[list[dict[str, Any]]],
+        table_summary: str,
+        *,
+        retry_budget: RetryBudget | None = None,
     ) -> list[str]:
-        """Convert multiple rows into natural language text using context from summaries in a single prompt"""
+        """Convert rows into natural language text, addressing each row by its number.
+
+        A row the model leaves out, or a batch it does not answer, gets plain ``column: value``
+        text for that row alone (a short batch is split and retried first), never another row's
+        description.
+        """
         self.logger.info(f"Converting {len(rows)} rows to natural language text")
         try:
-            # Prepare rows data
-            rows_data = [
-                {
-                    cell["header"]: (
-                        cell["value"].isoformat()
-                        if isinstance(cell["value"], (datetime, time))
-                        else cell["value"]
-                    )
-                    for cell in row
-                }
-                for row in rows
-            ]
-
-            # Get natural language text from LLM with count validation
-            # Use CSV prompt which includes explicit row count validation
-            # The prompt is built and copied several times (cut values, json, numbered text, messages):
-            # charge it before it is built, give it back once the call is made.
-            prompt_chars = sum(
-                min(len(v), _PROMPT_ROW_VALUE_CHARS) for row in rows_data for v in row.values() if isinstance(v, str)
+            # A batch of wide rows is a lot of cells: build the dicts row by row and hand the event
+            # loop back between rows. (The prompt guard that follows is a synchronous context manager
+            # and cannot yield; neither can the model call's own prompt building.)
+            pacer = self._pacer
+            rows_data = []
+            for row in rows:
+                row_dict: dict[Any, Any] = {}
+                # in slices, so a 16,000-column row is not one 15 ms stretch
+                for start in range(0, len(row), _ROW_SLICE_CELLS):
+                    for cell in row[start : start + _ROW_SLICE_CELLS]:
+                        value = cell["value"]
+                        row_dict[cell["header"]] = value.isoformat() if isinstance(value, (datetime, time)) else value
+                    if pacer.due(_ROW_SLICE_CELLS):
+                        await pacer.pause()
+                rows_data.append(row_dict)
+            descriptions = await describe_row_dicts(
+                self.llm,
+                rows_data,
+                table_summary,
+                self.logger,
+                # The table operation hands its budget in; a direct call gets one of its own.
+                budget=retry_budget or RetryBudget.for_batches(1),
+                config_service=self.config_service,
+                prompt_guard=self._row_prompt_guard,
+                # The output budget's refusal ends the load; it is not a model failure.
+                propagate=(ParseError,),
             )
-            prompt_charge = _PROMPT_COPIES * prompt_chars
-            self._output.charge(prompt_charge)
-            try:
-                prompt_rows = [
-                    {
-                        k: _cut_for_prompt(v, _PROMPT_ROW_VALUE_CHARS) if isinstance(v, str) else v
-                        for k, v in row.items()
-                    }
-                    for row in rows_data
-                ]
-                messages = row_text_prompt_for_csv.format_messages(
-                    table_summary=table_summary,
-                    numbered_rows_data=format_rows_with_index(prompt_rows),
-                    row_count=len(rows_data)
-                )
-                del prompt_rows
-
-                # Use centralized utility with reflection and count validation
-                parsed_response = await invoke_with_row_descriptions_and_reflection(
-                    self.llm, messages, expected_count=len(rows_data)
-                )
-                del messages
-            finally:
-                self._output.release(prompt_charge)
-
-            if parsed_response is not None and parsed_response.descriptions:
-                descriptions = parsed_response.descriptions
-                self.logger.info(f"Successfully generated natural language descriptions for {len(descriptions)} rows")
-            else:
-                self.logger.warning(f"LLM failed to generate descriptions, using fallback for {len(rows_data)} rows")
-                # simple text representations of rows, built only when the LLM gave none
-                descriptions = [generate_simple_row_text(row) for row in rows_data]
-
+            self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
             self.logger.error(f"Error converting rows to natural language text: {e}", exc_info=True)
@@ -1668,13 +1774,18 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         # Get tables in the sheet
         tables = await self.get_tables_in_sheet(sheet_name, llm)
         # the tables' cell dicts live until this sheet is processed; only the row dicts and texts go on
-        table_cells = sum(len(row) for table in tables for row in table["data"])
-        table_structures = sum(
-            _TABLE_BYTES
-            + _TABLE_LIST_SLOT_BYTES * len(table["headers"])
-            + sum(self._output.table_row_bytes(len(row)) for row in table["data"])
-            for table in tables
-        )
+        # Two sums over every row of every table, written as loops so a large sheet lets the
+        # event loop run between rows (a row is counted by its cells, not as one unit).
+        pacer = self._pacer
+        table_cells = 0
+        table_structures = 0
+        for table in tables:
+            table_structures += _TABLE_BYTES + _TABLE_LIST_SLOT_BYTES * len(table["headers"])
+            for row in table["data"]:
+                table_cells += len(row)
+                table_structures += self._output.table_row_bytes(len(row))
+                if pacer.due(len(row) or 1):
+                    await pacer.pause()
 
         # Process each table
         processed_tables = []
@@ -1695,65 +1806,104 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
             if use_llm_for_rows:
                 self.logger.info(f"Using LLM for row processing (under threshold of {threshold})")
-                # Process rows in batches of 50 in parallel using LLM
-                batch_size = 50
+                # Process rows in batches (INDEXING_TABLE_ROW_BATCH_SIZE, default 50) in parallel using LLM
+                batch_size = table_row_batch_size()
 
-                # Create batches
-                batches = []
-                for i in range(0, len(table["data"]), batch_size):
-                    batch = table["data"][i : i + batch_size]
-                    batches.append((i, batch))  # Store start index and batch data
+                # On an update a row the stored version had keeps its text and is not sent.
+                table_rows = table["data"]
+                # Every pass over the rows below is paced (a wide row in slices): on a tall or wide table each is a long
+                # stretch of the event loop otherwise.
+                row_dicts = []
+                for row in table_rows:
+                    row_dict: dict[Any, Any] = {}
+                    for start in range(0, len(row), _ROW_SLICE_CELLS):
+                        piece = row[start : start + _ROW_SLICE_CELLS]
+                        row_dict.update((cell["header"], cell["value"]) for cell in piece)
+                        if pacer.due(len(piece)):
+                            await pacer.pause()
+                    row_dicts.append(row_dict)
+                digests, row_texts = await stored_row_texts(row_dicts, pacer)
+                del row_dicts  # only the digests and texts go on
+                kept, pending = [], []
+                for i, text in enumerate(row_texts):
+                    if text is None:
+                        pending.append(i)
+                    else:
+                        kept.append(text)
+                    if pacer.due():
+                        await pacer.pause()
+                self._output.charge_text(*kept)
+                batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
 
-                self.logger.info(f"Processing {len(table['data'])} rows in {len(batches)} batches of {batch_size}")
+                self.logger.info(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
+                table_retry_budget = RetryBudget.for_batches(len(batches))
 
                 # Limit parallel processing to at most 10 concurrent batches
                 semaphore = asyncio.Semaphore(10)
 
-                async def limited_get_rows_text(batch: list[Any], _sem: asyncio.Semaphore = semaphore, _ts: str = table_summary) -> list[str]:
+                async def limited_get_rows_text(
+                    batch: list[Any],
+                    _sem: asyncio.Semaphore = semaphore,
+                    _ts: str = table_summary,
+                    _budget: RetryBudget = table_retry_budget,
+                ) -> list[str]:
                     async with _sem:
-                        texts = await self.get_rows_text(batch, _ts)
+                        texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
                     # charged as the batch arrives, before the other batches' texts are gathered
                     self._output.charge_text(*texts)
                     return texts
 
-                # Create throttled tasks for all batches
+                # Throttled tasks for all batches; wait for them all (max 10 running concurrently). A refusal by
+                # the output budget (or any failure) stops the batches still running, a cancel while spawning too.
                 batch_tasks = []
-                for start_idx, batch in batches:
-                    task = spawn_in_request(limited_get_rows_text(batch))
-                    batch_tasks.append((start_idx, batch, task))
-
-                # Wait for all batches to complete (max 10 running concurrently). A refusal by the
-                # output budget (or any failure) stops the batches still running.
                 try:
-                    task_results = await asyncio.gather(*[task for _, _, task in batch_tasks])
+                    for batch in batches:
+                        task = spawn_in_request(limited_get_rows_text([table_rows[j] for j in batch]))
+                        batch_tasks.append((batch, task))
+                        if pacer.due(len(batch)):
+                            await pacer.pause()
+                    task_results = await asyncio.gather(*[task for _, task in batch_tasks])
                 except BaseException:
-                    for _, _, task in batch_tasks:
+                    for _, task in batch_tasks:
                         task.cancel()
+                    # Wait for them: no task is pending, and no call completes, once the error leaves.
+                    await asyncio.gather(*[task for _, task in batch_tasks], return_exceptions=True)
                     raise
                 self.logger.info(f"Completed processing {len(batch_tasks)} batches with LLM")
+                for (batch, _), texts in zip(batch_tasks, task_results):
+                    for j, text in zip(batch, texts):
+                        row_texts[j] = text
+                if len(pending) < len(table_rows):
+                    self.logger.info(
+                        "Table rows: %d kept from the stored version, %d described",
+                        len(table_rows) - len(pending), len(pending),
+                    )
 
-                # Combine results with their metadata and process
-                for i, (_start_idx, batch, _) in enumerate(batch_tasks):
-                    row_texts = task_results[i]
-
-                    # Add processed rows to results
-                    for row, row_text in zip(batch, row_texts):
-                        if row:
-                            self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
-                            processed_rows.append(
-                                {
-                                    "raw_data": {cell["header"]: cell["value"] for cell in row},
-                                    "natural_language_text": row_text,
-                                    "row_num": row[0]["row"],  # Include row number
-                                }
-                            )
+                # Add processed rows to results
+                for row, row_text, digest in zip(table_rows, row_texts, digests):
+                    if pacer.due(len(row) or 1):
+                        await pacer.pause()
+                    if row and row_text is not None:
+                        self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
+                        processed_rows.append(
+                            {
+                                "raw_data": {cell["header"]: cell["value"] for cell in row},
+                                "natural_language_text": row_text,
+                                "row_num": row[0]["row"],  # Include row number
+                                # A row whose text is plain fallback gets no digest: the next update describes it again.
+                                "row_digest": None if isinstance(row_text, PlainRowText) else digest,
+                            }
+                        )
             else:
                 self.logger.info(f"Using simple format for row processing (exceeded threshold of {threshold})")
+                note_rows_over_budget(len(table["data"]))
                 # Use simple format for rows (skip LLM)
                 for row in table["data"]:
+                    if pacer.due(len(row) or 1):
+                        await pacer.pause()
                     if row:
                         row_data = {cell["header"]: cell["value"] for cell in row}
-                        row_text = generate_simple_row_text(row_data)
+                        row_text = await self._simple_row_text(row_data)
                         self._output.charge_text(row_text)
                         self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
                         processed_rows.append(
@@ -1868,6 +2018,8 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
                 # Create TABLE_ROW blocks under this table
                 for i, row in enumerate(rows):
+                    if self._pacer.due():
+                        await self._pacer.pause()
                     block_index = len(blocks)
                     self._output.charge_text(sheet_name)
                     self._output.charge(_BLOCK_BYTES)
@@ -1876,14 +2028,18 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                             index=block_index,
                             type=BlockType.TABLE_ROW,
                             format=DataFormat.JSON,
-                            data={
-                                "row_natural_language_text": row.get("natural_language_text", ""),
-                                "row_number": int(row.get("row_num") or (i + 1)),
-                                "row_end_number": int(row.get("row_end_num") or row.get("row_num") or (i + 1)),
-                                "row_count": int(row.get("row_count") or 1),
-                                "sheet_number": sheet_idx,
-                                "sheet_name": sheet_name,
-                            },
+                            data=with_row_digest(
+                                {
+                                    "row_natural_language_text": row.get("natural_language_text", ""),
+                                    "row_number": int(row.get("row_num") or (i + 1)),
+                                    "row_end_number": int(row.get("row_end_num") or row.get("row_num") or (i + 1)),
+                                    "row_count": int(row.get("row_count") or 1),
+                                    "sheet_number": sheet_idx,
+                                    "sheet_name": sheet_name,
+                                },
+                                [row.get("row_digest")],
+                                0,
+                            ),
                             parent_index=table_group_index,
                         )
                     )

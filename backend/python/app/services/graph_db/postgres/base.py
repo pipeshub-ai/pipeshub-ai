@@ -7,11 +7,14 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
+from app.services.graph_db.common.grant_locks import lock_targets
+from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
     from logging import Logger
 
     from app.core.db import KernelDB, Tx
@@ -66,6 +69,13 @@ def _edge(e: dict) -> tuple[str, str, str, str, dict]:
     return fc, fi, tc, ti, props
 
 
+def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[str]]:
+    """The collections and keys of the nodes whose app locks a write of ``grants`` takes (``common.grant_locks.lock_targets``), as the two
+    arrays the lock binds: arrays the primary key takes as index conditions (a join to unnest() can be planned as a scan of the org's nodes)."""
+    targets = lock_targets(grants)
+    return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
@@ -98,21 +108,26 @@ class _Txn:
     error, and later calls fail at once; a caller is never left awaiting a task that is gone. Cancelling the calling task rolls the unit back and
     gives the connection up."""
 
-    def __init__(self, db: KernelDB, ctx: OrgContext) -> None:
+    def __init__(self, db: KernelDB, ctx: OrgContext, *, snapshot: bool = False) -> None:
         self._db = db
+        # a read-only repeatable-read unit: every call reads one snapshot (custom plans, as the listing's own reads)
+        self.snapshot = snapshot
+        self._opts: dict[str, Any] = {"isolation": "repeatable_read", "custom_plan": True} if snapshot else {"write": True}
         self._who = (ctx.kind, ctx.org_id)       # the org the transaction began under; every call must run under it
         self._q: asyncio.Queue | None = None
         self._task: asyncio.Task | None = None
         self._ended: BaseException | None = None
+        self._commit_origin = None  # the frame that asked for the commit, for its db.query record
 
     async def _main(self) -> None:
         try:
-            async with (self._db.jobs_uow(write=True) if current_or_system().kind == "system" else self._db.uow(write=True)) as tx:
+            async with (self._db.jobs_uow(**self._opts) if current_or_system().kind == "system" else self._db.uow(**self._opts)) as tx:
                 while True:
                     item = await self._q.get()
                     if item in ("commit", "rollback"):
                         if item == "rollback":
                             raise _Rollback
+                        CALLER_FRAME.set(self._commit_origin)  # this task's own context: the COMMIT below names its caller
                         break
                     fn, fut = item
                     try:
@@ -153,12 +168,16 @@ class _Txn:
         fut = asyncio.get_running_loop().create_future()
         from app.services.graph_db.postgres.kg.guard import current_writer
         writers = current_writer.get()      # the task keeps the context of the call that opened it: each call brings its own writer along
+        # A task that fn spawns inherits the origin, keeping that frame and its locals alive while it runs.
+        origin = caller_origin(QUERY_LOG_SKIP)
 
         async def as_this_caller(tx: Tx) -> Any:  # noqa: ANN401
             token = current_writer.set(writers)
+            caller = CALLER_FRAME.set(origin)
             try:
                 return await fn(tx)
             finally:
+                CALLER_FRAME.reset(caller)
                 current_writer.reset(token)
         await self._q.put((as_this_caller, fut))
         try:
@@ -183,6 +202,8 @@ class _Txn:
             if how == "commit" and self._ended is not None and not isinstance(self._ended, TransactionClosed):
                 raise self._ended      # a commit on a transaction that was lost is not a commit
             return
+        if how == "commit":
+            self._commit_origin = caller_origin(QUERY_LOG_SKIP)
         await self._q.put(how)
         await asyncio.wait({self._task})
         if how == "commit" and self._ended is not None and not isinstance(self._ended, TransactionClosed):
@@ -202,11 +223,13 @@ class PgBase:
         self._txns: dict[str, _Txn] = {}
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
-    async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False) -> Any:  # noqa: ANN401
+    async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
+                 isolation: str = "read_committed") -> Any:  # noqa: ANN401
+        """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
-        return await self._db.run(fn, write=write, jobs=current_or_system().kind == "system")
+        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system")
 
     async def _validate_upserts(self, collection: str, docs: list[dict], transaction: str | None = None) -> None:
         """Check every document before the first write. A payload lacking required fields is legal only for a node that exists: one read per batch
@@ -258,6 +281,16 @@ class PgBase:
         tid = str(uuid.uuid4())
         self._txns[tid] = _Txn(self._db, current_or_system())     # the org is fixed here
         return tid
+
+    async def begin_snapshot(self) -> str:
+        """A read-only transaction whose calls all read one snapshot; ended by :meth:`rollback_transaction`."""
+        tid = str(uuid.uuid4())
+        self._txns[tid] = _Txn(self._db, current_or_system(), snapshot=True)
+        return tid
+
+    async def run_in_transaction(self, transaction: str, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # noqa: ANN401
+        """``fn`` on the open unit of an explicit transaction: what it writes commits or rolls back with the graph writes."""
+        return await self._txn(transaction).run(fn)
 
     async def commit_transaction(self, transaction: str) -> None:
         self._txn(transaction)
@@ -322,19 +355,44 @@ def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "
     return sql, args
 
 
+# A code file carries its record's connector and record group (the scoped path lookup reads them). A write that sets either on a record
+# copies them onto its code file in the same transaction, after the write: the copy reads the record as this transaction left it (its row
+# is locked until the commit, so a concurrent writer waits and copies after it), and writes only a code file that differs.
+SCOPE_FIELDS = ("connectorId", "recordGroupId")
+CODE_FILE = "CODE_FILE"
+_SYNC_CODE_FILE_SCOPE = """/* pipeshub:graph.sync_code_file_scope */ UPDATE graph.nodes c
+    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+      AND r.doc->>'recordType' = 'CODE_FILE'
+      AND (c.doc->'connectorId' IS DISTINCT FROM r.doc->'connectorId' OR c.doc->'recordGroupId' IS DISTINCT FROM r.doc->'recordGroupId')"""
+
+
+async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None:
+    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them."""
+    if record_ids:
+        await tx.execute(_SYNC_CODE_FILE_SCOPE, org, sorted(set(record_ids)))
+
+
 def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] | None:
     """The vetted read (graph_0003) that serves a lookup by an indexed key of the document, as ``(function, its leading arguments)``, or None when the
     filters name none of them (or exceed what the function accepts). Row-level security hides the expression indexes (graph_0001) from a plain statement."""
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path = (f.get(k) if isinstance(f.get(k), str) else "" for k in ("recordId", "connectorId", "nameFolded", "filePath"))
+    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
         return "blocks_by_name", (conn, name)
-    if collection == "codeFiles" and 0 < len(path) <= 2000:
+    if collection == "codeFiles" and 0 < len(path) <= 4096 and 0 < len(conn) <= 200:     # graph_0025: within the connector, and the repo
+        return ("code_files_by_repo", (conn, group, path)) if 0 < len(group) <= 200 else ("code_files_by_scope", (conn, path))
+    if collection == "codeFiles" and 0 < len(path) <= 4096:
         return "code_files_by_path", (path,)
+    if collection == "recordGroups" and "repoKey" in f and isinstance(f["repoKey"], str) and len(key) <= 1000:
+        return "record_groups_by_repo_key", (key,)
+    if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
+        return "record_groups_by_parent", (conn, parent)
     return None
 
 

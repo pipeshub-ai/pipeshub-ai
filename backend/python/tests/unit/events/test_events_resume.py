@@ -23,6 +23,7 @@ from app.modules.indexing.embed_resume import (
     end_attempt,
 )
 from app.modules.pipeline.fingerprint import content_revision
+from tests.unit.attempt_start import attempt_start_via
 from tests.unit.events.test_events import (
     DedupDecision,
     _drain,
@@ -142,8 +143,11 @@ class TestNoResume:
             ({}, {"force": True}),                                 # a user's reindex
             ({}, {"delivery_id": None}),                           # a consumer that gave no identity
             (dict.fromkeys(EMBED_FIELDS), {}),                 # no marker: a COMPLETED record queued again
+            ({"pushOrigin": True}, {}),                            # pushed values live only in the downloaded bytes
+            ({"externalRevisionId": "pb1:" + "a" * 64 + ":" + "b" * 16}, {}),  # a push before the flag existed
         ],
-        ids=["other-event", "other-rev", "no-digest", "other-vrid", "forced", "no-identity", "no-marker"],
+        ids=["other-event", "other-rev", "no-digest", "other-vrid", "forced", "no-identity", "no-marker",
+             "push-origin", "push-revision"],
     )
     async def test_the_event_is_processed_in_full(self, node: dict[str, Any], kwargs: dict[str, Any]) -> None:
         # Kills: reuse decided from status, from the doc, or ignoring any of the five conditions.
@@ -157,8 +161,10 @@ class TestNoResume:
         assert current_attempt() is None or not current_attempt().resume
 
     async def test_an_update_of_a_record_with_a_stale_marker_gets_a_new_vrid_and_cleans_the_old(self) -> None:
-        # The interrupted run's points are removed the way an abandoned vrid's are.
-        ep, _processor, _gp, event = _setup({"embedDeliveryId": "d0"}, event_type="updateRecord")
+        # The interrupted run's points are removed the way an abandoned vrid's are. PPTX is not reconciled block by block,
+        # so its update moves to a new vrid (a reconciled type keeps its vrid and diffs against it instead).
+        ep, processor, _gp, event = _setup({"embedDeliveryId": "d0"}, mime=MimeTypes.PPTX.value, event_type="updateRecord")
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         await _drain(ep.on_event(event))
 
@@ -253,6 +259,7 @@ class TestAMarkerDoesNotOutliveItsEvent:
         graph = handler.event_processor.graph_provider
         graph.get_document = AsyncMock(return_value={"_key": "rec-1", "extractionStatus": "NOT_STARTED"})
         graph.update_node = AsyncMock(return_value=True)
+        graph.write_attempt_start = attempt_start_via(graph)
 
         await handler._RecordEventHandler__update_document_status("rec-1", status, "NOT_STARTED")
 
