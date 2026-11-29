@@ -3000,14 +3000,14 @@ class Judge {
         continue;
       }
       this.closures.set(key, closure);
-      this.storedDocs.set(key, stored);
+      this.closureDocs.set(key, stored);
     }
   }
 
   /** Keys this read looked for in the store. */
   private readonly tried = new Set<string>();
   /** The stored form of each closure this read took from the store or stored: what a new one may be built on. */
-  private readonly storedDocs = new Map<string, StoredClosure>();
+  private readonly closureDocs = new Map<string, StoredClosure>();
 
   /** Stores the closures this read made, each built on the largest stored closure it folded in whole. */
   private async keep(
@@ -3027,7 +3027,7 @@ class Judge {
       let base: { stored: StoredClosure; closure: Closure } | undefined;
       let largest = -1;
       for (const input of inputs) {
-        const stored = this.storedDocs.get(closureKey(input.id, input.ver));
+        const stored = this.closureDocs.get(closureKey(input.id, input.ver));
         if (!stored || stored.chain.length + 1 > CHAIN_MAX) continue;
         if (input.weight <= largest) continue;
         largest = input.weight;
@@ -3035,7 +3035,7 @@ class Judge {
       }
       const doc = storedClosure(orgId, closure, seen, base, at);
       docs.push(doc);
-      this.storedDocs.set(doc._id, doc);
+      this.closureDocs.set(doc._id, doc);
     }
     if (docs.length === 0) return;
     try {
