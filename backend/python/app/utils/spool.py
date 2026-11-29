@@ -532,6 +532,13 @@ def _try_create(root: str) -> RecordSpool:
     return spool
 
 
+def _reason_of(exc: BaseException) -> str:
+    if isinstance(exc, (SpoolUnavailable, SpoolFull)) and str(exc):
+        return str(exc)
+    errno_ = getattr(exc, "errno", None)
+    return f"{type(exc).__name__} (errno {errno_})" if errno_ is not None else type(exc).__name__
+
+
 def get_record_spool() -> RecordSpool | None:
     """This process's record spool, made at first use, or ``None`` when it cannot be used (the record then holds its
     body in memory; see ``note_fallback``). A failure is retried after a minute."""
@@ -545,7 +552,9 @@ def get_record_spool() -> RecordSpool | None:
         try:
             st.spool = _try_create(root)
         except (SpoolUnavailable, SpoolFull, OSError) as e:
-            st.disabled_reason = str(e) or type(e).__name__
+            # Shown in /health and the log: our own refusals are fixed text; an OSError's text names paths, so only
+            # its type and errno go out.
+            st.disabled_reason = _reason_of(e)
             st.retry_at = time.monotonic() + _RETRY_CREATE_AFTER_S
             logger.warning("the indexing spool is off, large downloads stay in memory: %s", st.disabled_reason)
             return None
