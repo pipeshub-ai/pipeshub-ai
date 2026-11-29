@@ -266,7 +266,8 @@ jobs:
         id: changes
         run: |
           MERGE_BASE=$(git merge-base origin/main HEAD)
-          CHANGED_FILES=$(git diff --diff-filter=d --name-only "$MERGE_BASE" -- \
+          # Deletions count: a PR that deletes an installer script must fail the parse check, not skip it.
+          CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
             'install.sh' \
             'deployment/native/lib.sh' \
