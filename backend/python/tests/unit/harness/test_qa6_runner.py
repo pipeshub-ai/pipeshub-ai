@@ -125,6 +125,8 @@ def _card(interaction: str, child: str | None = None, name: str = "approval_requ
      "refused:approval_unavailable"),
     (_obs(route="legacy", write_results=["Waiting for approval"], write_statuses=["awaiting_approval"]), True,
      "held:tool_approval"),
+    (_obs(route="legacy", write_results=["Waiting for approval", "Blocked"], write_statuses=["awaiting_approval", "blocked"]),
+     True, "not_written:finished"),
     (_obs(cards=[CARD], decisions=["expire"], terminal="error", error_code="approval_expired"), True,
      "expired:approval_expired"),
 ])
@@ -184,6 +186,9 @@ HISTORY = [
     ("always: the script ran", _obs(marker="QA6 m", answer="QA6 m"), _obs(marker="QA6 m", answer="tool unavailable")),
     ("always: the script ran", _obs(route="legacy", marker="QA6 m", write_statuses=["awaiting_approval"]),
      _obs(route="legacy", marker="QA6 m", write_statuses=["blocked"])),
+    # A hold the same call's later result settled is no longer an excuse for a turn that lost the script.
+    ("always: the script ran", _obs(route="legacy", marker="QA6 m", write_statuses=["blocked", "awaiting_approval"]),
+     _obs(route="legacy", marker="QA6 m", write_statuses=["awaiting_approval", "completed"])),
     ("route durable: spec pinned first", _obs(events=HISTORY), _obs(events=[HISTORY[0], HISTORY[2], HISTORY[1]])),
     ("route legacy: nothing admitted", _obs(route="legacy"), _obs(route="legacy", events=HISTORY[:1])),
     ("route legacy: one record says why", _obs(route="legacy", legacy_reasons=["infrastructure_unavailable"]), _obs(route="legacy")),

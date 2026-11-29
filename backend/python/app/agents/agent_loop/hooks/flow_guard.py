@@ -43,6 +43,7 @@ from harness_core.effects.flow import (
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable.effects import classify_tool_effect
 from harness_core.kernel.hooks.events import HookEvent
+from harness_core.kernel.hooks.middleware.decisions import PreDecision
 from harness_core.logs import HarnessLog
 from harness_core.tools.tags import TAG_OUTPUT_DERIVED, TAG_PROVIDER_PLATFORM
 
@@ -200,8 +201,11 @@ def legacy_flow_guard(context: Any, rules: tuple[FlowRule, ...]) -> Middleware[T
                 )
                 ctx.deny(_refusal(effect, context))
                 return
-        _note_result(context, name, ctx, effect)
         await next_fn()
+        # Noted only for a call that runs: the approval gate after this guard may still block or hold it, and a
+        # blocked call's result never reaches the model, so it must not mark the request (or its label) as read.
+        if ctx.decision == PreDecision.ALLOW:
+            _note_result(context, name, ctx, effect)
 
     return _middleware
 

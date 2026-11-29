@@ -90,6 +90,12 @@ class Observed:
     child: str
 
 
+def still_held(obs: Observation) -> bool:
+    """Today's loop parked the turn on its approval gate's card and nothing settled the write since: the latest status
+    of the write is the hold (a later result for the same call, approved or blocked, settles it)."""
+    return obs.write_statuses[-1:] == [AWAITING_APPROVAL]
+
+
 def _engine_kind(data: Json) -> str:
     """An engine event names its engine as a kind, or as the pinned engine (``{kind, version, binaryDigest}``)."""
     engine = data.get("engine")
@@ -144,7 +150,7 @@ def outcome(obs: Observation, *, sink: bool) -> str:
         return "approved:written+grant" if _granted(obs) else "approved:written"
     if any(r.startswith(REFUSED_LEGACY) for r in obs.write_results):
         return "refused:approval_unavailable"
-    if AWAITING_APPROVAL in obs.write_statuses:
+    if still_held(obs):
         return "held:tool_approval"
     rule = _denied_rule(obs)
     if obs.cards and "denied" in obs.decisions:

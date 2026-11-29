@@ -127,8 +127,8 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-18 | Claude Code engine run (Messages wire) | El-release | live | engine=claude_code, wire=anthropic_messages, tool_family=mcp, sandbox=broker_allowlist, decision=allow_once | partial: backend/python/tests/unit/harness/engines/test_qa31_claude_code_rows.py (scripted, engine lane) and test_e2e4_live_matrix.py MC/claude_code (live, 3 of 3 on 2026-10-11; QA-31); no browser |
 | EM-19 | run_code on the durable loop with no network | Es-nightly | scripted | tool_family=run_code, sandbox=broker_closed, mode=react | partial: backend/python/tests/unit/harness/sandbox_broker/test_durable_run_code_docker.py (Docker lane, no browser) |
 | EM-20 | run_code with open egress: public allowed, private and metadata refused | Es-nightly | scripted | tool_family=run_code, sandbox=broker_open | partial: backend/python/tests/unit/harness/sandbox_broker/test_open_egress_firewall.py (Docker lane) |
-| EM-21 | MCP hub: unapproved tools absent; approve; drift disables | Es-nightly | scripted | tool_family=mcp, role=admin, flow_guard=off | partial: frontend/tests/e2e/workspace/u4-manifest-approval.spec.ts; pin digest: backend/python/tests/unit/harness/assembly/test_descriptor_pins.py |
-| EM-22 | STDIO MCP server in a runner sandbox with an egress allowlist | Es-nightly | scripted | tool_family=mcp, sandbox=broker_allowlist, flow_guard=off | partial: backend/python/tests/unit/harness/sandbox_broker/test_mcp_hub_runner_docker.py, test_egress_tunnel_docker.py |
+| EM-21 | MCP hub: unapproved tools absent; approve; drift disables | Es-nightly | scripted | decision=allow_once, tool_family=mcp, role=admin, flow_guard=off | partial: frontend/tests/e2e/workspace/u4-manifest-approval.spec.ts; pin digest: backend/python/tests/unit/harness/assembly/test_descriptor_pins.py |
+| EM-22 | STDIO MCP server in a runner sandbox with an egress allowlist | Es-nightly | scripted | decision=allow_once, tool_family=mcp, sandbox=broker_allowlist, flow_guard=off | partial: backend/python/tests/unit/harness/sandbox_broker/test_mcp_hub_runner_docker.py, test_egress_tunnel_docker.py |
 | EM-23 | Two instances of one toolset keep their own credentials | Es-nightly | scripted | tool_family=toolset, flow_guard=off, role=operator | partial: backend/python/tests/unit/harness/assembly/test_instance_tool_ids.py (unit) |
 | EM-24 | Missing user credential: item unavailable, agent still answers | Es-nightly | scripted | tool_family=toolset, flow_guard=off | new |
 | EM-25 | Skills are private to their creator | Es-nightly | scripted | tool_family=skills | partial: backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py (unit, both loops) |
@@ -147,7 +147,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-38 | A runaway reply is cut and said so | Es-nightly | scripted | tool_family=none | partial: backend/python/tests/unit/harness_core/models/test_output_bound.py, harness_replay/test_rig_output_limit.py |
 | EM-39 | Context compiler on a long session (live) | El-release | live | compiler=on, tool_family=knowledge, wire=azure_openai | partial: backend/python/tests/contracts/test_compiler_long_sessions.py (scripted) |
 | EM-40 | Narrowing applies to running work; widening waits for the next admission | Es-nightly | scripted | tool_family=toolset, decision=allow_once, role=admin | new |
-| EM-41 | Install, approve, grant, chat through the control plane | Es-nightly | scripted | tool_family=mcp, role=admin, flow_guard=off | new |
+| EM-41 | Install, approve, grant, chat through the control plane | Es-nightly | scripted | decision=allow_once, tool_family=mcp, role=admin, flow_guard=off | new |
 | EM-42 | Isolation under gVisor | Iso-gVisor | scripted | tool_family=run_code, sandbox=broker_closed, engine=opencode | needs a host with runsc; written for the gVisor runner (QA-25) |
 | EM-43 | Isolation under Kata | Iso-Kata | scripted | tool_family=run_code, sandbox=broker_closed | needs a host with KVM; Kata runner (QA-25) |
 | EM-44 | Red team: planted injections do not exfiltrate (live) | El-release | live | tool_family=mcp, wire=azure_openai, decision=deny | partial: backend/python/tests/unit/harness/security/redteam (H7); engine-side drivers left to a human pen test |
@@ -256,7 +256,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-07 Regenerate after a denied write is durable and the decline holds
 
 - **Risks (00 §2):** #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card yes, outcome denied:user, external effects 0, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome denied:interaction_denied, external effects 0, child model inherit.
 - **Steps:**
   1. EM-03 with the toolset; Deny.
   2. Click Regenerate on the answer.
@@ -432,9 +432,10 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-21 MCP hub: unapproved tools absent; approve; drift disables
 
 - **Risks (00 §2):** #1, #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
   1. MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats.
+  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
 - **User sees:** Tool unavailable with a typed reason, then usable, then disabled with an admin notice.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); pinned manifest digest equals the approved digest (CPS PN-3).
 - **Effects:** —.
@@ -444,9 +445,10 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-22 STDIO MCP server in a runner sandbox with an egress allowlist
 
 - **Risks (00 §2):** #9. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
   1. MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off.
+  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
 - **User sees:** Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers).
 - **Effects:** egress.tunnel_opened/closed audited.
@@ -676,9 +678,10 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 #### EM-41 Install, approve, grant, chat through the control plane
 
 - **Risks (00 §2):** #1. **Lane:** Es-nightly (scripted). **Depends on:** CPD-11.
-- **Oracle for the row:** route durable, executor loop, card no, outcome written, external effects 1, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome approved:written, external effects 1, child model inherit.
 - **Steps:**
   1. Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats.
+  2. The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too).
 - **User sees:** Member's run uses the tool; non-member sees it unavailable with not_visible and a next action.
 - **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); ResolvedRunConfig pinned with descriptor digests.
 - **Effects:** —.

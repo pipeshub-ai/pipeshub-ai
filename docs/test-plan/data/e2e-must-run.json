@@ -633,12 +633,14 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "role": "admin",
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats."
+    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats.",
+    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
    ],
    "expect_user": [
     "Tool unavailable with a typed reason, then usable, then disabled with an admin notice."
@@ -663,12 +665,14 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "sandbox": "broker_allowlist",
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off."
+    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off.",
+    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
    ],
    "expect_user": [
     "Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error."
@@ -1220,12 +1224,14 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "role": "admin",
     "flow_guard": "off"
    },
    "steps": [
-    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats."
+    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats.",
+    "The write's card: Allow once (an MCP write nobody set a rule for asks, MCP #4003, on a durable run too)."
    ],
    "expect_user": [
     "Member's run uses the tool; non-member sees it unavailable with not_visible and a next action."

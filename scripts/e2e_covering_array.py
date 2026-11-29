@@ -109,10 +109,13 @@ def child_expected(r: dict) -> str:
 
 
 def prompt_expected(r: dict) -> bool:
-    """An approval card appears: a durable run calls an external-write tool after a read, and something holds it."""
+    """An approval card appears: a durable run calls an external-write tool after a read, and something holds it.
+    Main's per-tool rules narrow a durable run's policy too (app/harness/tool_rules.py), and an MCP write nobody set a
+    rule for starts at ask (tool_approvals._STARTING_RULES, MCP #4003), as on the legacy route."""
     if not (effective_durable(r) and r["tool_family"] in SINKS) or r["flow_guard"] == "org_deny" or child_refused(r):
         return False
-    return r["engine"] != "none" or r["write_policy"] == "ask" or r["flow_guard"] == "ask"
+    return (r["engine"] != "none" or r["write_policy"] == "ask" or r["flow_guard"] == "ask"
+            or r["tool_family"] in ASKING_WRITES)
 
 
 def oracle(r: dict) -> dict:
@@ -132,6 +135,10 @@ def oracle(r: dict) -> dict:
         outcome, effects = "denied:flow_external_write", 0
     elif not prompt_expected(r):
         outcome, effects = "written", 1
+    elif r["action"] == "regenerate" and r["decision"] == "deny":
+        # The first turn's Deny holds for the conversation: Node declines the regenerated turn's call itself
+        # (ADR-GRANT-01 D9), so nothing is written in either turn.
+        outcome, effects = "denied:interaction_denied", 0
     else:
         outcome, effects = {"allow_once": ("approved:written", 1), "allow_conversation": ("approved:written+grant", 1),
                             "deny": ("denied:user", 0), "expire": ("expired:approval_expired", 0)}[r["decision"]]
