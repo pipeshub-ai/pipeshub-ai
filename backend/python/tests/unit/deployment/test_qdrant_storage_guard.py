@@ -26,6 +26,7 @@ GUARD = CHART / "files" / "qdrant-storage-guard.sh"
 COMPOSE_DIR = REPO / "deployment" / "docker-compose"
 INSTALLER = COMPOSE_DIR / "install.sh"
 MARKER = ".pipeshub-qdrant-version"
+OPENED = ".pipeshub-qdrant-opened"
 
 SHELLS = [s for s in ("sh", "bash", "dash") if shutil.which(s)]
 
@@ -40,9 +41,9 @@ def _qdrant_dir(tmp_path: Path, version: str) -> Path:
     return work
 
 
-def _guard(tmp_path: Path, image: str, *, marker: str | None = None, collections: bool = True,
-           args: tuple[str, ...] = ("./qdrant", "--uri", "x"), env: dict[str, str] | None = None,
-           shell: str = "sh") -> tuple[subprocess.CompletedProcess[str], Path]:
+def _guard(tmp_path: Path, image: str, *, marker: str | None = None, opened: str | None = None,
+           collections: bool = True, args: tuple[str, ...] = ("./qdrant", "--uri", "x"),
+           env: dict[str, str] | None = None, shell: str = "sh") -> tuple[subprocess.CompletedProcess[str], Path]:
     work = _qdrant_dir(tmp_path, image)
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -51,26 +52,56 @@ def _guard(tmp_path: Path, image: str, *, marker: str | None = None, collections
         (storage / "collections" / "records").mkdir()
     if marker is not None:
         (storage / MARKER).write_text(marker + "\n")
-    run_env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage), **(env or {})}
+    if opened is not None:
+        (storage / OPENED).write_text(opened + "\n")
+    # Nothing answers /readyz on the port, so the watcher a start leaves behind records nothing.
+    run_env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+               "QDRANT__SERVICE__HTTP_PORT": "1", **(env or {})}
     out = subprocess.run([shell, str(GUARD), *args], cwd=work, env=run_env, capture_output=True, text=True,
                          check=False, timeout=20)
     return out, storage
 
 
-def _recorded(storage: Path) -> str | None:
-    path = storage / MARKER
+def _recorded(storage: Path, name: str = MARKER) -> str | None:
+    path = storage / name
     return path.read_text().strip() if path.exists() else None
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize(("marker", "image"), [("1.19.2", "1.20.2"), ("1.20.2", "1.20.2"), ("1.20.5", "1.20.2"),
+@pytest.mark.parametrize(("marker", "image"), [("1.19.2", "1.20.2"), ("1.20.2", "1.20.2"), ("1.20.2", "1.20.5"),
                                                ("1.15.5", "1.16.3"), ("1.19", "1.20.2")])
-def test_a_release_at_most_one_minor_newer_starts_and_is_recorded(tmp_path: Path, shell: str, marker: str,
-                                                                    image: str) -> None:
-    out, storage = _guard(tmp_path, image, marker=marker, shell=shell)
+def test_a_release_at_most_one_minor_newer_than_a_finished_open_starts_and_is_recorded(
+        tmp_path: Path, shell: str, marker: str, image: str) -> None:
+    out, storage = _guard(tmp_path, image, marker=marker, opened=marker, shell=shell)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "RAN --uri x"
     assert _recorded(storage) == image
+    assert _recorded(storage, OPENED) == marker  # only Qdrant answering /readyz moves it
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("opened", [None, "1.18.3"])
+def test_the_next_minor_is_refused_after_a_start_that_never_finished_opening(tmp_path: Path, shell: str,
+                                                                             opened: str | None) -> None:
+    """1.19.2 was written before it opened the volume and then died: its migration may be half done, so 1.20.2 must
+    not open the volume until 1.19.2 has finished."""
+    out, storage = _guard(tmp_path, "1.20.2", marker="1.19.2", opened=opened, shell=shell)
+    assert out.returncode == 78 and "never finished opening it" in out.stderr and "RAN" not in out.stdout
+    assert _recorded(storage) == "1.19.2"
+
+
+@pytest.mark.parametrize("image", ["1.19.2", "1.19.3"])
+def test_the_release_that_did_not_finish_may_start_again(tmp_path: Path, image: str) -> None:
+    out, storage = _guard(tmp_path, image, marker="1.19.2", opened="1.18.3")
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage) == image
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_an_older_patch_than_the_record_is_refused(tmp_path: Path, shell: str) -> None:
+    out, storage = _guard(tmp_path, "1.20.1", marker="1.20.2", opened="1.20.2", shell=shell)
+    assert out.returncode == 78 and "cannot downgrade" in out.stderr
+    assert _recorded(storage) == "1.20.2"
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -110,6 +141,7 @@ def test_an_unmarked_volume_opens_with_the_releases_that_read_1_15(tmp_path: Pat
 
 
 def test_the_override_names_the_release_of_an_unmarked_volume(tmp_path: Path) -> None:
+    """The operator says 1.19.2 opened it: that is a finished open, so the next minor may start."""
     out, storage = _guard(tmp_path, "1.20.2", env={"PIPESHUB_QDRANT_STORAGE_VERSION": "1.19.2"})
     assert out.returncode == 0, out.stderr
     assert _recorded(storage) == "1.20.2"
@@ -154,6 +186,92 @@ def test_a_record_that_is_not_a_release_is_refused(tmp_path: Path) -> None:
 def test_an_image_whose_version_cannot_be_read_is_refused(tmp_path: Path) -> None:
     out, _ = _guard(tmp_path, "unknown")
     assert out.returncode == 78 and "--version" in out.stderr
+
+
+# --- the finished-open record: written once Qdrant answers /readyz --------------------------------------------------
+
+
+class _Readyz:
+    """A loopback server that answers /readyz with ``status``, standing in for Qdrant."""
+
+    def __init__(self, status: int) -> None:
+        import http.server
+        import threading
+
+        code = status
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(code if self.path == "/readyz" else 404)
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = str(self.server.server_address[1])
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+
+
+def _record_opened(storage: Path, port: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["sh", str(GUARD), "--record-opened"], capture_output=True, text=True, check=False,
+                          timeout=20, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+                                           "QDRANT__SERVICE__HTTP_PORT": port})
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_ready_qdrant_records_the_release_that_started_as_finished(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.19.2\n")
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port)
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage, OPENED) == "1.19.2"
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+@pytest.mark.parametrize("status", [503, None])
+def test_a_qdrant_that_is_not_ready_records_nothing_and_is_not_ready(tmp_path: Path, status: int | None) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.19.2\n")
+    (storage / OPENED).write_text("1.18.3\n")
+    server = _Readyz(status) if status else None
+    try:
+        out = _record_opened(storage, server.port if server else "1")
+    finally:
+        if server:
+            server.close()
+    assert out.returncode != 0
+    assert _recorded(storage, OPENED) == "1.18.3"
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_start_records_its_release_as_finished_once_qdrant_is_ready(tmp_path: Path) -> None:
+    """The watcher the guard leaves beside Qdrant writes the finished-open record when /readyz answers."""
+    work = _qdrant_dir(tmp_path, "1.20.2")
+    (work / "qdrant").write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "qdrant 1.20.2"; exit 0; fi\nsleep 3\n')
+    storage = tmp_path / "storage"
+    (storage / "collections" / "records").mkdir(parents=True)
+    (storage / MARKER).write_text("1.19.2\n")
+    (storage / OPENED).write_text("1.19.2\n")
+    ready = _Readyz(200)
+    try:
+        out = subprocess.run(["sh", str(GUARD), "./qdrant"], cwd=work, capture_output=True, text=True, check=False,
+                             timeout=30, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+                                              "QDRANT__SERVICE__HTTP_PORT": ready.port,
+                                              "PIPESHUB_QDRANT_OPENED_POLL_SECS": "0.2"})
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage) == "1.20.2" and _recorded(storage, OPENED) == "1.20.2"
 
 
 # --- the copies every start path runs ---------------------------------------------------------------------------

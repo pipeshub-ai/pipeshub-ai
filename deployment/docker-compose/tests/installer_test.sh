@@ -133,7 +133,14 @@ echo "== Root wrapper: standalone mode downloads + execs =="
   check "standalone exports resolved release as install ref" "$out" "PIPESHUB_INSTALL_REF=v9.9.9"
   [[ -f "$PIPESHUB_DIR/docker-compose.yml" ]] && pass "compose file downloaded" || fail "compose file downloaded"
   [[ -f "$PIPESHUB_DIR/install.sh" ]] && pass "installer downloaded" || fail "installer downloaded"
+  [[ -f "$PIPESHUB_DIR/seccomp/qdrant-io-uring.json" ]] && pass "Qdrant's seccomp profile downloaded" \
+    || fail "Qdrant's seccomp profile downloaded"
   check "uses latest release tag in URL" "$(cat "$CURL_LOG")" "/v9.9.9/"
+  check "the profile comes from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/seccomp/qdrant-io-uring.json"
+  # Every file the base compose file reads from beside it at container creation is one the wrapper downloads.
+  for _rel in $(grep -oE '(seccomp=|- )\./[A-Za-z0-9_./-]+\.json' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's/^(seccomp=|- )\.\///' | sort -u); do
+    check "the wrapper downloads ./$_rel" "$(cat "$ROOT_INSTALLER")" "$_rel"
+  done
 )
 
 echo "== Root wrapper: PIPESHUB_REF override wins =="
@@ -1479,17 +1486,42 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   die() { echo "DIE $*"; exit 1; }
   volume_exists() { true; }
   PROJECT_NAME=qa; COMPOSE_FILES=(); FLAG_YES=true; BOLD=""; RESET=""
-  ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"; RECORD="$TMP_ROOT/qdrant.marker"
-  OPENED="$TMP_ROOT/qdrant.opened"
-  docker() { [[ "$*" == *" config --images qdrant"* ]] && echo "${PINNED:-qdrant/qdrant:v1.20.2}"; return 0; }
-  qdrant_volume_marker() { cat "$RECORD" 2>/dev/null || true; }
-  qdrant_volume_write_marker() { echo "$3" >"$RECORD"; }
-  run_qdrant_step() { echo "$2" >"$RECORD"; echo "$2" >>"$OPENED"; }
+  ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"
+  # The volume is a directory; the real read/write helpers' containers are stubbed to act on it.
+  QVOL="$TMP_ROOT/qdrant-volume"; mkdir -p "$QVOL"
+  RECORD="$QVOL/.pipeshub-qdrant-version"; FINISHED="$QVOL/.pipeshub-qdrant-opened"
+  BASELINE="$QVOL/.pipeshub-qdrant-upgrade-baseline"
+  OPENED="$TMP_ROOT/qdrant.opened"  # the releases run_qdrant_step opened, in order
+  # The project's qdrant container, when CONTAINER_IMAGE is set: its image, and "<status> <exit code>".
+  docker() {
+    case "$*" in
+      *" config --images qdrant"*) echo "${PINNED:-qdrant/qdrant:v1.20.2}" ;;
+      "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
+      *"{{.State.Status}} {{.State.ExitCode}}"*) echo "${CONTAINER_STATE:-exited 0}" ;;
+      *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
+    esac
+    return 0
+  }
+  qdrant_volume_read() { cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
+  qdrant_volume_write() { printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
+  qdrant_volume_remove() { rm -f "$QVOL/$(basename "$3")"; }
+  # A step records its release before it opens the volume, and that it finished once it has (FAIL_STEP never does).
+  run_qdrant_step() {
+    qdrant_volume_write "$1" x "$QDRANT_MARKER" "$2"
+    [[ "$2" != "${FAIL_STEP:-}" ]] || return 1
+    echo "$2" >>"$OPENED"; qdrant_volume_write "$1" x "$QDRANT_OPENED" "$2"
+  }
   stop_qdrant_probe() { :; }
   # Counts per opened release: COUNTS_<minor> overrides the default.
   qdrant_probe_counts() { local v; v="$(tail -1 "$OPENED")"; v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"; }
+  # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
+  # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
+  # run's count record, as a rerun finds it.
   run() { : >"$OPENED"; : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
           if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
+          local finished="${3-$1}"
+          if [[ -n "$finished" && "$finished" != none ]]; then echo "$finished" >"$FINISHED"; else rm -f "$FINISHED"; fi
+          ${KEEP_BASELINE:-false} || rm -f "$BASELINE"
           (upgrade_qdrant_storage) 2>&1; }
 
   out="$(run "" "")"
@@ -1522,6 +1554,42 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
 
   out="$(COUNTS_20="docs 1968"; run "" "")"
   check "a count that still differs under the pinned release stops the install" "$out" "DIE Stopped before starting PipesHub"
+  check_exact "and keeps the original counts on the volume" "$(cat "$BASELINE" 2>/dev/null | tr '\n' ' ')" "1.15.5 docs 3200 "
+
+  out="$(COUNTS_20="docs 1968"; KEEP_BASELINE=true; run 1.20.2 "")"
+  check "a rerun with the pinned release recorded still compares against the original counts" "$out" "DIE Stopped before starting PipesHub"
+  check_exact "opening it again rather than starting it" "$(tr '\n' ' ' <"$OPENED")" "1.20.2 1.20.2 "
+
+  out="$(KEEP_BASELINE=true; run 1.20.2 "")"
+  check "once the counts match the original ones the upgrade completes" "$out" "OK Qdrant storage opened by 1.20.2"
+  check_exact "and the count record is cleared" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"
+
+  out="$(run "" "")"
+  check_exact "a finished walk leaves no count record behind" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"
+
+  out="$(run 1.19.2 "" 1.18.3)"
+  check_exact "a release that started and never finished is opened again before the pinned one" "$(tr '\n' ' ' <"$OPENED")" "1.19.2 1.20.2 "
+  check "and says why" "$out" "WARN Qdrant 1.19.2 started on"
+
+  out="$(run 1.19.2 "" none)"
+  check_exact "a record without a finished open is not taken for one" "$(tr '\n' ' ' <"$OPENED")" "1.19.2 1.20.2 "
+
+  out="$(FAIL_STEP=1.18.3; run 1.17.1 "")"
+  check "a step that does not finish stops the walk" "$out" "DIE Qdrant 1.18.3 did not open"
+  out="$(run 1.18.3 "" 1.17.1)"
+  check_exact "and the rerun opens that release again first" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
+
+  out="$(run "" 1.19.2 none)"
+  check_exact "a release .env names is recorded as finished for the guard" "$(cat "$RECORD") $(cat "$FINISHED")" "1.19.2 1.19.2"
+
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE="exited 78"; run "" "")"
+  check_exact "a container the guard refused does not name the volume's release" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE="restarting 78"; run "" "")"
+  check "nor one restarting on the refusal" "$out" "OK Qdrant storage opened by 1.16.3"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE="created 0"; run "" "")"
+  check "nor one never started" "$out" "OK Qdrant storage opened by 1.16.3"
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE="exited 0"; run "" "")"
+  check_exact "a container that ran Qdrant names it" "$(cat "$OPENED") $(cat "$RECORD") $(cat "$FINISHED")" " 1.19.2 1.19.2"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

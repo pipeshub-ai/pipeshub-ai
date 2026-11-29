@@ -847,6 +847,7 @@ services:
         set -eu
         storage="$${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
         marker="$$storage/.pipeshub-qdrant-version"
+        opened="$$storage/.pipeshub-qdrant-opened"
         say() { echo "qdrant-storage-guard: $$*" >&2; }
         refuse() {
           say "$$1"
@@ -854,7 +855,7 @@ services:
           exit 78
         }
         step_hint() {
-          refuse "$$1 Upgrade the storage one minor release at a time: ./install.sh --upgrade on Docker Compose, or the steps in \"Upgrading Qdrant\" in the Helm chart README."
+          refuse "$$1 Upgrade the storage one minor release at a time: ./install.sh --upgrade on Docker Compose (a hot-reload stack: \"Qdrant storage upgrades\" in deployment/docker-compose/ADVANCED_DEPLOYMENT.md), or the steps in \"Upgrading Qdrant\" in the Helm chart README."
         }
         is_release() {
           case "$$1" in
@@ -868,14 +869,33 @@ services:
           rest="$${1#*.}"
           echo "$${rest%%.*}"
         }
+        patch() {
+          rest="$${1#*.}"
+          case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
+        }
+        first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
+        record_opened() {
+          command -v bash >/dev/null 2>&1 || return 1
+          bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+          started="$$(first_line "$$marker")"
+          [ -n "$$started" ] && [ "$$(first_line "$$opened")" != "$$started" ] || return 0
+          printf '%s\n' "$$started" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
+        }
+        if [ "$${1:-}" = "--record-opened" ]; then
+          record_opened
+          exit
+        fi
         has_collections() {
           [ -d "$$storage/collections" ] && [ -n "$$(ls -A "$$storage/collections" 2>/dev/null)" ]
         }
         image="$$(./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
         is_release "$$image" || refuse "./qdrant --version did not name a Qdrant release."
         recorded=""
+        finished=true
         if [ -f "$$marker" ]; then
-          recorded="$$(head -n 1 "$$marker" | tr -d ' \t\r')"
+          recorded="$$(first_line "$$marker")"
+          [ "$$(first_line "$$opened")" = "$$recorded" ] || finished=false
           is_release "$$recorded" || refuse "$$marker holds '$$recorded', which is not a Qdrant release. Write the release that last opened this volume into it (for example 1.20.2)."
         elif has_collections; then
           if [ -n "$${PIPESHUB_QDRANT_STORAGE_VERSION:-}" ]; then
@@ -889,17 +909,31 @@ services:
           if [ "$$(major "$$recorded")" -ne "$$(major "$$image")" ]; then
             refuse "Qdrant $$recorded last opened this volume and this image is Qdrant $$image: a different major release. Follow Qdrant's upgrade notes for it."
           fi
-          if [ "$$(minor "$$recorded")" -gt "$$(minor "$$image")" ]; then
+          if [ "$$(minor "$$recorded")" -gt "$$(minor "$$image")" ] || {
+            [ "$$(minor "$$recorded")" -eq "$$(minor "$$image")" ] && [ -n "$$(patch "$$recorded")" ] && [ -n "$$(patch "$$image")" ] &&
+              [ "$$(patch "$$recorded")" -gt "$$(patch "$$image")" ]
+          }; then
             refuse "Qdrant $$recorded last opened this volume; this image is Qdrant $$image, an older release, and Qdrant cannot downgrade its storage. Start Qdrant $$recorded or newer: the Compose file or chart values in use are older than the storage."
           fi
           if [ "$$(( $$(minor "$$image") - $$(minor "$$recorded") ))" -gt 1 ]; then
             step_hint "Qdrant $$recorded last opened this volume; Qdrant $$image is more than one minor release newer, and Qdrant migrates storage one minor release at a time."
           fi
+          if [ "$$(minor "$$image")" -gt "$$(minor "$$recorded")" ] && ! "$$finished"; then
+            refuse "Qdrant $$recorded started on this volume but never finished opening it (the last release that did: $$(first_line "$$opened" | grep . || echo none recorded)), so its migration may be incomplete and Qdrant $$image must not open it yet. Start Qdrant $$recorded again until it is ready, then upgrade."
+          fi
         fi
         mkdir -p "$$storage"
         { printf '%s\n' "$$image" >"$$marker.tmp" && mv -f "$$marker.tmp" "$$marker"; } || refuse "Could not write $$marker."
         say "volume last opened by $${recorded:-no recorded release}; starting Qdrant $$image."
-        [ "$$#" -eq 0 ] || exec "$$@"
+        [ "$$#" -gt 0 ] || exit 0
+        qdrant_pid=$$$$
+        (
+          while kill -0 "$$qdrant_pid" 2>/dev/null; do
+            record_opened && exit 0
+            sleep "$${PIPESHUB_QDRANT_OPENED_POLL_SECS:-5}"
+          done
+        ) </dev/null >/dev/null 2>&1 &
+        exec "$$@"
       - qdrant-storage-guard
       - ./entrypoint.sh
     environment:

@@ -121,10 +121,19 @@ spec:
             - -c
             - |
               {{- .Files.Get "files/qdrant-storage-guard.sh" | nindent 14 }}
-          {{- with ((.Values.qdrant).storageGuard).unmarkedVersion }}
+          {{- $unmarked := ((.Values.qdrant).storageGuard).unmarkedVersion }}
+          {{- $storagePath := index (.Values.qdrant.env | default dict) "QDRANT__STORAGE__STORAGE_PATH" }}
+          {{- if or $unmarked $storagePath }}
           env:
+            {{- with $unmarked }}
             - name: PIPESHUB_QDRANT_STORAGE_VERSION
               value: {{ . | quote }}
+            {{- end }}
+            {{- with $storagePath }}
+            # The directory Qdrant opens (qdrant.env), so the guard checks the storage Qdrant will read.
+            - name: QDRANT__STORAGE__STORAGE_PATH
+              value: {{ . | quote }}
+            {{- end }}
           {{- end }}
           volumeMounts:
             - name: storage
@@ -196,10 +205,17 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 5
+          # Ready while /readyz answers 200, as an httpGet would; the guard's --record-opened also records that the
+          # release finished opening the volume, which the next minor's guard requires (README "Upgrading Qdrant").
           readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  {{- .Files.Get "files/qdrant-storage-guard.sh" | nindent 18 }}
+                - qdrant-storage-guard
+                - --record-opened
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 5
