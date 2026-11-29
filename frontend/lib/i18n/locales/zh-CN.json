@@ -3424,11 +3424,16 @@
       "panels": {
         "google": "配置 Google 身份验证",
         "microsoft": "配置 Microsoft 身份验证",
+        "samlSso": "配置 SAML SSO",
         "github": "配置 GitHub 身份验证"
       },
       "jit": {
         "title": "启用即时（JIT）预配",
         "description": "当用户首次使用 {{providerName}} 登录时自动创建用户账户"
+      },
+      "xmlUpload": {
+        "parseError": "无法从此文件解析 SAML 元数据。请检查它是否为有效的 IdP 元数据 XML。",
+        "readError": "读取文件失败。"
       },
       "riskDialog": {
         "title": "确认身份验证更改",
@@ -6719,6 +6724,10 @@
       "emailVerifiedDescription": "您的电子邮件地址已更新。请使用新的电子邮件登录。",
       "emailVerifyFailedTitle": "电子邮件验证失败",
       "emailVerifyFailedDescription": "链接可能无效或已过期。",
+      "samlErrorTitle": "使用 SAML 登录时出错",
+      "samlSignInFailedTitle": "登录失败",
+      "samlSignInFailedDescription": "SAML 单点登录无法完成。请重试。",
+      "samlAccountChangedDescription": "您登录的账号与您输入的邮箱不一致。请使用对应的账号登录，或返回并输入该账号的邮箱。",
       "orgEmailVerifiedTitle": "组织已验证",
       "orgEmailVerifiedDescription": "您的组织现已激活。请登录以继续。",
       "orgEmailVerifyFailedTitle": "验证失败",

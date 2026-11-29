@@ -3424,11 +3424,16 @@
       "panels": {
         "google": "Google 인증 구성",
         "microsoft": "Microsoft 인증 구성",
+        "samlSso": "SAML SSO 구성",
         "github": "GitHub 인증 구성"
       },
       "jit": {
         "title": "JIT(Just-In-Time) 프로비저닝 활성화",
         "description": "사용자가 {{providerName}}(으)로 처음 로그인할 때 사용자 계정을 자동으로 생성합니다"
+      },
+      "xmlUpload": {
+        "parseError": "이 파일에서 SAML 메타데이터를 파싱할 수 없습니다. 유효한 IdP 메타데이터 XML인지 확인하세요.",
+        "readError": "파일 읽기에 실패했습니다."
       },
       "riskDialog": {
         "title": "인증 변경 확인",
@@ -6719,6 +6724,10 @@
       "emailVerifiedDescription": "이메일 주소가 업데이트되었습니다. 새 이메일로 로그인하세요.",
       "emailVerifyFailedTitle": "이메일 인증 실패",
       "emailVerifyFailedDescription": "링크가 유효하지 않거나 만료되었을 수 있습니다.",
+      "samlErrorTitle": "SAML 로그인 중 오류가 발생했습니다",
+      "samlSignInFailedTitle": "로그인 실패",
+      "samlSignInFailedDescription": "SAML SSO를 완료할 수 없습니다. 다시 시도해 주세요.",
+      "samlAccountChangedDescription": "입력한 이메일과 다른 계정으로 로그인했습니다. 일치하는 계정으로 로그인하거나, 돌아가서 해당 계정의 이메일을 입력하세요.",
       "orgEmailVerifiedTitle": "조직이 인증되었습니다",
       "orgEmailVerifiedDescription": "조직이 이제 활성화되었습니다. 계속하려면 로그인하세요.",
       "orgEmailVerifyFailedTitle": "인증 실패",

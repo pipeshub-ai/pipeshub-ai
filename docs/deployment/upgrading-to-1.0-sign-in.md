@@ -4,6 +4,11 @@ PipesHub 1.0 removes two sign-in methods: **SAML single sign-on** and **generic 
 
 If your workspace never turned on SAML or OAuth, nothing changes for you.
 
+> **SAML is back as a licensed feature.** Later releases offer SAML single sign-on again while the install's licence
+> key covers SSO (a key without a features list covers it too). Without such a key, SAML is not offered at sign-in or
+> in **Workspace → Authentication**, and a saved SAML setup is kept as it is: it works again once a key that covers SSO
+> is entered. Password and email OTP keep working either way. Generic OAuth/OIDC stays removed.
+
 ## Before you upgrade
 
 If your workspace uses SAML or OAuth:

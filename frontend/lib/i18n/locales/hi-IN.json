@@ -3263,11 +3263,16 @@
       "panels": {
         "google": "Configure Google authentication",
         "microsoft": "Configure Microsoft authentication",
+        "samlSso": "Configure SAML SSO",
         "github": "GitHub प्रमाणीकरण कॉन्फ़िगर करें"
       },
       "jit": {
         "title": "Enable just-in-time (JIT) provisioning",
         "description": "Automatically create user accounts when they sign in with {{providerName}} for the first time"
+      },
+      "xmlUpload": {
+        "parseError": "इस फ़ाइल से SAML मेटाडेटा पार्स नहीं किया जा सका। जाँच लें कि यह एक मान्य IdP मेटाडेटा XML है।",
+        "readError": "फ़ाइल पढ़ने में विफल।"
       },
       "riskDialog": {
         "title": "प्रमाणीकरण परिवर्तन की पुष्टि करें",
@@ -6672,6 +6677,10 @@
       "emailVerifiedDescription": "आपका ईमेल पता अपडेट किया गया। नए ईमेल से साइन इन करें।",
       "emailVerifyFailedTitle": "ईमेल सत्यापन विफल",
       "emailVerifyFailedDescription": "लिंक अमान्य या समयाप्त हो सकता है।",
+      "samlErrorTitle": "SAML से लॉगइन में त्रुटि",
+      "samlSignInFailedTitle": "साइन-इन विफल",
+      "samlSignInFailedDescription": "SAML SSO पूरा नहीं हो सका। कृपया पुनः प्रयास करें।",
+      "samlAccountChangedDescription": "आपने दर्ज किए गए ईमेल से अलग खाते से साइन इन किया है। मेल खाने वाले खाते से साइन इन करें, या वापस जाकर उस खाते का ईमेल दर्ज करें।",
       "orgEmailVerifiedTitle": "संगठन सत्यापित",
       "orgEmailVerifiedDescription": "आपका संगठन अब सक्रिय है। जारी रखने के लिए साइन इन करें।",
       "orgEmailVerifyFailedTitle": "सत्यापन विफल",

@@ -2,7 +2,7 @@
 // Authentication Settings — Types
 // ============================================================
 
-export type AuthMethodType = 'password' | 'otp' | 'google' | 'microsoft';
+export type AuthMethodType = 'password' | 'otp' | 'google' | 'microsoft' | 'samlSso';
 
 // ── API response shapes ──────────────────────────────────────
 
@@ -18,6 +18,8 @@ export interface ApiAuthStep {
 /** Shape returned by GET /api/v1/orgAuthConfig/authMethods */
 export interface GetAuthMethodsResponse {
   authMethods: ApiAuthStep[];
+  /** Methods held back now (SAML without a licence key that covers SSO); the page hides them. */
+  unavailableMethods?: AuthMethodType[];
 }
 
 /** Shape sent to POST /api/v1/orgAuthConfig/updateAuthMethod */
@@ -45,11 +47,22 @@ export interface MicrosoftConfig {
   enableJit: boolean;
 }
 
+export interface SamlConfig {
+  entryPoint: string;
+  certificate: string;
+  emailKey: string;
+  enableJit: boolean;
+  samlPlatform?: string;
+  /** SP Entity ID (issuer) — set via SAML_SP_ENTITY_ID env var, defaults to 'pipeshub' */
+  spEntityId?: string;
+}
+
 // ── Config status (which providers are fully configured) ─────
 
 export interface ConfigStatus {
   google: boolean;
   microsoft: boolean;
+  samlSso: boolean;
 }
 
 // ── Sign-in methods removed in 1.0 ───────────────────────────
@@ -72,7 +85,7 @@ export interface SignInRemovalStatus {
 // ── Panel state ──────────────────────────────────────────────
 
 /** Which method's configure panel is open */
-export type ConfigurableMethod = Extract<AuthMethodType, 'google' | 'microsoft'>;
+export type ConfigurableMethod = Extract<AuthMethodType, 'google' | 'microsoft' | 'samlSso'>;
 
 export interface ConfigurePanelState {
   open: boolean;
@@ -129,7 +142,21 @@ export const AUTH_METHOD_META: AuthMethodMeta[] = [
     configurable: true,
     requiresSmtp: false,
   },
+  {
+    type: 'samlSso',
+    label: 'SAML SSO',
+    description: 'Single Sign-On with SAML protocol',
+    icon: 'security',
+    configurable: true,
+    requiresSmtp: false,
+  },
 ];
 
 /** All method types (used to build full toggleable list from API response) */
-export const ALL_AUTH_METHOD_TYPES: AuthMethodType[] = ['password', 'otp', 'google', 'microsoft'];
+export const ALL_AUTH_METHOD_TYPES: AuthMethodType[] = [
+  'password',
+  'otp',
+  'google',
+  'microsoft',
+  'samlSso',
+];

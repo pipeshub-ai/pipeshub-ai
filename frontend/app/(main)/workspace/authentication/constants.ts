@@ -59,8 +59,22 @@ export interface ReadonlyFieldDef extends BaseFieldDef {
 export interface JitFieldDef {
   type: 'jit';
   key: 'enableJit';
-  /** Provider-specific text in the description, e.g. "Google", "Microsoft" */
+  /** Provider-specific text in the description, e.g. "Google", "SAML" */
   providerName: string;
+}
+
+/**
+ * An XML file upload that parses IdP metadata and populates sibling fields.
+ * The key should be prefixed with `_` (e.g. `_xmlFile`) so `saveValues`
+ * naturally ignores it.
+ */
+export interface XmlUploadFieldDef {
+  type: 'xml-upload';
+  key: string;
+  label: string;
+  labelSuffix?: string;
+  helperText?: string;
+  required?: boolean;
 }
 
 export type FieldDef =
@@ -68,7 +82,8 @@ export type FieldDef =
   | PasswordFieldDef
   | TextareaFieldDef
   | ReadonlyFieldDef
-  | JitFieldDef;
+  | JitFieldDef
+  | XmlUploadFieldDef;
 
 // ── Provider config type ─────────────────────────────────────
 
@@ -197,6 +212,119 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
       await AuthConfigApi.saveMicrosoftConfig({
         clientId: String(values.clientId).trim(),
         tenantId: String(values.tenantId).trim(),
+        enableJit: Boolean(values.enableJit),
+      });
+    },
+  },
+
+  // ── SAML SSO ──────────────────────────────────────────────
+  samlSso: {
+    fields: [
+      {
+        type: 'readonly',
+        key: 'acsUrl',
+        label: 'ACS (Assertion Consumer Service) URL',
+        labelSuffix: '(add this to your Identity Provider)',
+        warningKey: '_acsUrlMismatch',
+        warningText:
+          'The current origin differs from the configured frontend URL. Add the value above to your Identity Provider.',
+      },
+      {
+        type: 'readonly',
+        key: 'spEntityId',
+        label: 'SP Entity ID (Issuer)',
+        labelSuffix: '(add this to your Identity Provider)',
+        helperText:
+          'The Service Provider entity ID sent in SAML requests. Override with the SAML_SP_ENTITY_ID environment variable.',
+      },
+      {
+        type: 'xml-upload',
+        key: '_xmlFile',
+        label: 'IdP Metadata XML',
+        required: true,
+        helperText:
+          "Upload your Identity Provider's metadata XML",
+      },
+      {
+        type: 'text',
+        key: 'entryPoint',
+        label: 'SSO Entry Point (IdP URL)',
+        placeholder: 'https://your-idp.example.com/sso/saml',
+        required: true,
+        helperText: 'The Single Sign-On URL provided by your Identity Provider',
+      },
+      {
+        type: 'textarea',
+        key: 'certificate',
+        label: 'X.509 Certificate',
+        placeholder: '-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----',
+        required: true,
+        monospace: true,
+        minHeight: 100,
+        helperText: 'The public certificate from your Identity Provider (PEM format)',
+      },
+      {
+        type: 'text',
+        key: 'emailKey',
+        label: 'Email Attribute Key',
+        placeholder:
+          'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress',
+        required: true,
+        helperText: "The SAML attribute name that contains the user's email address",
+      },
+      {
+        type: 'text',
+        key: 'samlPlatform',
+        label: 'Provider Name',
+        labelSuffix: '(optional)',
+        placeholder: 'e.g. OKTA, Azure AD',
+      },
+      { type: 'jit', key: 'enableJit', providerName: 'SAML' },
+    ],
+
+    async loadValues() {
+      const SAML_CALLBACK_PATH = '/api/v1/saml/signIn/callback';
+      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? '').trim();
+
+      let currentAcsUrl: string;
+      let recommendedAcsUrl: string;
+
+      if (apiBaseUrl) {
+        // Split-deployment: backend URL is authoritative — no mismatch possible
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        currentAcsUrl = `${base}${SAML_CALLBACK_PATH}`;
+        recommendedAcsUrl = currentAcsUrl;
+      } else {
+        const rawFrontendUrl = await FrontendUrlApi.getFrontendUrl();
+        let normalizedUrl = rawFrontendUrl.trim().replace(/\/+$/, '');
+        if (!/^https?:\/\//i.test(normalizedUrl)) {
+          normalizedUrl = `https://${normalizedUrl}`;
+        }
+        currentAcsUrl = `${window.location.origin}${SAML_CALLBACK_PATH}`;
+        recommendedAcsUrl = `${normalizedUrl}${SAML_CALLBACK_PATH}`;
+      }
+
+      const config = await AuthConfigApi.getSamlConfig();
+      return {
+        acsUrl: recommendedAcsUrl,
+        _acsUrlMismatch: currentAcsUrl !== recommendedAcsUrl,
+        spEntityId: config?.spEntityId ?? 'pipeshub',
+        entryPoint: config?.entryPoint ?? '',
+        certificate: config?.certificate ?? '',
+        emailKey:
+          config?.emailKey ??
+          'nameID',
+        samlPlatform: config?.samlPlatform ?? '',
+        enableJit: config?.enableJit ?? true,
+      };
+    },
+
+    async saveValues(values) {
+      await AuthConfigApi.saveSamlConfig({
+        entryPoint: String(values.entryPoint).trim(),
+        certificate: String(values.certificate).trim(),
+        emailKey: String(values.emailKey).trim(),
+        samlPlatform: String(values.samlPlatform).trim() || undefined,
         enableJit: Boolean(values.enableJit),
       });
     },

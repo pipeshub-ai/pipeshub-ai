@@ -3424,11 +3424,16 @@
       "panels": {
         "google": "設定 Google 驗證",
         "microsoft": "設定 Microsoft 驗證",
+        "samlSso": "設定 SAML SSO",
         "github": "設定 GitHub 驗證"
       },
       "jit": {
         "title": "啟用即時（JIT）佈建",
         "description": "使用者首次以 {{providerName}} 登入時自動建立使用者帳戶"
+      },
+      "xmlUpload": {
+        "parseError": "無法從此檔案解析 SAML 中繼資料。請確認它是有效的 IdP 中繼資料 XML。",
+        "readError": "讀取檔案失敗。"
       },
       "riskDialog": {
         "title": "確認驗證變更",
@@ -6719,6 +6724,10 @@
       "emailVerifiedDescription": "您的電子郵件地址已更新。請使用新的電子郵件登入。",
       "emailVerifyFailedTitle": "電子郵件驗證失敗",
       "emailVerifyFailedDescription": "連結可能無效或已過期。",
+      "samlErrorTitle": "使用 SAML 登入時發生錯誤",
+      "samlSignInFailedTitle": "登入失敗",
+      "samlSignInFailedDescription": "SAML SSO 無法完成。請再試一次。",
+      "samlAccountChangedDescription": "您登入的帳號與您輸入的電子郵件不一致。請使用相符的帳號登入，或返回並輸入該帳號的電子郵件。",
       "orgEmailVerifiedTitle": "組織已驗證",
       "orgEmailVerifiedDescription": "您的組織現已啟用。請登入以繼續。",
       "orgEmailVerifyFailedTitle": "驗證失敗",

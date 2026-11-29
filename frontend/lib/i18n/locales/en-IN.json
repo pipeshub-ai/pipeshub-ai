@@ -3259,11 +3259,16 @@
       "panels": {
         "google": "Configure Google authentication",
         "microsoft": "Configure Microsoft authentication",
+        "samlSso": "Configure SAML SSO",
         "github": "Configure GitHub authentication"
       },
       "jit": {
         "title": "Enable just-in-time (JIT) provisioning",
         "description": "Automatically create user accounts when they sign in with {{providerName}} for the first time"
+      },
+      "xmlUpload": {
+        "parseError": "Could not parse SAML metadata from this file. Check that it is a valid IdP metadata XML.",
+        "readError": "Failed to read the file."
       },
       "riskDialog": {
         "title": "Confirm authentication changes",
@@ -6672,6 +6677,10 @@
       "emailVerifiedDescription": "Your email address was updated. Sign in with your new email.",
       "emailVerifyFailedTitle": "Email verification failed",
       "emailVerifyFailedDescription": "The link may be invalid or expired.",
+      "samlErrorTitle": "Error in logging in with SAML",
+      "samlSignInFailedTitle": "Sign-in failed",
+      "samlSignInFailedDescription": "SAML SSO could not complete. Please try again.",
+      "samlAccountChangedDescription": "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.",
       "orgEmailVerifiedTitle": "Organisation verified",
       "orgEmailVerifiedDescription": "Your organisation is now active. Sign in to continue.",
       "orgEmailVerifyFailedTitle": "Verification failed",

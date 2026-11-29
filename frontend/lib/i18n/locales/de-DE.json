@@ -3268,11 +3268,16 @@
       "panels": {
         "google": "Google-Authentifizierung konfigurieren",
         "microsoft": "Microsoft-Authentifizierung konfigurieren",
+        "samlSso": "SAML-SSO konfigurieren",
         "github": "GitHub-Authentifizierung konfigurieren"
       },
       "jit": {
         "title": "Just-In-Time-(JIT)-Bereitstellung aktivieren",
         "description": "Erstellt automatisch Benutzerkonten, wenn sich diese zum ersten Mal mit {{providerName}} anmelden"
+      },
+      "xmlUpload": {
+        "parseError": "SAML-Metadaten konnten aus dieser Datei nicht gelesen werden. Prüfen Sie, ob es sich um eine gültige IdP-Metadaten-XML handelt.",
+        "readError": "Datei konnte nicht gelesen werden."
       },
       "riskDialog": {
         "title": "Authentifizierungsänderungen bestätigen",
@@ -6672,6 +6677,10 @@
       "emailVerifiedDescription": "Ihre E-Mail-Adresse wurde aktualisiert. Melden Sie sich mit Ihrer neuen E-Mail an.",
       "emailVerifyFailedTitle": "E-Mail-Verifizierung fehlgeschlagen",
       "emailVerifyFailedDescription": "Der Link ist möglicherweise ungültig oder abgelaufen.",
+      "samlErrorTitle": "Fehler bei der SAML-Anmeldung",
+      "samlSignInFailedTitle": "Anmeldung fehlgeschlagen",
+      "samlSignInFailedDescription": "SAML SSO konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut.",
+      "samlAccountChangedDescription": "Sie haben sich mit einem anderen Konto angemeldet als mit der eingegebenen E-Mail-Adresse. Melden Sie sich mit dem passenden Konto an, oder gehen Sie zurück und geben Sie die E-Mail-Adresse dieses Kontos ein.",
       "orgEmailVerifiedTitle": "Organisation verifiziert",
       "orgEmailVerifiedDescription": "Ihre Organisation ist jetzt aktiv. Melden Sie sich an, um fortzufahren.",
       "orgEmailVerifyFailedTitle": "Verifizierung fehlgeschlagen",
