@@ -1,10 +1,11 @@
-"""The pause budget's state of each stage job, in Redis (``messaging:pause:{<vrid>:<rev>:<stage>}``).
+"""The pause budget's state of each stage job, in Redis (``messaging:pause:{<budget key>}``: the content's, per organisation and stage, see ``StageJob.budget_key``).
 
 A hash of ``since_ms``, ``charged``, ``sends``, ``trials``, ``epochs``, ``due_ms`` and ``ledger_at_since`` (see
 ``pause_budget``). It is not a field of the record or of the stage state (the record node stays closed),
-it expires 8 days after its last write (longer than the 24 h wall), and only a forced redrive or a
-COMPLETED / SKIPPED settle deletes it: an automatic re-dispatch keeps it, so a revision whose budget is
-spent cannot start over by being dispatched again.
+it expires 8 days after its last write (longer than the 24 h wall), and only a forced redrive (or the redrive
+of a provider hold, for the budgets it owes) starts it over: a COMPLETED / SKIPPED settle releases only its own
+run's reservation, and an automatic re-dispatch keeps the budget, so content whose budget is spent cannot
+start over by being dispatched again.
 
 Every write is one Lua script, so concurrent attempts of a job never lose an update: a PAUSED outcome adds its
 counts (``apply``), and the hash records the highest stage attempt that wrote it, so a clean-up by a run that finished
@@ -181,7 +182,7 @@ return 1
 # KEYS: hash, fence  ARGV: ttl, hold episode, the state key of the record that spent it, the run's attempt (a run a forced
 # reset has fenced off finalizes nothing), the generation of the hash the verdict was reached on ('*': any). The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
 # budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
-# (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset, a completion or a skip deletes the hash.
+# (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset deletes the hash (a completion or a skip releases only its run's reservation).
 # Returns 0 with no budget.
 _FINALIZE = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
