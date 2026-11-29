@@ -34,6 +34,10 @@ FIRST_QUEUED_AT = "firstQueuedAt"
 FAILED_AT = "failedAt"
 INDEXING_ATTEMPTS = "indexingAttempts"
 PAGE_COUNT = "pageCount"
+#: True while a record is parked by a connector turn-off (AUTO_INDEX_OFF with the CONNECTOR_OFF reason). The index that finds parked rows is
+#: keyed on it, so that it holds those rows and not every record that carries a free-text ``reason``. ``parked_flag`` sets it on a plain
+#: field write; the status statements clear it with the fragments below, so every write that leaves AUTO_INDEX_OFF drops the row out of the index.
+PARKED_WHILE_OFF = "parkedWhileOff"
 RUN_FIELDS = (FIRST_QUEUED_AT, INDEXING_ATTEMPTS, FAILED_AT)
 ALL_FIELDS = (*RUN_FIELDS, PAGE_COUNT)
 
@@ -44,6 +48,7 @@ _QUEUE_STATUSES = (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value
 _ACTIVE_STATUSES = (ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value)
 _OPEN_STATUSES = (ProgressStatus.NOT_STARTED.value, *_ACTIVE_STATUSES)
 _FAILED = ProgressStatus.FAILED.value
+_OFF = ProgressStatus.AUTO_INDEX_OFF.value
 
 MAX_PAGE_COUNT = 1_000_000
 
@@ -155,6 +160,27 @@ def reference(
     if kind is WriteKind.SINK_END:
         return {FIRST_QUEUED_AT: None}
     raise ValueError(f"unknown write kind {kind!r}")
+
+
+def parked_flag(fields: Mapping[str, Any]) -> dict[str, Any]:
+    """The flag a plain field write of a record needs: True when it parks the record for a connector turn-off, None (clear) when it moves
+    the record to another status or gives another reason. A write that names neither leaves the flag alone."""
+    from app.utils.user_errors import CONNECTOR_OFF
+
+    status = fields.get("indexingStatus")
+    if status is not None and status != _OFF:
+        return {PARKED_WHILE_OFF: None}
+    if "reason" in fields and fields["reason"] != CONNECTOR_OFF:
+        return {PARKED_WHILE_OFF: None}
+    if status == _OFF and fields.get("reason") == CONNECTOR_OFF:
+        return {PARKED_WHILE_OFF: True}
+    return {}
+
+
+def with_parked_flag(fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` plus the flag it needs (see ``parked_flag``); the same dict when it needs none."""
+    flag = parked_flag(fields)
+    return {**fields, **flag} if flag else fields
 
 
 def apply_reference(stored: Mapping[str, Any] | None, kind: WriteKind, now: int, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -433,6 +459,22 @@ def sql_patch(
 
 def _sq(values: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def cypher_parked_flag(node: str, status: str, reason: str | None = None) -> str:
+    """A ``SET`` clause for a Cypher statement that writes the status ``status`` (a parameter expression) and, when ``reason`` is given (a
+    parameter expression), that reason too: the flag is set for the turn-off park and removed for any other status or reason. Without a
+    reason it keeps the flag while the status is AUTO_INDEX_OFF and removes it otherwise."""
+    from app.utils.user_errors import CONNECTOR_OFF
+
+    flag = f"{node}.{PARKED_WHILE_OFF}"
+    if reason is None:
+        return f"SET {flag} = CASE WHEN {status} = '{_OFF}' THEN {flag} ELSE null END"
+    return f"SET {flag} = CASE WHEN {status} = '{_OFF}' AND {reason} = {_cypher_literal(CONNECTOR_OFF)} THEN true ELSE null END"
+
+
+def _cypher_literal(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def with_run_patch(statement: str, patch: str) -> str:

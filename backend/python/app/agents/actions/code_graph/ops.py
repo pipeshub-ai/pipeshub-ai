@@ -240,17 +240,13 @@ async def resolve_symbol(
         return None
     found: list[dict[str, Any]] = []
     for record_id in record_ids:
+        # The file's blocks by recordId, and the name chosen here: a file holds ~11 blocks, so no index on the name is needed.
         rows = await graph_provider.get_nodes_by_filters(
             collection=_BLOCKS,
-            filters={
-                "orgId": org_id,
-                "recordId": record_id,
-                "qualifiedName": qualified_name,
-                "connectorId": connector_id,
-            },
+            filters={"orgId": org_id, "recordId": record_id, "connectorId": connector_id},
             raise_on_error=True,
         )
-        found.extend(rows[:1])
+        found.extend([row for row in rows or [] if row.get("qualifiedName") == qualified_name][:1])
     if not found:
         found = [hit for hit in [await _resolve_case_insensitive(
             graph_provider, org_id, record_ids, file_path, qualified_name, connector_id
