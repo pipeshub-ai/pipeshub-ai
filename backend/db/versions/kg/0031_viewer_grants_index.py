@@ -19,7 +19,8 @@ ONLINE_INDEXES = [
 ]
 # A principal and a connector each belong to one organisation. Taken as independent, org_id = $1 AND principal_sk = x is estimated at about one row on a database of
 # many organisations, so the primary key's range of a principal looks as cheap as the index above and wins (its heap fetches look free), or the connector's range
-# (scope_members_by_app) does. The dependencies let the planner see a principal's real share of rows. ANALYZE fills them: kg_stats.TABLES lists the table.
+# (scope_members_by_app) does. The dependencies let the planner see a principal's real share of rows. A statistics object holds nothing until the table is
+# analysed, and a loaded install may not analyse it for days (no queued request, little churn), so upgrade() analyses it: a sample, not blocking the writers.
 STATISTICS = "CREATE STATISTICS IF NOT EXISTS kg.scope_members_keys (dependencies) ON org_id, principal_sk, app_sk FROM kg.scope_members"
 
 
@@ -28,6 +29,7 @@ def upgrade():
     for ix in ONLINE_INDEXES:
         ensure_partitioned_index(op.get_bind(), **ix, blocking=True)
     op.execute(STATISTICS)
+    op.execute("ANALYZE kg.scope_members")
 
 
 def downgrade():
