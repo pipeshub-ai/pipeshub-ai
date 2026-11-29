@@ -115,6 +115,7 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR, text_file_too_large
@@ -391,8 +392,12 @@ class Processor:
 
         self.logger.debug("Gmail Message processing completed successfully using HTML processing.")
 
-    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events."""
+    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the parse jobs then carry its path
+        and ``pdf_binary`` is not used. The caller keeps the handle until the parse is done.
+        """
         self.logger.debug(f"Starting PDF document processing for record: {recordId}")
         try:
             self.logger.debug("Processing PDF binary content using PdfPlumber+OpenCV processor")
@@ -405,10 +410,11 @@ class Processor:
             )
 
             # Phase 1: Parse PDF layout (no LLM calls)
-            parsed_data = await processor.parse_document(record_name, pdf_binary)
+            source = spool_handle if spool_handle is not None else pdf_binary
+            parsed_data = await processor.parse_document(record_name, source)
             # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
-            await ocr_textless_pages(pdf_binary, parsed_data, self.config_service, self.logger)
-            pdf_binary = None
+            await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
+            pdf_binary = source = spool_handle = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -770,7 +776,7 @@ class Processor:
             yield event
 
     async def process_docx_document(
-        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process DOCX document, yielding phase completion events.
 
@@ -781,6 +787,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             docx_binary (bytes): Binary content of the DOCX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``docx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting DOCX document processing for record: {recordId}"
@@ -797,8 +805,8 @@ class Processor:
             # Docling falls back to the extension when it cannot tell the format from
             # the bytes, so the name must say DOCX, as it does for PPTX below.
             doc_name = recordName if recordName.lower().endswith(".docx") else f"{recordName}.docx"
-            conv_res = await processor.parse_document(doc_name, docx_binary)
-            docx_binary = None
+            conv_res = await (processor.parse_document(doc_name, docx_binary) if spool_handle is None else processor.parse_spooled(doc_name, spool_handle))
+            docx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1428,9 +1436,13 @@ class Processor:
         return result
 
     async def process_excel_document(
-        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process Excel document, yielding phase completion events."""
+        """Process Excel document, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the load worker then opens it by
+        path and ``excel_binary`` is not used. The caller keeps the handle until the load is done.
+        """
         self.logger.debug(
             f"Starting Excel document processing for record: {recordId}"
         )
@@ -1441,7 +1453,7 @@ class Processor:
                 "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
-            if not excel_binary:
+            if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
                 await self._mark_record(
                     recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
@@ -1453,8 +1465,11 @@ class Processor:
             # Phase 1: Load workbook (no LLM calls), on a parser of its own —
             # self.parsers is shared by concurrent records.
             document_parser: ExcelParser = parser.new_document_parser()
-            await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
-            excel_binary = None
+            if spool_handle is not None:
+                await asyncio.to_thread(document_parser.load_workbook_from_spool, spool_handle)
+            else:
+                await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
+            excel_binary = spool_handle = None
 
             # Signal parsing complete after workbook is loaded
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2372,7 +2387,7 @@ class Processor:
             ) from e
 
     async def process_pptx_document(
-        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PPTX document, yielding phase completion events.
 
@@ -2383,6 +2398,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             pptx_binary (bytes): Binary content of the PPTX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``pptx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting PPTX document processing for record: {recordId}"
@@ -2397,8 +2414,8 @@ class Processor:
             # Phase 1: Parse document with Docling (no LLM calls)
             if not recordName.lower().endswith(".pptx"):
                 recordName = f"{recordName}.pptx"
-            conv_res = await processor.parse_document(recordName, pptx_binary)
-            pptx_binary = None
+            conv_res = await (processor.parse_document(recordName, pptx_binary) if spool_handle is None else processor.parse_spooled(recordName, spool_handle))
+            pptx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))

@@ -388,6 +388,16 @@ class RecordEventHandler(BaseEventService):
         except RuntimeError:
             self._producer_loop = None
 
+    def _start_event(
+        self, event_data: dict, spool_handle: SpoolHandle | None
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """``EventProcessor.on_event`` for one record. The spool file, when the download was large, is an argument of its
+        own and never part of ``event_data`` (whose payload is serialised and republished); a record with no file
+        calls it exactly as before."""
+        if spool_handle is None:
+            return self.event_processor.on_event(event_data)
+        return self.event_processor.on_event(event_data, spool_handle=spool_handle)
+
     async def _refuse_too_large(self, record_id: str, extension: object) -> None:
         await self.__update_document_status(
             record_id=record_id,
@@ -3124,12 +3134,15 @@ class RecordEventHandler(BaseEventService):
                     )
                 else:
                     if isinstance(response, SpoolHandle):
+                        # The file stays on disk: the parse is given the handle, next to (not inside) the payload, which is
+                        # serialised and republished. A parser that cannot read a file reads it into bytes itself.
                         spool_handle = response
-                        # Until the parsers read a file, the parse holds one copy; the download itself held none.
-                        response = await asyncio.to_thread(spool_handle.read_bytes)
-                    payload["buffer"] = response
-                    note(size_bytes=len(response))
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                        response = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        payload["buffer"] = response
+                        note(size_bytes=len(response))
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -3196,15 +3209,18 @@ class RecordEventHandler(BaseEventService):
                         await self._end_rate_limit_wait(record_id)
 
                     if spool_handle is not None and response["data"] is spool_handle:
-                        response["data"] = await asyncio.to_thread(spool_handle.read_bytes)
-                    event_data_for_processor["payload"]["buffer"] = response["data"]
-                    if isinstance(response["data"], (bytes, bytearray)):
-                        note(size_bytes=len(response["data"]))
+                        # As on the signed-URL path: the handle goes to the parse, never into the payload.
+                        response["data"] = None
+                        note(size_bytes=spool_handle.size)
+                    else:
+                        event_data_for_processor["payload"]["buffer"] = response["data"]
+                        if isinstance(response["data"], (bytes, bytearray)):
+                            note(size_bytes=len(response["data"]))
 
                     # Yield events from the event processor.
                     # Explicitly aclose() the generator so its frame (which holds the large
                     # file bytes) is released immediately — not deferred to async-GC.
-                    on_event_gen = self.event_processor.on_event(event_data_for_processor)
+                    on_event_gen = self._start_event(event_data_for_processor, spool_handle)
                     try:
                         async for event in on_event_gen:
                             if event.event == IndexingEvent.PARSING_COMPLETE:

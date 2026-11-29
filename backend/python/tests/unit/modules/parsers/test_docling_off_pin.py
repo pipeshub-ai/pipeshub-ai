@@ -38,6 +38,10 @@ PROCESSOR_ADDED = {
     "lease_scope", "lanes_active", "conversion_weight", "_lane_mode", "_Leases", "_Held",
     "_DoclingExecutor", "_get_auto_executor", "shutdown_docling_pool", "docling_lane_stats", "_parse_on_lanes",
     "_convert_in_thread", "_convert_in_executor",
+    # The spool file (a large download read in place): a path job beside the bytes job, its helpers, and
+    # ``DoclingProcessor.parse_spooled``. ``parse_document`` and ``_parse_document_in_worker`` are untouched, so the
+    # traces below still replay them; a record with no spool file never reaches any of these.
+    "_source_of", "_job_input", "_head", "_parse_document_file_in_worker", "DoclingProcessor",
 }
 # What deferring the ``docling`` import changed in this module (the processor imports nothing from
 # ``docling`` at load). It is not part of the lane work, so it is listed apart from it:

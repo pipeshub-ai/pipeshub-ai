@@ -11,6 +11,7 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from docling_core.types.doc.document import DoclingDocument
@@ -39,6 +40,7 @@ from app.utils.env_config import env_choice
 from app.utils.lazy_heavy import ensure_docling, require_off_loop
 from app.utils.pdf_utils import PAGE_BATCH_SIZE, get_pdf_page_count  # noqa: F401 - re-exported
 from app.utils.pool_worker import run_and_release, start_housekeeping
+from app.utils.spool import SpoolHandle
 from app.utils.worker_scaling import scaled
 
 SUCCESS_STATUS = "success"
@@ -169,6 +171,36 @@ def _get_converter() -> "DocumentConverter":
     )
 
 
+def _source_of(doc_name: str, content: bytes | str) -> object:
+    """What Docling converts: a ``str`` is the path of a file on disk (a record's spool file, opened read-only by the
+    library), bytes are wrapped in a stream."""
+    from docling.datamodel.base_models import DocumentStream
+
+    if isinstance(content, str):
+        return Path(content)
+    return DocumentStream(name=doc_name, stream=BytesIO(content))
+
+
+async def _job_input(doc_name: str, content: bytes | BytesIO | SpoolHandle) -> bytes | str:
+    """The conversion's input as a job carries it: bytes, or for a spool file its path (no read, no copy).
+
+    The path ends in the document's extension, as the library decides the format from the name when the content
+    does not say. A file system that cannot link reads the file into bytes, off the loop."""
+    if isinstance(content, SpoolHandle):
+        try:
+            return content.link_as(Path(doc_name).suffix)
+        except OSError:
+            return await asyncio.to_thread(content.read_bytes)
+    return content.getvalue() if isinstance(content, BytesIO) else content
+
+
+def _head(content: bytes | str) -> bytes:
+    if isinstance(content, str):
+        with open(content, "rb") as f:
+            return f.read(5)
+    return content[:5]
+
+
 def _parse_document_in_worker(
     doc_name: str, content: bytes, page_range: tuple[int, int] | None = None
 ) -> str:
@@ -179,6 +211,23 @@ def _parse_document_in_worker(
     if page_range is not None:
         kwargs["page_range"] = page_range
     conv_res: ConversionResult = _get_converter().convert(source, **kwargs)
+    conv_res.input._backend.unload()
+    if conv_res.status.value != SUCCESS_STATUS:
+        raise DocumentProcessingError(
+            f"Failed to parse document: {conv_res.status}",
+            details={"status": str(conv_res.status)},
+        )
+
+    return conv_res.document.model_dump_json()
+
+
+def _parse_document_file_in_worker(doc_name: str, path: str, page_range: tuple[int, int] | None = None) -> str:
+    """``_parse_document_in_worker`` for a file on disk (a record's spool file): the job carries the path and the
+    library reads the file itself. *doc_name* is not read: the path ends in the document's extension."""
+    kwargs: dict = {}
+    if page_range is not None:
+        kwargs["page_range"] = page_range
+    conv_res: ConversionResult = _get_converter().convert(Path(path), **kwargs)
     conv_res.input._backend.unload()
     if conv_res.status.value != SUCCESS_STATUS:
         raise DocumentProcessingError(
@@ -221,10 +270,11 @@ def lanes_active() -> bool:
     return governor is not None and getattr(governor, "lanes", None) is not None
 
 
-def conversion_weight(content: bytes, plan: LanePlan) -> int:
+def conversion_weight(content: bytes | str, plan: LanePlan) -> int:
     """Lease units for one conversion. The bytes decide, not the name; a PDF's 3 units are
-    capped at ``lanes - 1`` (at least 1) so a small plan keeps lanes for the other conversions."""
-    return docling_pdf_weight(plan) if content[:5] == b"%PDF-" else DOCLING_OTHER_WEIGHT
+    capped at ``lanes - 1`` (at least 1) so a small plan keeps lanes for the other conversions.
+    A ``str`` is the path of the file."""
+    return docling_pdf_weight(plan) if _head(content) == b"%PDF-" else DOCLING_OTHER_WEIGHT
 
 
 def _lane_mode() -> str | None:
@@ -421,12 +471,15 @@ async def _parse_on_lanes(
     processor: "DoclingProcessor",
     mode: str,
     doc_name: str,
-    content: bytes | BytesIO,
+    content: bytes | BytesIO | SpoolHandle,
     page_range: tuple[int, int] | None,
 ) -> DoclingDocument:
-    raw_content = content.getvalue() if isinstance(content, BytesIO) else content
+    raw_content = await _job_input(doc_name, content)
     budget = _resource_governor.lanes  # type: ignore[union-attr]
-    weight = conversion_weight(raw_content, budget.plan)
+    if isinstance(raw_content, str):  # a path: its first bytes are read off the loop
+        weight = await asyncio.to_thread(conversion_weight, raw_content, budget.plan)
+    else:
+        weight = conversion_weight(raw_content, budget.plan)
     wait = _lease_wait.get()
     if wait is None:
         from app.modules.parsers.parse_pool_lanes import lane_wait_seconds
@@ -444,13 +497,11 @@ async def _parse_on_lanes(
 
 
 async def _convert_in_thread(
-    processor: "DoclingProcessor", lease: _Held, doc_name: str, raw: bytes, page_range: tuple[int, int] | None
+    processor: "DoclingProcessor", lease: _Held, doc_name: str, raw: bytes | str, page_range: tuple[int, int] | None
 ) -> DoclingDocument:
     try:
         await ensure_docling()
-        from docling.datamodel.base_models import DocumentStream
-
-        source = DocumentStream(name=doc_name, stream=BytesIO(raw))
+        source = _source_of(doc_name, raw)
     except BaseException:
         lease.release()
         raise
@@ -495,11 +546,12 @@ async def _convert_in_thread(
 
 
 async def _convert_in_executor(
-    processor: "DoclingProcessor", lease: _Held, doc_name: str, raw: bytes, page_range: tuple[int, int] | None
+    processor: "DoclingProcessor", lease: _Held, doc_name: str, raw: bytes | str, page_range: tuple[int, int] | None
 ) -> DoclingDocument:
     executor = _get_auto_executor(docling_auto_width(_resource_governor.lanes.plan))  # type: ignore[union-attr]
     try:
-        cf = executor.submit(run_and_release, _parse_document_in_worker, doc_name, raw, page_range)
+        worker = _parse_document_file_in_worker if isinstance(raw, str) else _parse_document_in_worker
+        cf = executor.submit(run_and_release, worker, doc_name, raw, page_range)
     except BaseException:
         lease.release()
         raise
@@ -606,6 +658,46 @@ class DoclingProcessor():
 
     def _convert_in_process(self, source: object, kwargs: dict) -> "ConversionResult":
         return self.converter.convert(source, **kwargs)
+
+    async def parse_spooled(
+        self, doc_name: str, handle: SpoolHandle, page_range: tuple[int, int] | None = None
+    ) -> DoclingDocument:
+        """``parse_document`` of a record's spool file: the library reads the file by its path, and no copy of it is made
+        here or in a job. The caller keeps the handle until this returns. A file system that cannot link the file
+        under the document's extension reads it into bytes instead."""
+        raw = await _job_input(doc_name, handle)
+        if isinstance(raw, bytes):
+            return await self.parse_document(doc_name, raw, page_range)
+        if (mode := _lane_mode()) is not None:
+            return await _parse_on_lanes(self, mode, doc_name, handle, page_range)
+        if LOCAL_DOCLING_PARSE_WORKERS > 1:
+            loop = asyncio.get_running_loop()
+            try:
+                serialized_doc = await loop.run_in_executor(
+                    _get_process_pool(), run_and_release, _parse_document_file_in_worker, doc_name, raw, page_range
+                )
+            except BrokenProcessPool:
+                self.logger.warning(
+                    "Docling process pool broke while parsing '%s' (worker likely OOM-killed); recreating pool", doc_name
+                )
+                _get_process_pool.cache_clear()
+                if _resource_governor is not None:
+                    _resource_governor.report_memory_incident("docling worker OOM-killed (BrokenProcessPool)")
+                raise
+            return DoclingDocument.model_validate_json(serialized_doc)
+
+        await ensure_docling()
+        kwargs: dict = {}
+        if page_range is not None:
+            kwargs["page_range"] = page_range
+        conv_res: ConversionResult = await asyncio.to_thread(self._convert_in_process, Path(raw), kwargs)
+        conv_res.input._backend.unload()
+        if conv_res.status.value != SUCCESS_STATUS:
+            raise DocumentProcessingError(
+                f"Failed to parse document: {conv_res.status}",
+                details={"status": str(conv_res.status)},
+            )
+        return conv_res.document
 
     async def create_blocks(
         self,

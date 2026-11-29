@@ -25,7 +25,9 @@ import asyncio
 import atexit
 import contextlib
 import errno
+import hashlib
 import logging
+import mmap
 import os
 import random
 import shutil
@@ -40,7 +42,7 @@ from typing import TYPE_CHECKING, Final
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 try:
     import fcntl
@@ -305,6 +307,19 @@ def _free_bytes(root: str) -> int | None:
     return st.f_bavail * st.f_frsize
 
 
+#: A file is hashed in pieces of this size, so a hash holds one piece and not the file.
+HASH_CHUNK_BYTES: Final = 1024 * 1024
+
+
+def hash_path(path: str, factory: Callable[[], hashlib._Hash] = hashlib.sha256) -> str:
+    """Hex digest of the file at *path*, read in ``HASH_CHUNK_BYTES`` pieces. Blocking."""
+    digest = factory()
+    with open(path, "rb") as f:
+        while piece := f.read(HASH_CHUNK_BYTES):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
 class SpoolHandle:
     """One record run's spool file. ``release()`` is synchronous and idempotent: it closes and unlinks the
     file and gives back the reservation. A handle is never put in a payload and never age-trimmed while live."""
@@ -322,6 +337,9 @@ class SpoolHandle:
         # it grows after release() is still given back, exactly once.
         self._writing = False
         self._given_back = False
+        # Hard links to the file under another name (a reader that decides the format by the extension), removed
+        # with it.
+        self._aliases: list[str] = []
 
     def write(self, data: bytes | memoryview | bytearray) -> None:
         """Append *data*. Blocking: call it in a thread from the loop."""
@@ -371,9 +389,50 @@ class SpoolHandle:
                 self._fd = None
 
     def read_bytes(self) -> bytes:
-        """The whole file. Blocking. Until the parsers take a file, this is the one copy a parse holds."""
+        """The whole file. Blocking. The way for a parser that cannot read a file: one full copy in memory."""
         with open(self.path, "rb") as f:
             return f.read()
+
+    def read_head(self, nbytes: int) -> bytes:
+        """The first *nbytes* of the file (fewer if it is shorter). Blocking."""
+        with open(self.path, "rb") as f:
+            return f.read(nbytes)
+
+    def hash_file(self, factory: Callable[[], hashlib._Hash] = hashlib.sha256) -> str:
+        """Hex digest of the whole file, read in ``HASH_CHUNK_BYTES`` pieces: the same digest as of its bytes,
+        with no whole-file buffer. Blocking: call it in a thread from the loop."""
+        return hash_path(self.path, factory)
+
+    @contextlib.contextmanager
+    def mapped(self) -> Iterator[memoryview]:
+        """The file as a read-only memory map, for a reader that looks at a few places in it (the pages the kernel
+        loads are file cache, not the process's own memory). Blocking."""
+        with open(self.path, "rb") as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                yield memoryview(b"")
+                return
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            view = memoryview(mm)
+            try:
+                yield view
+            finally:
+                # A slice a reader still holds keeps the map open until it is dropped.
+                with contextlib.suppress(BufferError):
+                    view.release()
+                with contextlib.suppress(BufferError):
+                    mm.close()
+
+    def link_as(self, suffix: str) -> str:
+        """A path to the same file ending in *suffix* (a hard link, no copy), for a reader that decides the format
+        from the name. Removed by ``release()``. ``OSError`` when the file system cannot link: read the bytes."""
+        with self._lock:
+            if self.released:
+                raise SpoolUnavailable("the spool file is closed")
+            alias = f"{self.path}{suffix}"
+            if alias not in self._aliases:
+                os.link(self.path, alias)
+                self._aliases.append(alias)
+            return alias
 
     def release(self) -> None:
         """Remove the file and give back the reservation. Synchronous and never waits: safe in a ``finally`` on
@@ -385,6 +444,9 @@ class SpoolHandle:
             self.released = True
         with contextlib.suppress(OSError):
             os.unlink(self.path)
+        for alias in self._aliases:
+            with contextlib.suppress(OSError):
+                os.unlink(alias)
         self._close_and_give_back()
 
 

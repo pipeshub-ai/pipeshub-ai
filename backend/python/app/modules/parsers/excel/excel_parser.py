@@ -74,6 +74,7 @@ from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
 from app.utils.opik import get_llm_invoke_config
+from app.utils.spool import SpoolHandle
 from app.utils.streaming import (
     invoke_with_structured_output_and_reflection,
 )
@@ -577,19 +578,29 @@ class ExcelParser:
         """
         self.logger.info("Loading workbook from binary data")
         self.file_binary = file_binary
+        self._load(file_binary, len(file_binary) if file_binary else 0)
+
+    def load_workbook_from_spool(self, handle: SpoolHandle) -> None:
+        """``load_workbook_from_binary`` for a record's spool file: the load job carries the path and the worker opens
+        the file read-only, so neither this process nor the job holds the workbook's bytes. The caller keeps the
+        handle until this returns. Blocks the calling thread."""
+        self.logger.info("Loading workbook from the spool file")
+        self._load(handle.path if handle.size else b"", handle.size)
+
+    def _load(self, source: bytes | str, size: int) -> None:
         self._output = _OutputBudget(OUTPUT_BUDGET_FACTOR * EXCEL_MAX_TEXT_CHARS)
-        if not self.file_binary:
+        if not source:
             return
         try:
             model = parse_pool.run_blocking(
                 load_workbook_model,
-                file_binary,
+                source,
                 EXCEL_LOAD_MAX_BYTES,
                 EXCEL_MAX_SHEET_XML_BYTES,
                 EXCEL_MAX_TEXT_CHARS,
                 EXCEL_LOAD_MAX_SECONDS,
                 label="xlsx workbook",
-                size=len(file_binary),
+                size=size,
                 timeout=EXCEL_LOAD_MAX_SECONDS,
                 kind=ParseKind.EXCEL_LOAD,
             )
