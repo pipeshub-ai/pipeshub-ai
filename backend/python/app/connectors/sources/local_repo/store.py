@@ -785,6 +785,14 @@ class Repo:
             raise StoreError(status["reason"] or "commit_failed")
         return False
 
+    @staticmethod
+    def _row_still_staged(db: ManifestDB, path: str | None, sha: str | None) -> bool:
+        if path is None or sha is None:
+            return True  # not told which row: do not guess that it went
+        with db.read() as conn:
+            row = ManifestDB.row(conn, path)
+        return row is not None and row[0] == sha and row[3] == STAGED
+
     def _take_build_lock(self) -> int | None:
         """The build lock of this repository (a non-blocking ``flock``): held for as long as a build runs, so the janitor of another process can tell a
         live build from a dead one's leftovers. None when another process is building."""
@@ -796,14 +804,32 @@ class Repo:
             os.close(fd)
             return None
 
+    def _wait_build_lock(self, db: ManifestDB) -> int | None:
+        """Take the build lock, waiting while a diff, a janitor or another process's build holds it (each holds it briefly or builds what this
+        one would), and give up only when no commit is pending any more."""
+        while True:
+            fd = self._take_build_lock()
+            if fd is not None:
+                return fd
+            with db.read() as conn:
+                if int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) <= int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0):
+                    return None
+            time.sleep(0.05)
+
+    def _commit_pending(self) -> bool:
+        db = ManifestDB(self.dir / "manifest.db")
+        if not db.exists():
+            return False
+        with db.read() as conn:
+            return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+
     def _run_builds(self, run: _Build) -> None:
         db = self._db()
-        lock_fd = self._take_build_lock()
-        if lock_fd is None:  # another process is building this repository: its build publishes the rows, this one has nothing to do
+        lock_fd = self._wait_build_lock(db)
+        if lock_fd is None:  # nothing left to build: whoever held the lock published it
             run.done.set()
             return
         try:
-            retries = 0
             while True:
                 with db.read() as conn:
                     requested, done = int(ManifestDB.get_meta(conn, "commit_epoch", "0")), int(ManifestDB.get_meta(conn, "committed_epoch", "0"))
@@ -812,10 +838,11 @@ class Repo:
                 try:
                     self._build_epoch(db, requested)
                 except StoreError as exc:
-                    # A row deleted while the build ran took its object with it: the next snapshot no longer names it. Only a repeat is a failure.
-                    if exc.reason != "staged_bytes_missing" or retries >= 3:
+                    # A row deleted or replaced while the build ran took its object with it: the next snapshot no longer names it, so the build is
+                    # repeated. It is repeated only when a fresh read shows the failing row is gone or is another version; a row that is still
+                    # staged at that sha with no object is bytes that were lost, and that is a failure to report.
+                    if exc.reason != "staged_bytes_missing" or self._row_still_staged(db, getattr(exc, "path", None), getattr(exc, "sha", None)):
                         raise
-                    retries += 1
         except BaseException as exc:  # noqa: BLE001 - the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             logger.error("local repo: commit of %s failed: %s", self.dir, exc, exc_info=True)
@@ -962,7 +989,9 @@ class Repo:
                     if state == STAGED:
                         src = self._object(sha)
                         if not src.is_file() or src.is_symlink():
-                            raise StoreError("staged_bytes_missing")
+                            missing = StoreError("staged_bytes_missing")
+                            missing.path, missing.sha = path, sha  # which row, so a retry can check whether it is still the one that is staged
+                            raise missing
                         if self._place(src, dest, own_inode=True):
                             copies.append(Path(dest))
                         built.append((path, sha))
@@ -1030,19 +1059,15 @@ class Repo:
         generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
         from the database (``commit_status``)."""
         out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
+        if self._db() is None or self._commit_pending():
+            return out  # a commit is waiting for its build: the janitor leaves the repository to it and comes back
         with self._lock:
-            if self._db() is None:
-                return out
-            fd = self._take_build_lock()  # held while the janitor works: no build starts, and none runs, in any process
+            fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
             try:
                 if fd is not None:  # with a build running, its half-built generation and the objects its snapshot names are left to it
                     for stale in self.generations.glob(".build-*") if self.generations.is_dir() else ():
                         shutil.rmtree(stale, ignore_errors=True)
                         out["builds"] += 1
-                    db = self._db()
-                    with db.read() as conn:
-                        referenced = {sha for (sha,) in conn.execute("SELECT DISTINCT sha FROM files WHERE state = ?", (STAGED,))}
-                    out["objects"] = self._remove_objects(keep=referenced)
                 current = self.current_tree()
                 if current is not None:
                     before = {p.name for p in self.generations.iterdir()}
@@ -1054,6 +1079,19 @@ class Repo:
                         if time.time() - leftover.stat().st_mtime > 3600:
                             leftover.unlink()
                             out["temporary"] += 1
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        if self._commit_pending():
+            return out  # the lock is let go between stages, and a commit that arrived is not made to wait for the slow ones
+        with self._lock:
+            fd = self._take_build_lock()
+            try:
+                if fd is not None:
+                    db = self._db()
+                    with db.read() as conn:
+                        referenced = {sha for (sha,) in conn.execute("SELECT DISTINCT sha FROM files WHERE state = ?", (STAGED,))}
+                    out["objects"] = self._remove_objects(keep=referenced)
             finally:
                 if fd is not None:
                     os.close(fd)
@@ -1424,6 +1462,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
         if _monotonic() > limit:
             total["stopped"] = 1
             break
+        time.sleep(0)  # yield: a commit or a push on another repository is not held up for the whole slice
         began = _monotonic()
         try:
             key = json.loads(marker.read_text("utf-8")).get("repoKey")
