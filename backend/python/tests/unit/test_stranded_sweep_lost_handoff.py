@@ -313,9 +313,10 @@ async def test_a_pass_always_reads_one_page_whatever_its_budget(clock: Clock) ->
 
 
 class SyntheticGraph(FakeGraph):
-    """A set of 300,000 waiting records that is never held in memory."""
+    """A set of waiting records that is never held in memory. Time is the fake clock's, so the size only has to be a few passes long: 30,000 records
+are two passes at a 15 s budget, and the real time the test takes is the cost of building them, which must not depend on the runner."""
 
-    TOTAL = 300_000
+    TOTAL = 30_000
 
     def __init__(self, clock: Clock) -> None:
         super().__init__()
@@ -329,8 +330,8 @@ class SyntheticGraph(FakeGraph):
         return [_twin(f"t{i:06d}", _old()) for i in range(first, min(first + limit, self.TOTAL))]
 
 
-async def test_a_300k_set_is_covered_in_passes_each_within_its_budget(clock: Clock) -> None:
-    """300,000 waiting records and a budget of a quarter of a 60 s interval: each pass stays within it (plus one page), the cycle takes
+async def test_a_large_set_is_covered_in_passes_each_within_its_budget(clock: Clock) -> None:
+    """30,000 waiting records (the cost per page is virtual time, so it scales to any size) and a budget of a quarter of a 60 s interval: each pass stays within it (plus one page), the cycle takes
     the passes the measured speed implies, and no record is asked twice."""
     graph, producer = SyntheticGraph(clock), Producer()
     ingress = TimedIngress(clock, read_s=0.0005)  # a stage-state read of half a millisecond
