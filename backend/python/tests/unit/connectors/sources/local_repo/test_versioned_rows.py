@@ -272,7 +272,10 @@ def earlier(base):
 
 def all_generations_read_once(repo):
     for g in range(0, repo.generation() + 1):
-        list(repo.snapshot_entries(g))  # raises on two rows for one path
+        try:
+            list(repo.snapshot_entries(g))  # raises on two rows for one path
+        except store.StoreError as exc:
+            assert exc.reason == "generation_collected"  # a generation nothing holds is refused, not read wrongly
 
 
 def test_a_commit_queued_by_the_new_code_and_finished_by_the_earlier_one_is_detected_and_rederived(base, monkeypatch):
@@ -502,3 +505,71 @@ def test_the_object_sweep_moves_on_from_a_cursor_and_holds_no_lock_between_folde
     for _ in range(40):
         total += repo._sweep_objects(until=next(ticks) + 4)
     assert total == 12 and repo._object(sha("keep\n")).is_file()  # every orphan went, the committed object stayed
+
+
+def test_a_generation_whose_history_was_collected_is_refused_not_read_with_holes(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n"), e("b.py", "b1\n")])
+    repo.commit()
+    g1 = repo.generation()
+    repo.store([e("a.py", "a2\n")])
+    repo.commit()  # nothing holds g1: the version of a.py that was live at it is collected
+    with pytest.raises(store.StoreError) as exc:
+        list(repo.snapshot_entries(g1))
+    assert exc.value.reason == "generation_collected"
+    assert set(read_at(repo, repo.generation())) == {"a.py", "b.py"}  # the current generation is always readable
+
+
+def test_a_lease_that_ran_out_does_not_keep_a_generation_readable(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n")])
+    repo.commit()
+    lease, g = repo.pin_lease(60)
+    repo.store([e("a.py", "a2\n")])
+    repo.commit()
+    assert read_at(repo, g) == {"a.py": (sha("a1\n"), 3)}  # held
+    clock = [time.time() + 3600]
+    monkeypatch.setattr(store.time, "time", lambda: clock[0])
+    repo.store([e("a.py", "a3\n")])
+    repo.commit()  # the lease is past its end: collected at this commit
+    with pytest.raises(store.StoreError) as exc:
+        list(repo.snapshot_entries(g))
+    assert exc.value.reason == "generation_collected"
+
+
+def test_the_horizon_is_recorded_after_a_rederivation_too(base):
+    repo = mk(base)
+    repo.store([e("a.py", "a1\n")])
+    repo.commit()
+    g_old = repo.generation()
+    prior = earlier(base)
+    prior.store([{"path": "a.py", "sha256": sha("a2\n"), "content": "a2\n"}])
+    prior.commit()
+    again = reopen(base)
+    again.manifest()
+    with pytest.raises(store.StoreError):
+        list(again.snapshot_entries(g_old))  # what the earlier release changed cannot be reproduced at an older generation
+    assert read_at(again, again.generation()) == {"a.py": (sha("a2\n"), 3)}
+
+
+def test_repair_has_a_share_of_the_janitor_slice_of_its_own(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e("a.py", "keep\n")])
+    repo.commit()
+    repo._object(sha("keep\n")).unlink()  # a committed object that is gone
+    monkeypatch.setattr(store, "JANITOR_MIN_SLICE_SECONDS", 0.01)
+    monkeypatch.setattr(store.Repo, "_sweep_objects", lambda self, until: (time.sleep(0.05), 0)[1])  # a sweep that uses more than its share
+    repo.janitor()
+    assert repo._object(sha("keep\n")).is_file()  # repair still ran: it does not wait for what the sweep leaves of the slice
+
+
+def test_a_repair_pass_that_runs_out_of_its_share_resumes_where_it_stopped(base, monkeypatch):
+    repo = mk(base)
+    repo.store([e(f"f{i}.py", f"{i}\n") for i in range(6)])
+    repo.commit()
+    for i in range(6):
+        repo._object(sha(f"{i}\n")).unlink()
+    ticks = iter([0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5])  # the share is gone after the first row each pass
+    monkeypatch.setattr(store, "_monotonic", lambda: next(ticks, 99))
+    fixed = [repo.repair_objects(until=1) for _ in range(8)]
+    assert sum(fixed) == 6 and all(n <= 1 for n in fixed)

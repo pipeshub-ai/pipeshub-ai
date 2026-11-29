@@ -540,6 +540,7 @@ class Repo:
         if stored.get("pendingCodeChange"):
             ManifestDB.set_meta(conn, "c_pending_code_change", json.dumps(stored["pendingCodeChange"]))
         ManifestDB.set_meta(conn, "c_generation", json.dumps(g))
+        ManifestDB.set_meta(conn, "collected_horizon", g)  # the generations before it cannot be reproduced after an earlier writer
         ManifestDB.set_meta(conn, "full_sync_reason", "earlier_writer")
         ManifestDB.set_meta(conn, "e1_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
         ManifestDB.set_meta(conn, "e1_epoch", ManifestDB.get_meta(conn, "committed_epoch", "0"))
@@ -1221,10 +1222,10 @@ class Repo:
                     os.close(fd)
         # The two slow stages take their locks a piece at a time and remember where they stopped (a cursor in the database), so no pass is
         # O(the repository) and a commit never waits for a whole sweep.
-        limit = _monotonic() + JANITOR_MIN_SLICE_SECONDS
-        out["objects"] = self._sweep_objects(limit)
-        if not self._commit_pending() and _monotonic() < limit:
-            self.repair_objects()
+        share = JANITOR_MIN_SLICE_SECONDS / 2  # each slow stage has a share of its own, so repair progresses however much sweeping there is
+        out["objects"] = self._sweep_objects(_monotonic() + share)
+        if not self._commit_pending():
+            self.repair_objects(until=_monotonic() + share)
         self.commit_status()  # a build a dead process left unfinished is started again
         return out
 
@@ -1302,6 +1303,10 @@ class Repo:
             horizon = self.horizon(conn)
             shas = {r[0] for r in conn.execute("SELECT sha FROM history WHERE died IS NOT NULL AND died <= ?", (horizon,))}
             removed = conn.execute("DELETE FROM history WHERE died IS NOT NULL AND died <= ?", (horizon,)).rowcount
+            # Every generation below the horizon can no longer be read whole: a version that was live at one of them may be gone. Recorded, so a
+            # reader that held no lease (or whose lease ran out) is refused instead of being given a snapshot with holes in it.
+            if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) < horizon:
+                ManifestDB.set_meta(conn, "collected_horizon", horizon)
             for sha in shas:
                 if not ManifestDB.sha_in_use(conn, sha):
                     conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (sha,))
@@ -1357,6 +1362,8 @@ class Repo:
         after = ""
         while db is not None:
             with db.read() as conn:
+                if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                    raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
                 try:
                     rows = ManifestDB.snapshot_page(conn, g, after, page)
                 except ValueError as exc:
@@ -1404,7 +1411,7 @@ class Repo:
             ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
         return removed
 
-    def repair_objects(self, scan: int = 1000) -> int:
+    def repair_objects(self, scan: int = 1000, until: float | None = None) -> int:
         """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.
 
         Objects of committed rows are kept from the versioned-rows release on; a store that the earlier release ran (or a rollback to it) has none, or
@@ -1420,7 +1427,11 @@ class Repo:
                 after = ManifestDB.get_meta(conn, "repair_cursor", "") or ""
                 rows = [(p, sha, size) for p, sha, size in conn.execute(
                     "SELECT path, sha, size FROM files WHERE state = ? AND path > ? ORDER BY path LIMIT ?", (COMMITTED, after, scan))]
+            looked = 0
             for path, sha, size in rows:
+                if until is not None and looked and _monotonic() > until:
+                    break  # this stage's share of the slice is used; the cursor keeps the place
+                looked += 1
                 obj = self._object(sha)
                 if obj.is_file() and obj.stat().st_size == size:
                     continue
@@ -1441,7 +1452,8 @@ class Repo:
                     _clone_or_copy(src, obj)
                 fixed += 1
             with db.tx() as conn:
-                ManifestDB.set_meta(conn, "repair_cursor", rows[-1][0] if len(rows) == scan else "")
+                done_all = looked == len(rows) and len(rows) < scan
+                ManifestDB.set_meta(conn, "repair_cursor", "" if done_all else rows[looked - 1][0] if looked else "")
         return fixed
 
     def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str], *, deadline: float | None = None) -> Diff:  # noqa: FBT001
