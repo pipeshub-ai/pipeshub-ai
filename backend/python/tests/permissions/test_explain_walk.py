@@ -115,20 +115,14 @@ def test_shared_children_are_queued_once_per_layer() -> None:
 
 
 class _Provider:
-    def __init__(self, document: dict | None, users: dict, fail: str | None = None) -> None:
-        self.document, self.users, self.fail, self.kwargs = document, users, fail, []
+    def __init__(self, edge: dict | None, fail: bool = False) -> None:
+        self.edge, self.fail, self.calls = edge, fail, []
 
-    async def get_document(self, key: str, collection: str, **kw: object) -> dict | None:
-        self.kwargs.append(("get_document", kw))
-        if self.fail == "document":
+    async def get_edge(self, *args: object, **kw: object) -> dict | None:
+        self.calls.append((args, kw))
+        if self.fail:
             raise ConnectionError("down")
-        return self.document
-
-    async def get_users_by_emails(self, emails: list[str], **kw: object) -> dict:
-        self.kwargs.append(("get_users_by_emails", kw))
-        if self.fail == "users":
-            raise ConnectionError("down")
-        return self.users
+        return self.edge
 
 
 def _service(provider: _Provider) -> ex.ExplainService:
@@ -137,21 +131,18 @@ def _service(provider: _Provider) -> ex.ExplainService:
     return service
 
 
-@pytest.mark.parametrize("fail", ["document", "users"])
-async def test_a_failed_read_of_the_person_is_unavailable_not_a_person_of_another_organisation(fail: str) -> None:
-    provider = _Provider({"email": "d@x"}, {}, fail)
+async def test_a_failed_read_of_the_person_is_unavailable_not_a_person_of_another_organisation() -> None:
     with pytest.raises(ViewerScopesUnavailable):
-        await _service(provider)._in_org("org", "k-dana")
+        await _service(_Provider(None, fail=True))._in_org("org", "k-dana")
 
 
-async def test_a_successful_read_decides_membership_and_asks_for_failures_to_raise() -> None:
-    member = _Provider({"email": "d@x"}, {"d@x": SimpleNamespace(id="k-dana")})
-    stranger = _Provider({"email": "d@x"}, {})
-    unknown = _Provider(None, {})
+async def test_membership_is_the_organisation_edge_and_a_read_asks_for_failures_to_raise() -> None:
+    member = _Provider({"entityType": "ORGANIZATION"})
     assert await _service(member)._in_org("org", "k-dana") is True
-    assert await _service(stranger)._in_org("org", "k-dana") is False
-    assert await _service(unknown)._in_org("org", "k-dana") is False
-    assert member.kwargs == [("get_document", {"raise_on_error": True}), ("get_users_by_emails", {"org_id": "org", "raise_on_error": True})]
+    assert await _service(_Provider(None))._in_org("org", "k-dana") is False  # no edge to this org, whatever the user's own orgId says
+    assert await _service(_Provider({"entityType": "GROUP"}))._in_org("org", "k-dana") is False
+    assert await _service(_Provider({"entityType": "ORGANIZATION"}))._in_org("org", "") is False
+    assert member.calls == [(("k-dana", "users", "org", "organizations", "belongsTo"), {"raise_on_error": True})]
 
 
 async def test_nothing_to_name_asks_nothing_about_the_asking_admin() -> None:

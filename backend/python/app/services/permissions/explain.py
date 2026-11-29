@@ -329,15 +329,17 @@ class ExplainService:
         return Explanation(graph_admitted, walk.code, container, tuple(named[i] for i in chain), reference)
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
-        """The person is a user of this organisation (the org-scoped user lookup both stores have); one of another is not found."""
-        # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
+        """The person is a member of this organisation: a belongsTo edge of entityType ORGANIZATION from the user to it, the edge the
+        access check reads for org membership. The orgId on the user's own record is not asked: it can name another org than the edge."""
+        if not viewer_key:
+            return False
+        # Without raise_on_error a failed read looks like "no such edge", which would answer a store outage with a 404.
         try:
-            doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}
-            email = doc.get("email")
-            found = await self._provider.get_users_by_emails([email], org_id=org_id, raise_on_error=True) if email else {}
+            edge = await self._provider.get_edge(viewer_key, CollectionNames.USERS.value, org_id, CollectionNames.ORGS.value,
+                                                 CollectionNames.BELONGS_TO.value, raise_on_error=True)
         except Exception as exc:
             raise ViewerScopesUnavailable("graph_error") from exc
-        return any(u.id == viewer_key for u in found.values())
+        return bool(edge) and edge.get("entityType") == "ORGANIZATION"
 
     def _mismatch(self, m: Mismatch) -> None:
         EXPLAIN_MISMATCH.inc("admit" if m.graph_admitted else "deny")
