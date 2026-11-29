@@ -32,7 +32,8 @@ function close(...servers: http.Server[]) {
 }
 
 type Leave = 'before-headers' | 'at-headers' | 'mid-body' | 'after-end'
-function client(port: number, leave: Leave, leaveAfterMs = 150) {
+/** `leaveWhen`: leave before the headers only once it holds (polled, at most 10 s), after `leaveAfterMs` at least. */
+function client(port: number, leave: Leave, leaveAfterMs = 150, leaveWhen: () => boolean = () => true) {
   return new Promise<{ status?: number; bytes: number; ended: boolean; leftAt: number }>((resolve) => {
     let bytes = 0
     let status: number | undefined
@@ -53,10 +54,16 @@ function client(port: number, leave: Leave, leaveAfterMs = 150) {
     })
     req.on('error', () => undefined)
     if (leave === 'before-headers') {
-      setTimeout(() => {
+      const giveUpAt = Date.now() + leaveAfterMs + 10_000
+      const leaveNow = (): void => {
+        if (!leaveWhen() && Date.now() < giveUpAt) {
+          setTimeout(leaveNow, 10)
+          return
+        }
         req.destroy()
         resolve({ status, bytes, ended: false, leftAt: Date.now() })
-      }, leaveAfterMs)
+      }
+      setTimeout(leaveNow, leaveAfterMs)
     }
   })
 }
@@ -243,11 +250,16 @@ describe('the record stream proxy when the client leaves', function () {
   })
 
   it('100 clients leave before the answer at once: every upstream request closes before it is answered', async () => {
-    const { st, up } = upstream(200, 2000, 1024 * 1024)
+    // The clients leave once the upstream holds all 100 requests, not after a fixed delay: on a loaded runner the
+    // gateway had not forwarded one yet when they left at 300 ms, and the test read 0 requests. The upstream answers
+    // 5 s after each request, well after they leave.
+    const { st, up } = upstream(200, 5000, 1024 * 1024)
     const u = await up
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
     try {
-      await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', 300)))
+      await Promise.all(
+        Array.from({ length: 100 }, () => client(gw.port, 'before-headers', 300, () => st.requests >= 100)),
+      )
       const t0 = Date.now()
       while (st.closedAt.length < st.requests && Date.now() - t0 < 1500) await tick(20)
       console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
