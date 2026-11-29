@@ -5954,7 +5954,7 @@ export async function readerView<M extends object>(
     return {
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
-        if (isAbsentFor(row)) return absentRow(row as ReaderRow & Plain) as M;
+        if (isAbsentFor(row)) return absentRow(row) as M;
         // Someone else's answer to a card reads only as answered, as under the label rule.
         const id = idOf(row._id);
         return id !== undefined && verdicts.get(id)?.cardWithheld === true

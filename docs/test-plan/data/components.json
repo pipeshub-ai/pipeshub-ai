@@ -1312,6 +1312,7 @@
         "backend/python/tests/unit/harness/test_durable_chat_modes.py",
         "backend/python/tests/unit/harness/test_prompt_versions.py",
         "backend/nodejs/apps/tests/modules/agent-harness/steering.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/worker-run-earlier-results.test.ts",
         "backend/python/tests/unit/harness/assembly/**",
         "backend/python/tests/unit/harness/scope/**",
         "backend/python/tests/unit/harness_core/durable/**",
