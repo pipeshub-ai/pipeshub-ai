@@ -279,7 +279,8 @@ tags:
       organization and user come from the token, and the repository is visible only to the user who pushed it.
       Files are UTF-8 text; binaries, files over the size limit and the server's default ignore list
       (`node_modules/`, lockfiles, minified files, raster images such as PNG and JPEG, archives) are rejected per file.
-      An SVG file is accepted and kept as an image record that is not indexed automatically. The limits are returned
+      An SVG file is accepted and kept as an image record that is not indexed automatically.
+      The files the client sends are the files git tracks: a pushed `.gitignore` does not hide a tracked file from indexing. The limits are returned
       when the repository is registered.
   - name: Semantic Search
     description: Enterprise semantic search across all indexed knowledge with relevance scoring
