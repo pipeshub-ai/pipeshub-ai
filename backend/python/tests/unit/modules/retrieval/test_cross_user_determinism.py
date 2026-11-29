@@ -84,10 +84,17 @@ def _under_hash_seeds(seeds: tuple[str, ...], users: tuple[str, ...]) -> list[di
         for seed in seeds
     ]
     outputs = []
-    for proc in procs:
-        out, err = proc.communicate(timeout=180)
-        assert proc.returncode == 0, err[-2000:]
-        outputs.append(json.loads(out.strip().splitlines()[-1]))
+    try:
+        for proc in procs:
+            out, err = proc.communicate(timeout=180)
+            assert proc.returncode == 0, err[-2000:]
+            outputs.append(json.loads(out.strip().splitlines()[-1]))
+    finally:
+        # communicate() does not kill on timeout, and a failed probe skips the rest: none may outlive the test
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
     return outputs
 
 
