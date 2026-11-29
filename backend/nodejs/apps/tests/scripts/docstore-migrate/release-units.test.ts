@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
-import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse-follow';
+import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import {
   JobState,
@@ -167,15 +167,15 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
       expect(r.note).to.contain('every carrier let go (qa-a, qa-b)');
     });
 
-    it('when only the first save fails: the shrunk list is saved, and the job stays open for a rollback run again', async () => {
+    it('when only the first save fails: the shrunk list is saved, and the job stays open for a rollback run again, which ends it as rolled back', async () => {
       all.push(carrier('qa-a'), carrier('qa-b', true));
       const { js, saved } = job(1);
       attach(js);
       const r = await releaseAfterHandOver(rt, {});
       expect(r.left).to.equal(undefined);
       expect(r.open).to.equal(true);
-      expect(saved.map((p) => p.release)).to.deep.equal([
-        { pending: ['qa-b'], end: false },
+      expect(saved.map((p) => [p.release, p.phase])).to.deep.equal([
+        [{ pending: ['qa-b'], end: true }, 'rolled_back'],
       ]);
     });
   });
@@ -229,12 +229,24 @@ describe('docstore-migrate: the online rollback lets the carriers go when its jo
         .to.contain('run `rollback` again')
         .and.not.contain('reset --yes');
       expect(r.message).to.not.contain('end the job and');
+      expect(r.message).to.not.contain('by hand');
+    });
+
+    it('a saved list whose carriers all let go (no note): the sentence still says to run the rollback again, once', () => {
+      const r = unfinishedJob({ ...base, open: true, saved: true, released: '' });
+      expect(r.ok).to.equal(true);
+      expect(r.message).to.contain('run `rollback` again').and.not.contain('by hand');
+      const pending = unfinishedJob({ ...base, open: true, saved: true, released: ' job 7 stays open for qa-b: run `rollback` again: it does only what is left of the release.' });
+      expect(pending.message.split('run `rollback` again').length - 1, 'named once').to.equal(1);
     });
 
     it('a list the release saved itself: unchanged (the job stays open for the retry)', () => {
       expect(unfinishedJob({ ...base, open: true, saved: false })).to.include({
         ok: true,
       });
+      expect(
+        unfinishedJob({ ...base, open: true, saved: false }).message,
+      ).to.not.contain('by hand');
       expect(
         unfinishedJob({ ...base, open: false, saved: false, released: '' })
           .message,
