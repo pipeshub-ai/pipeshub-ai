@@ -169,10 +169,6 @@ def _split_arity(type_name: str, family: str | None) -> tuple[str, int]:
 # this many), the store is presumed unavailable rather than a few blobs being
 # missing, and the build stops before touching any edge.
 _MAX_MISSING_FACTS_SHARE = 0.2
-# A build holds every block of the repo in memory (SC-1); past this many it is
-# refused instead of risking the connectors service's memory.
-# shortcut: a ceiling, not a bounded-memory build; phase 2 streams the index.
-MAX_BLOCKS_PER_BUILD = max(1, env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 300000))
 # A bare name with no import, same-file or module evidence and more definitions
 # than this is left unresolved: a proximity guess among that many is how god
 # nodes form, and scoring every candidate per call made builds quadratic.
@@ -182,10 +178,6 @@ _MAX_REEXPORT_HOPS = 4
 _MIN_MISSING_FACTS_TO_ABORT = 5
 
 logger = logging.getLogger(__name__)
-
-
-class EdgeBuildTooLargeError(RuntimeError):
-    """The repo has more blocks than one build may load; nothing was read or written."""
 
 
 class EdgeBuildAbortedError(RuntimeError):
@@ -2975,14 +2967,6 @@ async def build_code_graph_edges(
     log = log or logger
     fence = fence or _no_fence
 
-    block_count = await graph_provider.count_nodes_by_filters(
-        collection=CollectionNames.BLOCKS.value,
-        filters={"orgId": org_id, "recordGroupId": record_group_id},
-    )
-    if block_count > MAX_BLOCKS_PER_BUILD:
-        raise EdgeBuildTooLargeError(
-            f"{block_count} blocks is over the {MAX_BLOCKS_PER_BUILD} one build may load"
-        )
     files = await _scan_repo_files(graph_provider, org_id, record_group_id)
     repo_paths = set(files.paths.values())
     # The CPU-bound phases run in a worker thread: this runs on the connectors

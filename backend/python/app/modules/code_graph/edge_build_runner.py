@@ -7,10 +7,9 @@ from typing import TYPE_CHECKING
 
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph.build_state import BuildStateStore, needs_full_build
-from app.modules.code_graph.edge_builder import (
-    EdgeBuildTooLargeError,
-    build_code_graph_edges,
-)
+from app.modules.code_graph.bounded_build import ScratchDiskUnavailable, build_repo_edges
+from app.modules.code_graph.build_budget import WaitingOnMemory
+from app.modules.code_graph.build_state import BuildOutcome
 from app.telemetry.modules import code_graph_metrics
 from app.utils.env_config import env_int
 
@@ -223,24 +222,27 @@ class CodeEdgeBuildRunner:
             len(deleted.keys),
         )
         try:
-            result = await build_code_graph_edges(
+            result = await build_repo_edges(
                 graph_provider=self._graph_provider,
                 org_id=org_id,
                 record_group_id=record_group_id,
                 touched_record_ids=touched_record_ids,
                 deleted_names=deleted.names,
                 facts_source=self._facts_source,
+                state=start,
                 log=self._log,
                 fence=lambda: edge_build_trigger.assert_lease_held(self._redis, *lease),
+                persist_selection=lambda records: self._state.persist_selection(
+                    org_id, connector_id, record_group_id, records),
             )
-        except EdgeBuildTooLargeError as exc:
-            self._log.warning("Code edge build for org=%s record_group=%s refused: %s",
-                              org_id, record_group_id, exc)
-            await self._state.settle_too_large(
-                org_id, record_group_id, lease_token=token, start=start,
-                started_at_ms=started_at_ms, reason=str(exc),
-            )
-            code_graph_metrics.record_build("too_large")
+        except (WaitingOnMemory, ScratchDiskUnavailable) as exc:
+            # Not a failure and not a verdict on the repo's size: the host has no room right now. Tried again later.
+            waiting = (BuildOutcome.WAITING_ON_MEMORY if isinstance(exc, WaitingOnMemory)
+                       else BuildOutcome.DEFERRED_DISK)
+            self._log.warning("Code edge build for org=%s record_group=%s waits: %s", org_id, record_group_id, exc)
+            await self._state.settle_waiting(org_id, record_group_id, lease_token=token, now_ms=_now_ms(),
+                                             outcome=waiting, reason=str(exc))
+            code_graph_metrics.record_build(waiting.value)
             return False
         if result.facts_missing:
             # Those files kept their old edges; holding the watermark back
@@ -253,7 +255,7 @@ class CodeEdgeBuildRunner:
         settled = await self._state.settle_built(
             org_id, record_group_id, lease_token=token, start=start,
             started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
-            full=touched_record_ids is None, result=result,
+            full=touched_record_ids is None, result=result, skipped=result.skipped_files,
         )
         if settled and not result.facts_missing:
             # Kept while the watermark stays: the next build covers the same

@@ -452,16 +452,6 @@ class BuildStateStore:
             }
         return await self._settle(org_id, record_group_id, lease_token, data)
 
-    async def settle_too_large(self, org_id: str, record_group_id: str, *, lease_token: str,
-                               start: BuildState, started_at_ms: int, reason: str) -> bool:
-        """The repo is past the size a build may load; retrying would not change that. (Removed with the runner wiring.)"""
-        return await self._settle(org_id, record_group_id, lease_token, lambda now: {
-            "edgeBuildStatus": BuildOutcome.TOO_LARGE.value,
-            "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
-            "edgeBuildNextAttemptAt": None,
-            "edgeBuildLastError": reason[:500],
-        })
-
     # -- internals ---------------------------------------------------------
 
     async def _upsert(self, org_id: str, connector_id: str, record_group_id: str,

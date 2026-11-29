@@ -1500,8 +1500,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
             - name: CODE_EDGE_BUILD_MAX_PER_ORG
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
-            - name: CODE_EDGE_BUILD_MAX_BLOCKS
-              value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_GRAPH_SCRATCH_DIR
+              value: {{ .Values.config.codeGraphScratchDir | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED

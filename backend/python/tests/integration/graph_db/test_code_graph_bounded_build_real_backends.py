@@ -1,0 +1,124 @@
+"""The bounded build (G-43) and the delete it ends with, on real Neo4j and ArangoDB.
+
+Runs in backend-matrix beside ``test_code_graph_real_backends.py`` (same environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD,
+ARANGO_IT_URL/ARANGO_IT_PASSWORD). What it pins:
+
+* ``older_than`` on ``delete_edges_by_source_keys``: only edges last written before the given time go;
+* the final delete pass of a build cannot remove an edge a newer build wrote (the age fence);
+* a bounded build (1-file units, bindings pre-pass) leaves the edges the whole build leaves, and so does an
+  incremental one after an edit.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE, build_code_graph_edges
+from app.modules.code_graph.partitioned_build import build_partitioned_edges
+from tests.integration.graph_db.test_code_graph_real_backends import (  # noqa: F401 -- `repo` is a fixture
+    BLOCKS,
+    RECORDS,
+    RELATIONS,
+    _build,
+    _Repo,
+    repo,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+async def _all_edges(repo: _Repo) -> dict[tuple, tuple]:
+    out: dict[tuple, tuple] = {}
+    keys = [f"{RECORDS}/{rid}" for rid in repo.record_ids.values()]
+    for rid in repo.record_ids.values():
+        rows = await repo.graph.get_documents_paginated(
+            collection=BLOCKS, limit=1000, filters={"recordId": rid}, raise_on_error=True)
+        keys += [f"{BLOCKS}/{r.get('_key') or r.get('id')}" for r in rows]
+    for key in keys:
+        for e in await repo.graph.get_edges_from_node(key, RELATIONS) or []:
+            if e.get("source") == CODE_GRAPH_SOURCE:
+                out[(e["_from"], e["_to"], e["relationshipType"])] = (
+                    e.get("confidence"), e.get("resolution"), e.get("line"))
+    return out
+
+
+async def _bounded(repo: _Repo, touched: set[str] | None = None):  # noqa: ANN202
+    return await build_partitioned_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs,
+        batch_files=1, partition_files=1, touched_record_ids=touched)
+
+
+async def test_older_than_deletes_only_edges_written_before_it(repo: _Repo) -> None:
+    await _build(repo)
+    sources = [repo.block_id("src/shop/a.py", "function:caller")]
+    filters = {"source": CODE_GRAPH_SOURCE, "orgId": repo.org_id, "recordGroupId": repo.group_id}
+    caller = repo.block("src/shop/a.py", "function:caller")
+    assert await _edges_from(repo, caller)
+    assert await repo.graph.delete_edges_by_source_keys(
+        sources, RELATIONS, filters=filters, older_than={"updatedAtTimestamp": 1}) == 0
+    assert await _edges_from(repo, caller), "an edge written after the cut-off is not deleted"
+    future = int(time.time() * 1000) + 60_000
+    assert await repo.graph.delete_edges_by_source_keys(
+        sources, RELATIONS, filters=filters, older_than={"updatedAtTimestamp": future}) >= 1
+    assert await _edges_from(repo, caller) == []
+
+
+async def _edges_from(repo: _Repo, block_key: str) -> list[dict]:
+    edges = await repo.graph.get_edges_from_node(f"{BLOCKS}/{block_key}", RELATIONS)
+    return [e for e in edges or [] if e.get("source") == CODE_GRAPH_SOURCE]
+
+
+async def test_a_bounded_build_writes_the_edges_the_whole_build_writes(repo: _Repo) -> None:
+    await _bounded(repo)
+    bounded = await _all_edges(repo)
+    assert bounded, "the world writes cross-file edges"
+    result = await build_code_graph_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs)
+    assert result.edges_removed == 0, "the whole build removed an edge the bounded build had written wrongly"
+    assert await _all_edges(repo) == bounded
+
+
+async def test_the_final_pass_cannot_remove_an_edge_a_newer_build_wrote(repo: _Repo) -> None:
+    """A lapsed owner's delete: edges carry this build's time, so a pass that began earlier leaves them."""
+    from app.modules.code_graph.partitioned_build import _delete_stale
+    from app.modules.code_graph import edge_builder as eb
+
+    await _bounded(repo)
+    written = await _all_edges(repo)
+    files = await eb._scan_repo_files(repo.graph, repo.org_id, repo.group_id)
+    index = await eb._index_blocks(repo.graph, repo.org_id, repo.group_id, files)
+    long_ago = int(time.time() * 1000) - 3_600_000        # the lapsed owner started an hour ago
+
+    async def no_fence() -> None:
+        return None
+
+    removed = await _delete_stale(repo.graph, repo.org_id, repo.group_id, index, set(index.blocks_by_record),
+                                  "an-older-owner", long_ago, no_fence)
+    assert removed == 0
+    assert await _all_edges(repo) == written
+
+
+async def test_an_incremental_bounded_build_equals_a_whole_build_after_an_edit(repo: _Repo) -> None:
+    from app.modules.code_graph.block_projection import BlockProjectionContext, write_code_file_blocks_to_graph
+    from app.modules.parsers.code_parser import CodeFileParser
+
+    await _bounded(repo)
+    path = "src/shop/b.py"
+    new_source = "def target(x):\n    return x\n\n\ndef other(x):\n    return target(x)\n"
+    rid = repo.record_ids[path]
+    container = CodeFileParser().parse_to_blocks(new_source.encode(), "b.py", path, "python")
+    repo.blobs.records[rid] = {"block_containers": container.model_dump(mode="json", exclude_none=True)}
+    await write_code_file_blocks_to_graph(
+        graph_provider=repo.graph,
+        context=BlockProjectionContext(org_id=repo.org_id, record_id=rid, record_group_id=repo.group_id,
+                                       connector_id=repo.connector_id, language="python", file_path=path),
+        block_containers=container)
+    await _bounded(repo, touched={rid})
+    incremental = await _all_edges(repo)
+    await build_code_graph_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id, facts_source=repo.blobs)
+    assert await _all_edges(repo) == incremental
+    assert CollectionNames.BLOCKS.value == BLOCKS

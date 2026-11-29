@@ -67,7 +67,6 @@ async def load(db: str, files: int) -> None:
 async def build(db: str, files: int) -> None:
     src = ReplayProvider(db, files)
     graph = await connect()
-    eb.MAX_BLOCKS_PER_BUILD = 10**9
     seen: dict[str, dict] = {}
     stop = False
 

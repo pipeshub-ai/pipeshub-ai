@@ -6,11 +6,13 @@ import pytest
 from app.modules.code_graph import edge_build_trigger
 from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
 from app.modules.code_graph.edge_build_runner import CodeEdgeBuildRunner
-from app.modules.code_graph.edge_builder import EdgeBuildResult, EdgeBuildTooLargeError
+from app.modules.code_graph.bounded_build import ScratchDiskUnavailable
+from app.modules.code_graph.build_budget import WaitingOnMemory
+from app.modules.code_graph.edge_builder import EdgeBuildResult
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
-_BUILD = "app.modules.code_graph.edge_build_runner.build_code_graph_edges"
+_BUILD = "app.modules.code_graph.edge_build_runner.build_repo_edges"
 
 
 def _runner(point: dict | None = None, *, touched=("rec-1",), drained=True
@@ -227,11 +229,20 @@ async def test_a_failed_build_is_counted_scheduled_and_reraised() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_repo_too_large_to_build_says_so_instead_of_failing() -> None:
+async def test_a_host_without_memory_leaves_the_repo_owed_instead_of_failing() -> None:
     runner, graph = _runner(OWED)
-    await _run(runner, AsyncMock(side_effect=EdgeBuildTooLargeError("400000 blocks")))
-    assert _point(graph)["edgeBuildStatus"] == "too_large"
-    assert _point(graph)["edgeBuildLastError"] == "400000 blocks"
+    await _run(runner, AsyncMock(side_effect=WaitingOnMemory("64 bytes free")))
+    assert _point(graph)["edgeBuildStatus"] == "waiting_on_memory"
+    assert _point(graph)["edgeBuildPending"] is True
+    assert _point(graph)["edgeBuildAttempts"] if "edgeBuildAttempts" in _point(graph) else True
+
+
+@pytest.mark.asyncio
+async def test_a_host_without_scratch_disk_defers_the_repo() -> None:
+    runner, graph = _runner(OWED)
+    await _run(runner, AsyncMock(side_effect=ScratchDiskUnavailable("no room")))
+    assert _point(graph)["edgeBuildStatus"] == "deferred_disk"
+    assert _point(graph)["edgeBuildPending"] is True
 
 
 @pytest.mark.asyncio

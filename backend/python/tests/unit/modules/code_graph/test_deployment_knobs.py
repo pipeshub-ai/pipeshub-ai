@@ -12,7 +12,7 @@ from app.utils.env_config import env_int
 ROOT = pathlib.Path(__file__).resolve().parents[6]
 KNOBS = [
     "CODE_EDGE_BUILD_RECONCILE_INTERVAL_SECONDS", "CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS",
-    "CODE_EDGE_BUILD_MAX_CONCURRENT", "CODE_EDGE_BUILD_MAX_PER_ORG", "CODE_EDGE_BUILD_MAX_BLOCKS",
+    "CODE_EDGE_BUILD_MAX_CONCURRENT", "CODE_EDGE_BUILD_MAX_PER_ORG", "CODE_GRAPH_SCRATCH_DIR",
     "CODE_EDGE_BUILD_MAX_FAILURES", "PARSE_MAX_ORG_SHARE", "CODE_GRAPH_ENABLED",
     "CODE_GRAPH_BACKFILL",
 ]
@@ -32,5 +32,5 @@ def test_each_deployment_passes_every_knob(path: str) -> None:
 
 def test_an_empty_value_from_compose_means_the_default(monkeypatch) -> None:
     """Compose passes `${X:-}` as an empty string, which int() would reject at import."""
-    monkeypatch.setenv("CODE_EDGE_BUILD_MAX_BLOCKS", "")
-    assert env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 300000) == 300000
+    monkeypatch.setenv("CODE_EDGE_BUILD_MAX_CONCURRENT", "")
+    assert env_int("CODE_EDGE_BUILD_MAX_CONCURRENT", 2) == 2

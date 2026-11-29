@@ -249,17 +249,31 @@ class TestLifecycle:
         assert point["edgeBuildNextAttemptAt"] > 1000
 
     @pytest.mark.asyncio
-    async def test_too_large_is_reported_and_not_retried(self) -> None:
+    async def test_a_build_with_skipped_files_reports_partial_and_keeps_them_for_the_next_selection(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
         start = await store.begin(ORG, CONN, REPO, "l1")
-        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
-                                     started_at_ms=200, reason="400000 blocks")
+        await store.persist_selection(ORG, CONN, REPO, ["r2", "r1"])
+        assert (await store.read_or_empty(ORG, REPO)).selection == ("r1", "r2")
+        await store.settle_built(ORG, REPO, lease_token="l1", start=start, started_at_ms=200,
+                                 advance_watermark=True, full=False, skipped=["r9", "r3"])
         state = await store.read_or_empty(ORG, REPO)
-        assert graph_status(state) is GraphStatus.TOO_LARGE
-        assert not state.pending
-        assert state.last_error == "400000 blocks"
+        assert graph_status(state) is GraphStatus.PARTIAL
+        assert state.skipped == ("r3", "r9")
+        assert state.selection is None, "a completed build spends its persisted selection"
+
+    @pytest.mark.asyncio
+    async def test_no_memory_is_a_wait_not_a_failure(self) -> None:
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        await store.begin(ORG, CONN, REPO, "l1")
+        await store.settle_waiting(ORG, REPO, lease_token="l1", now_ms=1000, outcome=BuildOutcome.WAITING_ON_MEMORY,
+                                   reason="low")
+        state = await store.read_or_empty(ORG, REPO)
+        assert graph_status(state) is GraphStatus.WAITING_ON_MEMORY
+        assert state.pending and state.attempts == 0
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:

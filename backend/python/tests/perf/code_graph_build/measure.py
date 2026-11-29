@@ -79,7 +79,6 @@ async def main() -> None:
     if os.environ.get("CODE_GRAPH_TRACEMALLOC"):
         import tracemalloc
         tracemalloc.start(1)
-    eb.MAX_BLOCKS_PER_BUILD = a.max_blocks
     prov = ReplayProvider(a.db, a.files, a.keep_edges)
     ph = Phases()
     base_rss = rss_mb()

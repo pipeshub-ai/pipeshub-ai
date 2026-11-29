@@ -98,7 +98,6 @@ async def main() -> None:
     ap.add_argument("--sample", type=int, default=8)
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
-    eb.MAX_BLOCKS_PER_BUILD = 10**9
     prov = ReplayProvider(a.db, a.files)
     tr = Trace([1_000, 10_000, 100_000, 1_000_000, 3_000_000], a.sample)
     captured: dict = {}
