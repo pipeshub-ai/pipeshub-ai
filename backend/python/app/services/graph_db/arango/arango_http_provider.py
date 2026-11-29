@@ -303,6 +303,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CodeFileInfo,
     FolderChangedDuringDelete,
     IGraphDBProvider,
+    ScopeCursor,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -11808,11 +11809,32 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
               "org": org_id})
         return bool(rows and rows[0])
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Copy a code file's scope from its record, and set a record group's repoKey; see the interface."""
-        # shortcut: each batch scans codeFiles from the start for rows still lacking connectorId, so a store of N files costs
-        # about N*N/limit reads once; key the walk by _key if a store with millions of code files needs it.
-        files = await self.http_client.execute_aql("""
+        done = 0
+        if cursor is not None and not cursor.exhausted:
+            # Keyed by _key (the primary index's order): a batch reads only the keys past the last one.
+            keys = await self.http_client.execute_aql("""
+            FOR c IN @@files
+                FILTER c._key > @after AND c.connectorId == null AND (@org == null OR c.orgId == @org)
+                SORT c._key LIMIT @limit
+                RETURN c._key
+            """, {"@files": CollectionNames.CODE_FILES.value, "after": cursor.after or "", "org": org_id, "limit": limit})
+            if not keys:
+                cursor.exhausted = True
+            else:
+                cursor.after = keys[-1]
+                filled = await self.http_client.execute_aql("""
+                FOR k IN @keys
+                    LET c = DOCUMENT(@@files, k)
+                    FILTER c != null AND c.connectorId == null
+                    LET r = DOCUMENT(@@records, k)
+                    FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null
+                    UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
+                    RETURN 1
+                """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "keys": keys})
+                return len(filled or [])
+        files = [] if cursor is not None else await self.http_client.execute_aql("""
         FOR c IN @@files
             FILTER c.connectorId == null AND (@org == null OR c.orgId == @org)
             LET r = DOCUMENT(@@records, c._key)

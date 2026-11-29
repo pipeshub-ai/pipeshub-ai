@@ -18,7 +18,7 @@ from app.core.org_context import current_or_system, current_org_id
 from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
-from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
+from app.services.graph_db.interface.graph_db_provider import CodeFileInfo, ScopeCursor
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
     _VALIDATOR,
@@ -739,16 +739,20 @@ class CodeGraphMixin(PgBase):
             raise ValueError("org_id is not the bound org")
         return [None]
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         current_or_system()
         done = 0
         errors: list[tuple[str, Exception]] = []
+        if cursor is not None and not cursor.exhausted:
+            done = await self._backfill_code_file_scope_page(limit, org_id, cursor)
+            if not cursor.exhausted:
+                return done          # the code files are all walked in the call that finds none left: the record groups follow in it
         for sweep_org in await self._code_scope_orgs(org_id):     # ``limit`` bounds the whole pass, as backfill_block_name_folded's
             if done >= limit:
                 break
             with self._sweep(sweep_org, errors):
                 org = current_org_id()
-                done += int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
+                done += 0 if cursor is not None else int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
                 SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
                 FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id AND NOT (c.doc ? 'connectorId')
                   AND c.id IN (SELECT f.id FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
@@ -767,6 +771,34 @@ class CodeGraphMixin(PgBase):
                         RETURNING 1) SELECT count(*) FROM u""", org, ids, names, [repo_key(n) for n in names]), None, write=True) or 0)
         self._raise_failed(errors)
         return done
+
+    async def _backfill_code_file_scope_page(self, limit: int, org_id: str | None, cursor: ScopeCursor) -> int:
+        """The next ``limit`` code files lacking ``connectorId`` by (org, id), from ``cursor.org``/``cursor.after`` on, across orgs."""
+        errors: list[tuple[str, Exception]] = []
+        left, updated = limit, 0
+        for sweep_org in sorted(await self._code_scope_orgs(org_id), key=lambda o: o or ""):
+            if left <= 0:
+                break
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                if cursor.org is not None and org < cursor.org:
+                    continue
+                after = cursor.after if cursor.org == org else ""
+                ids = [r["id"] for r in await self._q(lambda tx, org=org, after=after, n=left: tx.fetch("""/* pipeshub:graph.code_file_scope_page */ SELECT id FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id COLLATE "C" > $2 COLLATE "C" ORDER BY id COLLATE "C" LIMIT $3""", org, after, n), None)]
+                if not ids:
+                    continue
+                cursor.org, cursor.after = org, ids[-1]
+                left -= len(ids)
+                updated += int(await self._q(lambda tx, org=org, ids=ids: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope_page */ WITH u AS (UPDATE graph.nodes c
+                    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+                    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+                      AND NOT (c.doc ? 'connectorId') AND r.doc->>'connectorId' IS NOT NULL
+                    RETURNING 1) SELECT count(*) FROM u""", org, ids), None, write=True) or 0)
+        self._raise_failed(errors)
+        if left == limit:          # no org had a row past the cursor
+            cursor.exhausted = True
+        return updated
 
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         current_or_system()

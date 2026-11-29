@@ -6,10 +6,14 @@ every real org, and a second start reads none. External organisations (accounts 
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.migrations import code_path_scope_migration as migration
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import ScopeCursor
 
 LOG = logging.getLogger("test-code-path-scope")
 
@@ -24,6 +28,9 @@ class FakeStore:
         self.points: dict[str, dict] = {}
         self.file_reads = 0          # every query that reads the code files
         self.listed_external = 0
+        self.total = sum(self.pending.values())
+        self.examined = 0
+        self.calls_with_cursor = 0
 
     async def get_all_orgs(self, *, active: bool = True, is_external: bool = False, raise_on_error: bool = False) -> list[dict]:
         if is_external:
@@ -39,10 +46,23 @@ class FakeStore:
     def _orgs(self, org_id: str | None) -> list[str]:
         return list(self.pending) if org_id is None else [org_id]
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         self.file_reads += 1
+        self.calls_with_cursor += cursor is not None
+        if cursor is not None and not cursor.exhausted:
+            # A keyed page: it examines only rows past the cursor (``walked``), once each.
+            page = min(limit, self.total - getattr(cursor, "walked", 0))
+            if page <= 0:
+                cursor.exhausted = True
+                return 0
+            self.examined += page
+            cursor.walked = getattr(cursor, "walked", 0) + page
+            return self._fill(limit)
+        return self._fill(limit)
+
+    def _fill(self, limit: int) -> int:
         done = 0
-        for org in self._orgs(org_id):
+        for org in list(self.pending):
             take = min(self.pending.get(org, 0), limit - done)
             if take:
                 self.pending[org] -= take
@@ -91,3 +111,13 @@ async def test_an_org_the_global_pass_cannot_finish_stays_unmarked_and_the_other
     monkeypatch.setattr(store, "code_path_scope_pending", stuck)
     await migration.run_code_path_scope_backfill(store, LOG)
     assert set(store.points) == {migration.marker_key(o) for o in ("org0", "org1", "org3")}
+
+
+async def test_many_pending_rows_are_walked_by_key_pages_each_row_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """10k pending rows over a few orgs: every batch carries the cursor and the rows examined are the rows there are (not rows x batches)."""
+    monkeypatch.setattr(migration, "_BATCH", 500)
+    store = FakeStore(8, external=0, pending={f"org{i}": 1250 for i in range(8)})
+    assert await migration.run_code_path_scope_backfill(store, LOG) == 10_000
+    assert store.examined == 10_000, store.examined
+    assert store.calls_with_cursor == 10_000 // 500 + 1          # the pages, and the call that finds the walk done
+    assert store.file_reads <= 10_000 // 500 + 3

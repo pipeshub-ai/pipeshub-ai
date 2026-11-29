@@ -120,9 +120,23 @@ async def test_nothing_is_left_bound() -> None:
     assert after is None
 
 
-async def test_external_orgs_are_never_listed() -> None:
-    """An external organisation is an account or entity of an org, not a tenant: no job walks it."""
+async def test_external_orgs_are_listed_only_when_asked_for() -> None:
+    """An external organisation is an account or entity of an org, not a tenant: no job walks it unless it passes ``external=True``."""
     graph = _Orgs([{"_key": "a"}])
     seen, _ = await _detached(graph)
     assert [s[0] for s in seen] == ["a"]
     assert all("is_external" not in call[2] for call in graph.calls)
+
+
+async def test_external_true_still_lists_them_too() -> None:
+    class Both(_Orgs):
+        async def get_all_orgs(self, **kwargs: object) -> list[dict] | None:
+            await super().get_all_orgs(**kwargs)
+            return [{"_key": "ext"}] if kwargs.get("is_external") else [{"_key": "a"}]
+    graph, seen = Both(None), []
+
+    async def work(org_id: str) -> None:
+        seen.append(org_id)
+    await asyncio.get_running_loop().create_task(for_each_org(graph, "demo_job", work, _LOG, external=True), context=contextvars.Context())
+    assert seen == ["a", "ext"]
+    assert [c[2].get("is_external") for c in graph.calls] == [None, True]

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import system
 from app.core.org_jobs import for_each_org
+from app.services.graph_db.interface.graph_db_provider import ScopeCursor
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -18,8 +19,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 MARKER = "code-path-scope-v1"
-# shortcut: each batch looks for unfilled rows from the start, so a batch slows as the store fills (0.3 s to 0.6 s over 130k code
-# files, about 2.5 s near 1M; about 5 min in all, every transaction short); give the stores a keyset cursor if a run gets much longer.
+# A batch resumes after the last key the walk examined (ScopeCursor), so the walk reads each code file once.
 _BATCH = 5000
 _IDLE_PASSES = 100
 
@@ -56,15 +56,20 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
     idle, settled = 0, False
     try:
         with system("code_path_scope_backfill"):
+            cursor = ScopeCursor()
             while True:
-                if updated := await graph_provider.backfill_code_path_scope(_BATCH):
-                    total, idle = total + updated, 0
+                updated = await graph_provider.backfill_code_path_scope(_BATCH, cursor=cursor)
+                total += updated
+                if updated or not cursor.exhausted:
+                    idle = 0
                     continue
-                # A batch can update nothing while rows remain (writers filled what it picked): done only when none is left.
+                # Walked to the end with nothing updated. A writer may have filled what a batch picked, or a row was written behind the cursor:
+                # done only when none is left, else walk again from the start.
                 if not await graph_provider.code_path_scope_pending():
                     settled = True
                     break
                 idle += 1
+                cursor = ScopeCursor()
                 if idle >= _IDLE_PASSES:
                     raise RuntimeError("code path scope backfill made no progress; it runs again at the next start")
     except Exception as exc:

@@ -261,6 +261,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CodeFileInfo,
     IGraphDBProvider,
     MoveDestinationMissing,
+    ScopeCursor,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -11039,28 +11040,55 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         return int(results[0].get("updated") or 0) if results else 0
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Set connectorId/recordGroupId on code files and repoKey on record groups written before them; see the interface."""
         code_file = collection_to_label(CollectionNames.CODE_FILES.value)
         record = collection_to_label(CollectionNames.RECORDS.value)
         group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
         # The lock makes the second IS NULL read a writer's value that committed while this waited, instead of overwriting it.
-        files = await self.client.execute_query(
-            f"""
-            MATCH (c:{code_file}) WHERE c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org)
-            MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
-            WITH c, r LIMIT $limit
-            SET c.{_MATCH_LOCK} = true
-            REMOVE c.{_MATCH_LOCK}
-            WITH c, r WHERE c.connectorId IS NULL
-            SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
-            RETURN count(c) AS updated
-            """,
-            {"limit": limit, "org": org_id},
-        )
-        done = int(files[0].get("updated") or 0) if files else 0
-        if done >= limit:
-            return done
+        done = 0
+        if cursor is not None and not cursor.exhausted:
+            # Keyed by id, in the id index's order: a batch reads only the keys past the last one, not the filled ones in front again.
+            page = await self.client.execute_query(
+                f"MATCH (c:{code_file}) WHERE c.id > $after AND c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org) "
+                "RETURN c.id AS id ORDER BY id LIMIT $limit",
+                {"after": cursor.after or "", "org": org_id, "limit": limit},
+            )
+            ids = [p["id"] for p in page or []]
+            if not ids:
+                cursor.exhausted = True
+            else:
+                cursor.after = ids[-1]
+                files = await self.client.execute_query(
+                    f"""
+                    MATCH (c:{code_file}) WHERE c.id IN $ids AND c.connectorId IS NULL
+                    MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                    SET c.{_MATCH_LOCK} = true
+                    REMOVE c.{_MATCH_LOCK}
+                    WITH c, r WHERE c.connectorId IS NULL
+                    SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
+                    RETURN count(c) AS updated
+                    """,
+                    {"ids": ids},
+                )
+                return int(files[0].get("updated") or 0) if files else 0
+        elif cursor is None:
+            files = await self.client.execute_query(
+                f"""
+                MATCH (c:{code_file}) WHERE c.connectorId IS NULL AND ($org IS NULL OR c.orgId = $org)
+                MATCH (r:{record} {{id: c.id}}) WHERE r.orgId = c.orgId AND r.connectorId IS NOT NULL
+                WITH c, r LIMIT $limit
+                SET c.{_MATCH_LOCK} = true
+                REMOVE c.{_MATCH_LOCK}
+                WITH c, r WHERE c.connectorId IS NULL
+                SET c.connectorId = r.connectorId, c.recordGroupId = r.recordGroupId
+                RETURN count(c) AS updated
+                """,
+                {"limit": limit, "org": org_id},
+            )
+            done = int(files[0].get("updated") or 0) if files else 0
+            if done >= limit:
+                return done
         page = await self.client.execute_query(
             # A group with no orgId is never looked up by one, and could not be matched back below: a page of those would end the backfill early.
             f"MATCH (g:{group}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL AND ($org IS NULL OR g.orgId = $org) "

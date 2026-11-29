@@ -138,11 +138,11 @@ async def early_zero_backfill(g: IGraphDBProvider, logger: Any, monkeypatch: Any
     await strip(org)
     real, calls = g.backfill_code_path_scope, {"n": 0}
 
-    async def first_idle(limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def first_idle(limit: int = 5000, *, org_id: str | None = None, cursor: object = None) -> int:
         if org_id not in (None, org):
-            return await real(limit=limit, org_id=org_id)
+            return await real(limit=limit, org_id=org_id, cursor=cursor)
         calls["n"] += 1
-        return 0 if calls["n"] == 1 else await real(limit=limit, org_id=org_id)
+        return 0 if calls["n"] == 1 else await real(limit=limit, org_id=org_id, cursor=cursor)
     monkeypatch.setattr(g, "backfill_code_path_scope", first_idle)
     await backfill(g, logger)
     with for_org(org, job="code-path-scope-test"):
@@ -257,3 +257,37 @@ async def org_with_leftovers_does_not_block_another(g: IGraphDBProvider, logger:
         assert await migration.scope_ready(g, good)
     with for_org(stuck, job="code-path-scope-test"):
         assert not await migration.scope_ready(g, stuck)
+
+
+async def keyed_walk_reads_each_code_file_once(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401
+    """Rows lacking the scope in two orgs are filled by pages that resume after the last key: every batch carries the cursor, the cursor only
+    moves forward, and the batches are about rows / batch size (a walk from the start each time would read the filled rows again and again)."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    await backfill(g, logger)          # settle whatever other tests left in the store
+    connector, worlds = f"conn-{_uuid.uuid4().hex[:6]}", {}
+    for org, repos in ((_uuid.uuid4().hex[:24], 40), (_uuid.uuid4().hex[:24], 20)):
+        with for_org(org, job="code-path-scope-test"):
+            worlds[org] = await write_world(g, org, connector, repos)
+        await strip(org)
+    monkeypatch.setattr(migration, "_BATCH", 10)
+    real, seen = g.backfill_code_path_scope, []
+
+    async def spy(limit: int = 5000, *, org_id: str | None = None, cursor: Any = None) -> int:  # noqa: ANN401
+        seen.append(cursor is not None and not cursor.exhausted)
+        before = (cursor.org or "", cursor.after or "") if cursor is not None else None
+        updated = await real(limit=limit, org_id=org_id, cursor=cursor)
+        if cursor is not None and not cursor.exhausted:
+            assert (cursor.org or "", cursor.after or "") > before, (before, cursor)          # forward only
+        return updated
+    monkeypatch.setattr(g, "backfill_code_path_scope", spy)
+    assert await backfill(g, logger) >= 60
+    assert all(w is not None for w in seen) and sum(seen) >= 6, seen          # 60 rows in pages of 10
+    assert sum(seen) <= 6 + 3, seen
+    for org, world in worlds.items():
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
+            files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
+        assert all(f.get("connectorId") == connector for f in files)

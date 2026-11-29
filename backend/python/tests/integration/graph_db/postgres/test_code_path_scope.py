@@ -71,11 +71,11 @@ async def test_rows_written_before_the_scope_are_filled_and_a_backfill_cut_short
     real = pg_provider.backfill_code_path_scope
     calls = {"n": 0}
 
-    async def cut_short(limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def cut_short(limit: int = 5000, *, org_id: str | None = None, cursor: object = None) -> int:
         calls["n"] += 1
         if calls["n"] > 1:
             raise RuntimeError("stopped mid-backfill")
-        return await real(limit=3, org_id=org_id)
+        return await real(limit=3, org_id=org_id, cursor=cursor)
     monkeypatch.setattr(pg_provider, "backfill_code_path_scope", cut_short)
     await world_of.backfill(pg_provider, LOG)      # the org's failure is logged; it stays unmarked
     with ctx(org):
@@ -226,3 +226,7 @@ async def test_several_orgs_are_filled_and_a_second_start_does_nothing(pg_provid
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(pg_provider, monkeypatch) -> None:
     await world_of.org_with_leftovers_does_not_block_another(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_walk_resumes_after_the_last_key(pg_provider, monkeypatch) -> None:
+    await world_of.keyed_walk_reads_each_code_file_once(pg_provider, LOG, monkeypatch, _strip)

@@ -84,6 +84,16 @@ class MoveDestinationMissing(RuntimeError):
         )
 
 
+@dataclass
+class ScopeCursor:
+    """Where ``backfill_code_path_scope`` resumes its walk of the code files, by key: ``after`` is the last key (``org``'s, on a store that
+    walks org by org) a batch examined, ``exhausted`` is set when none is left. A batch with a cursor reads only keys past it, so the whole walk
+    reads each code file once instead of re-reading the filled ones in front of the pending ones."""
+    org: str | None = None
+    after: str | None = None
+    exhausted: bool = False
+
+
 @dataclass(frozen=True)
 class RefAccess:
     """What ``IGraphDBProvider.get_ref_access`` found for a set of storage document ids.
@@ -5741,7 +5751,7 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Copy ``connectorId`` and ``recordGroupId`` from each code file's record onto up to ``limit`` ``codeFiles`` lacking ``connectorId``
         (one whose record has a connector), and set ``repoKey`` (``entities.repo_key`` of ``groupName``) on record groups lacking it.
         With ``org_id``, only that org's rows (under an org context it must be the bound org). Without it, every org's under a system context;
@@ -5749,6 +5759,10 @@ class IGraphDBProvider(ABC):
 
         Returns how many rows this batch updated. 0 does not mean none is left (a writer may have filled the rows the batch picked): ask
         ``code_path_scope_pending``. Idempotent, and safe beside writers: a row a writer gave the fields is not touched.
+
+        With a ``cursor``, a batch examines the next ``limit`` code files lacking ``connectorId`` past it in key order, moves the cursor, and sets
+        ``exhausted`` when the code files are all walked (the record groups are then filled, ``limit`` at a time, as without one). A batch may
+        update 0 rows while the walk goes on: stop on ``exhausted``, not on a count.
         """
         pass
 
