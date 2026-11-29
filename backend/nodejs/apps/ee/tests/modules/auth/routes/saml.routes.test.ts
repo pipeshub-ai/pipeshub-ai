@@ -154,14 +154,12 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
     container
       .bind<any>('SamlDesktopHandoffService')
       .toConstantValue({ issue: handoffIssue, redeem: sinon.stub() });
-    container
-      .bind<any>('Logger')
-      .toConstantValue({
-        info: sinon.stub(),
-        debug: sinon.stub(),
-        warn: sinon.stub(),
-        error: sinon.stub(),
-      });
+    container.bind<any>('Logger').toConstantValue({
+      info: sinon.stub(),
+      debug: sinon.stub(),
+      warn: sinon.stub(),
+      error: sinon.stub(),
+    });
   });
 
   afterEach(() => {
@@ -397,6 +395,8 @@ describe('ee/auth/saml.routes with real signed responses', () => {
   let handoff: SamlDesktopHandoffService;
   let issue: sinon.SinonSpy;
   let session: Record<string, unknown>;
+  let jit: Record<string, unknown>;
+  let jitEnabled: boolean;
 
   before(() => {
     const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -466,10 +466,16 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     container
       .bind<any>('IamService')
       .toConstantValue({ updateUser: async () => undefined });
-    container.bind<any>('JitProvisioningService').toConstantValue({});
+    jit = {};
+    jitEnabled = false;
+    container.bind<any>('JitProvisioningService').toConstantValue(jit);
     container.bind<any>('ConfigurationManagerService').toConstantValue({
-      getConfig: async () => ({ statusCode: 200, data: { enableJit: false } }),
+      getConfig: async () => ({
+        statusCode: 200,
+        data: { enableJit: jitEnabled },
+      }),
     });
+
     container
       .bind<any>('SamlController')
       .toConstantValue(
@@ -543,13 +549,34 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     expect(issue.callCount).to.equal(1);
   });
 
-  it('keeps the PKCE challenge of an SP-initiated sign-in when RelayState comes back as only the org', async () => {
+  it('signs an IdP-initiated sign-in into the install organisation, whatever org RelayState names', async () => {
+    const provisionUser = sinon
+      .stub()
+      .rejects(new Error('must not create an account'));
+    jit.provisionUser = provisionUser;
+    jitEnabled = true;
+    const back = await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+      }),
+      RelayState: Buffer.from(JSON.stringify({ orgId: ORG_B })).toString(
+        'base64',
+      ),
+    });
+    expect(provisionUser.called).to.equal(false);
+    const tokens = await handoff.redeem(back.searchParams.get('code') ?? '');
+    expect(jwt.verify(tokens.accessToken, JWT_SECRET)).to.include({
+      orgId: ORG_A,
+    });
+  });
+
+  it('keeps the PKCE challenge of an SP-initiated sign-in when RelayState comes back empty', async () => {
     const requestId = await startWebSignIn();
     expect(requestId).to.match(/^_[0-9a-f]{40}$/);
 
-    const stripped = Buffer.from(JSON.stringify({ orgId: ORG_A })).toString(
-      'base64',
-    );
+    const stripped = Buffer.from(JSON.stringify({})).toString('base64');
     const back = await post({
       SAMLResponse: samlResponse(privateKey, {
         email: 'ada@orga.com',

@@ -75,9 +75,8 @@ export const orgSignInPolicy = (orgId: string) =>
     getOrgAuthConfigRepository().getLive(orgId),
   );
 
-/** Only the organisation, and for a desktop sign-in its deep-link state, which says where to report an error. Unsigned. */
+/** For a desktop sign-in, its deep-link state, which says where to report an error. Unsigned: it decides nothing. */
 export interface SamlRelayState {
-  orgId?: string;
   client?: string;
   state?: string;
 }
@@ -180,17 +179,17 @@ export class SamlController {
     return { entryPoint, cert: certificate, emailKey };
   }
 
-  /** The organisation a SAML request is for: the one RelayState names, else the install's own. */
-  private async requestOrgId(req: Request): Promise<string | null> {
-    const named = this.parseRelayState(req).orgId;
-    if (typeof named === 'string' && named !== '') return named;
+  /** The organisation a SAML request is for: the install's own, whose SAML settings these are. */
+  private async requestOrgId(): Promise<string | null> {
+    // The SAML settings are saved once for the install, so they belong to its
+    // organisation. RelayState is unsigned and never chooses the organisation.
     const org = await getOrgRepository().getFirstLive();
     return org ? String(org._id) : null;
   }
 
   /** The options node-saml checks this request with, from the IdP settings saved now. */
   async samlOptionsFor(req: Request & SamlRequestContext): Promise<SamlConfig> {
-    const orgId = await this.requestOrgId(req);
+    const orgId = await this.requestOrgId();
     if (!orgId) throw new Error('No organisation for this SAML request');
     const idp = await this.idpConfig(orgId);
     if (!idp)
@@ -332,7 +331,7 @@ export class SamlController {
       const { state, code_challenge: codeChallenge } = req.query;
       const claimedClient = req.query.client;
       const started: SamlStartedRequest = { orgId, sessionToken };
-      const relayStateObj: SamlRelayState = { orgId };
+      const relayStateObj: SamlRelayState = {};
       if (claimedClient === 'web' || claimedClient === 'desktop') {
         started.client = claimedClient;
         relayStateObj.client = claimedClient;

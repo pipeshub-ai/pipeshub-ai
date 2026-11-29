@@ -96,7 +96,7 @@ describe('ee/auth/SamlController.signInViaSAML: what a started sign-in keeps', (
       client: 'web',
       codeChallenge: CHALLENGE,
     });
-    expect(relayState).to.deep.equal({ orgId: ORG, client: 'web' });
+    expect(relayState).to.deep.equal({ client: 'web' });
   });
 
   it('keeps state and challenge of a desktop sign-in; RelayState carries the state only to report errors', async () => {
@@ -112,17 +112,13 @@ describe('ee/auth/SamlController.signInViaSAML: what a started sign-in keeps', (
       state: 'phd.abc',
       codeChallenge: CHALLENGE,
     });
-    expect(relayState).to.deep.equal({
-      orgId: ORG,
-      client: 'desktop',
-      state: 'phd.abc',
-    });
+    expect(relayState).to.deep.equal({ client: 'desktop', state: 'phd.abc' });
   });
 
   it('records a plain start too, so the callback knows this server sent it', async () => {
     const { saved, relayState } = await start({});
     expect(saved).to.deep.equal({ orgId: ORG, sessionToken: 'sess' });
-    expect(relayState).to.deep.equal({ orgId: ORG });
+    expect(relayState).to.deep.equal({});
   });
 
   it('keeps a claimed client with a malformed challenge so the callback can refuse it', async () => {

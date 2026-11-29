@@ -146,14 +146,12 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       .bind<any>('ConfigurationManagerService')
       .toConstantValue(cmService);
     container.bind<any>('SamlDesktopHandoffService').toConstantValue(handoff);
-    container
-      .bind<any>('Logger')
-      .toConstantValue({
-        info: sinon.stub(),
-        debug: sinon.stub(),
-        warn: sinon.stub(),
-        error: sinon.stub(),
-      });
+    container.bind<any>('Logger').toConstantValue({
+      info: sinon.stub(),
+      debug: sinon.stub(),
+      warn: sinon.stub(),
+      error: sinon.stub(),
+    });
   });
 
   afterEach(() => {
@@ -707,12 +705,10 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
 
   describe('audit lines', () => {
     const auditLines = (stub: sinon.SinonStub) =>
-      stub
-        .getCalls()
-        .map((call) => ({
-          event: call.args[0] as string,
-          ...(call.args[1] as object),
-        }));
+      stub.getCalls().map((call) => ({
+        event: call.args[0] as string,
+        ...(call.args[1] as object),
+      }));
 
     it('writes one line for a refusal and one for a sign-in, without the email', async () => {
       const auditInfo = sinon.stub(

@@ -181,13 +181,13 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
       );
     });
 
-    it('use the organisation RelayState names, else the install one', async () => {
+    it('use the install organisation, whose settings these are, whatever RelayState names', async () => {
       const named: any = {
         body: { RelayState: relay({ orgId: OTHER }) },
         query: {},
       };
       await controller.samlOptionsFor(named);
-      expect(named.samlIdp.orgId).to.equal(OTHER);
+      expect(named.samlIdp.orgId).to.equal(ORG);
       const tile: any = { body: {}, query: {} };
       await controller.samlOptionsFor(tile);
       expect(tile.samlIdp.orgId).to.equal(ORG);
@@ -216,7 +216,7 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
       expect(
         (await options(s, { body: {}, query: {} })).err?.message,
       ).to.include('not configured');
-      expect((await options(s, null)).err).to.be.instanceOf(TypeError);
+      expect((await options(s, null)).err).to.be.instanceOf(Error);
     });
 
     it('tags the verified profile with the organisation whose IdP checked it, not the one RelayState names', async () => {
@@ -311,7 +311,7 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
         JSON.parse(
           Buffer.from(req.query.RelayState, 'base64').toString('utf8'),
         ),
-      ).to.deep.equal({ orgId: ORG });
+      ).to.deep.equal({});
       expect(
         await controller.takeStartedRequest(req.samlRequestId),
       ).to.deep.equal({ orgId: ORG, sessionToken: 'sess' });
