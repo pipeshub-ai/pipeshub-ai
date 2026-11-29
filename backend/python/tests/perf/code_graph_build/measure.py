@@ -76,6 +76,9 @@ async def main() -> None:
     ap.add_argument("--max-blocks", type=int, default=10**9)
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
+    if os.environ.get("CODE_GRAPH_TRACEMALLOC"):
+        import tracemalloc
+        tracemalloc.start(1)
     eb.MAX_BLOCKS_PER_BUILD = a.max_blocks
     prov = ReplayProvider(a.db, a.files, a.keep_edges)
     ph = Phases()

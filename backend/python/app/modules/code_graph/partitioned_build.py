@@ -111,6 +111,15 @@ async def build_partitioned_edges(
         log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
         if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
             print(f"TRACE {time.monotonic() - started:7.1f}s {name} {fields}", flush=True)
+        if os.environ.get("CODE_GRAPH_TRACEMALLOC") and name in ("blocks indexed", "repo globals taken", "bindings batch", "partition"):
+            import tracemalloc
+            if tracemalloc.is_tracing():
+                snap = tracemalloc.take_snapshot().filter_traces(
+                    [tracemalloc.Filter(False, tracemalloc.__file__)]).statistics("lineno")
+                total = sum(x.size for x in snap)
+                top = "; ".join(f"{x.size / 1e6:.1f}MB {x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
+                                for x in snap[:10])
+                print(f"MEM {name} {fields} total={total / 1e6:.1f}MB top: {top}", flush=True)
 
     files = await eb._scan_repo_files(graph_provider, org_id, record_group_id, scratch)
     if scratch is not None:
@@ -266,8 +275,29 @@ async def build_partitioned_edges(
 
     if build_id is not None:                                      # phase 5
         await fence()
-        result.edges_removed = await eb._delete_previous_edges(
-            graph_provider, org_id, record_group_id, eb._source_keys_for(index, chosen), build_id,
-            written_before=started_ms, fence=fence)
+        result.edges_removed = await _delete_stale(
+            graph_provider, org_id, record_group_id, index, chosen, build_id, started_ms, fence)
     result.skipped_files = sorted(skipped | unknown)
     return result
+
+
+async def _delete_stale(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str, index: SymbolIndex,
+                        records: set[str], build_id: str, written_before: int,
+                        fence: Callable[[], Awaitable[None]]) -> int:
+    """The final pass: delete the selected records' edges that another build wrote, a few thousand source keys at a time
+    (a list of every block key of a large repo is repo-sized), never an edge written since this build began."""
+    removed, keys = 0, []
+
+    async def flush() -> int:
+        nonlocal keys
+        if not keys:
+            return 0
+        chunk, keys = keys, []
+        return await eb._delete_previous_edges(graph_provider, org_id, record_group_id, chunk, build_id,
+                                               written_before=written_before, fence=fence)
+
+    for record_id in sorted(records):
+        keys.extend(eb._source_keys_for(index, {record_id}))
+        if len(keys) >= 2000:
+            removed += await flush()
+    return removed + await flush()
