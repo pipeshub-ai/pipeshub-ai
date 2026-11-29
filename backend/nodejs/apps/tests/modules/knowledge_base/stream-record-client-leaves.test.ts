@@ -32,7 +32,7 @@ function close(...servers: http.Server[]) {
 }
 
 type Leave = 'before-headers' | 'at-headers' | 'mid-body' | 'after-end'
-function client(port: number, leave: Leave, leaveAfterMs = 150) {
+function client(port: number, leave: Leave, leaveAfterMs = 150, leaveWhen?: Promise<unknown>) {
   return new Promise<{ status?: number; bytes: number; ended: boolean; leftAt: number }>((resolve) => {
     let bytes = 0
     let status: number | undefined
@@ -53,10 +53,14 @@ function client(port: number, leave: Leave, leaveAfterMs = 150) {
     })
     req.on('error', () => undefined)
     if (leave === 'before-headers') {
-      setTimeout(() => {
+      const leaveNow = () => {
         req.destroy()
         resolve({ status, bytes, ended: false, leftAt: Date.now() })
-      }, leaveAfterMs)
+      }
+      // `leaveWhen` leaves on a condition instead of a clock: a timer can fire before a busy gateway has even
+      // accepted the connection, and a client that left before the handler ran never reaches the upstream.
+      if (leaveWhen) void leaveWhen.then(leaveNow, leaveNow)
+      else setTimeout(leaveNow, leaveAfterMs)
     }
   })
 }
@@ -119,6 +123,15 @@ function upstream(status: number, headerDelayMs = 0, size = SIZE) {
     }, headerDelayMs)
   })
   return { st, up }
+}
+
+/** Resolves once `cond()` holds; rejects after `maxMs` so a stuck condition fails the test instead of hanging it. */
+async function until(cond: () => boolean, what: string, maxMs = 20000) {
+  const t0 = Date.now()
+  while (!cond()) {
+    if (Date.now() - t0 > maxMs) throw new Error(`timed out waiting for ${what}`)
+    await tick(5)
+  }
 }
 
 describe('the record stream proxy when the client leaves', function () {
@@ -243,13 +256,15 @@ describe('the record stream proxy when the client leaves', function () {
   })
 
   it('100 clients leave before the answer at once: every upstream request closes before it is answered', async () => {
-    const { st, up } = upstream(200, 2000, 1024 * 1024)
+    const { st, up } = upstream(200, 10000, 1024 * 1024)
     const u = await up
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
     try {
-      await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', 300)))
-      const t0 = Date.now()
-      while (st.closedAt.length < st.requests && Date.now() - t0 < 1500) await tick(20)
+      // Every client leaves only after the upstream has seen all 100 requests, so the count does not depend on
+      // how fast the gateway accepts 100 connections.
+      const allArrived = until(() => st.requests >= 100, 'all 100 requests to reach the upstream')
+      await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', 0, allArrived)))
+      await until(() => st.closedAt.length >= st.requests, 'every upstream request to close', 5000).catch(() => undefined)
       console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
       expect(st.requests).to.equal(100)
       expect(st.closedAt.length).to.equal(100)
