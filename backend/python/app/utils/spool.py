@@ -521,7 +521,7 @@ class _State:
 _state = _State()
 
 
-def _try_create(root: str) -> RecordSpool:
+def _create_record_spool(root: str) -> RecordSpool:
     spool = RecordSpool(root)
     refusal = fstype_refusal(spool.fstype["fstype"])
     if refusal is None and not lock_selftest(spool):
@@ -550,7 +550,7 @@ def get_record_spool() -> RecordSpool | None:
             return None
         root = default_spool_dir()
         try:
-            st.spool = _try_create(root)
+            st.spool = _create_record_spool(root)
         except (SpoolUnavailable, SpoolFull, OSError) as e:
             # Shown in /health and the log: our own refusals are fixed text; an OSError's text names paths, so only
             # its type and errno go out.
