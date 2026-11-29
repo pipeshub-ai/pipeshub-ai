@@ -3800,13 +3800,14 @@ qdrant_command_runs_qdrant() { # args: command
 # running too, and one stopped (exit 0 or 143 from SIGTERM), crashed (a newer image refusing older storage) or caught in
 # a restart loop may never have got that far. Args: container id, "<status> <exit code> <restart count> <restarting>".
 qdrant_container_served() {
-  local status code restarts restarting
+  local status code restarts restarting env
   read -r status code restarts restarting <<<"$2"
   [[ "$status" == running && "$restarting" != true ]] || return 1
   # Recovery mode answers /readyz on dummy shards without opening the collections. The image's entrypoint enters it on
-  # its own after a kill during start-up when QDRANT_ALLOW_RECOVERY_MODE is true, so either setting voids the evidence.
-  ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null \
-    | grep -qE '^(QDRANT__STORAGE__RECOVERY_MODE=.+|QDRANT_ALLOW_RECOVERY_MODE=true)$' || return 1
+  # its own after a kill during start-up when QDRANT_ALLOW_RECOVERY_MODE is true, so either setting voids the evidence,
+  # and so does an environment that cannot be read.
+  env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null)" || return 1
+  ! grep -qE '^(QDRANT__STORAGE__RECOVERY_MODE=.+|QDRANT_ALLOW_RECOVERY_MODE=true)$' <<<"$env" || return 1
   # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
   # no API key.
   docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
