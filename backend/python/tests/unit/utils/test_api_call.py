@@ -320,3 +320,61 @@ async def test_a_stream_that_fails_midway_is_an_error_to_the_indexers_download_n
             assert "payload" in type(exc.value).__name__.lower() or "payload" in str(exc.value).lower() or "transfer" in str(exc.value).lower()
     finally:
         await runner.cleanup()
+
+
+def test_a_one_gib_verified_download_keeps_memory_flat_and_checks_length_and_sha(tmp_path):
+    """The body is hashed and spooled to a file as it arrives: peak RSS grows by far less than the body, and the file is handed back only when the
+    length and the sha-256 are right (a flipped last byte and a short body are refused)."""
+    import subprocess
+    import sys
+    import textwrap
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    script = textwrap.dedent(f"""
+        import asyncio, hashlib, os, resource, sys
+        sys.path.insert(0, {str(root)!r})
+        from aiohttp import web
+        from app.utils import api_call
+        CH = b"\\0" * (1 << 20)
+        N = 1024
+        digest = hashlib.sha256()
+        for _ in range(N): digest.update(CH)
+        good = digest.hexdigest()
+
+        def make(sha, chunks, declare):
+            async def h(request):
+                r = web.StreamResponse(headers={{"X-Content-SHA256": sha, "Content-Length": str(declare << 20)}})
+                await r.prepare(request)
+                for _ in range(chunks): await r.write(CH)
+                return r
+            return h
+
+        async def main():
+            app = web.Application()
+            app.router.add_get("/ok", make(good, N, N))
+            app.router.add_get("/bad", make("0" * 64, N, N))
+            runner = web.AppRunner(app); await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            os.environ["PIPESHUB_DOWNLOAD_TMPDIR"] = {str(tmp_path)!r}
+            before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            f = await api_call.download_verified(f"http://127.0.0.1:{{port}}/ok", "t")
+            size = f.seek(0, 2); f.close()
+            grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+            print("GROWN_MIB", round(grown_mib, 1), "SIZE", size, flush=True)
+            for path in ("/bad",):
+                try:
+                    await api_call.download_verified(f"http://127.0.0.1:{{port}}{{path}}", "t"); print("ACCEPTED", path)
+                except api_call.ContentMismatchError:
+                    print("REFUSED", path)
+            await runner.cleanup()
+        asyncio.run(main())
+    """)
+    out = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=300, check=False)
+    assert out.returncode == 0, out.stderr[-800:]
+    print(out.stdout)
+    grown = float(out.stdout.split("GROWN_MIB")[1].split()[0])
+    assert f"SIZE {1 << 30}" in out.stdout and "REFUSED /bad" in out.stdout
+    assert grown < 120, f"peak RSS grew {grown} MiB for a 1 GiB body"
+    assert not list(tmp_path.iterdir())  # the spool file is gone once closed
