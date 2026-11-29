@@ -778,19 +778,22 @@ export class EngineProfileStep implements PolicyStep {
   }
 
   /**
-   * Why the engine never gets a run here, or null: no engine sandbox on this deployment (recs2: Helm has no
-   * egress proxy or agent-sandbox yet; live workers prove none runs engines, as on an install without the broker,
-   * whose silence alone proves nothing), or no image the broker can find or pull (H1, E9). The picker asks the same.
+   * Why the engine never gets a run here, or null, in the picker's order (`CodingEngineService.refusals`): the broker
+   * reports no engine sandbox (recs2: Helm has no egress proxy or agent-sandbox yet), then live workers prove none
+   * runs engines (`HARNESS_ENGINE_RUNS` off, or no broker when they started; a broker's silence alone proves
+   * nothing), then no image the broker can find or pull (H1, E9).
    */
   private async unavailable(
     orgId: string,
     profile: PinnedEngineProfile,
-  ): Promise<'engine_sandbox_missing' | 'engine_unavailable' | null> {
+  ): Promise<
+    'engine_sandbox_missing' | 'engine_runs_off' | 'engine_unavailable' | null
+  > {
     const engine = engineRef(profile.engine);
-    if (await engineExecutorAbsent(this.workerFeatures)) {
-      return 'engine_sandbox_missing';
+    const runsOff = await engineExecutorAbsent(this.workerFeatures);
+    if (this.availability === undefined) {
+      return runsOff ? 'engine_runs_off' : null;
     }
-    if (this.availability === undefined) return null;
     let missing: ReadonlySet<string> | null;
     let sandboxMissing: boolean;
     try {
@@ -799,6 +802,7 @@ export class EngineProfileStep implements PolicyStep {
         this.availability.unavailable(),
       ]);
     } catch (error) {
+      if (runsOff) return 'engine_runs_off';
       this.logger.warn(
         'engine_availability.unknown',
         harnessLogMeta('engine_availability.unknown', {
@@ -811,6 +815,7 @@ export class EngineProfileStep implements PolicyStep {
       return null;
     }
     if (sandboxMissing) return 'engine_sandbox_missing';
+    if (runsOff) return 'engine_runs_off';
     return missing?.has(engine) === true ? 'engine_unavailable' : null;
   }
 
@@ -846,6 +851,7 @@ export class EngineProfileStep implements PolicyStep {
 const NOT_AVAILABLE: ReadonlySet<string> = new Set([
   'unavailable',
   'engine_sandbox_missing',
+  'engine_runs_off',
   'engine_unavailable',
   'no_live_engine_worker',
 ]);

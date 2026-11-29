@@ -4,6 +4,7 @@
  * with them. Store-neutral: only the repository interfaces are used.
  */
 import { expect } from 'chai';
+import { ValidationError } from '../../../src/libs/errors/validation.error';
 import type { NewOrgIds, NewOrgWithAdmin, OrgRepository } from '../../../src/libs/repositories/org/types';
 import type { ProjectRepository } from '../../../src/libs/repositories/project/types';
 import type { ConnectorsConfigRepository } from '../../../src/libs/repositories/connectors-config/types';
@@ -31,6 +32,8 @@ export interface OrgFixture {
   asNewOrg<T>(ids: NewOrgIds, fn: () => Promise<T>): Promise<T>;
   /** An organisation with a live account of its own that the calls may run as (PostgreSQL only needs it for the metrics suite). */
   withJobs?: boolean;
+  /** Makes the store refuse every admin credential write until the returned function is called. */
+  failCredentialWrites(): Promise<() => Promise<void>>;
 }
 
 export interface RestFixture extends OrgFixture {
@@ -116,6 +119,38 @@ export function describeOrgContract(fx: OrgFixture): void {
       expect(num(b.org.slug)).to.equal(num(a.org.slug) + 1);
     });
 
+    it('keeps the slug the caller passes, and numbers the next organisation as before', async () => {
+      const slug = `org-${uniq('given')}`;
+      const given = await createOrgLikeSignUp(fx, { ...orgInput(), slug });
+      expect(given.org.slug).to.equal(slug);
+      expect((await orgs.getLive(given.org._id))?.slug).to.equal(slug);
+      const a = await newOrg();
+      const b = await createOrgLikeSignUp(fx, { ...orgInput(), slug: '' });
+      const num = (s?: string): number => Number((s ?? '').replace('org-', ''));
+      expect(num(b.org.slug)).to.equal(num(a.org.slug) + 1);
+    });
+
+    it('refuses a taken, malformed or counter-shaped slug with one answer, and the counter keeps working', async () => {
+      const slug = `org-${uniq('taken')}`;
+      await createOrgLikeSignUp(fx, { ...orgInput(), slug });
+      for (const bad of [slug, 'Not A Slug', 'org-', `org-${'x'.repeat(61)}`, 'org-1001', 'org-99999999']) {
+        const err = await createOrgLikeSignUp(fx, { ...orgInput(), slug: bad }).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(err, bad).to.be.instanceOf(ValidationError);
+        expect((err as ValidationError).message, bad).to.equal('slug is not available');
+      }
+      const a = await newOrg();
+      const b = await newOrg();
+      expect(b.org.slug).to.match(/^org-\d+$/).and.not.equal(a.org.slug);
+    });
+
+    it('takes the slug from input.slug only, never from the org fields', async () => {
+      const { org } = await newOrg({ slug: `org-${uniq('field')}` });
+      expect(org.slug).to.match(/^org-\d+$/);
+    });
+
     it('rolls everything back when the unit of work fails (replica set); keeps partial writes otherwise', async () => {
       const email = `${uniq('rb')}@acme.example.com`;
       let createdOrg = '';
@@ -137,6 +172,25 @@ export function describeOrgContract(fx: OrgFixture): void {
       const found = await orgs.getLive(createdOrg);
       if (fx.transactional) expect(found).to.equal(null);
       else expect(found).to.not.equal(null);
+    });
+
+    it('creates the organisation whole or not at all: a refused credential write leaves no org, user, group or sign-in config', async () => {
+      const ids = orgs.allocateIds();
+      const restore = await fx.failCredentialWrites();
+      let failed = false;
+      try {
+        await fx.asNewOrg(ids, () => fx.uow.run((tx) => orgs.createWithAdmin({ ...orgInput(), ids }, tx)));
+      } catch {
+        failed = true;
+      } finally {
+        await restore();
+      }
+      expect(failed, 'the credential write was refused').to.equal(true);
+      expect(await orgs.getLive(ids.orgId)).to.equal(null);
+      expect(await users.getLive(ids.orgId, ids.adminUserId)).to.equal(null);
+      expect(await groups.groupsOfUser(ids.orgId, ids.adminUserId)).to.deep.equal([]);
+      expect((await groups.list(ids.orgId, { skip: 0, limit: 10 })).total, 'no group of the organisation, members or not').to.equal(0);
+      expect(await fx.orgAuth.getLive(ids.orgId)).to.equal(null);
     });
 
     it('reads, updates and soft-deletes', async () => {

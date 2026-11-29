@@ -183,7 +183,8 @@ async def test_a_grant_is_structural_only_when_it_flips_whether_the_node_has_one
         store, provider = _store()
         store.graph_provider = SimpleNamespace(get_nodes_by_field_in=_by_field_in, logger=provider.logger,
                                                get_structure_of_nodes=provider_answering(structures),
-                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock())
+                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock(),
+                                               lock_external_app_memberships=AsyncMock())
         await getattr(store, writer)([edge], perm)
         return store.structural_connectors
 
@@ -610,7 +611,6 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # rolls back / deletes conversation attachments: records created by the chat upload, which have no connector and are never stamped
     ("app/api/routes/chatbot.py", "delete_nodes_and_edges"): "conversation attachments: records with no connector and no stamp",
     # teams: a user-to-team permission edge, and a team node
-    ("app/api/routes/entity.py", "batch_create_edges"): "user-to-team permission edges: a team is not a record or group",
     ("app/api/routes/entity.py", "delete_nodes"): "a team node",
     # agent templates, tools, toolsets, knowledge links: the collection is a variable holding agent resources, never records or groups
     ("app/api/routes/agent.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
@@ -687,6 +687,9 @@ _SCAN_REVIEWED = {
     "get_app_users": "RETURN MERGE(user, {...}) is the AQL function",
     "get_knowledge_hub_root_nodes_v2": "RETURN MERGE(node, {...}) is the AQL function",
     "get_node_relations_batch": "RETURN MERGE(e, {...}) is the AQL function",
+    # Knowledge-hub listing state, as stamp_kh_listing_state is (HARMLESS by the classes' definition): no edge is added, removed or retyped
+    # and no access rule, model, place or trash state changes, so nothing a vector point's scope fields are made of moves.
+    "stamp_kh_children_order": "SETs only the children order stamps (khFrom, khOrd, khChild) on hierarchy edges",
 }
 
 

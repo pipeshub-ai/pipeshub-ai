@@ -11,10 +11,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import mongoose from 'mongoose';
-import { CARRIED, HELD, IGNORED, MAPPINGS, OUTSIDE_GENERIC, fieldCarrier, splitOutside, withEditionHeldFields } from '../../../src/scripts/docstore-migrate/mapping';
+import { reverseSpecial } from '../../../src/scripts/docstore-migrate/reverse-special';
+import { syncCredentialRows, syncDerivedRows, syncSlackLinkRows } from '../../../src/scripts/docstore-migrate/follow';
+import { CARRIED, HELD, IGNORED, MAPPINGS, OUTSIDE_GENERIC, fieldCarrier, isMapped, splitOutside, withEditionHeldFields, withoutReplaced } from '../../../src/scripts/docstore-migrate/mapping';
 import { BUILT_IN_CARRIERS, CARRIERS, EDITION_CARRIERS, asCarrier, carrierProblems } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
+import type { CollectionMapping } from '../../../src/scripts/docstore-migrate/mapping/types';
 import { HARNESS_HELD } from '../../../src/scripts/docstore-migrate/mapping/harness';
+import { IDENTITY_MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping/identity';
 import { EDITION_DOCSTORE_COVERAGE } from '../../../src/edition';
 import { REPOSITORIES } from '../../../src/libs/repositories/all';
 import { MIGRATOR_COLLECTIONS, MONGO_COLLECTIONS, driverCollections, findModelFiles } from '../../../src/scripts/docstore-migrate/mongo-collections';
@@ -22,6 +26,9 @@ import { heldFindings } from '../../../src/scripts/docstore-migrate/preflight';
 import { ORG_STORE_COVERAGE, UNMODELLED_COLLECTIONS } from '../../../src/modules/agent-harness/domain/principal-erasure';
 import { schemaDrift } from './schema-drift';
 import { ALLOWED_UNMAPPED_SCHEMA_PATHS, DOC_STORE_SCHEMAS, UNMAPPED_TABLES, columnProblems, reachedTables, staleUnmapped, unreachedTables } from './coverage-lists';
+
+/** The edition takes this collection out of the generic copy (this build replaces nothing). */
+const editionReplaces = (collection: string): boolean => EDITION_DOCSTORE_COVERAGE.replaced.some((r) => r.collection === collection);
 
 const SNAPSHOT = path.resolve(__dirname, '../../../../../db/surface.snapshot.txt');
 
@@ -188,6 +195,64 @@ describe('docstore-migrate: coverage without a database (R45-MIGR)', () => {
     expect(() => withEditionHeldFields([users], [{ collection: 'qaNoMapping', path: 'x', reason: 'r' }])).to.throw('qaNoMapping.x');
   });
 
+  it("an edition's replaced collection leaves the generic copy and is held with its table until a carrier carries it; a name no mapping copies is refused (mutation)", () => {
+    // from this build's list: the edition may already replace the credentials
+    const creds = IDENTITY_MAPPINGS.find((m) => m.collection === 'userCredentials')!;
+    const users = IDENTITY_MAPPINGS.find((m) => m.collection === 'users')!;
+    const r = withoutReplaced([users, creds], [{ collection: 'userCredentials', reason: 'stored in another shape for the test' }]);
+    expect(r.kept).to.deep.equal([users]);
+    expect(r.outside).to.deep.equal([{ collection: 'userCredentials', reason: 'stored in another shape for the test', tables: ['identity.user_credentials'] }]);
+    expect(splitOutside([]).held.map((h) => h.collection).includes('userCredentials')).to.equal(editionReplaces('userCredentials'));
+    expect(withoutReplaced([users, creds], [])).to.deep.equal({ kept: [users, creds], outside: [] });
+    expect(() => withoutReplaced([users], [{ collection: 'qaNoMapping', reason: 'r' }])).to.throw('qaNoMapping');
+  });
+
+  it('a step that names a collection leaves one an edition replaced to its carrier: no write-back, no credential rewrite (mutation)', async () => {
+    const untouched = new Proxy({}, { get: (_t, k) => { throw new Error(`the runtime was used (${String(k)})`); } }) as never;
+    for (const name of ['outbox_events', 'userCredentials', 'counters', 'usedPasswordResetLinks', 'slack_conversations']) {
+      const i = MAPPINGS.findIndex((m) => m.collection === name);
+      expect(i >= 0, name).to.equal(!editionReplaces(name));
+      const [m] = i >= 0 ? MAPPINGS.splice(i, 1) : [];
+      try {
+        expect(isMapped(name)).to.equal(false);
+        expect(await reverseSpecial(untouched, name), name).to.deep.equal({ written: 0, removed: 0 });
+        if (name === 'userCredentials') {
+          await syncCredentialRows(untouched, new Set(['a'.repeat(24)]), false);
+          await syncCredentialRows(untouched, new Set(), true);
+        }
+      } finally {
+        if (m) MAPPINGS.splice(i, 0, m);
+      }
+    }
+    expect(isMapped('userCredentials')).to.equal(!editionReplaces('userCredentials'));
+  });
+
+  it('the follower\'s recovery (lost resume token, unfinished resync) leaves replaced collections to their carriers (mutation)', async () => {
+    const untouched = new Proxy({}, { get: (_t, k) => { throw new Error(`the runtime was used (${String(k)})`); } }) as never;
+    const out: Array<[number, CollectionMapping]> = [];
+    for (const name of ['userCredentials', 'slack_user_links']) {
+      const i = MAPPINGS.findIndex((m) => m.collection === name);
+      expect(i >= 0, name).to.equal(!editionReplaces(name));
+      if (i < 0) continue;
+      const [m] = MAPPINGS.splice(i, 1);
+      if (m) out.push([i, m]);
+    }
+    try {
+      await syncDerivedRows(untouched, untouched);
+      await syncSlackLinkRows(untouched, untouched);
+    } finally {
+      for (const [i, m] of out.reverse()) MAPPINGS.splice(i, 0, m);
+    }
+    expect(isMapped('slack_user_links')).to.equal(!editionReplaces('slack_user_links'));
+    expect(isMapped('userCredentials')).to.equal(!editionReplaces('userCredentials'));
+  });
+
+  it('the follower calls a whole-collection sync only through its replaced-guarded helper', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../src/scripts/docstore-migrate/follow.ts'), 'utf8');
+    for (const call of ['syncAllCredentials(', 'syncCredentials(', 'syncSlackLinks('])
+      expect(src.split(call).length - 1, call).to.equal(1);
+  });
+
   it('every mapping names a repository', () => {
     for (const m of MAPPINGS) expect(Object.keys(REPOSITORIES), `${m.collection}: repository ${m.repository}`).to.include(m.repository);
   });
@@ -278,6 +343,15 @@ describe('docstore-migrate: coverage without a database (R45-MIGR)', () => {
     expect(carrierProblems([mapped], heldCollections, heldFields)).to.deep.equal([
       'bad carries users, which is not a held collection',
       'bad carries users.email, which is not a held field',
+    ]);
+  });
+
+  it('R45-CARRY: a carrier may not write userCredentials fields with their documents (the copy writes one credential per account)', () => {
+    const fields = new Set(['userCredentials.qaField']);
+    const carrier = { ...BUILT_IN_CARRIERS[1]!, name: 'qa-credentials', collections: [], fields: { userCredentials: ['qaField'] } } as Carrier;
+    expect(carrierProblems([carrier], new Set(), fields)).to.deep.equal([]);
+    expect(carrierProblems([{ ...carrier, withDocument: true }], new Set(), fields)).to.deep.equal([
+      'qa-credentials writes userCredentials fields with their documents, which the credential copy does not support',
     ]);
   });
 

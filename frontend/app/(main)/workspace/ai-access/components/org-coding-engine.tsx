@@ -91,6 +91,7 @@ export function OrgCodingEngine() {
             onChange={(value) => void choose(value)}
             disabled={saving}
             error={error}
+            audience="admin"
           />
           <AutoRouteSwitch checked={view.autoRoute} disabled={saving} error={routeError} onChange={(on) => void route(on)} />
         </Flex>

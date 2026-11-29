@@ -183,6 +183,19 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
     return "".join(f" AND {c}" for c in out)
 
 
+# A window of a page (``page_sql``), and a node's children read up to a bound in no order (held, sampled, undecided, counted), are read with sorts, sequential and bitmap
+# scans off, so the index of the order (or of the parent) is the only plan that answers them. With analysed statistics a new organisation's node or connector is estimated at
+# a row or two, or its folder at many rows of a table its rows were appended to: a window's LIMIT then saved nothing, and the planner read every row by the narrowest index
+# and sorted them all, or a bounded read scanned the table from its start until it had found enough of the node's rows. A sort that remains (the window's own, under the
+# admitted page's outer order) costs ``disable_cost`` on PostgreSQL 17, so JIT is off too, or it would compile it. The statement returns the settings as they were, for
+# ``PAGE_RESTORE`` (the page's other reads share its snapshot's transaction).
+PAGE_PROFILE = ("/* pipeshub:kg.page_profile */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS o, current_setting('enable_seqscan') AS q, "
+                "current_setting('enable_bitmapscan') AS b, current_setting('jit') AS j) SELECT o, q, b, j, set_config('enable_sort', 'off', true), "
+                "set_config('enable_seqscan', 'off', true), set_config('enable_bitmapscan', 'off', true), set_config('jit', 'off', true) FROM s")
+PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort', $1, true), set_config('enable_seqscan', $2, true), set_config('enable_bitmapscan', $3, true), "
+                "set_config('jit', $4, true)")
+
+
 def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
     on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
@@ -216,8 +229,18 @@ CLASSES_OF = """/* pipeshub:kg.listing_classes_of */ SELECT count(*) AS n, coale
 DECIDED = "r.r13 IS FALSE AND r.path IS NOT NULL AND r.class_id IS NOT NULL AND r.fence_job IS NULL"
 
 
-def undecided_sql(where: str, classes_param: str) -> str:
-    """The ids of the rows kg does not decide (or whose class names a literal kg cannot vouch for), for the walk: ``$3`` of them at most."""
+def keyed_rows(keys: str) -> str:
+    """The rows of the sks ``keys`` as ``r``, each read by its key in a subquery of its own (a LIMIT keeps the planner from flattening it into a join that reads the connector by
+    another index instead, with the keys as a filter, when a new organisation's connector is estimated at a few rows)."""
+    return f"unnest({keys}::bigint[]) AS q(sk) CROSS JOIN LATERAL (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.sk = q.sk LIMIT 1) r"
+
+
+def undecided_sql(where: str, classes_param: str, keys: str | None = None) -> str:
+    """The ids of the rows kg does not decide (or whose class names a literal kg cannot vouch for), for the walk: ``$3`` of them at most. ``keys``: a scope's sks, its rows
+    read by their keys (:func:`keyed_rows`)."""
+    if keys is not None:
+        return (f"/* pipeshub:kg.listing_undecided */ SELECT r.id FROM {keyed_rows(keys)} WHERE r.app_sk = $2 AND {LIVE}{where} "
+                f"AND (NOT ({DECIDED}) OR r.class_id = ANY({classes_param}::bigint[])) LIMIT $3")
     # Two disjoint reads, each by its own index: as one OR the plan read every row of the connector, or the organisation's fenced rows. The classes are read one key each
     # (records_list_class), so an empty list reads nothing.
     rows = f"SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE}{where}"
@@ -225,10 +248,17 @@ def undecided_sql(where: str, classes_param: str) -> str:
             f"UNION ALL (SELECT r.id FROM unnest({classes_param}::bigint[]) AS c(id) CROSS JOIN LATERAL ({rows} AND {DECIDED} AND r.class_id = c.id LIMIT $3) r LIMIT $3)) u LIMIT $3")
 
 
-def count_sql(where: str, plain: str, own: str, granted: str, unvouched: str) -> str:
-    """The rows kg admits, by type, each branch stopping at ``$3`` (the cap): a row whose class a clause of the viewer's grants meets with no grant of the row's own, or one that needs it and the row is granted."""
-    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE}{where} AND {DECIDED} "
-            f"AND NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND r.id = ANY({granted}::text[]))) LIMIT $3) t GROUP BY t.kind, t.folder")
+def own_grant(a: str, granted: str, *, by_sk: bool) -> str:
+    """Row ``a`` is one of the viewer's own grants ``granted``: kg keys (``by_sk``: grants read from kg, ``KhGrants``) or node ids."""
+    return f"{a}.sk = ANY({granted}::bigint[])" if by_sk else f"{a}.id = ANY({granted}::text[])"
+
+
+def count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, keys: str | None = None, *, by_sk: bool = False) -> str:
+    """The rows kg admits, by type, each branch stopping at ``$3`` (the cap): a row whose class a clause of the viewer's grants meets with no grant of the row's own, or one that needs it and the row is granted.
+    ``keys``: a scope's sks, its rows read by their keys (:func:`keyed_rows`)."""
+    rows = f"{keyed_rows(keys)} WHERE r.app_sk = $2" if keys is not None else "kg.records r WHERE r.org_id = $1 AND r.app_sk = $2"
+    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM {rows} AND {LIVE}{where} AND {DECIDED} "
+            f"AND NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND {own_grant('r', granted, by_sk=by_sk)})) LIMIT $3) t GROUP BY t.kind, t.folder")
 
 
 def class_admit(alias: str, p: Params, viewer: dict[str, Any], *, raw: bool = False) -> str:
@@ -237,7 +267,7 @@ def class_admit(alias: str, p: Params, viewer: dict[str, Any], *, raw: bool = Fa
     a = alias
     has_path, unfenced = (f"{a}.path IS NOT NULL", f"{a}.fence_job IS NULL") if raw else (f"{a}.has_path", f"NOT {a}.fenced")
     return (f"(({a}.r13 IS FALSE AND {has_path} AND {a}.class_id IS NOT NULL AND {unfenced} AND NOT {a}.class_id = ANY({p.add(viewer['unvouched'])}::bigint[]) "
-            f"AND ({a}.class_id = ANY({p.add(viewer['plain'])}::bigint[]) OR ({a}.class_id = ANY({p.add(viewer['own'])}::bigint[]) AND {a}.id = ANY({p.add(viewer['granted'])}::text[])))) "
+            f"AND ({a}.class_id = ANY({p.add(viewer['plain'])}::bigint[]) OR ({a}.class_id = ANY({p.add(viewer['own'])}::bigint[]) AND {own_grant(a, p.add(viewer['granted']), by_sk=viewer.get('by_sk', False))}))) "
             f"OR {a}.id = ANY({p.add(sorted(viewer['walked']))}::text[]))")
 
 
@@ -311,6 +341,12 @@ def browse_scopes(links: str | None) -> list[tuple[str, str]]:
     return scopes
 
 
+def keyed_scope(keys: str) -> list[tuple[str, str]]:
+    """The live rows of the connector ``$2`` among the sks ``keys``, as :func:`page_sql`'s ``scopes``: each read by its key in a subquery of its own (a LIMIT keeps the planner
+    from flattening it into a join that reads the connector by an index of the order instead)."""
+    return [(keyed_rows(keys), f"r.app_sk = $2 AND {LIVE}")]
+
+
 def _children(cols: str, where: str, links: str | None, tail: str | None = None) -> str:
     tail = _limit("$3") if tail is None else tail
     return " UNION ALL ".join(f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{tail})" for rows, sc in browse_scopes(links))
@@ -324,26 +360,85 @@ def children_sql(where: str, links: str | None) -> str:
 def children_held_sql(where: str, links: str | None) -> str:
     """How many children the start ``$2`` has by a hierarchy edge, counted up to ``$3`` (``n``), and the children themselves when there are fewer than ``$3`` (one row of NULLs
     beside ``n`` when there are none or too many)."""
-    return (f"/* pipeshub:kg.browse_children_held */ SELECT n.n, c.* FROM (SELECT count(*) AS n FROM ({_children('1', where, links)}) x) n "
-            f"LEFT JOIN LATERAL (SELECT * FROM ({_children(COLS, where, links)}) r LIMIT $3) c ON n.n < $3")
+    # one read of the children: the first $3 of them, counted after (a count and a second read of the same children cost twice as much where each child is tested, as the
+    # sidebar tests each for a child of its own)
+    return (f"/* pipeshub:kg.browse_children_held */ WITH c AS MATERIALIZED (SELECT * FROM ({_children(COLS, where, links)}) r LIMIT $3) "
+            "SELECT n.n, c.* FROM (SELECT count(*) AS n FROM c) n LEFT JOIN c ON n.n < $3")
 
 
-def browse_undecided_sql(where: str, classes_param: str, app_param: str, links: str | None) -> str:
+def browse_undecided_sql(where: str, classes_param: str, app_param: str, links: str | None, known_param: str | None = None) -> str:
     """The children of the start that kg does not decide (as :func:`undecided_sql`, or of another connector, whose classes are not this one's) or that are placeholders (listed only on
     the way to something readable): ``$3`` of them at most."""
-    undecided = f"r.placeholder OR NOT r.r13 IS FALSE OR NOT r.has_path OR r.class_id IS NULL OR r.fenced OR r.class_id = ANY({classes_param}::bigint[]) OR r.app_sk IS DISTINCT FROM {app_param}::bigint"
-    return f"/* pipeshub:kg.browse_undecided */ SELECT * FROM ({_children(COLS, where, links, _FENCE)}) r WHERE {undecided} LIMIT $3"
+    return f"/* pipeshub:kg.browse_undecided */ SELECT * FROM ({_children(COLS, where, links, _FENCE)}) r WHERE {_browse_undecided(classes_param, app_param, known_param)} LIMIT $3"
 
 
-def browse_count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, app: str, links: str | None) -> str:
+def _browse_undecided(classes_param: str, app_param: str, known_param: str | None = None) -> str:
+    """A child (a row ``r`` with the columns of :data:`COLS`) the classes do not decide, of :func:`browse_undecided_sql`. ``known_param``: the classes read when not all of the
+    connector's were (``class_sets`` with ``only``); a child of any other class is undecided too."""
+    unknown = f" OR NOT r.class_id = ANY({known_param}::bigint[])" if known_param else ""
+    return (f"(r.placeholder OR NOT r.r13 IS FALSE OR NOT r.has_path OR r.class_id IS NULL OR r.fenced OR r.class_id = ANY({classes_param}::bigint[]) OR "
+            f"r.app_sk IS DISTINCT FROM {app_param}::bigint{unknown})")
+
+
+# A live child kg does not decide by its own row (``_browse_undecided``'s placeholder and stamp tests, as raw columns): with a child of no connector, records_child_undecided's predicate.
+_NOT_DECIDED = "(r.placeholder OR NOT (r.r13 IS FALSE AND r.path IS NOT NULL AND r.class_id IS NOT NULL AND r.fence_job IS NULL))"
+
+
+def browse_undecided_probe_sql(where: str, app_param: str, links: str | None, classes_param: str | None = None) -> str:
+    """:func:`browse_undecided_sql` when the classes read leave nothing else undecided (none unvouched, every class of the connector read): the children by the primary parent that
+    kg does not decide and those of another connector (or of none), each found by its own index (records_child_undecided, records_child_app: a seek, not a pass over every
+    child of a wide node), and the linked ones by their keys, tested whole (``classes_param``: the unvouched classes, given with ``links``). ``$3`` of them at most."""
+    prim = f"r.org_id = $1 AND r.parent_sk = $2 AND {BROWSE_LIVE}"
+    parts = [f"(SELECT {COLS} FROM {ROWS} WHERE {prim} AND ({_NOT_DECIDED} OR r.app_sk IS NULL){where}{_limit('$3')})",
+             # the organisation's other connectors (their keys: a handful, never deleted) and each one's children of the node, by records_child_app (its predicate's
+             # ``app_sk IS NOT NULL`` spelt out, so that the planner proves it from the statement's text, not from the join)
+             f"(SELECT r.* FROM kg.node_keys a CROSS JOIN LATERAL (SELECT {COLS} FROM {ROWS} WHERE {prim} AND r.app_sk IS NOT NULL AND r.app_sk = a.sk{where}{_limit('$3')}) r "
+             f"WHERE a.org_id = $1 AND a.coll = 1 AND a.sk <> {app_param}::bigint{_limit('$3')})"]
+    if links:
+        assert classes_param is not None
+        rows, sc = browse_scopes(links)[1]
+        parts.append(f"(SELECT * FROM (SELECT {COLS} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{_FENCE}) r WHERE {_browse_undecided(classes_param, app_param)}{_limit('$3')})")
+    return f"/* pipeshub:kg.browse_undecided_probe */ SELECT * FROM ({' UNION '.join(parts)}) r{_limit('$3')}"
+
+
+def browse_classes_sql(where: str, links: str | None) -> str:
+    """The classes of the start's children (as :func:`browse_scopes` reads them), of ``$3`` children at most, as one array."""
+    return f"/* pipeshub:kg.browse_classes */ SELECT coalesce(array_agg(DISTINCT r.class_id) FILTER (WHERE r.class_id IS NOT NULL), '{{}}') AS ids FROM ({_children('r.class_id', where, links)}) r"
+
+
+def _browse_admitted(plain: str, own: str, granted: str, unvouched: str, app: str, a: str = "r", *, by_sk: bool = False) -> str:
+    """A child (a row ``a`` with the columns of :data:`COLS`) the classes admit, of :func:`browse_count_sql`."""
+    return (f"(NOT {a}.placeholder AND {a}.r13 IS FALSE AND {a}.has_path AND {a}.class_id IS NOT NULL AND NOT {a}.fenced AND NOT {a}.class_id = ANY({unvouched}::bigint[]) "
+            f"AND {a}.app_sk = {app}::bigint AND "
+            f"({a}.class_id = ANY({plain}::bigint[]) OR ({a}.class_id = ANY({own}::bigint[]) AND {own_grant(a, granted, by_sk=by_sk)})))")
+
+
+def browse_count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, app: str, links: str | None, *, by_sk: bool = False) -> str:
     """:func:`count_sql` over the children of the start: the ones of the connector ``app`` kg admits by class, by type, ``$3`` at most (another connector's child is the access
     check's, as :func:`browse_undecided_sql` hands it over: a class can be shared by two connectors)."""
-    admitted = (f"NOT c.placeholder AND c.r13 IS FALSE AND c.has_path AND c.class_id IS NOT NULL AND NOT c.fenced AND NOT c.class_id = ANY({unvouched}::bigint[]) "
-                f"AND c.app_sk = {app}::bigint "
-                f"AND (c.class_id = ANY({plain}::bigint[]) OR (c.class_id = ANY({own}::bigint[]) AND c.id = ANY({granted}::text[])))")
-    cols = "r.kind, r.folder, r.id, r.placeholder, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk"
+    admitted = _browse_admitted(plain, own, granted, unvouched, app, "c", by_sk=by_sk)
+    cols = "r.kind, r.folder, r.sk, r.id, r.placeholder, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk"
     return (f"/* pipeshub:kg.browse_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT c.kind, c.folder FROM ({_children(cols, where, links, _FENCE)}) c "
             f"WHERE {admitted} LIMIT $3) t GROUP BY t.kind, t.folder")
+
+
+def browse_once_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, links: str | None, undecided: tuple[str, str, str],
+                    admitted: tuple[str, str, str, str, str, str], known: str | None = None, *, by_sk: bool = False) -> str:
+    """A wide node's first window, its undecided children and its count in one read of its children: the children (as :func:`browse_scopes` reads them, each by its own range or
+    key) are read once into a materialized set, and the three are taken from it: ``undecided`` (:func:`browse_undecided_sql`: the unvouched classes, the connector, the limit)
+    as an array of sks, ``admitted`` (:func:`browse_count_sql`: plain, own, granted, unvouched, the connector, the cap) as counts by type, and the window past ``branches`` in
+    the sort order, ``$3`` rows, one row each (none when the window is empty: the arrays then come on one row of NULLs). When the undecided children reach the limit (the
+    caller then takes the bounded paths: the window by the children index, the count of a sample) neither the count nor the window is read: the children are read only up to
+    the undecided ones the limit takes, as :func:`browse_undecided_sql` reads them. ``known``: as :func:`_browse_undecided`."""
+    unv, app, ulim = undecided
+    plain, own, granted, unvouched, capp, cap = admitted
+    past = f"({') OR ('.join(branches)})" if branches else "true"
+    return (f"/* pipeshub:kg.browse_once */ WITH r AS MATERIALIZED ({_children(COLS, where, links, _FENCE)}) "
+            f"SELECT x.undecided, x.counts, w.* FROM (SELECT u.undecided, CASE WHEN cardinality(u.undecided) < {ulim} THEN "
+            f"(SELECT coalesce(json_agg(json_build_array(t.kind, t.folder, t.n)), '[]') FROM (SELECT z.kind, z.folder, count(*) AS n FROM "
+            f"(SELECT r.kind, r.folder FROM r WHERE {_browse_admitted(plain, own, granted, unvouched, capp, by_sk=by_sk)} LIMIT {cap}) z GROUP BY z.kind, z.folder) t) END AS counts FROM "
+            f"(SELECT (SELECT coalesce(array_agg(u.sk), '{{}}') FROM (SELECT r.sk FROM r WHERE {_browse_undecided(unv, app, known)} LIMIT {ulim}) u) AS undecided) u) x "
+            f"LEFT JOIN LATERAL (SELECT r.* FROM r WHERE cardinality(x.undecided) < {ulim} AND ({past}) ORDER BY {order(field_, sort_dir, direction)} LIMIT $3) w ON true")
 
 
 def children_of_sql(only: str = "", *, total: bool = False) -> str:
@@ -369,6 +464,11 @@ CHAIN_GRANTED = """/* pipeshub:kg.chain_granted */ SELECT r.sk, r.id, r.kind, r.
 CHAIN_ROWS = """/* pipeshub:kg.chain_rows */ SELECT r.sk, r.id, r.kind, r.parent_sk, r.group_sk, r.deleted FROM kg.records r
     WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[])"""
 CHAIN_BY_SK = "/* pipeshub:kg.chain_by_sk */ SELECT r.sk, r.kind, r.parent_sk, r.deleted, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[])"
+# The ids and collections of the nodes ``$2`` (sks) as three arrays in one row: the root's chain-top read asks it for every grant of the viewer (``KhBrowseMixin._kh_root_tops``).
+# Each key a seek of node_keys' unique sk index (under reader.seeks, whatever the statistics).
+KEYS_OF = """/* pipeshub:kg.keys_of */ SELECT coalesce(array_agg(k.sk), '{}') AS sks, coalesce(array_agg(k.coll), '{}') AS colls, coalesce(array_agg(k.id), '{}') AS ids
+    FROM unnest($2::bigint[]) AS q(sk)
+    CROSS JOIN LATERAL (SELECT * FROM (SELECT * FROM kg.node_keys n WHERE n.org_id = $1 AND n.sk >= q.sk ORDER BY n.sk LIMIT 1) s WHERE s.sk = q.sk OFFSET 0) k"""
 APP_KEY = "/* pipeshub:kg.app_key */ SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = $2"
 # The groups that hold a record among ids ``$2`` (as its group or by a group link) that could be a chain-top: read once per request by key from the grants.
 HELD_ANY = """/* pipeshub:kg.listing_held_any */ SELECT DISTINCT g.sk FROM kg.records c
@@ -389,9 +489,6 @@ UNPLACED = """/* pipeshub:kg.listing_unplaced */ SELECT r.sk FROM (
       WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.to_id = $3 AND e.to_coll = 'apps' AND e.from_coll = 'records') c
   JOIN kg.records r ON r.org_id = $1 AND r.sk = c.sk
   WHERE r.kind = 3 AND r.parent_sk IS NULL AND NOT EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.child_sk = r.sk AND l.kind = 1) LIMIT $4"""
-# UNPLACED is planned at the members of every group it is given (hundreds of thousands of rows) and reads a few: that estimate starts the JIT compiler, which costs more than the read
-# (170 ms for 166 groups at 1M records). Set in a savepoint, so the setting ends with the read.
-NO_JIT = "/* pipeshub:kg.listing_no_jit */ SELECT set_config('jit', 'off', true)"
 # The hierarchy children of each of the sks $2 (by the primary parent and by a hierarchy link): groups and records whatever their state (deleted, another organisation's, a
 # placeholder), as the structure is walked when a flatten's depth is bounded; $3 rows at most.
 HIER_CHILDREN = """/* pipeshub:kg.listing_hier_children */ SELECT c.sk, c.kind FROM unnest($2::bigint[]) AS p(sk) CROSS JOIN LATERAL (
