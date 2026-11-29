@@ -367,9 +367,21 @@ class FolderConnector(BaseConnector):
     def _sync_key(self) -> str:
         return generate_record_sync_point_key(RecordType.FILE.value, "folder", self.connector_id)
 
+    def _list_entries(self, sync_filters: FilterCollection) -> list[scan.Entry]:
+        """The files this sync is about (blocking; run in a thread): the walk of the root, less what the extension filter leaves out."""
+        return [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
+                if _ext_allowed(e.rel, sync_filters)]
+
+    def _open_fd(self, rel: str) -> int:
+        """An open descriptor of the file at ``rel`` (``scan.PathRefused`` when it cannot be read); a connector that does not read a tree overrides it."""
+        return scan.safe_open(self.root, rel, self.MAX_LINKS)
+
+    async def _before_delete(self) -> None:
+        """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
+
     def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
         """sha256 of the file and whether it looks binary (blocking; run in a thread)."""
-        fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+        fd = self._open_fd(entry.rel)
         try:
             binary = scan.looks_binary(fd)
         except BaseException:
@@ -408,10 +420,7 @@ class FolderConnector(BaseConnector):
             prev_dirs = {d for d in prev_dirs if external_id(d) in stored}
         started = get_epoch_timestamp_in_ms()
 
-        entries = await asyncio.to_thread(
-            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
-                     if _ext_allowed(e.rel, sync_filters)]
-        )
+        entries = await asyncio.to_thread(self._list_entries, sync_filters)
         self._repos = await asyncio.to_thread(self._find_repos, entries)
         await self._repo_groups(self._repos)
         manifest: dict[str, tuple[int, int, str]] = {}
@@ -439,7 +448,8 @@ class FolderConnector(BaseConnector):
                 left_out += 1
                 continue
             old = prev.get(e.rel)
-            if old and old[0] == e.mtime_ns and old[1] == e.size:
+            # Unchanged: the same stamp and size, or (where the row's sha is known) the same sha; a known different sha is a change whatever the stamp says.
+            if old and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
                 manifest[e.rel] = old
                 continue
             try:
@@ -537,6 +547,8 @@ class FolderConnector(BaseConnector):
 
     async def _delete(self, ext_ids: list[str]) -> list[str]:
         """Retire records by external id; return the ids that failed."""
+        if ext_ids:
+            await self._before_delete()  # a sync that can no longer vouch for what it read deletes nothing
         failed = []
         for x in ext_ids:
             try:
@@ -592,7 +604,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = scan.safe_open(self.root, cand, self.MAX_LINKS)
+                fd = self._open_fd(cand)
                 break
             except scan.PathRefused as exc:
                 last = exc

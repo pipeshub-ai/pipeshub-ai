@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -1410,6 +1411,73 @@ class Repo:
         with db.tx() as conn:
             ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
         return removed
+
+    def lease_seconds(self) -> float:
+        """How long a sync's lease lasts between renewals: three times the longest a renewal gap could be at this repository's measured cost of reading
+        a file (a first sync has no measurement and starts from the cost of a manifest entry), never under a minute. The lease is renewed by a timer
+        every third of it, so this is how long a stalled sync is held for, not how long a sync may run."""
+        db = self._db()
+        files, per_file = 0, 0.005
+        if db is not None:
+            with db.read() as conn:
+                files = ManifestDB.counters(conn)[0]
+                measured = float(ManifestDB.get_meta(conn, "sync_seconds_per_file", "0") or 0)
+                diff_s, diff_n = float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0), float(ManifestDB.get_meta(conn, "diff_entries", "0") or 0)
+            per_file = measured or (diff_s / diff_n * 20 if diff_n else per_file)
+        return max(60.0, 3 * per_file * files / 10)  # the longest silent stretch is a tenth of the sync's work; the lease covers three of them
+
+    def note_sync_cost(self, seconds: float) -> None:
+        """Remember what a sync cost per file, so the next lease is sized from it."""
+        db = self._db()
+        if db is None:
+            return
+        with db.tx() as conn:
+            files = max(ManifestDB.counters(conn)[0], 1)
+            ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
+
+    def snapshot_row(self, g: int, path: str) -> tuple[str, int, int] | None:
+        """``(sha, size, mtime_ns)`` of ``path`` at generation ``g``, or None: one point read (the committed row born by ``g``, else the version of
+        ``history`` that was live at ``g``). Refuses a generation whose history was collected."""
+        db = self._db()
+        if db is None:
+            return None
+        with db.read() as conn:
+            if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                raise StoreError("generation_collected")
+            row = conn.execute("SELECT sha, size, mtime_ns FROM files WHERE path = ? AND state = 0 AND born <= ?", (path, g)).fetchone()
+            if row is None:
+                row = conn.execute("SELECT sha, size, mtime_ns FROM history WHERE path = ?1 AND born <= ?2 AND (died IS NULL OR died > ?2) "
+                                   "ORDER BY born DESC LIMIT 1", (path, g)).fetchone()
+        return (row[0], int(row[1]), int(row[2])) if row else None
+
+    def open_object(self, sha: str, size: int | None = None) -> int:
+        """Open the object of ``sha`` read-only and return the descriptor, or raise ``StoreError('object_missing')``.
+
+        It is the store's own file: the path is built from a validated sha under ``objects/``, opened one component at a time with ``O_NOFOLLOW``
+        from a directory descriptor, on the same device as the store, and a size that is not the row's is refused. No link-count rule applies."""
+        if not SHA_RE.fullmatch(sha):
+            raise StoreError("object_missing")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        dirflag = getattr(os, "O_DIRECTORY", 0)
+        try:
+            root = os.open(self.objects, os.O_RDONLY | dirflag)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        try:
+            shard = os.open(sha[:2], os.O_RDONLY | dirflag | nofollow, dir_fd=root)
+            try:
+                fd = os.open(sha, os.O_RDONLY | nofollow, dir_fd=shard)
+            finally:
+                os.close(shard)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        finally:
+            os.close(root)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_dev != os.stat(self.objects).st_dev or (size is not None and st.st_size != size):
+            os.close(fd)
+            raise StoreError("object_missing")
+        return fd
 
     def repair_objects(self, scan: int = 1000, until: float | None = None) -> int:
         """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.

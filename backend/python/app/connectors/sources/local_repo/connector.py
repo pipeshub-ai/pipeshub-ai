@@ -8,6 +8,7 @@ the repository group the code graph lists.
 """
 import asyncio  # noqa: I001
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,8 @@ from app.connectors.core.registry.connector_builder import (
 )
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_folder.connector import FolderConnector, _cfg
-from app.connectors.sources.local_repo import code_rule, store
+from app.connectors.sources.local_folder.connector import _ext_allowed
+from app.connectors.sources.local_repo import code_rule, snapshot_walk, store
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, REPO_KEY
 from app.models.entities import FileRecord
 
@@ -62,16 +64,101 @@ class LocalRepoConnector(FolderConnector):
     MAX_LINKS = store.MAX_FILE_LINKS  # one link per retained generation that shares the file, plus a staged object and one spare (all server-made)
 
     async def run_sync(self) -> None:
-        """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root."""
+        """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root.
+
+        With ``PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS`` set, the generation is read from the manifest instead of the tree: the sync holds a lease on it,
+        renewed by a timer while it works, and checks the lease before it deletes anything."""
         self._pinned: tuple[Path, Any] | None = None
         self._syncing = True
+        self._lease = None
+        began = time.monotonic()
         try:
             await super().run_sync()
+            if self._reads_snapshots():
+                await asyncio.to_thread(self._repo().note_sync_cost, time.monotonic() - began)
         finally:
             self._syncing = False
             pinned, self._pinned = self._pinned, None
             if pinned is not None:
                 await asyncio.to_thread(pinned[1])  # removing the mark touches the disk
+            await self._release_lease()
+
+    # ---------------------------------------------------------- reading a snapshot of the manifest
+    @staticmethod
+    def _reads_snapshots() -> bool:
+        return (os.environ.get("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS") or "").strip().lower() in ("1", "true", "yes")
+
+    def _repo(self) -> store.Repo:
+        return store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
+
+    async def _take_lease(self) -> None:
+        """Read the current generation and take a lease on it in one transaction; a timer renews it while the sync reads."""
+        repo = self._repo()
+        seconds = await asyncio.to_thread(repo.lease_seconds)
+        lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
+        self._lease = {"id": lease_id, "g": g, "seconds": seconds, "lost": False}
+        self._lease["task"] = asyncio.create_task(self._keep_lease())
+
+    async def _keep_lease(self) -> None:
+        lease = self._lease
+        while lease is not None and not lease["lost"]:
+            await asyncio.sleep(max(lease["seconds"] / 3, 0.05))
+            if not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
+                lease["lost"] = True  # expired before the renewal: what was read may have been collected
+
+    async def _release_lease(self) -> None:
+        lease, self._lease = getattr(self, "_lease", None), None
+        if lease is not None:
+            lease["task"].cancel()
+            await asyncio.to_thread(self._repo().release_lease, lease["id"])
+
+    async def _before_delete(self) -> None:
+        """No record is retired by a sync that lost its lease: the generation it read may have been collected, and an absent file would be taken for a removed one."""
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return
+        if lease["lost"] or not await asyncio.to_thread(self._repo().renew_lease, lease["id"], lease["seconds"]):
+            lease["lost"] = True
+            raise scan.WalkFailed("the sync's lease on its generation ran out; nothing was deleted, and the next sync reads the whole repository again")
+
+    def _list_entries(self, sync_filters: Any) -> list[scan.Entry]:  # noqa: ANN401
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return super()._list_entries(sync_filters)
+        repo, g = self._repo(), lease["g"]
+
+        def read_gitignore(folder: str) -> str | None:
+            row = repo.snapshot_row(g, f"{folder}/.gitignore" if folder else ".gitignore")
+            if row is None:
+                return None
+            fd = repo.open_object(row[0], row[1])
+            with os.fdopen(fd, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+
+        rows = repo.snapshot_entries(g)
+        out = [e for e in snapshot_walk.entries(rows, read_gitignore, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+               if _ext_allowed(e.rel, sync_filters)]
+        return out
+
+    def _open_fd(self, rel: str) -> int:
+        """In snapshot mode the file is the object of the row at the sync's generation (outside a sync, at the current one), checked against the row."""
+        if not self._reads_snapshots():
+            return super()._open_fd(rel)
+        lease = getattr(self, "_lease", None)
+        repo = self._repo()
+        try:
+            g = lease["g"] if lease is not None else repo.generation()
+            row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))  # noqa: SLF001 - ids are in safe_name form
+            if row is None:
+                raise scan.PathRefused("no such file at this generation")
+            return repo.open_object(row[0], row[1])
+        except store.StoreError as exc:
+            raise scan.PathRefused(f"cannot open: {exc.reason}") from exc
+
+    async def _load_config(self) -> None:
+        await super()._load_config()
+        if getattr(self, "_syncing", False) and self._reads_snapshots() and getattr(self, "_lease", None) is None:
+            await self._take_lease()  # once per sync, after the repository's key is known and before anything is read
 
     def _resolve_root(self, sync_cfg: Any) -> Path:  # noqa: ANN401
         # The refusals of the syncs so far, by path. Not reset here: the indexer's content reads call this too, in the middle of a sync, and a reset
@@ -115,7 +202,7 @@ class LocalRepoConnector(FolderConnector):
 
     def _head(self, entry: scan.Entry) -> bytes | None:
         try:
-            fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+            fd = self._open_fd(entry.rel)
         except (scan.PathRefused, OSError):
             return None
         try:

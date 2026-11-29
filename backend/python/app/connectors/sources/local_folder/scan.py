@@ -393,6 +393,7 @@ class Entry:
     rel: str
     size: int
     mtime_ns: int
+    sha: str = ""  # known from a manifest row (a snapshot read); empty for a file the walk found on disk
 
 
 def walk(
