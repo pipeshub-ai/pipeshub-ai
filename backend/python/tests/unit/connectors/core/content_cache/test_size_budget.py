@@ -10,7 +10,7 @@ from app.connectors.core.base.content_cache.size_budget import (
     ChunkCursor,
     ChunkPlan,
     Need,
-    TenantWatch,
+    VolumeWatch,
     chunk_floor,
     halve,
     measure_budget,
@@ -136,7 +136,7 @@ def test_measured_budget_is_free_space_less_the_job_need_split_between_concurren
 
 def test_there_is_no_fixed_percentage_reserve_on_a_nearly_full_volume(tmp_path, monkeypatch) -> None:
     """A laptop disk at 95 % used: a fixed 10 % reserve left it no budget at all (git mode silently became REST
-    everywhere). The budget is what is free less what the job needs and what other tenants are seen to take."""
+    everywhere). The budget is what is free less what the job needs and what other writers of the volume are seen to take."""
     monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1_000_000, 50_000, 1_000_000, 40_000))
     monkeypatch.setenv("PIPESHUB_CONNECTOR_CACHE_RESERVE_PERCENT", "10")  # a removed knob: ignored
     budget = measure_budget(tmp_path, concurrent_fetches=1)
@@ -145,8 +145,8 @@ def test_there_is_no_fixed_percentage_reserve_on_a_nearly_full_volume(tmp_path, 
     assert measure_budget(tmp_path, concurrent_fetches=1, need=Need(disk_bytes=20_000 * 4096)).disk_bytes == 30_000 * 4096
 
 
-def test_the_reserve_is_what_other_tenants_are_observed_to_take(tmp_path, monkeypatch) -> None:
-    watch = TenantWatch()
+def test_the_reserve_is_what_other_writers_are_observed_to_take(tmp_path, monkeypatch) -> None:
+    watch = VolumeWatch()
     free = {"avail": 900}
     monkeypatch.setattr(os, "statvfs", lambda _p: _vfs(1000, free["avail"], 1000, 900))
     first = measure_budget(tmp_path, concurrent_fetches=1, watch=watch)
@@ -154,7 +154,7 @@ def test_the_reserve_is_what_other_tenants_are_observed_to_take(tmp_path, monkey
     free["avail"] = 700  # another writer took 200 blocks, this job wrote nothing
     second = measure_budget(tmp_path, concurrent_fetches=1, watch=watch)
     assert second.disk_bytes == (700 - 200) * 4096
-    free["avail"] = 600  # this job's own tree grew by 100 blocks: that is not a tenant's drain
+    free["avail"] = 600  # this job's own tree grew by 100 blocks: that is not another writer's drain
     third = measure_budget(tmp_path, concurrent_fetches=1, watch=watch, used_bytes=100 * 4096)
     assert watch.disk == 200 * 4096 and third.disk_bytes == (600 - 200) * 4096
     free["avail"] = 650  # space came back: the budget grows with it, the observed drain stays the largest seen

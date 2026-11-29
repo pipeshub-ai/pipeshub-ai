@@ -261,6 +261,9 @@ async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_an
     scratch = rig.tmp / "scratch"
     assert not any(scratch.rglob("*.sqlite")), "a run's index is removed when the run ends"
     before = len(rig.uploads(listing=True))
+    # This test counts fetches, so no fetch may be killed for time (the retry would count too): a busy host's slower first
+    # byte is part of the account's history, as it would be after a few syncs.
+    repos.git.rates.observe("connect_s", 120.0)
     assert await repos._full_sync(repo, rig.source.head()) is True
     assert len(rig.uploads(listing=True)) - before == 1, "exactly one tree-only fetch rebuilt it"
     assert repos.git._listing(repo).current(key) is not None

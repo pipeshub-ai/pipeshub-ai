@@ -707,7 +707,7 @@ def test_a_host_that_stalls_every_time_is_held_no_longer_than_the_data_deadline(
             limits.append(sync._listing_limits(KEY))
             sync._learn_listing_stall()
         assert limits[1][0] > limits[0][0] or limits[0][0] >= limits[0][1] / 2, "a kill did not raise the retry's limit"
-        assert max(l[0] for l in limits) <= max(l[1] for l in limits)
+        assert max(pair[0] for pair in limits) <= max(pair[1] for pair in limits)
         assert limits[-1] == limits[-2], "the growth must stop"
 
 
@@ -787,15 +787,16 @@ def test_a_deadline_kill_gives_the_retry_a_longer_deadline_but_never_past_the_sl
 
 
 def test_an_honest_host_slower_than_the_history_is_passed_within_a_few_kills_even_when_the_data_is_small() -> None:
-    """R5-1: a host whose first byte comes at 3 s when the account has seen 0.3 s. A kill is not fed to the rates, so only the
+    """R5-1: a host whose first byte comes at 6 s when the account has seen 0.3-0.5 s. A kill is not fed to the rates, so only the
     factor can raise the limit; the first-byte wait must follow the same fetch's grown deadline, or it stalls below the host
     for ever (it did: 1.2 s for four syncs while the deadline grew to 26 s). Counted in kills, not seconds."""
     sync = _bare_sync()
+    sync._last_paths = {KEY: 50}  # a small repository: its data deadline is short, so only the factor can raise the first-byte wait
     kills = 0
-    while sync._listing_limits(KEY).first_byte_s < 3.0 and kills < 20:
+    while sync._listing_limits(KEY).first_byte_s < 6.0 and kills < 20:
         sync._learn_listing_stall()
         kills += 1
-    assert sync._listing_limits(KEY).first_byte_s >= 3.0 and kills <= 6, kills
+    assert sync._listing_limits(KEY).first_byte_s >= 6.0 and kills <= 6, kills
 
 
 def test_a_first_byte_kill_that_is_followed_by_a_finished_fetch_teaches_the_slower_host() -> None:
@@ -822,13 +823,17 @@ def test_a_rate_is_read_only_from_runs_whose_bytes_outlast_their_first_byte() ->
 
 
 def test_the_data_deadline_grows_with_each_kill_but_never_past_the_slowest_honest_case() -> None:
-    """F3: a deadline that never grows would end the retry the same way."""
+    """F3: a deadline that never grows would end the retry the same way. The data part is the deadline less the first-byte wait
+    (which grows with the factor too)."""
     rates = _seen()
-    first, total = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps")[:2]
-    grown = [fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=f)[1] for f in (2, 4, 2**20)]
-    assert grown[0] > total and grown == sorted(grown)
-    f_last, total_last = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=2**20)[:2]
-    assert total_last - f_last <= max(total - first, 2 * (2e6 / 1e6 + 12.5)) + 1e-9
+
+    def data_part(factor: float) -> float:
+        first, total = fetch_limits(rates, units=50, expected_bytes=2e6, key="run_bps", factor=factor)[:2]
+        return total - first
+
+    parts = [data_part(f) for f in (1, 2, 4, 2**20)]
+    assert parts[1] > parts[0] and parts == sorted(parts)
+    assert parts[-1] <= max(parts[0], 2 * (2e6 / 1e6 + 12.5)) + 1e-9
 
 
 def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_deadline() -> None:

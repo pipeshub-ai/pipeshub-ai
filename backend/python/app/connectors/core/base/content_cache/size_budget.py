@@ -135,12 +135,12 @@ class Need:
     anon_bytes: int = 0
 
 
-class TenantWatch:
+class VolumeWatch:
     """What the other users of the volume and of the memory limit are observed to take between two measurements.
 
     Each ``observe`` is one measurement of the free space, free inodes and anonymous memory in use, with what this job
     holds of each (its own tree, the ledger's committed memory). The drop in free space that this job's own growth
-    does not explain is another tenant's, and the largest of the last ``keep`` such drops is the room that must stay
+    does not explain is another writer's, and the largest of the last ``keep`` such drops is the room that must stay
     free for them: derived from observation, not from a percentage. Nothing observed means no reserve.
     """
 
@@ -182,7 +182,7 @@ def measure_budget(
     used_bytes: int = 0,
     cap_bytes: int | None = None,
     need: Need | None = None,
-    watch: TenantWatch | None = None,
+    watch: VolumeWatch | None = None,
     own_inodes: int = 0,
     sample: bool = True,
 ) -> Budget:
@@ -194,10 +194,10 @@ def measure_budget(
     ledger holds committed for every process of the container.
 
     The reserve is derived, there is no default percentage: what the planned job needs besides the chunk (``need``)
-    plus what other tenants of the volume are observed to take between measurements (``watch``). A full small disk
+    plus what the other writers of the volume are observed to take between measurements (``watch``). A full small disk
     therefore still gives a budget of what is really free, and a large shared one keeps back what its other users use.
     ``sample=False`` reads the reserve without adding a measurement: a reading taken while this job's own writes are
-    in flight (its footprint is only known between chunks) would count them as another tenant's.
+    in flight (its footprint is only known between chunks) would count them as another writer's.
     """
     share = max(1, concurrent_fetches)
     need = need or Need()
@@ -393,7 +393,7 @@ __all__ = [
     "INODES_PER_CHUNK",
     "MAX_WANTS",
     "Need",
-    "TenantWatch",
+    "VolumeWatch",
     "OBJECT_OVERHEAD",
     "PLATFORM_MAX_BLOB",
     "BootstrapRss",

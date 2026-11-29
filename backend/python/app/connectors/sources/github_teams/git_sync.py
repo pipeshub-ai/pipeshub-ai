@@ -53,7 +53,7 @@ from app.connectors.core.base.content_cache.size_budget import (
     MAX_WANTS,
     BootstrapRss,
     Need,
-    TenantWatch,
+    VolumeWatch,
     chunk_floor,
     measure_budget,
 )
@@ -63,8 +63,8 @@ from app.connectors.core.base.content_cache.source_choice import (
     AmortisedOutstanding,
     DeltaRates,
     LedgerUnavailable,
-    ObservedRates,
     Limits,
+    ObservedRates,
     OwedLedger,
     SourceDecision,
     SourceInputs,
@@ -240,7 +240,7 @@ class GitSync:
         boot = BootstrapRss()
         self._rss_bootstrap = RssModel(boot.a, boot.b, boot.c)
         self.rss = FittedRss(self._rss_bootstrap)
-        self.watch = TenantWatch()
+        self.watch = VolumeWatch()
         self._own = (0, 0)  # bytes and files of the cache tree: this process's own footprint, for the budget
         self._need = Need()
         self._learned_for: str | None = None
@@ -432,7 +432,7 @@ class GitSync:
 
     def _measure(self, *, sample: bool = False) -> Budget:
         """The budget of the moment (no tree walk: the footprint is refreshed between chunks by ``_refresh_own``).
-        Only ``sample=True`` (taken between chunks, right after a refresh) adds a measurement to the tenant watch."""
+        Only ``sample=True`` (taken between chunks, right after a refresh) adds a measurement to the volume watch."""
         return measure_budget(
             self.cache_root, concurrent_fetches=1, ledger=self.ledger, cap_bytes=self.cap_bytes, used_bytes=self._own[0],
             own_inodes=self._own[1], need=self._need, watch=self.watch, sample=sample,
