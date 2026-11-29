@@ -182,3 +182,51 @@ async def test_every_gate_entry_point_admits_the_same_apps(provider, neo4j_setti
     assert set(types) == {"DRIVE", "SLACK", "JIRA", "KB"}
     assert set(v3["grantee_ids"]) == {ids["u"], ids["t"], ids["g"], org}
     assert await provider.get_gated_apps(user_key, "") == []
+
+
+async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_org(
+    provider, neo4j_settings, arango_settings,
+) -> None:
+    """One person (one userId) has a user node in each of two orgs, the other org's stored first, so a lookup by userId alone
+    finds it. The connector list and the entity access context must judge org A's limited connectors on the org-A node: the
+    creator's and the company one are listed and reached, someone else's creator-limited one is not, and nothing linked to the
+    org-B node (an unlimited app of org B) comes back under org A."""
+    suffix = uuid.uuid4().hex[:8]
+    org, other = f"org-l-{suffix}", f"org-m-{suffix}"
+    person = f"p-{suffix}"
+    ids = {name: f"{name}-{suffix}" for name in ("there", "here", "mine", "company", "theirs", "foreign")}
+
+    def _limited(key: str, limit: str, created_by: str) -> dict:
+        return app(ids[key], ids[key], connector="JIRA", app_group="Test", orgId=org, permissionModel="APP_LEVEL",
+                   accessLimit=limit, createdBy=created_by)
+
+    nodes = [
+        _node("User", ids["there"], orgId=other, userId=person, email=f"there-{suffix}@example.com", fullName="There"),
+        _node("User", ids["here"], orgId=org, userId=person, email=f"here-{suffix}@example.com", fullName="Here"),
+        _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
+        _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
+        _limited("mine", "CREATOR", person), _limited("company", "ORG", f"someone-{suffix}"),
+        _limited("theirs", "CREATOR", f"someone-{suffix}"),
+        app(ids["foreign"], ids["foreign"], connector="DRIVE", app_group="Test", orgId=other),
+    ]
+    edges = [
+        bt(ids["here"], org, entity_type="ORGANIZATION"), bt(ids["there"], other, entity_type="ORGANIZATION"),
+        user_app(ids["there"], ids["foreign"]),
+    ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
+         for o, k in ((org, "mine"), (org, "company"), (org, "theirs"), (other, "foreign"))]
+    if provider.__class__.__name__.startswith("Arango"):
+        await load_into_arango(arango_settings, nodes, edges)
+    else:
+        await load_into_neo4j(neo4j_settings, nodes, edges)
+    reached = {ids["mine"], ids["company"]}
+
+    docs, total = await provider.get_filtered_connector_instances(
+        collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+        org_id=org, user_id=person, scope="team", search=suffix, limit=50, is_admin=False,
+    )
+    assert {d.get("_key") or d.get("id") for d in docs} == reached
+    assert total == len(reached)
+
+    context = await provider.get_entity_access_context(person, org)
+    assert context["user_key"] == ids["here"]
+    assert {a["id"] for a in context["apps"]} == reached

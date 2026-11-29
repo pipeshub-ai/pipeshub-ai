@@ -2945,6 +2945,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def _get_user_accessible_team_app_keys(
         self,
         user_id: str,
+        org_id: str,
         transaction: str | None = None,
     ) -> list[str]:
         """Return the ``_key`` list of team-scoped apps this user may access.
@@ -2978,7 +2979,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         query = f"""
         LET user_doc = FIRST(
             FOR u IN {CollectionNames.USERS.value}
-                FILTER u.userId == @user_id
+                // One user node per org: the request org's, or none (its membership is the one the limit reads).
+                FILTER u.userId == @user_id AND u.orgId == @org_id
                 LIMIT 1
                 RETURN u
         )
@@ -3001,7 +3003,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_keys = (
             FOR app IN {CollectionNames.APPS.value}
-                FILTER app.scope == @team_scope AND app.orgId == user_doc.orgId AND app.accessLimit != null
+                FILTER app.scope == @team_scope AND app.orgId == @org_id AND app.accessLimit != null
                 FILTER {_aql_limit_admits("app", "user_doc")}
                 RETURN app._key
         )
@@ -3010,7 +3012,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         results = await self.execute_query(
             query,
-            bind_vars={"user_id": user_id, "team_scope": "team"},
+            bind_vars={"user_id": user_id, "org_id": org_id, "team_scope": "team"},
             transaction=transaction,
         )
         return results or []
@@ -3101,7 +3103,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 bind_vars["team_scope"] = "team"
                 if not is_admin:
                     accessible_team_keys = await self._get_user_accessible_team_app_keys(
-                        user_id, transaction
+                        user_id, org_id, transaction
                     )
                     if not accessible_team_keys:
                         self.logger.info(
@@ -27217,7 +27219,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         query = f"""
         LET userDoc = FIRST(
             FOR u IN {users}
-                FILTER u.userId == @user_id
+                // The user node of the request org: its edges and membership are the ones this org reads.
+                FILTER u.userId == @user_id AND u.orgId == @org_id
                 LIMIT 1
                 RETURN u
         )
