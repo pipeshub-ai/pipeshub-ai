@@ -340,7 +340,7 @@ puts a file under that licence. The root `NOTICE` explains the split. Contributi
 
 `scripts/edition_guard.py` keeps the repository neutral (CI: `.github/workflows/edition-guard.yml`). It fails a
 change that adds a file under an `ee/` directory (other than those above) or an edition-only build file, adds an
-import of an `ee` package or directory, adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
+import of an `ee` package or directory (other than one that resolves into those directories), adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
 project-tracking document under `docs/agent-harness-v2/`. Run it
 before you push; `scripts/verify.sh` runs it on what you have not committed yet:
 

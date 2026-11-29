@@ -236,7 +236,24 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("backend/python/app/x.py", ("import importlib", "mod = importlib.__import__(\"app.ee.harness\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.\" + \"harness\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{name}\")")),
-            ("backend/python/app/x.py", ("mod = __import__(\"models\", globals(), None, [], 1)",)),
+            # A relative __import__ resolves against the package its globals give, as a `from .` import does.
+            (self.BRIDGE, ("mod = __import__(\"harness\", globals(), None, [], 2)",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"ee.harness\", globals(), None, [], 1)",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"harness\", {\"__package__\": \"app.ee\"}, None, [], 1)",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"models\", pkg_globals, None, [], 1)",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"models\", globals(), None, [], depth)",)),
+            # Its fromlist names load too.
+            ("backend/python/app/x.py", ("mod = __import__(\"app\", globals(), None, [\"ee\"])",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"\", globals(), None, [\"ee\"], 1)",)),
+            # Constant dicts unpacked with **.
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.{name}\".format(**{\"name\": \"harness\"}))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.%(m)s\" % {**{\"m\": \"harness\"}})")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(**{\"name\": \"app.ee.harness\"})")),
+            ("backend/python/app/x.py", ("mod = __import__(**{\"name\": \"app.ee.harness\"})",)),
+            ("backend/python/app/x.py", ("mod = __import__(\"models\", **{\"globals\": None, \"level\": 2})",)),
+            # f-string format specs and conversions of constants.
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"{'app.ee.harness':s}\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{'harness'!s:>{7}}\")")),
             # Fully constant names resolve like literals, relative ones against their package.
             (self.BRIDGE, ("import importlib", "m = importlib.import_module(\"..\" + \"harness\", \"app.ee.permission_sync\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"{'app.ee.harness'}\")")),
@@ -274,9 +291,21 @@ class PythonImportsAreParsed(unittest.TestCase):
             # A name with no constant start cannot be judged here.
             ("import importlib", "m = importlib.import_module(name)"),
             ("import importlib", "m = importlib.import_module(\".\" + \"zoom\", __package__)"),
+            ("mod = __import__(\"zoom\", globals(), None, [], 1)",),
+            ("mod = __import__(\"\", globals(), None, [\"zoom\"], 1)",),
+            ("mod = __import__(\"zoom\", {\"__package__\": \"app.ee.permission_sync\"}, None, [], 1)",),
+            ("mod = __import__(\"models\", globals(), None, [], 3)",),
+            ("import importlib", "m = importlib.import_module(**{\"name\": \".zoom\", \"package\": __package__})"),
+            ("mod = __import__(\"app.ee\", globals(), None, [\"permission_sync\"])",),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(self._errors(self.BRIDGE, *lines), [])
+
+    def test_a_relative_dunder_import_of_shared_code_passes_in_shared_code(self) -> None:
+        for line in ("mod = __import__(\"models\", globals(), None, [], 1)",
+                     "mod = __import__(\"models\", **{\"globals\": globals(), \"level\": 1})"):
+            with self.subTest(line=line):
+                self.assertEqual(self._errors("backend/python/app/x.py", line), [])
 
     def test_the_error_is_at_the_statements_first_added_line(self) -> None:
         changed = "+++ b/backend/python/app/x.py\n@@ -3,0 +4,2 @@\n+    models,\n+    ee,\n"
@@ -311,6 +340,12 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const m = require('\\x2e\\x2e/billing/secret');",)),
             (self.BRIDGE, ("const m = require('\\u{2e}\\u{2e}/billing/secret');",)),
             (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(''));",)),
+            # A line continuation is removed, a legacy octal escape is its character, a trailing comma is allowed.
+            (self.BRIDGE, ("const m = require('..\\", "/billing/secret');")),
+            (self.BRIDGE, ("const m = require('\\056\\056/billing/secret');",)),
+            (self.BRIDGE, ("const m = require('\\56\\56/billing/secret');",)),
+            (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join('',));",)),
+            (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(",  "  '', // no separator", "));")),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
@@ -323,9 +358,34 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("const m = import(", "  /* webpackChunkName: \"codec\" */", "  `./license-codec`", ");"),
             ("const m = require('./license-' + 'codec');",),
             ("const parts = Array.from(items);", "const m = import(`./${name}`);"),
+            ("const m = require('./license-\\", "codec');"),
+            ("const m = require('\\056/license-codec');",),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
+
+    def test_an_import_of_an_open_directory_itself_passes(self) -> None:
+        path = "backend/nodejs/apps/src/config.ts"
+        for line in ("import { checkLicense } from './ee/modules/license';",
+                     "import { checkLicense } from './ee/modules/license/';"):
+            with self.subTest(line=line):
+                self.assertEqual(edition_guard.check([], diff(path, line)).errors, [])
+                # Read line by line too (an added line in the middle of a file, with no whole file to read).
+                changed = f"+++ b/{path}\n@@ -2,0 +3,1 @@\n+{line}\n"
+                self.assertEqual(edition_guard.check([], changed).errors, [])
+        for line in ("import { x } from './ee/modules/license_extra';", "import { x } from './ee/modules';"):
+            with self.subTest(line=line):
+                self.assertEqual(len(edition_guard.check([], diff(path, line)).errors), 1)
+                changed = f"+++ b/{path}\n@@ -2,0 +3,1 @@\n+{line}\n"
+                self.assertEqual(len(edition_guard.check([], changed).errors), 1)
+
+    def test_an_open_script_file_imported_without_its_extension_passes(self) -> None:
+        root = "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts"
+        line = "import { mountSaml } from '../auth/routes/saml.routes';"
+        with mock.patch.object(edition_guard, "OPEN_EE_ROOTS", (*edition_guard.OPEN_EE_ROOTS, root)):
+            self.assertEqual(edition_guard.check([], diff(self.BRIDGE, line)).errors, [])
+            other = "import { x } from '../auth/routes/other.routes';"
+            self.assertEqual(len(edition_guard.check([], diff(self.BRIDGE, other)).errors), 1)
 
     def test_the_error_is_at_the_first_added_line_of_the_import(self) -> None:
         changed = f"+++ b/{self.BRIDGE}\n@@ -2,0 +3,1 @@\n+  '../billing/secret'\n"

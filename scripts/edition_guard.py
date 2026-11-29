@@ -121,9 +121,9 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
         "name": args[0] if args else None,
         "package": args[1] if len(args) > 1 else None,
     }
-    for keyword in node.keywords:
-        if keyword.arg in bound:
-            bound[keyword.arg] = keyword.value
+    for arg, value in _spread_keywords(node.keywords):
+        if arg in bound:
+            bound[arg] = value
     name, package = bound["name"], bound["package"]
     module = _literal_name(name)
     if module is None:
@@ -151,6 +151,32 @@ def _spread_args(args: Sequence[ast.expr]) -> list[ast.expr]:
     return out
 
 
+def _dict_items(node: ast.Dict) -> list[tuple[str, ast.expr]] | None:
+    """A dict literal's entries when every key is a constant string, ``**{...}`` of such dicts merged in; else None."""
+    items: list[tuple[str, ast.expr]] = []
+    for key, value in zip(node.keys, node.values):
+        if key is None:
+            inner = _dict_items(value) if isinstance(value, ast.Dict) else None
+            if inner is None:
+                return None
+            items.extend(inner)
+        elif (name := _literal_name(key)) is None:
+            return None
+        else:
+            items.append((name, value))
+    return items
+
+
+def _spread_keywords(keywords: Sequence[ast.keyword]) -> list[tuple[str | None, ast.expr]]:
+    """Keyword arguments with a ``**{...}`` dict literal of constant keys spread in place (``f(**{"name": "a"})``);
+    any other ``**`` keeps a None name."""
+    out: list[tuple[str | None, ast.expr]] = []
+    for keyword in keywords:
+        items = _dict_items(keyword.value) if keyword.arg is None and isinstance(keyword.value, ast.Dict) else None
+        out.extend(items if items is not None else [(keyword.arg, keyword.value)])
+    return out
+
+
 def _literal_name(node: ast.expr | None) -> str | None:
     """The value of a name made only of constants: a literal, ``+`` and ``%`` of constants, an f-string whose parts
     are constants, ``"...".format(...)`` and ``".".join([...])`` of constants. None for anything else."""
@@ -164,11 +190,11 @@ def _literal_name(node: ast.expr | None) -> str | None:
             right = _literal_name(node.right)
             return None if right is None else left + right
         if isinstance(node.right, ast.Dict):
-            keys = [_literal_name(k) for k in node.right.keys]
-            values = [_literal_name(v) for v in node.right.values]
-            if any(x is None for x in (*keys, *values)):
+            entries = _dict_items(node.right)
+            values = {key: _literal_name(value) for key, value in entries or []}
+            if entries is None or None in values.values():
                 return None
-            operand: object = dict(zip(keys, values))
+            operand: object = values
         else:
             items = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
             args = [_literal_name(v) for v in items]
@@ -183,9 +209,16 @@ def _literal_name(node: ast.expr | None) -> str | None:
         parts = []
         for part in node.values:
             if isinstance(part, ast.FormattedValue):
-                if part.format_spec is not None or part.conversion not in (-1, None):
+                value = _literal_name(part.value)
+                spec = "" if part.format_spec is None else _literal_name(part.format_spec)
+                if value is None or spec is None:
                     return None
-                part = part.value
+                convert = {ord("r"): repr, ord("a"): ascii}.get(part.conversion, str)
+                try:
+                    parts.append(format(convert(value), spec))
+                except (TypeError, ValueError):
+                    return None
+                continue
             text = _literal_name(part)
             if text is None:
                 return None
@@ -197,7 +230,7 @@ def _literal_name(node: ast.expr | None) -> str | None:
             return None
         if node.func.attr == "format":
             args = [_literal_name(a) for a in _spread_args(node.args)]
-            kwargs = {k.arg: _literal_name(k.value) for k in node.keywords}
+            kwargs = {key: _literal_name(value) for key, value in _spread_keywords(node.keywords)}
             if None in kwargs or any(v is None for v in (*args, *kwargs.values())):
                 return None
             try:
@@ -237,18 +270,44 @@ def _built_name_targets(name: ast.expr | None) -> list[str]:
     return [_python_module_path(lead.rstrip("."))] if lead == "app.ee" or lead.startswith("app.ee.") else []
 
 
-def _dunder_import_targets(node: ast.Call) -> list[str]:
-    """``__import__(name, globals, locals, fromlist, level)``: absolute unless ``level`` is set; a relative or built
-    name against an unknown package is read as closed."""
+def _dunder_package(path: str, scope: ast.expr | None) -> str | None:
+    """The package directory a relative ``__import__`` resolves against: this file's for ``globals()``, the literal
+    ``__package__`` of a dict of constants, else unknown (None)."""
+    if isinstance(scope, ast.Call) and isinstance(scope.func, ast.Name) and scope.func.id == "globals":
+        return posixpath.dirname(path)
+    entries = dict(_dict_items(scope) or []) if isinstance(scope, ast.Dict) else {}
+    package = _literal_name(entries.get("__package__"))
+    return _python_module_path(package) if package else None
+
+
+def _dunder_import_targets(path: str, node: ast.Call) -> list[str]:
+    """``__import__(name, globals, locals, fromlist, level)``: the module and each ``fromlist`` name under it, which it
+    also loads. A positive constant ``level`` resolves against the package ``globals`` gives, like a ``from .``
+    import; any other level, or an unknown package, is read as closed."""
     args = _spread_args(node.args)
-    name = args[0] if args else next((k.value for k in node.keywords if k.arg == "name"), None)
-    level = args[4] if len(args) > 4 else next((k.value for k in node.keywords if k.arg == "level"), None)
+    keywords = dict(_spread_keywords(node.keywords))
+
+    def bound(index: int, keyword: str) -> ast.expr | None:
+        return args[index] if len(args) > index else keywords.get(keyword)
+
+    name, level, fromlist = bound(0, "name"), bound(4, "level"), bound(3, "fromlist")
     module = _literal_name(name)
     if module is None:
         return _built_name_targets(name)
-    if level is not None and not (isinstance(level, ast.Constant) and level.value == 0):
+    names = [n for e in fromlist.elts if (n := _literal_name(e))] if isinstance(fromlist, (ast.List, ast.Tuple)) else []
+    parts = [part for part in module.split(".") if part]
+
+    def targets(module_path: str) -> list[str]:
+        return _from_targets(module_path, names) if names else [module_path]
+
+    if level is None or (isinstance(level, ast.Constant) and level.value == 0):
+        return targets(_python_module_path(module))
+    base = _dunder_package(path, bound(1, "globals"))
+    if base is None or not (isinstance(level, ast.Constant) and type(level.value) is int and level.value > 0):
         return [posixpath.join(PYTHON_ROOT, "app", "ee")]
-    return [_python_module_path(module)]
+    for _ in range(level.value - 1):
+        base = posixpath.dirname(base)
+    return targets(posixpath.join(base, *parts))
 
 
 def _python_import_targets(path: str, node: ast.AST) -> list[str]:
@@ -267,7 +326,7 @@ def _python_import_targets(path: str, node: ast.AST) -> list[str]:
         if called == "import_module":
             return _import_module_targets(path, node)
         if called == "__import__":
-            return _dunder_import_targets(node)
+            return _dunder_import_targets(path, node)
         return []
     return []
 
@@ -304,10 +363,13 @@ def _reader_from_diff(lines: Sequence["AddedLine"]) -> Callable[[str], str | Non
 
 
 def _closed_ee_target(target: str) -> bool:
-    """A resolved import target under an ee/ directory that no open root admits (as a directory or a module file)."""
+    """A resolved import target under an ee/ directory that no open root admits (as a directory, a Python module file
+    or a script file: a script specifier leaves out its extension)."""
     stem = target.rstrip("/")
     return bool(EDITION_PATHS[0].search(stem + "/")) and not (
-        _open_ee_path(stem + "/") or _open_ee_path(stem + ".py")
+        _open_ee_path(stem + "/")
+        or _open_ee_path(stem + ".py")
+        or any(_open_ee_path(stem + ext) for ext in SCRIPT_SOURCES)
     )
 
 
@@ -316,11 +378,7 @@ def _open_script_import(path: str, text: str) -> bool:
     targets = _SCRIPT_EE_TARGET.findall(text)
     return bool(targets) and all(
         not spec.startswith("@/")
-        and any(
-            posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)).startswith(root)
-            for root in OPEN_EE_ROOTS
-            if root.endswith("/")
-        )
+        and not _closed_ee_target(posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)))
         for spec in targets
     )
 
@@ -334,13 +392,20 @@ _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
 _SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
 
 
-_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
+_LEGACY_OCTAL = re.compile(r"[0-3][0-7]{0,2}|[4-7][0-7]?")
+_LINE_CONTINUATION = re.compile("\r\n|[\n\r  ]")
 
 
 def _script_escape(source: str, i: int) -> tuple[str, int]:
-    """The character a JavaScript escape at ``source[i]`` (a backslash) stands for, and where it ends:
-    ``\\xHH``, ``\\uHHHH``, ``\\u{H…}`` and the one-letter escapes; anything else is the next character itself."""
+    """The text a JavaScript escape at ``source[i]`` (a backslash) stands for, and where it ends: ``\\xHH``,
+    ``\\uHHHH``, ``\\u{H…}``, a legacy octal (``\\056``, ``\\0``), a line continuation (nothing) and the one-letter
+    escapes; anything else is the next character itself."""
     nxt = source[i + 1]
+    if (octal := _LEGACY_OCTAL.match(source, i + 1)):
+        return chr(int(octal.group(), 8)), octal.end()
+    if (newline := _LINE_CONTINUATION.match(source, i + 1)):
+        return "", newline.end()
     hexes = None
     if nxt == "x":
         hexes, end = source[i + 2 : i + 4], i + 4
@@ -383,6 +448,8 @@ def _script_joined(source: str, i: int) -> tuple[str, int] | None:
         if found is None:
             return None
         sep, i = found
+        if i < len(source) and source[i] == ",":  # a trailing comma: ``.join('',)``
+            i = _SCRIPT_GAP.match(source, i + 1).end()
     if i >= len(source) or source[i] != ")":
         return None
     return sep.join(items), _SCRIPT_GAP.match(source, i + 1).end()
@@ -617,11 +684,12 @@ def check(
             python_import = line.number in closed
         else:  # unparsable: the line alone
             python_import = any(p.search(line.text) for p in PYTHON_IMPORTS) and not _open_python_import(line.text)
-        script_import = (
-            any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text))
-            or (any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text))
-            or (line.path.endswith(SCRIPT_SOURCES) and closed is not None and line.number in closed)
-        )
+        if line.path.endswith(SCRIPT_SOURCES) and closed is not None:
+            script_import = line.number in closed
+        else:  # no whole file to read: the line alone
+            script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
+                any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
+            )
         if line.path.endswith(PYTHON_SOURCES) and python_import:
             report.errors.append(f"{where}: imports an edition package; use an extension point instead")
         if line.path.endswith(SCRIPT_SOURCES) and script_import:
