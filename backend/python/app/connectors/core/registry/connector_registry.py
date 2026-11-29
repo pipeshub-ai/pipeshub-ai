@@ -897,7 +897,7 @@ class ConnectorRegistry:
                 return
             self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
         except Exception as e:
-            self.logger.warning(f"Could not report whether this install uses licensed features: {e}")
+            self.logger.warning(f"Could not report whether this install uses licensed features: {type(e).__name__}")
         await self._forget_install_affected()
 
     async def _forget_install_affected(self) -> None:
@@ -914,7 +914,7 @@ class ConnectorRegistry:
                 return
             self.logger.warning("The last report of licensed-feature use could not be removed")
         except Exception as e:
-            self.logger.warning(f"The last report of licensed-feature use could not be removed: {e}")
+            self.logger.warning(f"The last report of licensed-feature use could not be removed: {type(e).__name__}")
 
     async def _sync_org_with_database(self, graph_provider: IGraphDBProvider, org_id: str) -> None:
         """One org's part of ``sync_with_database``, called under that org."""

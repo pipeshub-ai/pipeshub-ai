@@ -152,3 +152,15 @@ async def test_a_written_report_is_not_removed() -> None:
     assert await registry.sync_with_database() is True
     set_config.assert_awaited_once()
     assert not _forgotten(registry)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_report_logs_the_error_class_not_its_text() -> None:
+    """A store error's text can carry driver detail (docs/logging.md, "No driver text, ever"): only its class is logged."""
+    registry, _, set_config = _registry_with([])
+    set_config.side_effect = RuntimeError("driver detail")
+    registry.container.config_service.return_value.delete_config.side_effect = RuntimeError("driver detail")
+    assert await registry.sync_with_database() is True
+    logged = [str(call) for call in registry.logger.warning.call_args_list]
+    assert any("RuntimeError" in line for line in logged)
+    assert not any("driver detail" in line for line in logged)
