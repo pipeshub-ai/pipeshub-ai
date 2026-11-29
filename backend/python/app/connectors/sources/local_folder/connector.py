@@ -320,6 +320,10 @@ class FolderConnector(BaseConnector):
             repo = self._repo_of(entry.rel)
             if repo is not None:      # code in a git repository is filed under the repository's own group
                 rec.external_record_group_id = self._repo_group_id(repo)
+                if rec.parent_external_record_id is None:
+                    # No folder above it to be listed under, and the repository's group is no browse row: list it in the root group too.
+                    rec.shared_with_me_record_group_ids = [self._group_id()]
+                    rec.shared_groups_complete = True
         else:
             rec = FileRecord(
                 **common, record_type=RecordType.FILE, is_file=True, extension=ext,
@@ -358,7 +362,9 @@ class FolderConnector(BaseConnector):
             external_group_id=self._repo_group_id(repo), connector_name=self.connector_name, connector_id=self.connector_id,
             # The same single grant as the root group (the creator), so the repository is never reachable by more people. It is not a child of the
             # root group: a code repository with a parent is named after that parent.
-            group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False,
+            # It carries the code graph's grouping only, never a browse row: its files are listed in the folder tree under the root group,
+            # so a repository does not show up as a second folder of the same name.
+            group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False, access_only=True,
         ), [self._owner_permission]) for repo in repos]
         if groups:
             await self.data_entities_processor.on_new_record_groups(groups)

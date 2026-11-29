@@ -27,6 +27,7 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      - 'backend/python/app/migrations/local_repo_browse_migration.py'
       - 'backend/python/app/agents/agent_loop/skills/**'
       - 'backend/python/app/agent_loop_lib/modules/providers/skills/**'
       - 'backend/python/app/api/routes/skills.py'

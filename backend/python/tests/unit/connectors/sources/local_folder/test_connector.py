@@ -284,6 +284,31 @@ async def test_code_in_a_git_repository_is_filed_under_the_repositorys_own_group
     assert [(p.email, p.type) for p in env.graph.perms] == [("dev@example.com", PermissionType.OWNER)] * 2 or {p.email for p in env.graph.perms} == {"dev@example.com"}
 
 
+async def test_a_repository_is_not_a_second_folder_of_the_same_name_in_the_browse_tree(env):
+    # The repository's group groups code for the code graph; it must not list as a second "shop" beside the root group
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    await env.c.run_sync()
+    by_id = {g.external_group_id: g for g in env.graph.groups}
+    assert by_id["folder:c1:shop-code-repository"].access_only is True
+    assert by_id["folder:c1"].access_only is False
+    # the file is reached through its folder in the root group, so it needs no second listing
+    assert env.graph.records["shop/pkg/a.py"].shared_with_me_record_group_ids == []
+
+
+async def test_a_code_file_at_the_top_of_a_repository_that_is_the_root_is_also_listed_in_the_root_group(env):
+    put(env.root, ".git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "setup.py")
+    put(env.root, "pkg/a.py")
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert recs["setup.py"].external_record_group_id == "folder:c1:.-code-repository"
+    # no folder above it and its own group is no browse row: without this it would be listed nowhere
+    assert recs["setup.py"].shared_with_me_record_group_ids == ["folder:c1"]
+    assert recs["setup.py"].shared_groups_complete is True
+    assert recs["pkg/a.py"].shared_with_me_record_group_ids == []
+
+
 async def test_a_sync_point_written_as_a_list_of_rows_by_an_earlier_version_is_still_read(env):
     put(env.root, "a.py")
     put(env.root, "b.py")
