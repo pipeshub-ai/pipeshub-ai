@@ -1091,7 +1091,7 @@ class TestOnNewRecordGroupsAdvanced:
 class TestOnNewRecordGroupsKeepsAStoredAccessOnlyFlag:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("stored", "written", "kept"), [(True, False, True), (False, True, True), (False, False, False)])
-    async def test_a_sync_can_set_the_flag_but_not_clear_one_that_was_stored(self, stored, written, kept):
+    async def test_a_sync_can_set_the_flag_but_not_clear_one_that_was_stored(self, stored, written, kept) -> None:
         proc = _make_processor()
         tx_store = _make_tx_store()
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
