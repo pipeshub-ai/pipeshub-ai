@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
-import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse-follow';
+import { unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import {
   JobState,

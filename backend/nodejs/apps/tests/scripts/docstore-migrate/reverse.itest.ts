@@ -537,6 +537,40 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    it('a rollback after an online cut whose job cannot be saved after a carrier held keeps the job for a rollback run again', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-offline-held', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        // (in process: the command line passes --fail-at to the online rollback only)
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'finalize-checkpoint' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        // the list is in the job, which stays open for the retry: it is not to be ended by hand
+        expect(r.message).to.contain('job record could not be finished').and.to.contain('run `rollback` again').and.not.to.contain('end the job');
+        expect((await JobState.current(w.rt))?.progress.release?.pending).to.deep.equal(['qa-offline-held']);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        const last = await JobState.latest(w.rt);
+        expect(last?.status).to.equal('done');
+        expect(last?.progress.phase).to.equal('rolled_back');
+        expect(calls).to.deep.equal(['qa-offline-held', 'qa-offline-held']);
+      });
+    });
+
+    it('a rollback after an online cut that cannot read the move\'s job still lets the carriers go and reports the hand-over', async () => {
+      const calls: string[] = [];
+      await withCarriers([holding('qa-unread', () => true, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await withHooks(() => rollback(w.rt, { ...quiet, failAt: 'move-job-read' }));
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('MongoDB is the live store again').and.to.contain("The move's job could not be read").and.to.contain('end it and remove the follower\'s markers by hand');
+        expect(calls).to.deep.equal(['qa-unread']);
+        expect(await fence()).to.equal('active');
+      });
+    });
+
     it('an online rollback names as pending exactly what its job keeps, when the shrunk list cannot be saved', async () => {
       const calls: string[] = [];
       await withCarriers([holding('qa-a', () => true, calls), holding('qa-b', () => false, calls)], async () => {
