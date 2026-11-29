@@ -145,7 +145,7 @@ Each difference is where legacy breaks the definition above and the split browse
   child (`test_conformance_kh.py`, CAPSTUB).
 - **A stub that only the check opens.** A stub below a declared group that no walk from the App reaches, which the check admits as the start of a
   browse (opening it lists a member of the group), is listed by the split browse and by ArangoDB. Legacy lists a stub only where the walk from
-  the App reaches it or the rule passes it on, so it leaves the stub out and shows no arrow on the group
+  the App reaches it or the rule passes it on, so it leaves the stub out, and shows no arrow on the group unless the group has another listed child
   (`test_conformance_kh.py::test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member`, DECLMEMBERSTUB).
 - **No time budget for a start held whole.** Legacy ends a page at the last child it had time to ask about and resumes there. The split
   browse lists the children of a start it holds whole in one page sequence, within the bound above. A wide start's pages are read in
