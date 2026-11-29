@@ -925,6 +925,12 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
+_PARKED_WALK_HINT = "USING INDEX SEEK n:Record(connectorId, indexingStatus, reason, id)"
+# Keyset pages of ``get_documents_paginated`` (label, filter fields in order) -> (index, hint) whose index ends with the key.
+_KEYSET_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
+    ("Record", ("connectorId", "indexingStatus", "reason")): (
+        "record_parked_while_off", _PARKED_WALK_HINT),
+}
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
@@ -2510,19 +2516,28 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             else:
                 return_expr = "n"
 
-            query = f"""
+            def statement(hint: str) -> str:
+                return f"""
             MATCH (n:{label})
+            {hint}
             {where_cypher}
             {order_cypher}
             SKIP $skip LIMIT $limit
             RETURN {return_expr}
             """
 
-            results = await self.client.execute_query(
-                query,
-                parameters=parameters,
-                txn_id=transaction,
-            )
+            seek = _KEYSET_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if seek is not None:
+                # Without the hint the planner takes the index's whole range of the filters and filters the cursor above it (a page then
+                # costs every match, not the page): SEEK reads from the cursor.
+                results = await self._execute_hinted(
+                    statement(seek[1]), statement(""), parameters, transaction, index=seek[0])
+            else:
+                results = await self.client.execute_query(
+                    statement(""),
+                    parameters=parameters,
+                    txn_id=transaction,
+                )
 
             if results:
                 documents = []

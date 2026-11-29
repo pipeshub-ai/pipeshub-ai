@@ -56,17 +56,19 @@ async def _seed(w: World, matches: int) -> str:
 
 
 @pytest.mark.parametrize("matches", [2_000, 8_000])
-async def test_a_page_of_the_walk_reads_its_index_in_order_and_costs_the_page(world: World, matches: int) -> None:  # noqa: F811
+async def test_a_page_of_the_walk_reads_its_index_in_order_and_costs_the_page(world: World, matches: int) -> None:
     connector = await _seed(world, matches)
     after = world.key(f"r{matches // 2:05d}")
     hits, ops = await _page_cost(world, indexing_main._parked_while_off_filters(connector), after)
+
     assert not {"Sort", "Top", "PartialTop"} & set(ops), ops
     assert hits < PAGE * 12, (hits, ops)      # a page, not the connector's matches
 
 
-async def test_a_filter_outside_the_index_makes_every_page_sort_the_matches(world: World) -> None:  # noqa: F811
+async def test_a_filter_outside_the_index_makes_every_page_sort_the_matches(world: World) -> None:
     """The negative control: the walk's old filters (with the org) cost the connector's matches on every page."""
     connector = await _seed(world, 4_000)
     filters = {**indexing_main._parked_while_off_filters(connector), "orgId": world.org}
     hits, ops = await _page_cost(world, filters, world.key("r02000"))
+
     assert {"Sort", "Top", "PartialTop"} & set(ops) and hits > PAGE * 12, (hits, ops)
