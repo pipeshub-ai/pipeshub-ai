@@ -218,3 +218,31 @@ async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(store, m
 async def test_the_walk_resumes_after_the_last_key(store, monkeypatch) -> None:
     g, strip = store
     await world_of.keyed_walk_reads_each_code_file_once(g, LOG, monkeypatch, lambda org: strip(g, org))
+
+
+async def test_unscoped_rows_written_after_the_settle_are_still_found(store) -> None:
+    g, strip = store
+    await world_of.unscoped_rows_after_the_settle_are_still_found(g, LOG, lambda org: strip(g, org))
+
+
+
+def _operators(plan: dict) -> list[str]:
+    return [plan["operatorType"], *[o for child in plan.get("children", []) for o in _operators(child)]]
+
+
+async def test_both_scoped_lookups_seek_an_index_on_the_path(store) -> None:
+    """The scoped lookup (org, path, connector) and the one for rows without the scope (org, path, no connector) both start from an index seek."""
+    from neo4j import AsyncGraphDatabase
+
+    from tests.integration.real_graph import NEO4J_PASSWORD
+    from tests.support import it_backends
+    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
+    try:
+        for where in ("n.connectorId = 'c'", "n.connectorId IS NULL"):
+            async with driver.session() as session:
+                result = await session.run(f"EXPLAIN MATCH (n:Codefiles) WHERE n.orgId = 'o' AND n.filePath = 'p' AND {where} RETURN n.id")
+                plan = (await result.consume()).plan
+            operators = _operators(plan)
+            assert any("IndexSeek" in o for o in operators) and not any("NodeByLabelScan" in o for o in operators), (where, operators)
+    finally:
+        await driver.close()

@@ -260,3 +260,7 @@ async def test_the_keyset_page_seeks_past_the_cursor_instead_of_reading_the_org(
     assert "Seq Scan" not in plan and "Sort" not in plan, plan
     buffers = [int(x) for x in __import__("re").findall(r"shared hit=(\d+)", plan.split("Planning")[0])]
     assert buffers and max(buffers) < 300, plan
+
+
+async def test_unscoped_rows_written_after_the_settle_are_still_found(pg_provider) -> None:
+    await world_of.unscoped_rows_after_the_settle_are_still_found(pg_provider, LOG, _strip)

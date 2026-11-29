@@ -1,8 +1,19 @@
 """One-time backfill of a code file's scope (``connectorId``, ``recordGroupId``) and a record group's ``repoKey`` (F-CODEPATH).
 
-A path is looked up within its connector and repo by those fields; until the backfill has run, the lookup reads every code file at the path, as
-before. Batches are idempotent and resume where a stopped run left off. Only when no batch finds work is the marker written, so a run cut short
-leaves lookups on the old path.
+A path is looked up within its connector and repo by those fields; until an org is marked, the lookup reads every code file at the path, as
+before. Batches are idempotent and resume where a stopped run left off. An org is marked only when none of its rows is left, so a run cut
+short leaves lookups on the old path.
+
+Cost: the first start after the upgrade walks the code files once, by key; when nothing is pending anywhere it writes a store-wide "settled"
+marker, and every later start (and any org created later) is marked from that marker without reading a code file. Rows the backfill cannot
+fill put their org on a skipped list (one WARNING per start with the count) and are not walked again until the org's skipped sync point is
+removed or a later pass settles (which marks the skipped orgs in the same step).
+
+Rolling upgrade: the settled marker assumes writers give a row its scope as they write it. A build that predates the scope and still writes
+after the marker is set leaves code files without ``connectorId``: the path lookup also reads those (by org and path) and keeps them when their
+record is in the connector and repo, so they are found. Record groups such a build writes have no ``repoKey`` until the store is walked again
+(remove the settled marker, or the org's marker, to walk it); name the repo by its group id meanwhile. Prefer to finish the upgrade of every
+replica before the first start of the new build.
 """
 from __future__ import annotations
 
@@ -65,15 +76,20 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
     total = 0
     orgs: list[str] = []
     unmarked: list[str] = []
+    skipped: list[str] = []
 
     async def scan(org_id: str) -> None:
         orgs.append(org_id)
-        if not await scope_ready(graph_provider, org_id) and not await _point_exists(graph_provider, skipped_key(org_id)):
-            unmarked.append(org_id)
+        if await scope_ready(graph_provider, org_id):
+            return
+        (skipped if await _point_exists(graph_provider, skipped_key(org_id)) else unmarked).append(org_id)
     # A failed org list raises: the run is then not taken as done.
     await for_each_org(graph_provider, "code_path_scope_scan", scan, logger, raise_on_error=True)
+    if skipped:
+        logger.warning("Code path scope backfill: %d org(s) skipped (rows the backfill cannot fill); remove an org's %s/skipped/<org> sync point to try it again",
+                       len(skipped), MARKER)
     if not unmarked:
-        return 0
+        return 0          # a skipped org alone does not start a walk: it waits for a pass that settles
     # The store-wide marker lives with the first org (a sync point is kept per org on PostgreSQL); another first org just walks once more.
     anchor = min(orgs)
 
@@ -112,6 +128,7 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
             logger.warning("code_path_scope_backfill global pass stopped error=%s", type(exc).__name__)
         if settled:
             await settled_marker(write=True)
+            unmarked += skipped          # nothing is pending anywhere now, so a skipped org's rows have been repaired or removed: mark it in the same step
 
     # Nothing pending anywhere: every unmarked org is done, with no further read of the code files. Otherwise each is asked for itself.
     async def mark(org_id: str) -> None:

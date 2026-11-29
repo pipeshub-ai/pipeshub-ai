@@ -262,3 +262,22 @@ async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(arango, 
 
 async def test_the_walk_resumes_after_the_last_key(arango, monkeypatch) -> None:
     await world_of.keyed_walk_reads_each_code_file_once(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_unscoped_rows_written_after_the_settle_are_still_found(arango) -> None:
+    await world_of.unscoped_rows_after_the_settle_are_still_found(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_both_scoped_lookups_use_an_index_on_the_path(arango) -> None:
+    """The scoped lookup (org, path, connector) and the one for rows without the scope (org, path, no connector) both read through an index."""
+    import aiohttp
+
+    from tests.integration.real_graph import ARANGO_PASSWORD
+    from tests.support import it_backends
+    url = it_backends.endpoint("ARANGO_IT_URL").rstrip("/")
+    async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", ARANGO_PASSWORD)) as http:
+        for where in ('c.connectorId == "c"', "c.connectorId == null"):
+            query = f'FOR c IN codeFiles FILTER c.orgId == "o" AND c.filePath == "p" AND {where} RETURN c._key'
+            async with http.post(f"{url}/_db/{ARANGO_DB}/_api/explain", json={"query": query}) as resp:
+                kinds = [n["type"] for n in (await resp.json())["plan"]["nodes"]]
+            assert "IndexNode" in kinds and "EnumerateCollectionNode" not in kinds, (where, kinds)

@@ -170,3 +170,26 @@ async def test_the_global_pass_runs_in_enforce_mode_under_a_system_context(monke
     store = Instrumented(4, external=0, pending={"org1": 3})
     assert await migration.run_code_path_scope_backfill(store, LOG) == 3
     assert len(marked(store)) == 4
+
+
+async def test_a_skipped_org_is_marked_when_a_later_pass_settles(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(migration, "_IDLE_PASSES", 2)
+    store = FakeStore(3, external=0)
+    real = store.code_path_scope_pending
+    stuck = {"on": True}
+
+    async def pending(*, org_id: str | None = None) -> bool:
+        return True if stuck["on"] and org_id in (None, "org1") else await real(org_id=org_id)
+    monkeypatch.setattr(store, "code_path_scope_pending", pending)
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.skipped_key("org1") in store.points and migration.marker_key("org1") not in store.points
+    # Still stuck: the next start reads nothing and says once how many are skipped.
+    store.file_reads = 0
+    with caplog.at_level(logging.WARNING, logger=LOG.name):
+        await migration.run_code_path_scope_backfill(store, LOG)
+    assert store.file_reads == 0 and any("1 org(s) skipped" in r.getMessage() for r in caplog.records)
+    # A new org makes a start walk; the rows are repaired, the pass settles and marks the skipped org with the rest.
+    stuck["on"] = False
+    store.real.append("org9")
+    await migration.run_code_path_scope_backfill(store, LOG)
+    assert migration.settled_key() in store.points and migration.marker_key("org1") in store.points and migration.marker_key("org9") in store.points

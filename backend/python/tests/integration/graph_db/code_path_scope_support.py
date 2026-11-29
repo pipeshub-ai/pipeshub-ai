@@ -301,3 +301,30 @@ async def keyed_walk_reads_each_code_file_once(g: IGraphDBProvider, logger: Any,
             assert await migration.scope_ready(g, org)
             files = await g.get_nodes_by_field_in(CollectionNames.CODE_FILES.value, "_key", world["records"], raise_on_error=True)
         assert all(f.get("connectorId") == connector for f in files)
+
+
+async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, logger: Any, strip: Any) -> None:  # noqa: ANN401
+    """After the store settled, a build that predates the scope writes code files without it (their records have it), into a marked org and into a
+    new one. The scoped path lookup still finds them, in their own connector and repo only."""
+    import uuid as _uuid
+
+    from app.core.org_context import for_org
+    from app.migrations import code_path_scope_migration as migration
+    marked_org, fresh_org = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24]
+    connectors = {org: f"conn-{_uuid.uuid4().hex[:6]}" for org in (marked_org, fresh_org)}          # a connector's app node belongs to one org
+    with for_org(marked_org, job="code-path-scope-test"):
+        await write_world(g, marked_org, connectors[marked_org], 1)
+    await backfill(g, logger)
+    assert await backfill(g, logger, fresh=False) == 0          # settled
+    worlds = {}
+    for org in (fresh_org, marked_org):
+        with for_org(org, job="code-path-scope-test"):
+            worlds[org] = await write_world(g, org, connectors[org], 4)
+        await strip(org)          # as a build that predates the scope writes them
+    await backfill(g, logger, fresh=False)
+    for org, world in worlds.items():
+        with for_org(org, job="code-path-scope-test"):
+            assert await migration.scope_ready(g, org)
+            # Named by the code group's id: the groups lost their repoKey in this setup, and the code files are what is checked.
+            found = {i: await records_at(g, org, connectors[org], world, world["groups"][i][1]) for i in (1, 2)}
+        assert found == {1: [world["records"][1]], 2: [world["records"][2]]}, (org, found)
