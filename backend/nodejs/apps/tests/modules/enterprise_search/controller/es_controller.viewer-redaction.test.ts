@@ -611,6 +611,35 @@ const fetchAll = async (userId: string) => {
   return { question: messages.find((m) => m.messageType === 'user_query'), answer: messages.find((m) => m.messageType === 'bot_response') }
 }
 
+describe('one read asks the access check about each id once', () => {
+  afterEach(() => sinon.restore())
+
+  it('two checks of one read side by side share the ids one of them is asking', async () => {
+    const asked = stubAccess(['rec-a', 'rec-b'])
+    const known = newReadable()
+    const [first, second] = await Promise.all([
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a', 'rec-b'], [], known),
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-b', 'rec-c'], [], known),
+    ])
+    expect(asked.flat().sort()).to.deep.equal(['rec-a', 'rec-b', 'rec-c'])
+    for (const out of [first, second]) {
+      expect(out.failed).to.equal(false)
+      expect([...out.ids].sort()).to.deep.equal(['rec-a', 'rec-b'])
+      expect(out.asked.has('i:rec-b')).to.equal(true)
+    }
+  })
+
+  it('a check that waits on one that fails is unconfirmed too', async () => {
+    stubAccess(null)
+    const known = newReadable()
+    const [, second] = await Promise.all([
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a'], [], known),
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a'], [], known),
+    ])
+    expect(second.failed).to.equal(true)
+  })
+})
+
 describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
   afterEach(() => sinon.restore())
   const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }

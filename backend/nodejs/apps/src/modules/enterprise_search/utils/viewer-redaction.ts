@@ -192,6 +192,8 @@ export interface Readable {
   unsettled?: Set<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
+  /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
+  pending?: Map<string, Promise<Readable>>;
 }
 
 export const newReadable = (): Readable => ({
@@ -303,6 +305,57 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = 15000,
+): Promise<Readable> => {
+  // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
+  // is not asked again; the other waits for its answer.
+  const pending = known.pending ?? new Map<string, Promise<Readable>>();
+  known.pending = pending;
+  const keys = [
+    ...recordIds.filter(Boolean).map((i) => `i:${i}`),
+    ...webUrls.filter(Boolean).map((u) => `u:${u}`),
+  ];
+  const waits = [
+    ...new Set(
+      keys.flatMap((k) => {
+        const asking = pending.get(k);
+        return asking === undefined ? [] : [asking];
+      }),
+    ),
+  ];
+  const notPending = keys.filter((k) => !pending.has(k));
+  const mine = notPending.filter(
+    (k) => !known.asked.has(k) && known.unsettled?.has(k) !== true,
+  );
+  const asking = askReadable(
+    appConfig,
+    viewer,
+    notPending.filter((k) => k.startsWith('i:')).map((k) => k.slice(2)),
+    notPending.filter((k) => k.startsWith('u:')).map((k) => k.slice(2)),
+    known,
+    timeoutMs,
+  );
+  for (const k of mine) pending.set(k, asking);
+  try {
+    const out = await asking;
+    if (waits.length === 0) return out;
+    await Promise.all(waits);
+    return {
+      ...known,
+      failed:
+        out.failed === true || keys.some((k) => known.unsettled?.has(k)),
+    };
+  } finally {
+    for (const k of mine) if (pending.get(k) === asking) pending.delete(k);
+  }
+};
+
+const askReadable = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  recordIds: string[],
+  webUrls: string[],
+  known: Readable,
+  timeoutMs: number,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
