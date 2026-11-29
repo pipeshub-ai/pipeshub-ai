@@ -1978,8 +1978,9 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
-# The fields of a waiting record a republish claim is made against: the status the scan read it in and its back-off state.
-_CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount")
+# The fields of a waiting record a republish claim is made against: the status the scan read it in, its back-off state, and the time it was
+# last put back in line (a re-queue stamps that and leaves the others as they were).
+_CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount", "queuedAtTimestamp")
 
 
 async def _republish_stranded_records(

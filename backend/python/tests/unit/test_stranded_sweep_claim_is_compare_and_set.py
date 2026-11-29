@@ -46,7 +46,7 @@ class _RacingGraph(FakeRecordGraph):
             await self.barrier.wait()
         return doc
 
-    async def update_node_fields_if_match(self, key, collection, updates, expected, *args, **kwargs) -> bool:  # noqa: ANN001
+    async def update_node_fields_if_match(self, key, collection, updates, expected, *args, **kwargs) -> bool:
         if self.before_claim is not None:
             self.before_claim(self)
         return await super().update_node_fields_if_match(key, collection, updates, expected, *args, **kwargs)
@@ -59,7 +59,7 @@ def _world(monkeypatch: pytest.MonkeyPatch, graph: _RacingGraph) -> AsyncMock:
 
 
 async def _sweep(graph: FakeRecordGraph, producer: AsyncMock) -> int:
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro) -> object:
         return await coro
 
     return await _republish_stranded_records(
@@ -104,6 +104,22 @@ async def test_a_row_that_a_writer_moved_after_the_page_was_read_is_not_sent(mon
         g.before_claim = None
 
     graph.before_claim = writer_completes
+    assert await _sweep(graph, producer) == 0
+    producer.send_event.assert_not_awaited()
+    assert "republishCount" not in graph.records["rec-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_a_writer_only_re_queued_after_the_page_was_read_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A re-queue sets the status back to QUEUED and stamps ``queuedAtTimestamp``; it leaves the back-off fields as the page read them."""
+    graph = _RacingGraph()
+    producer = _world(monkeypatch, graph)
+
+    def writer_requeues(g: FakeRecordGraph) -> None:
+        g.records["rec-1"]["queuedAtTimestamp"] = OLD_MS + 5
+        g.before_claim = None
+
+    graph.before_claim = writer_requeues
     assert await _sweep(graph, producer) == 0
     producer.send_event.assert_not_awaited()
     assert "republishCount" not in graph.records["rec-1"]
