@@ -1509,7 +1509,8 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
   volume_exists() { true; }
-  PROJECT_NAME=qa; COMPOSE_FILES=(); FLAG_YES=true; BOLD=""; RESET=""
+  # Never empty in the installer; bash 3.2 under set -u calls an empty array unbound.
+  PROJECT_NAME=qa; COMPOSE_FILES=(-f docker-compose.yml); FLAG_YES=true; BOLD=""; RESET=""
   ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"
   # The volume is a directory; the real read/write helpers' containers are stubbed to act on it.
   QVOL="$TMP_ROOT/qdrant-volume"; mkdir -p "$QVOL"
