@@ -15,7 +15,6 @@ flagged last, and a failure leaves the flag unset so the next start runs it agai
 from __future__ import annotations
 
 import contextlib
-
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
