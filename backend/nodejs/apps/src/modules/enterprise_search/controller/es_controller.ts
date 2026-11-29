@@ -4086,6 +4086,24 @@ async function performFeedbackUpdate(params: {
     throw new InternalServerError('Failed to update feedback');
   }
 
+  // A reader rating another person's answer is told nothing of the asker's run: the stored entry keeps it.
+  const owner = conversation.initiator ?? conversation.userId;
+  const asker = rowOwnerOf(owner === undefined ? undefined : String(owner))(
+    typeof message.toObject === 'function' ? message.toObject() : message,
+  );
+  if (asker !== String(userId)) {
+    const {
+      runId: _runId,
+      agentKey: _agentKey,
+      agentVersion: _agentVersion,
+      ...forReader
+    } = feedbackEntry as typeof feedbackEntry & {
+      runId?: unknown;
+      agentKey?: unknown;
+      agentVersion?: unknown;
+    };
+    return { updatedConversation: conversation, feedbackEntry: forReader };
+  }
   return { updatedConversation: conversation, feedbackEntry };
 }
 
