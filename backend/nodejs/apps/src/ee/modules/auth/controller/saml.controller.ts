@@ -99,8 +99,21 @@ export interface SamlIdpConfig {
 
 /** Set on the request by `samlOptionsFor`: the organisation whose IdP checked this response. */
 export interface SamlRequestContext {
-  samlIdp?: { orgId: string; emailKey: string };
+  samlIdp?: { orgId: string; emailKey: string; responseSigned?: boolean };
   samlRequestId?: string;
+}
+
+/**
+ * Whether the posted assertion says which request it answers. Read unverified, it
+ * only picks how node-saml checks the response: such an assertion is held to its
+ * request by its own signature, and any other response must be signed whole.
+ */
+export function assertionNamesRequest(samlResponse: unknown): boolean {
+  if (typeof samlResponse !== 'string' || samlResponse === '') return false;
+  const xml = Buffer.from(samlResponse, 'base64').toString('utf8');
+  return /<(?:[A-Za-z_][\w.-]*:)?SubjectConfirmationData\b[^>]*\sInResponseTo\s*=/.test(
+    xml,
+  );
 }
 
 /** node-saml's cache on the API's shared cache (Redis, or PostgreSQL), so every API process sees one set of IDs. */
@@ -194,7 +207,12 @@ export class SamlController {
     const idp = await this.idpConfig(orgId);
     if (!idp)
       throw new Error(`SAML is not configured for organization ${orgId}`);
-    req.samlIdp = { orgId, emailKey: idp.emailKey };
+    // A response whose assertion names no request is IdP-initiated, which needs the
+    // whole Response signed; node-saml refuses it otherwise.
+    const responseSigned = !assertionNamesRequest(
+      (req.body as { SAMLResponse?: unknown } | undefined)?.SAMLResponse,
+    );
+    req.samlIdp = { orgId, emailKey: idp.emailKey, responseSigned };
     const requestId = req.samlRequestId;
     return {
       entryPoint: idp.entryPoint,
@@ -202,8 +220,8 @@ export class SamlController {
       callbackUrl: `${this.config.authBackend}/${samlSsoCallbackUrl}`,
       issuer: this.config.samlIssuer,
       identifierFormat: null,
-      // The response envelope may go unsigned; the assertion inside it may not.
-      wantAuthnResponseSigned: false,
+      // The assertion is always signed; the Response too unless the assertion names its request.
+      wantAuthnResponseSigned: responseSigned,
       wantAssertionsSigned: true,
       disableRequestedAuthnContext: true,
       // An Okta tile sends no InResponseTo; anything that names a request must answer one sent from here.

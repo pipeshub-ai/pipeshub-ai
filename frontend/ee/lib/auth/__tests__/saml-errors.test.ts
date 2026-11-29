@@ -24,6 +24,7 @@ describe('getSamlErrorDescription', () => {
     expect(getSamlErrorDescription('sign_in_restart')).toBe(
       'Sign-in could not be completed. Please start again from the login page',
     );
+    expect(getSamlErrorDescription('response_unsigned')).toContain('turn on response signing');
   });
 
   it('never shows text from the address: anything outside the fixed codes reads as unknown', () => {

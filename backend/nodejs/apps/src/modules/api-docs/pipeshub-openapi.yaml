@@ -36917,9 +36917,11 @@ paths:
         URL).
 
         The assertion must be signed with the saved certificate, at most 5 minutes old, and is
-        accepted once. A response that names a request (`InResponseTo`) must answer one this
-        server sent and not yet answered; one that names none is an IdP-initiated sign-in. The
-        email is the attribute the admin configured, and nothing else.
+        accepted once. A response whose signed assertion (or signed Response) names a request
+        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
+        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
+        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
+        configured, and nothing else.
 
         Always answers with a redirect. On success in a browser it is to
         `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
@@ -36931,7 +36933,8 @@ paths:
         nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
         with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
         `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
-        `missing_org_context`, `account_changed`, `logout_unsupported` or `unknown`.
+        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
+        `unknown`.
       operationId: samlSignInCallback
       security: []
       requestBody:

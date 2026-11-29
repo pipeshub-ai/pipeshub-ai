@@ -189,6 +189,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     samlIdp: Record<string, unknown> | undefined = {
       orgId: ORG,
       emailKey: 'email',
+      // node-saml required this response signed whole (its assertion names no request).
+      responseSigned: true,
     },
   ) {
     const res: any = {
@@ -227,6 +229,23 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       'http://frontend/login?saml_error=missing_org_context',
     );
     expect(cmService.getConfig.called).to.equal(false);
+  });
+
+  it('refuses an IdP-initiated sign-in whose Response node-saml did not require signed, and issues nothing', async () => {
+    const { redirect, cookie, token } = await callback(
+      { email: 'ada@orga.com', orgId: ORG },
+      {
+        orgId: ORG,
+        emailKey: 'email',
+        ownSettings: true,
+        responseSigned: false,
+      },
+    );
+    expect(redirect).to.equal(
+      'http://frontend/login?saml_error=response_unsigned',
+    );
+    expect(cookie).to.equal(undefined);
+    expect(token).to.equal(null);
   });
 
   describe('a sign-in this server started (the response names its request)', () => {
@@ -777,7 +796,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       const odd = 'not-an-id@evil.test';
       await callback(
         { email: 'new@orga.com', orgId: odd },
-        { orgId: odd, emailKey: 'email' },
+        { orgId: odd, emailKey: 'email', responseSigned: true },
       );
       const [line] = auditLines(auditInfo);
       expect(line).to.include({

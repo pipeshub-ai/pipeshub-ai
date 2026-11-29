@@ -16,6 +16,8 @@ const SAML_ERROR_DESCRIPTIONS: Record<string, string> = {
     "Your organisation's sign-in has another step after single sign-on, which this page can't continue. Ask your admin to make SAML a one-step sign-in.",
   missing_org_context: 'SAML is not set up for this workspace. Contact your administrator',
   logout_unsupported: "Signing out through your identity provider isn't supported. To sign out, use Sign out in PipesHub",
+  response_unsigned:
+    "Signing in from your identity provider's app list needs it to sign the whole SAML response. Ask your administrator to turn on response signing, or sign in from the PipesHub sign-in page",
   unknown: 'An unexpected error occurred during sign-in. Please try again',
 };
 

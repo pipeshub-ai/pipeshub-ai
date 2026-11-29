@@ -114,7 +114,8 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
         rejectReplayedAssertions: true,
         maxAssertionAgeMs: SAML_MAX_ASSERTION_AGE_MS,
         wantAssertionsSigned: true,
-        wantAuthnResponseSigned: false,
+        // Names no request in its assertion, so the whole Response must be signed.
+        wantAuthnResponseSigned: true,
         issuer: 'pipeshub',
         callbackUrl: 'http://auth/api/v1/saml/signIn/callback',
       });
@@ -128,6 +129,33 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
       expect(options.cacheProvider.saveIfAbsentAsync).to.be.a('function');
       expect(options.cacheProvider.consumeAsync).to.be.a('function');
       expect(options.generateUniqueId).to.equal(undefined);
+    });
+
+    it('let only an assertion that names its request skip the Response signature', async () => {
+      const response = (assertion: string) =>
+        Buffer.from(
+          `<samlp:Response xmlns:samlp="p"><saml:Assertion xmlns:saml="a">${assertion}</saml:Assertion></samlp:Response>`,
+        ).toString('base64');
+      const answering: any = {
+        body: {
+          SAMLResponse: response(
+            '<saml:SubjectConfirmationData InResponseTo="_r1"/>',
+          ),
+        },
+        query: {},
+      };
+      expect(
+        (await controller.samlOptionsFor(answering)).wantAuthnResponseSigned,
+      ).to.equal(false);
+      expect(answering.samlIdp.responseSigned).to.equal(false);
+      const unsolicited: any = {
+        body: { SAMLResponse: response('<saml:SubjectConfirmationData/>') },
+        query: {},
+      };
+      expect(
+        (await controller.samlOptionsFor(unsolicited)).wantAuthnResponseSigned,
+      ).to.equal(true);
+      expect(unsolicited.samlIdp.responseSigned).to.equal(true);
     });
 
     it('send the AuthnRequest under the ID its started sign-in was saved under', async () => {
@@ -161,7 +189,11 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
           idpCert: 'cert-2',
           entryPoint: 'https://idp/2',
         });
-        expect(req.samlIdp).to.deep.equal({ orgId: ORG, emailKey: 'mail' });
+        expect(req.samlIdp).to.deep.equal({
+          orgId: ORG,
+          emailKey: 'mail',
+          responseSigned: true,
+        });
       }
     });
 

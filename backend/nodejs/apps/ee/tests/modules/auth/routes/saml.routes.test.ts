@@ -186,7 +186,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
           orgId: ORG_A,
           ...(inResponseTo ? { inResponseTo } : {}),
         },
-        samlIdp: { orgId: ORG_A, emailKey: 'email' },
+        samlIdp: { orgId: ORG_A, emailKey: 'email', responseSigned: true },
         body: {},
         query: {},
         headers: {},
@@ -350,6 +350,8 @@ function samlResponse(
     inResponseTo?: string;
     /** Name the request on the unsigned Response only, not in the signed assertion. */
     onResponseOnly?: boolean;
+    /** Sign the whole Response too, as an IdP-initiated sign-in needs. */
+    signResponse?: boolean;
   },
 ): string {
   const now = new Date();
@@ -384,7 +386,27 @@ function samlResponse(
   const xml =
     `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_r${randomBytes(6).toString('hex')}" Version="2.0" IssueInstant="${now.toISOString()}" Destination="${options.acs}"${responseIrt}>` +
     `<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>${sig.getSignedXml()}</samlp:Response>`;
-  return Buffer.from(xml).toString('base64');
+  if (!options.signResponse) return Buffer.from(xml).toString('base64');
+  const whole = new SignedXml({
+    privateKey: key,
+    canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#',
+    signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+  });
+  whole.addReference({
+    xpath: "/*[local-name(.)='Response']",
+    transforms: [
+      'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
+      'http://www.w3.org/2001/10/xml-exc-c14n#',
+    ],
+    digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256',
+  });
+  whole.computeSignature(xml, {
+    location: {
+      reference: "/*[local-name(.)='Response']/*[local-name(.)='Status']",
+      action: 'before',
+    },
+  });
+  return Buffer.from(whole.getSignedXml()).toString('base64');
 }
 
 describe('ee/auth/saml.routes with real signed responses', () => {
@@ -557,6 +579,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
         email: 'ada@orga.com',
         acs: ACS,
         audience: 'pipeshub',
+        signResponse: true,
       }),
     });
 
@@ -584,6 +607,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       email: 'ada@orga.com',
       acs: ACS,
       audience: 'pipeshub',
+      signResponse: true,
     });
     const first = await post({ SAMLResponse: response });
     expect(first.pathname).to.equal('/auth/sign-in/samlSso/success');
@@ -608,6 +632,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
         email: 'ada@orga.com',
         acs: ACS,
         audience: 'pipeshub',
+        signResponse: true,
       }),
       RelayState: Buffer.from(JSON.stringify({ orgId: ORG_B })).toString(
         'base64',
@@ -663,7 +688,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     });
   });
 
-  it('treats a request named only on the unsigned Response as IdP-initiated: the code stays in this browser', async () => {
+  it('refuses a response whose request is named only on the unsigned Response, and sets no cookie', async () => {
     const requestId = await startWebSignIn();
     const back = await post({
       SAMLResponse: samlResponse(privateKey, {
@@ -675,12 +700,43 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    // No signature confirms that request, so its PKCE challenge is not attached.
-    expect(issue.firstCall.args[1]).to.equal(undefined);
-    expect(back.search).to.equal('');
+    // No signature names the request, so it is IdP-initiated, and its Response is not signed.
+    expect(back.searchParams.get('saml_error')).to.equal('response_unsigned');
+    expect(browserCookie).to.equal(undefined);
+    expect(issue.called).to.equal(false);
+  });
+
+  it('refuses the same response with the request ID stripped, and sets no cookie', async () => {
+    await startWebSignIn();
+    const back = await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+    expect(back.searchParams.get('saml_error')).to.equal('response_unsigned');
+    expect(browserCookie).to.equal(undefined);
+    expect(issue.called).to.equal(false);
     expect(
       (await exchange(Object.fromEntries(back.searchParams))).status,
     ).to.equal(401);
+  });
+
+  it('signs in an IdP-initiated sign-in whose whole Response is signed, through the cookie', async () => {
+    const back = await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+        signResponse: true,
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+    expect(back.pathname).to.equal('/auth/sign-in/samlSso/success');
+    expect(back.search).to.equal('');
+    expect(issue.firstCall.args[1]).to.equal(undefined);
     expect((await exchange({}, browserCookie)).status).to.equal(200);
   });
 
@@ -697,7 +753,10 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    expect(issue.firstCall.args[1]).to.equal(undefined);
+    expect(wrapped.searchParams.get('saml_error')).to.equal(
+      'response_unsigned',
+    );
+    expect(issue.called).to.equal(false);
     expect(
       (
         await exchange({
@@ -716,7 +775,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    expect(issue.secondCall.args[1]).to.equal(CHALLENGE);
+    expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
   });
 
   it('gives a second client holding only the success URL nothing to redeem', async () => {

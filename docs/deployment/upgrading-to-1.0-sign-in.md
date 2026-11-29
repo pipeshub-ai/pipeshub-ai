@@ -55,7 +55,7 @@ With a licence key that covers SSO, **Workspace → Authentication → SAML SSO*
 - **SP entity ID (issuer and audience):** the `SAML_SP_ENTITY_ID` environment variable, or the frontend URL when it is unset. Assertions must name it as their audience.
 - **Email attribute:** the assertion attribute that holds each person's email. Only that attribute is read; a sign-in whose assertion has no valid email there is refused.
 
-SAML must be a one-step sign-in. Each assertion must be signed with the saved certificate and is accepted once, at most five minutes after the identity provider issued it. Both sign-ins started from PipesHub and from the identity provider's app tile work.
+SAML must be a one-step sign-in. Each assertion must be signed with the saved certificate and is accepted once, at most five minutes after the identity provider issued it. A sign-in started from PipesHub works with only the assertion signed, as long as the assertion names the request it answers (Okta and Entra ID do). A sign-in started from the identity provider's app tile (IdP-initiated) needs the whole SAML response signed as well: if your identity provider signs only the assertion, turn on response signing there. Until then those sign-ins are refused with `saml_error=response_unsigned`, and people can start from the PipesHub sign-in page instead.
 
 ## API changes
 

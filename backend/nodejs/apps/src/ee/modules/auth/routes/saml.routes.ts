@@ -101,6 +101,7 @@ export const SAML_ERROR_CODES: readonly string[] = [
   'missing_org_context',
   SAML_ERROR_ACCOUNT_CHANGED,
   'logout_unsupported',
+  'response_unsigned',
   'unknown',
 ];
 
@@ -314,7 +315,15 @@ export function createSamlRouter(container: Container) {
               error: err?.message || String(err),
             });
             // The library's message stays in the log; the person sees a fixed code.
-            return redirectSamlError(req, res, 'auth_failed');
+            const unsignedIdpInitiated =
+              (req as AuthSessionRequest & SamlRequestContext).samlIdp
+                ?.responseSigned === true &&
+              err?.message === 'Invalid document signature';
+            return redirectSamlError(
+              req,
+              res,
+              unsignedIdpInitiated ? 'response_unsigned' : 'auth_failed',
+            );
           }
           next();
         };
@@ -385,6 +394,10 @@ export function createSamlRouter(container: Container) {
           // Names no request, yet RelayState says one was started here: not a real IdP-initiated sign-in.
           if (claims.client === 'web' || claims.client === 'desktop') {
             return refuse('sign_in_restart', 'no_session');
+          }
+          // IdP-initiated rests on a signed Response, which node-saml required for this one.
+          if (req.samlIdp?.responseSigned !== true) {
+            return refuse('response_unsigned', 'sso_token_invalid');
           }
         }
 
