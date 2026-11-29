@@ -116,13 +116,21 @@ def test_neo4j_needs_no_edge_key_and_reports_its_transaction_timeout() -> None:
     assert asyncio.run(p.transaction_timeout_seconds()) == 120.0
 
 
-def test_the_neo4j_index_a_record_group_is_walked_by_is_declared() -> None:
-    """Without (orgId, recordGroupId, id) each page of the backfill sorts what is left of the group (4.75x on 300k)."""
+def test_the_neo4j_walk_index_of_a_record_group_is_built_for_the_walk_and_not_with_the_schema() -> None:
+    """Without (orgId, recordGroupId, id) each page of the backfill sorts what is left of the group (4.75x on 300k); it is not a permanent index."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
     p = object.__new__(Neo4jProvider)
-    statements = " ".join(p._generate_performance_indexes())
-    assert "record_org_group_id" in statements and "ON (n.orgId, n.recordGroupId, n.id)" in statements
+    assert "record_org_group_id" not in " ".join(p._generate_performance_indexes())
+    p.client = AsyncMock()
+    asyncio.run(p.ensure_record_group_walk_index())
+    asyncio.run(p.drop_record_group_walk_index())
+    statements = [c.args[0] for c in p.client.execute_query.await_args_list]
+    assert "CREATE INDEX record_org_group_id IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)" in statements
+    assert "DROP INDEX record_org_group_id IF EXISTS" in statements
 
 
 def test_a_cgroup_that_is_nearly_full_leaves_a_share_of_what_is_left_not_of_its_limit(tmp_path) -> None:

@@ -1686,12 +1686,6 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "CREATE INDEX record_org_group_indexing_status IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.recordGroupId, n.indexingStatus)"
         )
-        # COMPOSITE: a keyset page of one record group's records (``get_documents_paginated`` filtered by orgId and recordGroupId,
-        # ordered and resumed by id), which the one-time repository backfill walks. Without it each page sorts what is left of the group.
-        indexes.append(
-            "CREATE INDEX record_org_group_id IF NOT EXISTS "
-            "FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)"
-        )
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.
@@ -24786,6 +24780,19 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def transaction_timeout_seconds(self) -> float:
         """The server-side bound the client puts on one explicit transaction (``NEO4J_TRANSACTION_TIMEOUT``); it rolls back in full when exceeded."""
         return float(getattr(self.client, "_transaction_timeout", 0.0) or 0.0)
+
+    # A keyset page of one record group's records (``get_documents_paginated`` filtered by orgId and recordGroupId, ordered and resumed by id),
+    # which the one-time repository browse migration walks. Without it each page sorts what is left of the group. Built when the migration
+    # starts and dropped when it ends: it is no permanent cost of writing records.
+    _RECORD_GROUP_WALK_INDEX = "record_org_group_id"
+
+    async def ensure_record_group_walk_index(self) -> None:
+        await self.client.execute_query(
+            f"CREATE INDEX {self._RECORD_GROUP_WALK_INDEX} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.recordGroupId, n.id)")
+        await self.client.execute_query("CALL db.awaitIndexes(600)")
+
+    async def drop_record_group_walk_index(self) -> None:
+        await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")
 
     async def transaction_memory_cap(self) -> int:
         """``db.memory.transaction.max`` in bytes (0: unlimited or not readable), read once."""

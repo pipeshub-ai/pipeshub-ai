@@ -7990,6 +7990,14 @@ class IGraphDBProvider(ABC):
         the second insert collides on the primary key and its transaction is retried, with no index over existing data."""
         return None
 
+    async def ensure_record_group_walk_index(self) -> None:
+        """Build, for the length of a one-time walk of a record group's records by key, the index that makes each page a seek (a store whose
+        keyset page needs none does nothing). The job drops it with ``drop_record_group_walk_index`` when it is finished, so the index is no
+        permanent cost of writing records."""
+
+    async def drop_record_group_walk_index(self) -> None:
+        """Drop what ``ensure_record_group_walk_index`` built; nothing to drop is not an error."""
+
     async def transaction_memory_cap(self) -> int:
         """The most memory one transaction may hold on this store, in bytes; 0 when it reports none. A job that pages through a
         large graph derives its page from this and the process's own budget (``services/graph_db/page_budget.py``) instead of a fixed number."""

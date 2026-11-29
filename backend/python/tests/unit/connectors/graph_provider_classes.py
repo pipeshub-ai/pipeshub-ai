@@ -75,6 +75,7 @@ READS = frozenset("""
 """.split())
 
 HARMLESS = frozenset("""
+    ensure_record_group_walk_index drop_record_group_walk_index
     stamp_external_org_parents
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids

@@ -30,6 +30,8 @@ def world(monkeypatch) -> tuple:
     monkeypatch.setattr(migration, "migrate_org", migrate_org)
     monkeypatch.setattr(migration, "note_org_structure_change", AsyncMock(return_value=True))
     provider = MagicMock()
+    provider.ensure_record_group_walk_index = AsyncMock()
+    provider.drop_record_group_walk_index = AsyncMock()
     # the entity organisations (named entities extracted from content) are listed apart, as external, and are not tenants
     provider.get_all_orgs = AsyncMock(side_effect=lambda **kw: [{"_key": "entity-org"}] if kw.get("is_external") else [{"_key": "o1"}, {"_key": "o2"}])
     return provider, config, ran
@@ -280,3 +282,40 @@ async def test_a_refresh_the_broker_rejects_fails_the_step_so_that_the_chunk_is_
 def test_the_refresh_is_the_event_a_sync_publishes_for_a_moved_record() -> None:
     [event] = migration._membership_events("org", [{"_key": "r1", "virtualRecordId": "v1", "connectorId": "c"}])
     assert event["payload"] == {"virtualRecordId": "v1", "orgId": "org", "connectorId": "c"}
+
+
+async def test_the_walk_index_is_built_at_the_start_and_dropped_when_the_migration_is_done(world) -> None:
+    provider, config, _ran = world
+    calls: list[str] = []
+    provider.ensure_record_group_walk_index = AsyncMock(side_effect=lambda: calls.append("ensure"))
+    provider.drop_record_group_walk_index = AsyncMock(side_effect=lambda: calls.append("drop"))
+    config.set_config.side_effect = lambda *a, **k: calls.append("flag")
+    assert (await run_local_repo_browse_migration(provider, config, LOGGER))["success"] is True
+    assert calls == ["ensure", "flag", "drop"]
+
+
+async def test_a_run_that_stops_midway_keeps_the_index_and_the_next_run_builds_nothing_twice_and_drops_it(world, monkeypatch) -> None:
+    provider, config, ran = world
+    ensured: list[int] = []
+    provider.ensure_record_group_walk_index = AsyncMock(side_effect=lambda: ensured.append(1))
+    real = migration.migrate_org
+
+    async def crash(_p, org_id, _l, **_kw) -> dict:
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(migration, "migrate_org", crash)
+    assert (await run_local_repo_browse_migration(provider, config, LOGGER))["success"] is False
+    provider.drop_record_group_walk_index.assert_not_awaited()      # the walk's own index stays for the restart
+    config.set_config.assert_not_awaited()
+    monkeypatch.setattr(migration, "migrate_org", real)
+    assert (await run_local_repo_browse_migration(provider, config, LOGGER))["success"] is True
+    assert len(ensured) == 2                                       # the store builds it only where absent
+    provider.drop_record_group_walk_index.assert_awaited_once()
+
+
+async def test_a_crash_between_the_flag_and_the_drop_is_cleaned_up_by_the_next_start(world) -> None:
+    provider, config, _ran = world
+    config.get_config = AsyncMock(return_value={"done": True})
+    assert await run_local_repo_browse_migration(provider, config, LOGGER) == {"success": True, "skipped": True}
+    provider.drop_record_group_walk_index.assert_awaited_once()
+    provider.ensure_record_group_walk_index.assert_not_awaited()

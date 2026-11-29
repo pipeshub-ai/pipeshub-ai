@@ -14,6 +14,8 @@ flagged last, and a failure leaves the flag unset so the next start runs it agai
 """
 from __future__ import annotations
 
+import contextlib
+
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -237,10 +239,20 @@ async def run_local_repo_browse_migration(
     try:
         flag = await config_service.get_config(MIGRATION_FLAG_KEY)
         if flag and flag.get("done") is True:
+            # A run that crashed between the flag and the drop left the index behind.
+            with contextlib.suppress(Exception):
+                await graph_provider.drop_record_group_walk_index()
             return {"success": True, "skipped": True}
     except Exception as e:
         logger.debug(f"Unable to read migration flag (assuming not done): {e}")
     totals = {"groups": 0, "listed": 0}
+    try:
+        # For the length of the walk only: every page of a group's records is a seek of it, and it is no permanent cost of writing records.
+        # A run that stops anywhere finds it again (it is built only where absent) and the next start builds nothing twice.
+        await graph_provider.ensure_record_group_walk_index()
+    except Exception as e:
+        logger.error(f"Local repository browse migration could not build its index: {e}", exc_info=True)
+        return {"success": False, "error": str(e), **totals}
 
     async def work(org_id: str) -> None:
         for key, value in (await migrate_org(graph_provider, org_id, logger, page_size=page_size, publish=publish_membership)).items():
@@ -259,4 +271,8 @@ async def run_local_repo_browse_migration(
         await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, **totals, "timestamp": get_epoch_timestamp_in_ms()})
     except Exception as e:
         logger.warning(f"Failed to set the local repository browse flag: {e}; it will re-run (harmlessly)")
+    try:
+        await graph_provider.drop_record_group_walk_index()
+    except Exception as e:
+        logger.warning(f"Could not drop the local repository browse migration's index: {e}; a later start drops it")
     return {"success": True, **totals}
