@@ -252,7 +252,7 @@ class SpillDict(MutableMapping):
             self._note_absent(key)
             raise KeyError(key)
         self.faults += 1
-        pickled = len(pickle.dumps(value, 5))
+        pickled = len(pickle.dumps(value, 5)) if self._overhead.wants(value) else 0
         self._remember(key, value, self._overhead.size(value, pickled))
         return value
 

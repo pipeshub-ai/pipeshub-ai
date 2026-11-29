@@ -66,6 +66,13 @@ class SpillBindingStore(MemoryBindingStore):
         self.maps = {m: store.dict(.04) for m in BINDING_MAPS}
 
 
+async def _in_thread(fn, *args):  # noqa: ANN001,ANN202
+    """Run CPU work off the event loop; inline under CODE_GRAPH_SYNC_THREADS so a profiler sees it."""
+    if os.environ.get("CODE_GRAPH_SYNC_THREADS"):
+        return fn(*args)
+    return await asyncio.to_thread(fn, *args)
+
+
 def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
     return [(b, f) for b, row in index.rows.items() if row.record_id in records for f in row.pending_edges]
 
@@ -171,8 +178,8 @@ async def build_partitioned_edges(
         if budget is None:
             return set()
         limit = await budget.unit_bytes()
-        return {r for r in records if sum(live_size(index.rows[b].pending_edges)
-                                          for b in index.blocks_by_record.get(r, ())) > limit}
+        learn_fact_bytes(records)
+        return {r for r in records if file_bytes(r) > limit}
 
     def restore(keep: dict[str, object]) -> None:
         for block_id, row in keep.items():
@@ -189,11 +196,11 @@ async def build_partitioned_edges(
         # Taken once, from the previous build's edges, before any write; kept durably so a retry can take the union.
         touched = set(touched_record_ids)
         changed = await eb._names_changed_by(graph_provider, index, org_id, touched) | set(deleted_names)
-        chosen = await asyncio.to_thread(eb._select_reresolve_set, index, touched, changed)
+        chosen = await _in_thread(eb._select_reresolve_set, index, touched, changed)
         if touched:
             chosen |= await eb._records_pointing_into(graph_provider, index, org_id, record_group_id, touched)
         dropped = await eb._type_imports_dropped(graph_provider, index, probe.imports, touched)
-        chosen = await asyncio.to_thread(eb._with_impl_partners, index, chosen, touched, changed, dropped)
+        chosen = await _in_thread(eb._with_impl_partners, index, chosen, touched, changed, dropped)
         chosen |= eb._under_changed_ts_configs(ts_configs, files.paths, touched, set(deleted_names))
     if not full:
         chosen |= (set(prior_selection or ()) | set(prior_skipped))
@@ -210,10 +217,25 @@ async def build_partitioned_edges(
         """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""
         return default if budget is None else await budget.files_for_next_unit(default)
 
+    fact_bytes = [0.0]   # live bytes per pending fact, learned from a sample of each unit's facts
+
+    def facts_of(records: set[str]) -> list[list[dict]]:
+        return [index.rows[b].pending_edges for r in records for b in index.blocks_by_record.get(r, ())]
+
+    def learn_fact_bytes(records: set[str]) -> None:
+        sample = [f for lst in facts_of(records) for f in lst][:200]
+        if sample:
+            per = live_size(sample) / len(sample)
+            fact_bytes[0] = per if not fact_bytes[0] else 0.7 * fact_bytes[0] + 0.3 * per
+
+    def file_bytes(record_id: str) -> int:
+        return int(sum(len(index.rows[b].pending_edges) for b in index.blocks_by_record.get(record_id, ()))
+                   * fact_bytes[0])
+
     def observe(records: set[str]) -> None:
         if budget is not None:
-            live = sum(live_size(index.rows[b].pending_edges) for r in records for b in index.blocks_by_record.get(r, ()))
-            budget.sizer.observe(len(records), live)
+            learn_fact_bytes(records)
+            budget.sizer.observe(len(records), sum(file_bytes(r) for r in records))
 
     start = 0
     while start < len(order):                                      # phase 3: bindings (and type tables) of every file
@@ -227,8 +249,8 @@ async def build_partitioned_edges(
             batch -= too_big
         observe(batch)
         unit = scratch_factory() if scratch_factory else None
-        b = await asyncio.to_thread(unit_builder, unit)
-        await asyncio.to_thread(b.resolve_imports, _work(index, batch))
+        b = await _in_thread(unit_builder, unit)
+        await _in_thread(b.resolve_imports, _work(index, batch))
         own = {index.file_by_record.get(r) for r in batch}
         for name in BINDING_MAPS:
             for path, value in dict.items(getattr(b, name)):
@@ -263,7 +285,7 @@ async def build_partitioned_edges(
             part -= too_big
         observe(part)
         unit = scratch_factory() if scratch_factory else None
-        b = await asyncio.to_thread(unit_builder, unit)
+        b = await _in_thread(unit_builder, unit)
         build_id = build_id or b.build_id
         b.build_id = build_id
         work = _work(index, part)
@@ -278,7 +300,7 @@ async def build_partitioned_edges(
             edges = b.prune_dangling()
             return b.tag_callback_calls(edges, b.called_field_records(edges))
 
-        edges = await asyncio.to_thread(resolve)
+        edges = await _in_thread(resolve)
         for chunk in eb._chunks(edges):
             await fence()
             await graph_provider.batch_upsert_node_relations([b.edge_document(k, m, now) for k, m in chunk])
