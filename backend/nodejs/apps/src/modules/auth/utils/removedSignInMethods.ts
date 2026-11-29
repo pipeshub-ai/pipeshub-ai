@@ -25,9 +25,12 @@ export interface CleanedAuthSteps {
 /**
  * Rewrites a stored sign-in policy without the removed methods. A policy that
  * named one also gets password sign-in, so nobody is left without a way in.
+ * `unavailable` (the edition's sign-in gate) is read the same way, for reading
+ * only: callers never store the result, so the saved policy is kept.
  */
 export function withoutRemovedSignInMethods(
   stored: readonly SavedAuthStep[] | undefined | null,
+  unavailable: readonly string[] = [],
 ): CleanedAuthSteps {
   const removed: string[] = [];
   const seen = new Set<string>();
@@ -40,7 +43,10 @@ export function withoutRemovedSignInMethods(
     const allowedMethods: { type: string }[] = [];
     for (const { type: storedType } of step.allowedMethods ?? []) {
       const type = RENAMED_SIGN_IN_METHODS[storedType] ?? storedType;
-      if (REMOVED_SIGN_IN_METHODS.includes(type)) {
+      if (
+        REMOVED_SIGN_IN_METHODS.includes(type) ||
+        unavailable.includes(type)
+      ) {
         if (!removed.includes(type)) removed.push(type);
         continue;
       }

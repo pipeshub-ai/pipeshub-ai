@@ -97,6 +97,7 @@ import {
 import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
+import { setSignInGate } from './libs/edition/sign-in-gate';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -427,6 +428,7 @@ export class Application {
 
       await editionBoot.initialize(configurationManagerConfig, appConfig);
       setSeatGuard(editionBoot.seatGuard);
+      setSignInGate(editionBoot.signInGate);
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);

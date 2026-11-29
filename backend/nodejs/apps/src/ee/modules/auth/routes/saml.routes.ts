@@ -1,0 +1,714 @@
+// Copyright (c) 2026 PipesHub Inc.
+// Licensed under the PipesHub Enterprise License. See the LICENSE file in this
+// ee folder. Free for development, testing and evaluation. Production use needs
+// a PipesHub licence key.
+
+import { Router, Response, NextFunction, Request } from 'express';
+import { Container } from 'inversify';
+
+import { passport } from '../utils/passport.adapter';
+import { z } from 'zod';
+import { attachContainerMiddleware } from '../../../../modules/auth/middlewares/attachContainer.middleware';
+import { AuthSessionRequest } from '../../../../modules/auth/middlewares/types';
+import {
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+} from '../../../../libs/errors/http.errors';
+import { SessionService } from '../../../../modules/auth/services/session.service';
+import { SessionRotation } from '../../../../modules/auth/session-rotation';
+import {
+  SamlDesktopHandoffService,
+  isValidCodeChallenge,
+  isValidDesktopState,
+} from '../services/samlDesktopHandoff.service';
+import { ValidationMiddleware } from '../../../../libs/middlewares/validation.middleware';
+import {
+  SamlController,
+  SAML_LOGOUT_UNSUPPORTED_MESSAGE,
+  isValidEmail,
+  orgSignInPolicy,
+  policyAllowsSaml,
+} from '../controller/saml.controller';
+import { Logger, isPipesHubId } from '../../../../libs/services/logger.service';
+import {
+  DISABLED_ACCOUNT_SIGN_IN_MESSAGE,
+  SERVICE_ACCOUNT_SIGN_IN_MESSAGE,
+  generateAuthToken,
+} from '../../../../modules/auth/utils/generateAuthToken';
+import { audit } from '../../../../libs/services/audit';
+import {
+  AuthAuditReason,
+  auditAuthRefusal,
+  authRefusal,
+} from '../../../../modules/auth/utils/sign-in-audit';
+import { AppConfig } from '../../../../modules/tokens_manager/config/config';
+import { TokenScopes } from '../../../../libs/enums/token-scopes.enum';
+import { OAuthScopeNames } from '../../../../libs/enums/oauth-scopes.enum';
+import { AuthMiddleware } from '../../../../libs/middlewares/auth.middleware';
+import { requireScopes } from '../../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../../libs/middlewares/require-session-auth.middleware';
+import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
+import { userAdminCheck } from '../../../../modules/user_management/middlewares/userAdminCheck';
+import {
+  ConfigurationManagerService,
+  SSO_AUTH_CONFIG_PATH,
+} from '../../../../modules/auth/services/cm.service';
+import {
+  JitProvisioningService,
+  JitUserDetails,
+} from '../../../../modules/auth/services/jit-provisioning.service';
+import { AuthMethodType } from '../../../../modules/auth/types/auth-method';
+import { getSignInGate } from '../../../../libs/edition/sign-in-gate';
+import { forOrg } from '../../../../libs/context/orgContext';
+import { getUserRepository } from '../../../../libs/repositories/user';
+import { orgLifecycle } from '../../../../libs/org-lifecycle';
+import { IamService } from '../../../../modules/auth/services/iam.service';
+import {
+  domainFromEmail,
+  recordEvent,
+} from '../../../../libs/services/telemetry/telemetry-impl';
+import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
+import { EncryptionService } from '../../../../libs/encryptor/encryptor';
+import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
+import { configPaths } from '../../../../modules/configuration_manager/paths/paths';
+import { auditedConfigStore } from '../../../../modules/configuration_manager/utils/config-audit';
+import { deriveNameFromEmail } from '../../../../utils/generic-functions';
+
+export { isValidEmail };
+
+/** `saml_error` when SAML proves a different account than an earlier sign-in step. */
+const SAML_ERROR_ACCOUNT_CHANGED = 'account_changed';
+
+/** What every SAML route answers while the licence key does not cover SSO. */
+export const SAML_NOT_AVAILABLE =
+  'SAML single sign-on is not available: the licence key here does not cover SSO. Sign in another way, or ask an admin to enter a licence key that covers it.';
+
+/** Refuses the request while the edition's sign-in gate holds SAML back; the saved settings stay as they are. */
+export const requireSamlAvailable = async (
+  _req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const unavailable = await getSignInGate().unavailable();
+    next(
+      unavailable.includes(AuthMethodType.SAML_SSO)
+        ? new ForbiddenError(SAML_NOT_AVAILABLE)
+        : undefined,
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The org id as an audit line may show it, or undefined. A value from unsigned
+ * RelayState is never trusted: one that is not an id PipesHub issues would turn
+ * the line's reason into `invalid_id`, so it is left off.
+ */
+const shownOrgId = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const id = /^[A-Fa-f0-9]{24}$/.test(value) ? value.toLowerCase() : value;
+  return isPipesHubId(id) ? id : undefined;
+};
+
+const SAML_CLAIM_GIVENNAME =
+  'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname';
+const SAML_OID_GIVENNAME = 'urn:oid:2.5.4.42';
+const SAML_CLAIM_SURNAME =
+  'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname';
+const SAML_OID_SURNAME = 'urn:oid:2.5.4.4';
+const SAML_CLAIM_NAME =
+  'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name';
+const SAML_OID_DISPLAYNAME = 'urn:oid:2.16.840.1.113730.3.1.241';
+
+/** The first value that is a non-empty string. */
+function firstText(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') return value;
+  }
+  return undefined;
+}
+
+/** Name attributes from a SAML assertion, across the formats IdPs send. */
+export function extractSamlUserDetails(
+  samlUser: Record<string, unknown> | null | undefined,
+  email: string,
+): JitUserDetails {
+  const user = samlUser ?? {};
+  const fromEmail = deriveNameFromEmail(email);
+  const firstName =
+    firstText(
+      user.firstName,
+      user.givenName,
+      user[SAML_CLAIM_GIVENNAME],
+      user[SAML_OID_GIVENNAME],
+    ) ?? firstText(fromEmail.firstName);
+  const lastName =
+    firstText(
+      user.lastName,
+      user.surname,
+      user.sn,
+      user[SAML_CLAIM_SURNAME],
+      user[SAML_OID_SURNAME],
+    ) ?? firstText(fromEmail.lastName);
+  const fullName =
+    firstText(
+      user.displayName,
+      user.name,
+      user.fullName,
+      user[SAML_CLAIM_NAME],
+      user[SAML_OID_DISPLAYNAME],
+    ) ?? fromEmail.fullName;
+  return { firstName, lastName, fullName };
+}
+
+const exchangeValidationSchema = z.object({
+  body: z.object({
+    code: z.string().min(1),
+    codeVerifier: z.string().min(1).optional(),
+  }),
+  query: z.object({}),
+  params: z.object({}),
+  headers: z.object({}),
+});
+
+export function createSamlRouter(container: Container) {
+  const router = Router();
+
+  // Read on each request, so a settings reload reaches this router.
+  const appConfig = (): AppConfig => container.get<AppConfig>('AppConfig');
+  const samlController = (): SamlController =>
+    container.get<SamlController>('SamlController');
+  const sessionService = container.get<SessionService>('SessionService');
+  const jitProvisioningService = container.get<JitProvisioningService>(
+    'JitProvisioningService',
+  );
+  const configurationManagerService =
+    container.get<ConfigurationManagerService>('ConfigurationManagerService');
+  const samlDesktopHandoffService = container.get<SamlDesktopHandoffService>(
+    'SamlDesktopHandoffService',
+  );
+  const sessions = new SessionRotation(() => appConfig().scopedJwtSecret);
+
+  const logger = container.get<Logger>('Logger');
+
+  /**
+   * A desktop sign-in ran in the user's browser, so its outcome goes to the
+   * success page, which forwards it to the app by deep link. Web sign-ins
+   * report errors on the login page instead.
+   */
+  const desktopRelayState = (req: AuthSessionRequest) => {
+    const relayState = samlController().parseRelayState(req);
+    return relayState.client === 'desktop' &&
+      isValidDesktopState(relayState.state) &&
+      isValidCodeChallenge(relayState.codeChallenge)
+      ? { state: relayState.state, codeChallenge: relayState.codeChallenge }
+      : null;
+  };
+  const webRelayState = (
+    req: AuthSessionRequest,
+  ): { state?: string; codeChallenge: string } | null => {
+    const relayState = samlController().parseRelayState(req);
+    return relayState.client === 'web' &&
+      isValidCodeChallenge(relayState.codeChallenge)
+      ? { codeChallenge: relayState.codeChallenge }
+      : null;
+  };
+  const successUrl = (params: Record<string, string>) =>
+    `${appConfig().frontendUrl}/auth/sign-in/samlSso/success?${new URLSearchParams(params).toString()}`;
+  const samlErrorUrl = (req: AuthSessionRequest, code: string) => {
+    const desktop = desktopRelayState(req);
+    return desktop
+      ? successUrl({ state: desktop.state, saml_error: code })
+      : `${appConfig().frontendUrl}/login?saml_error=${encodeURIComponent(code)}`;
+  };
+  const redirectSamlError = (
+    req: AuthSessionRequest,
+    res: Response,
+    code: string,
+  ) => res.redirect(samlErrorUrl(req, code));
+
+  router.use(attachContainerMiddleware(container));
+  router.use(requireSamlAvailable);
+  // No server-side login session: sign-in state travels in RelayState and the
+  // Redis sign-in session, and the callback hands tokens over by one-time code.
+  router.use(passport.initialize());
+
+  router.get(
+    '/signIn',
+    async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
+      try {
+        await samlController().signInViaSAML(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/signIn/callback',
+    (req: AuthSessionRequest, res: Response, next: NextFunction) => {
+      try {
+        // Override next so that passport parse failures redirect to /login
+        // rather than hitting the global error handler.
+        const samlErrorNext = (err?: any) => {
+          if (res.headersSent) {
+            logger.warn('SAML callback continued after its response was sent', {
+              error: err ? err?.message || String(err) : undefined,
+            });
+            return;
+          }
+          if (err) {
+            logger.error('SAML passport middleware error', {
+              error: err?.message || String(err),
+            });
+            return redirectSamlError(req, res, err?.message || String(err));
+          }
+          next();
+        };
+        const body = req.body as Record<string, unknown> | undefined;
+        if (
+          body?.SAMLRequest !== undefined ||
+          req.query.SAMLRequest !== undefined
+        ) {
+          logger.warn(
+            'Refused a SAML logout request sent to the sign-in callback',
+          );
+          redirectSamlError(req, res, SAML_LOGOUT_UNSUPPORTED_MESSAGE);
+          return;
+        }
+        passport.authenticate('saml', {
+          session: false,
+          failureRedirect: samlErrorUrl(req, 'auth_failed'),
+        })(req, res, samlErrorNext);
+      } catch (error) {
+        logger.error('SAML passport error', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return redirectSamlError(req, res, 'auth_failed');
+      }
+    },
+    async (
+      req: AuthSessionRequest,
+      res: Response,
+      _next: NextFunction,
+    ): Promise<void> => {
+      // One audit line per decision, for the account and org once known.
+      const who: { actor?: string; org?: string; authMethod: string } = {
+        authMethod: AuthMethodType.SAML_SSO,
+      };
+      const refuse = (code: string, reason: AuthAuditReason): void => {
+        audit('auth.sign_in', { ...who, outcome: 'failure', reason });
+        redirectSamlError(req, res, code);
+      };
+      try {
+        const samlProfile = req.user;
+        if (!samlProfile) throw new NotFoundError('SAML profile missing');
+
+        // orgId MUST come from the RelayState (set by signInViaSAML which resolved
+        // it from the session token). There is no safe fallback to a first-org query.
+        const relayState = samlController().parseRelayState(req);
+        const orgId =
+          (relayState.orgId as string) || (samlProfile.orgId as string);
+
+        if (!orgId || typeof orgId !== 'string') {
+          logger.error(
+            'SAML callback: orgId missing from RelayState and profile',
+          );
+          return refuse('missing_org_context', 'no_session');
+        }
+
+        samlProfile.orgId = orgId;
+        // RelayState is unsigned: only a well-formed id may reach the audit line.
+        who.org = shownOrgId(orgId);
+
+        // SP-initiated must finish with PKCE. /signIn always sets
+        // spInitiated; a claimed web/desktop without a valid challenge is
+        // the same. IdP-initiated (Okta app tile) has neither — still a
+        // one-time code, no cookies.
+        const desktop = desktopRelayState(req);
+        const web = webRelayState(req);
+        if (
+          !desktop &&
+          !web &&
+          (relayState.spInitiated ||
+            relayState.client === 'web' ||
+            relayState.client === 'desktop')
+        ) {
+          return refuse('sign_in_restart', 'no_session');
+        }
+        const handoff = desktop ?? web;
+
+        const orgAuthConfig = await orgSignInPolicy(orgId);
+        if (!policyAllowsSaml(orgAuthConfig?.authSteps)) {
+          return refuse('saml_sso_disabled', 'method_not_allowed');
+        }
+
+        const verifiedEmail = samlController().getSamlEmail(samlProfile, orgId);
+        if (!verifiedEmail) {
+          throw authRefusal(
+            new BadRequestError('Invalid email in SAML attributes'),
+            'sso_no_email',
+          );
+        }
+
+        samlProfile.email = verifiedEmail;
+
+        const sessionToken = relayState.sessionToken as string | undefined;
+        let samlSession = sessionToken
+          ? await sessionService.getSession(sessionToken)
+          : null;
+
+        // The assertion was verified against this org's IdP only, so it cannot
+        // finish a sign-in that was started for another org.
+        if (samlSession && String(samlSession.orgId) !== orgId) {
+          logger.warn(
+            'SAML callback: session belongs to a different org than the RelayState',
+          );
+          return refuse('auth_failed', 'account_changed');
+        }
+
+        // Scoped to the org whose IdP signed the assertion: an email-only
+        // lookup could sign into an account elsewhere.
+        const orgMember = await forOrg(orgId, 'saml-sign-in', () =>
+          getUserRepository().getLiveByEmail(
+            orgId,
+            verifiedEmail.trim().toLowerCase(),
+          ),
+        );
+        let user: any = orgMember
+          ? { ...orgMember, _id: String(orgMember._id) }
+          : null;
+
+        const cm = await configurationManagerService.getConfig(
+          appConfig().cmBackend,
+          SSO_AUTH_CONFIG_PATH,
+          samlProfile,
+          appConfig().scopedJwtSecret,
+        );
+        const userDetails = extractSamlUserDetails(samlProfile, verifiedEmail);
+        const provision = () =>
+          forOrg(orgId, 'jit-provision', () =>
+            jitProvisioningService.provisionUser(
+              verifiedEmail,
+              userDetails,
+              orgId,
+              'saml',
+            ),
+          );
+
+        if (!samlSession) {
+          if (!user) {
+            if (!cm.data?.enableJit) {
+              return refuse('jit_disabled', 'no_account');
+            }
+            user = await provision();
+          }
+
+          samlSession = await sessionService.createSession({
+            userId: user._id,
+            email: user.email,
+            orgId,
+            authConfig: orgAuthConfig?.authSteps || [],
+            currentStep: 0,
+          });
+        } else {
+          // An earlier step already proved an account (session.userId); SAML must
+          // prove the same one, and before any JIT create below.
+          const samlUserId: unknown = (user as { _id?: unknown } | null)?._id;
+          const samlAccountId =
+            typeof samlUserId === 'string' ? samlUserId : '';
+          if (
+            Number(samlSession.currentStep) > 0 &&
+            samlAccountId !== samlSession.userId
+          ) {
+            logger.warn('SAML account differs from the earlier sign-in step');
+            refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
+            return;
+          }
+        }
+
+        if (samlSession?.userId === 'NOT_FOUND' && !user) {
+          const jitConfig = samlSession.jitConfig as
+            Record<string, boolean> | undefined;
+          if (!jitConfig?.saml) {
+            return refuse('jit_disabled', 'no_account');
+          }
+          user = await provision();
+        }
+
+        if (!user) {
+          throw authRefusal(new NotFoundError('User not found'), 'no_account');
+        }
+        who.actor = String((user as { _id: unknown })._id);
+        if (String(user.orgId) !== orgId) {
+          throw authRefusal(
+            new ForbiddenError(
+              'SAML account does not belong to this organisation',
+            ),
+            'account_changed',
+          );
+        }
+
+        await sessionService.completeAuthentication(samlSession!);
+        // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
+        const lifecycleRefusal =
+          (await orgLifecycle().orgLifecycleHook?.signInRefusal(
+            String(user._id),
+            {
+              frontendUrl: appConfig().frontendUrl,
+              scopedJwtSecret: appConfig().scopedJwtSecret,
+            },
+          )) ?? null;
+        if (lifecycleRefusal !== null) {
+          return redirectSamlError(req, res, 'unknown');
+        }
+        const accessToken = await generateAuthToken(
+          user,
+          appConfig().jwtSecret,
+        ).catch((error: unknown) => {
+          if (error instanceof Error) {
+            if (error.message === SERVICE_ACCOUNT_SIGN_IN_MESSAGE) {
+              throw authRefusal(error, 'service_account');
+            }
+            if (error.message === DISABLED_ACCOUNT_SIGN_IN_MESSAGE) {
+              throw authRefusal(error, 'account_disabled');
+            }
+          }
+          throw error;
+        });
+        const isFirstLogin = !user.hasLoggedIn;
+        recordEvent('login', {
+          orgId,
+          userId: String(user._id),
+          email: user.email,
+          domain: domainFromEmail(user.email),
+          first_login: isFirstLogin,
+          auth_method: AuthMethodType.SAML_SSO,
+        });
+        if (isFirstLogin) {
+          await container
+            .get<IamService>('IamService')
+            .updateUser(
+              user._id,
+              { hasLoggedIn: true, email: user.email },
+              accessToken,
+            );
+        }
+        const { refreshToken } = await sessions.start(String(user._id), orgId);
+
+        const code = await samlDesktopHandoffService.issue(
+          { accessToken, refreshToken },
+          handoff?.codeChallenge,
+        );
+        audit('auth.sign_in', { ...who, outcome: 'success' });
+        res.redirect(
+          successUrl(
+            handoff?.state ? { state: handoff.state, code } : { code },
+          ),
+        );
+      } catch (error) {
+        auditAuthRefusal('auth.sign_in', error, who);
+        logger.error('SAML callback error', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return redirectSamlError(req, res, 'unknown');
+      }
+    },
+  );
+
+  // Unauthenticated by design: the code and PKCE verifier are the credential.
+  const exchangeHandoffCode = async (
+    req: AuthSessionRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { code, codeVerifier } = req.body as {
+        code: string;
+        codeVerifier?: string;
+      };
+      res
+        .status(200)
+        .json(await samlDesktopHandoffService.redeem(code, codeVerifier));
+    } catch (error) {
+      next(error);
+    }
+  };
+  router.post(
+    '/exchange',
+    ValidationMiddleware.validate(exchangeValidationSchema),
+    exchangeHandoffCode,
+  );
+  router.post(
+    '/desktop/exchange',
+    ValidationMiddleware.validate(exchangeValidationSchema),
+    exchangeHandoffCode,
+  );
+
+  return router;
+}
+
+export const ssoConfigSchema = z.object({
+  body: z.object({
+    entryPoint: z.string().min(1, { message: 'SSO entry point is required' }),
+    certificate: z.string().min(1, { message: 'SSO certificate is required' }),
+    emailKey: z.string().min(1, { message: 'SSO Email Key is required' }),
+    enableJit: z.boolean().optional().default(true),
+    samlPlatform: z.string().optional(),
+  }),
+});
+
+/** The certificate's base64 body: no PEM markers, line breaks or whitespace. */
+export const cleanCertificate = (certificate: string): string =>
+  certificate
+    .replace(/\\n/g, '')
+    .replace(/\s+/g, '')
+    .replace(/\\/g, '')
+    .replace(/-----BEGINCERTIFICATE-----/g, '')
+    .replace(/-----ENDCERTIFICATE-----/g, '')
+    .trim();
+
+/**
+ * The SAML settings: GET and POST /authConfig/sso for admins, and the
+ * /internal/ read the sign-in code makes with a scoped token. Mounted under
+ * /api/v1/configurationManager, before that router. The admin routes answer
+ * "not available" while the licence does not cover SSO; what is saved stays.
+ */
+export function createSamlConfigRouter(container: Container): Router {
+  const router = Router();
+  const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const serviceStore = container.get<KeyValueStoreService>(
+    'KeyValueStoreService',
+  );
+  // Each saved setting is one audit line, as for the other sign-in settings.
+  const adminStore = auditedConfigStore(serviceStore);
+  const encryption = () => {
+    const config = loadConfigurationManagerConfig();
+    return EncryptionService.getInstance(config.algorithm, config.secretKey);
+  };
+
+  const getSsoAuthConfig = async (
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const encryptedSsoConfig = await serviceStore.get<string>(
+        configPaths.auth.sso,
+      );
+      const spEntityId =
+        process.env.SAML_SP_ENTITY_ID ||
+        process.env.FRONTEND_PUBLIC_URL ||
+        'pipeshub';
+      if (encryptedSsoConfig) {
+        const ssoConfig = JSON.parse(encryption().decrypt(encryptedSsoConfig));
+        res.status(200).json({ ...ssoConfig, spEntityId });
+        return;
+      }
+      res.status(200).json({ spEntityId });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  router.get(
+    '/authConfig/sso',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    requireSamlAvailable,
+    getSsoAuthConfig,
+  );
+  router.get(
+    '/internal/authConfig/sso',
+    authMiddleware.scopedTokenValidator(TokenScopes.FETCH_CONFIG),
+    getSsoAuthConfig,
+  );
+  router.post(
+    '/authConfig/sso',
+    authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    requireSamlAvailable,
+    ValidationMiddleware.validate(ssoConfigSchema),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const { entryPoint, emailKey, enableJit, samlPlatform } = req.body;
+        const certificate = cleanCertificate(req.body.certificate);
+        await adminStore.set<string>(
+          configPaths.auth.sso,
+          encryption().encrypt(
+            JSON.stringify({
+              certificate,
+              entryPoint,
+              emailKey,
+              enableJit: enableJit ?? true,
+              samlPlatform,
+            }),
+          ),
+        );
+        await container
+          .get<SamlController>('SamlController')
+          .updateSamlStrategiesWithCallback();
+        res.status(200).json({ message: 'Sso config created successfully' });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+  return router;
+}
+
+/**
+ * Binds the SAML services into the auth container and mounts the sign-in and
+ * settings routes. The edition boot calls it; nothing else knows SAML exists.
+ */
+export function mountSaml(
+  app: { use: (path: string, router: Router) => unknown },
+  container: Container,
+): void {
+  if (!container.isBound('SamlController')) {
+    // Transient: each use reads the AppConfig bound now, so a settings reload reaches it.
+    container
+      .bind<SamlController>('SamlController')
+      .toDynamicValue(
+        () =>
+          new SamlController(
+            container.get<AppConfig>('AppConfig'),
+            container.get<Logger>('Logger'),
+            container.get<SessionService>('SessionService'),
+          ),
+      );
+  }
+  if (!container.isBound('SamlDesktopHandoffService')) {
+    container
+      .bind<SamlDesktopHandoffService>('SamlDesktopHandoffService')
+      .toConstantValue(
+        new SamlDesktopHandoffService(container.get('RedisService')),
+      );
+  }
+  app.use('/api/v1/saml', createSamlRouter(container));
+  app.use('/api/v1/configurationManager', createSamlConfigRouter(container));
+}
+
+/** Loads the IdP settings saved before this start; a failure is logged, never thrown. */
+export async function loadSamlStrategies(container: Container): Promise<void> {
+  try {
+    if (!container.isBound('SamlController')) return;
+    await container
+      .get<SamlController>('SamlController')
+      .updateSamlStrategiesWithCallback();
+  } catch (error) {
+    container.get<Logger>('Logger').warn('Failed to load SAML strategies', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}

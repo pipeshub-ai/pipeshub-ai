@@ -26,6 +26,7 @@ import {
   DEVELOPMENT_SEATS,
   LICENSE_ENFORCED,
   licenseGrants,
+  SSO_FEATURE,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
@@ -184,6 +185,10 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('grants permission sync to a license without a list, and otherwise only when named', () => {
       expect(licenseGrants({}, PERMISSION_SYNC_FEATURE)).to.equal(true);
+      // A key without a list grants every paid feature, SSO among them.
+      expect(licenseGrants({}, SSO_FEATURE)).to.equal(true);
+      expect(licenseGrants({ features: ['permissionSync'] }, SSO_FEATURE)).to.equal(false);
+      expect(licenseGrants({ features: ['sso'] }, SSO_FEATURE)).to.equal(true);
       expect(licenseGrants({}, 'laterFeature')).to.equal(false);
       expect(licenseGrants({ features: [] }, PERMISSION_SYNC_FEATURE)).to.equal(
         false,
@@ -656,7 +661,7 @@ describe('license check: features, install and the permission sync answer', () =
         seats: DEVELOPMENT_SEATS,
         url: null,
         notForProduction: true,
-        features: ['permissionSync'],
+        features: ['permissionSync', 'sso'],
       });
     });
 

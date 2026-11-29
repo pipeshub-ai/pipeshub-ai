@@ -61,11 +61,26 @@ OPEN_EE_ROOTS = (
     "backend/python/tests/unit/ee/permission_sync/",
     "backend/nodejs/apps/src/ee/modules/license/",
     "backend/nodejs/apps/tests/ee/modules/license/",
+    # SAML single sign-on: file roots, since the directories around them hold other features.
+    "backend/nodejs/apps/src/ee/modules/auth/controller/saml.controller.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/services/samlDesktopHandoff.service.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/utils/passport.adapter.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.relayState.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.strategy.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.callback.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.gate.test.ts",
+    "frontend/ee/app/(public)/auth/sign-in/samlSso/",
+    "frontend/ee/lib/auth/",
+    "frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx",
     # The PipesHub Enterprise License, one copy at the top of each ee/ directory above.
     "backend/python/app/ee/LICENSE",
     "backend/python/tests/unit/ee/LICENSE",
     "backend/nodejs/apps/src/ee/LICENSE",
     "backend/nodejs/apps/tests/ee/LICENSE",
+    "backend/nodejs/apps/ee/LICENSE",
+    "frontend/ee/LICENSE",
 )
 # Every ee module or path a line names, each judged on its own: a line passes only when all of them are open.
 _PYTHON_EE_TARGET = re.compile(r"\bapp\.ee(?:\.\w+)*")
@@ -188,10 +203,13 @@ def _reader_from_diff(lines: Sequence["AddedLine"]) -> Callable[[str], str | Non
 
 
 def _closed_ee_target(target: str) -> bool:
-    """A resolved import target under an ee/ directory that no open root admits (as a directory or a module file)."""
+    """A resolved import target under an ee/ directory that no open root admits (as a directory, a Python module file
+    or a script file: a script specifier leaves out its extension)."""
     stem = target.rstrip("/")
     return bool(EDITION_PATHS[0].search(stem + "/")) and not (
-        _open_ee_path(stem + "/") or _open_ee_path(stem + ".py")
+        _open_ee_path(stem + "/")
+        or _open_ee_path(stem + ".py")
+        or any(_open_ee_path(stem + ext) for ext in SCRIPT_SOURCES)
     )
 
 
@@ -200,11 +218,7 @@ def _open_script_import(path: str, text: str) -> bool:
     targets = _SCRIPT_EE_TARGET.findall(text)
     return bool(targets) and all(
         not spec.startswith("@/")
-        and any(
-            posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)).startswith(root)
-            for root in OPEN_EE_ROOTS
-            if root.endswith("/")
-        )
+        and not _closed_ee_target(posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)))
         for spec in targets
     )
 

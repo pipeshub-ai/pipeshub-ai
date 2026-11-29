@@ -19,6 +19,8 @@ import {
   type EditionBoot,
 } from '../../../libs/edition/edition-boot';
 import type { SeatGuard } from '../../../libs/edition/seat-guard';
+import type { SignInGate } from '../../../libs/edition/sign-in-gate';
+import { loadSamlStrategies, mountSaml } from '../auth/routes/saml.routes';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import type { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
@@ -56,7 +58,9 @@ import {
   SERVICE_ACCOUNTS_HOLD_SEATS,
   type SeatLimit,
 } from './license-seats';
+import { SSO_FEATURE } from './license-policy';
 import {
+  featureLicensed,
   installLicense,
   licenseStatus,
   publishPermissionSync,
@@ -282,6 +286,36 @@ export const licenceSeatGuard: SeatGuard = {
   },
 };
 
+/** The sign-in methods a licence key must cover, and the feature that covers each. */
+export const LICENSED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
+  samlSso: SSO_FEATURE,
+};
+
+/**
+ * Holds back each sign-in method the licence in force does not cover: no key,
+ * one past its grace, or one whose `features` leave it out. A store that
+ * cannot be read holds them back too; password and email OTP are never held.
+ */
+export const licenceSignInGate = (
+  licenseStore: LicenseStore = defaultStore,
+): SignInGate => ({
+  async unavailable() {
+    const held: string[] = [];
+    for (const [method, feature] of Object.entries(LICENSED_SIGN_IN_METHODS)) {
+      try {
+        if (!(await featureLicensed(licenseStore, feature))) held.push(method);
+      } catch (error) {
+        logger.warn('Could not read the licence for a sign-in method', {
+          method,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        held.push(method);
+      }
+    }
+    return held;
+  },
+});
+
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
@@ -477,10 +511,16 @@ export function stopLicenseCheck(): void {
 export const licenseEditionBoot: EditionBoot = {
   ...noopEditionBoot,
   seatGuard: licenceSeatGuard,
+  signInGate: licenceSignInGate(),
   mountRoutes: (app, containers) => {
     if (containers.entityManager) {
       app.use('/api/v1/license', createLicenseRouter(containers.entityManager));
     }
+    // SAML is mounted whatever the licence; its routes answer "not available" until a key covers SSO.
+    if (containers.auth) mountSaml(app, containers.auth);
+  },
+  afterListen: async (_logger, containers) => {
+    if (containers.auth) await loadSamlStrategies(containers.auth);
   },
   startWorkers: () => {
     startLicenseCheck();

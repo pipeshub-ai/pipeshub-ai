@@ -37,12 +37,18 @@ export const graceEndFor = (endDate: Date, graceDays: number): Date =>
 /** The paid feature that copies who can see what from a connector's source. */
 export const PERMISSION_SYNC_FEATURE = 'permissionSync';
 
+/** The paid feature that offers SAML single sign-on. */
+export const SSO_FEATURE = 'sso';
+
 /**
- * What a license without a `features` list grants: every paid feature that
- * existed before the field did, so a license already issued keeps what it
- * bought. A feature added later is granted only by a license that names it.
+ * What a license without a `features` list grants: every paid feature, so a
+ * license already issued keeps what it bought and gains what is added. A key
+ * that names its features grants only those.
  */
-export const LEGACY_FEATURES: readonly string[] = [PERMISSION_SYNC_FEATURE];
+export const LEGACY_FEATURES: readonly string[] = [
+  PERMISSION_SYNC_FEATURE,
+  SSO_FEATURE,
+];
 
 /** Whether the license turns on `feature`. */
 export const licenseGrants = (
