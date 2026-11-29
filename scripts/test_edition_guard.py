@@ -313,6 +313,15 @@ class PythonImportsAreParsed(unittest.TestCase):
                 with mock.patch.object(edition_guard, "eval", create=True, side_effect=Evaluated):
                     self.assertIsNone(edition_guard._literal_name(node))
 
+    def test_a_written_out_slice_folds(self) -> None:
+        for source in ("\"app.ee.harness\"[slice(None)]", "\"x.app.ee.harness\"[slice(2, None)]",
+                       "\"app.ee.harnessxx\"[slice(-2)]", "\"aappp..eeee..hhaarrnneessss\"[slice(None, None, 2)]"):
+            with self.subTest(source=source):
+                self.assertEqual(edition_guard._literal_name(ast.parse(source, mode="eval").body), "app.ee.harness")
+                lines = ("import importlib", f"importlib.import_module({source})")
+                (error,) = edition_guard.check([], diff("backend/python/app/x.py", *lines)).errors
+                self.assertIn("imports an edition package", error)
+
     def test_chr_and_ord_of_a_bounded_int_fold(self) -> None:
         for source, value in (("chr(97) + \"pp.ee.harness\"", "app.ee.harness"), ("chr(ord(\"a\"))", "a")):
             with self.subTest(source=source):
@@ -323,14 +332,19 @@ class PythonImportsAreParsed(unittest.TestCase):
         """Refused for safety, too large, or outside the whitelist: with no run-time part it is unjudgeable, and fails."""
         for name in ("\"{0[0]}\".format([\"app.ee.harness\"])", "(\"{0\" + \"[0]}\").format([\"app.ee.harness\"])",
                      "\"app\" if True else \"b\"", "2 ** 3", "chr(97) * 5000", "\"%999999999s\" % \"a\"",
-                     "\"app.ee.harness\".__add__(\"\")", "\"app.ee.{}\".format()"):
+                     "\"app.ee.harness\".__add__(\"\")", "\"app.ee.{}\".format()", "\"a\".__class__",
+                     # Builtins, lambdas and := bind nothing at run time: unread, they are unjudgeable too.
+                     "bytes([97, 112, 112, 46, 101, 101, 46, 104, 97, 114, 110, 101, 115, 115]).decode()",
+                     "(lambda: \"app.ee.harness\")()", "(m := \"app.ee.harness\")", "str(\"app.ee.harness\")",
+                     "\"\".join(c for c in \"app.ee.harness\")", "(lambda x: x)(\"app.ee.harness\")"):
             for call in (f"importlib.import_module({name})", f"__import__({name})"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff("backend/python/app/x.py", "import importlib", call)).errors
                     self.assertIn(edition_guard.UNJUDGEABLE_ERROR, error)
 
     def test_a_name_with_a_run_time_part_is_left_to_review(self) -> None:
-        for name in ("name", "\"app.\" + name", "getattr(module, \"name\")", "\"a\".__class__", "settings.MODULE",
+        for name in ("name", "\"app.\" + name", "getattr(module, \"name\")", "settings.MODULE", "__name__",
+                     "(lambda: prefix)()", "(m := base)", "\"\".join(c for c in parts)", "str(version)",
                      "\"{}\".format(name)", "f\"app.{name}\"", "names[0]", "chr(code) + \"pp\""):
             with self.subTest(name=name):
                 lines = ("import importlib", f"importlib.import_module({name})")
@@ -503,11 +517,26 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
 
+    def test_arithmetic_on_integer_literals_folds(self) -> None:
+        """``*``, ``-``, ``%`` and an exact ``/`` of integers fold, so the specifier is read and judged as closed."""
+        for line in ("require('.'.repeat(4/2) + '/billing/secret');", "require('x../billing/secret'.slice(0 + 1, 18/1));",
+                     "require('.'.repeat(3 - 1) + '/billing/secret');", "require('.'.repeat(1 * 2) + '/billing/secret');",
+                     "require('.'.repeat(5 % 3) + '/billing/secret');", "require(['./', '../billing/secret'][-3 % 2 + 2]);"):
+            with self.subTest(line=line):
+                (error,) = edition_guard.check([], diff(self.BRIDGE, line)).errors
+                self.assertIn("imports an edition directory", error)
+
     def test_a_specifier_built_only_from_constants_that_cannot_be_read_fails(self) -> None:
         """Outside the subset (another method, a fraction, a refused size) with no run-time part: unjudgeable, fails."""
         for spec in ("['../billing/secret'].at(0)", "['../billing/secret'].at(-1)", "''.padStart(2, '.') + '/billing/secret'",
                      "['../billing/secret'].toString()", "'./license-codec'.at(0)", "'a'.repeat(5000)", "1.5",
-                     "`./a${`b${'c'.at(0)}`}`", "true", "'x'.normalize()"):
+                     "`./a${`b${'c'.at(0)}`}`", "true", "'x'.normalize()",
+                     # Standard globals and regular expressions are not run-time values either.
+                     "'x../billing/secret'.replace(/x/, '')", "'../billing/secret'.slice(0, 20/3)",
+                     "String('../billing/secret')", "String(['../billing/secret'])",
+                     "decodeURIComponent('%2e%2e/billing/secret')", "String.fromCharCode(46, 46) + '/billing/secret'",
+                     "String.raw({raw: ['../billing/secret']})", "/x/.source", "'.'.repeat(2 ** 1) + '/billing/secret'",
+                     "Buffer.from('Li4vYmlsbGluZy9zZWNyZXQ=', 'base64').toString()", "JSON.parse('\"../billing/secret\"')"):
             for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
@@ -516,8 +545,10 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
     def test_a_specifier_with_a_run_time_part_is_left_to_review(self) -> None:
         for line in ("const m = require(path.join('..', 'billing'));", "const m = require('../billing/'.concat(name));",
                      "const m = require(`../${name}`);", "const m = require(`./a${`b${c}`}`);",
-                     "const m = require(/x/.source);", "const x = obj.require(['a'].at(0));",
+"const x = obj.require(['a'].at(0));",
                      "const xs = Array.from([1, 2].keys());", "const m = require(config.module);",
+                     "const m = require(path.join(__dirname, x));", "const m = require(String(name));",
+                     "const m = require({ raw: base }.raw);", "const m = require('./' + total / 2);",
                      "const m = require(\"./license-codec\", { paths: [here] });",
                      # No literal at all: prose in a comment, or a method that happens to be named import.
                      "// require() at call time, so tests can replace it", "// ts-node emits for `await import(...)`",
