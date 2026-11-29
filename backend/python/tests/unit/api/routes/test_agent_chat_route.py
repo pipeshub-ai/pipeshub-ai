@@ -498,6 +498,8 @@ class TestChatStreamKnowledge:
         })
         # Stops each command where it would open the connector's records: only the scope refuses earlier.
         tool._resolve_connector_path = AsyncMock(return_value=(None, "stopped at the records"))
+        # The turn's selection scopes need a user lookup this stand-in provider cannot answer; the knowledge scope is under test.
+        tool._turn_scopes = AsyncMock(return_value=[])
         return tool
 
     @staticmethod
