@@ -1521,8 +1521,18 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # The project's qdrant container, when CONTAINER_IMAGE is set: its image, status and command (CONTAINER_CMD, the
   # guarded Compose command by default). PROBE_RUNNING: an earlier run's probe that will not stop.
   GUARDED='["bash","-c","set -eu\n...","qdrant-storage-guard","./qdrant"]'
+  LOCKLOG="$TMP_ROOT/qdrant.lock.log"; LOCKTOKEN="$TMP_ROOT/qdrant.lock.token"
   docker() {
     case "$*" in
+      # The upgrade lock: LOCK_HELD, another run holds it; LOCK_OTHER, the lock found at release is not this run's.
+      "create --name qa-qdrant-upgrade-lock "*)
+        [[ -z "${LOCK_HELD:-}" ]] || return 1
+        echo create >>"$LOCKLOG"; sed -E 's/.*com\.pipeshub\.qdrant-upgrade-lock=([^ ]+).*/\1/' <<<"$*" >"$LOCKTOKEN" ;;
+      *"{{.Created}}"*) [[ -z "${LOCK_HELD:-}" ]] || echo "2026-11-29T18:00:00Z" ;;
+      *"com.pipeshub.qdrant-upgrade-lock\"}}"*) if [[ -n "${LOCK_OTHER:-}" ]]; then echo other; else cat "$LOCKTOKEN"; fi ;;
+      "rm -f qa-qdrant-upgrade-lock") echo rm >>"$LOCKLOG" ;;
+      # CONTAINER_READY: the project's container answers /readyz with 200 from inside.
+      "exec c0ffee "*) [[ -z "${CONTAINER_READY:-}" ]] || echo "HTTP/1.0 200 OK" ;;
       *" config --images qdrant"*) echo "${PINNED:-qdrant/qdrant:v1.20.2}" ;;
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
       "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
@@ -1554,7 +1564,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
-  run() { : >"$OPENED"; : >"$ORDER"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
+  run() { : >"$OPENED"; : >"$ORDER"; : >"$LOCKLOG"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
           [[ -z "${OVERRIDE:-}" ]] || echo "PIPESHUB_QDRANT_STORAGE_VERSION=$OVERRIDE" >>"$ENV_FILE"
           if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
           local finished="${3-$1}"
@@ -1628,23 +1638,32 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   done
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=created; CONTAINER_CMD='["./qdrant"]'; run "" "")"
   check "nor does one never started" "$out" "OK Qdrant storage opened by 1.16.3"
-  for _state in running exited; do
-    for _cmd in '["./qdrant"]' '["./entrypoint.sh"]'; do
-      out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE="$_state"; CONTAINER_CMD="$_cmd"; run "" "")"
-      check_exact "a container that ran Qdrant itself ($_state, $_cmd) names it" "$(cat "$OPENED") $(cat "$RECORD") $(cat "$FINISHED")" " 1.19.2 1.19.2"
-    done
+  for _cmd in '["./qdrant"]' '["./entrypoint.sh"]'; do
+    out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=running; CONTAINER_READY=1; CONTAINER_CMD="$_cmd"; run "" "")"
+    check_exact "a running Qdrant ($_cmd) whose /readyz answers 200 names it" "$(cat "$OPENED") $(cat "$RECORD") $(cat "$FINISHED")" " 1.19.2 1.19.2"
+  done
+  # Running, or stopped, is no proof the storage finished opening: a container still starting is running too, and one
+  # stopped by SIGTERM (143) or cleanly (0) may have been stopped before it got that far.
+  for _case in "running 0" "exited 0" "exited 143"; do
+    out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE="${_case% *}"; CONTAINER_EXIT="${_case#* }"; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+    check "a Qdrant not answering /readyz ($_case) does not name it: the install asks" "$out" "DIE No record of the Qdrant release that last opened qa_qdrant_storage"
+    check_exact "and writes or opens nothing ($_case)" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true)" "none 0"
   done
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_CMD='["infinity"]'; run "" "")"
   check_exact "a container running something else does not name it" "$(head -1 "$OPENED")" "1.15.5"
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_CMD='["./qdrant","--stacktrace"]'; run "" "")"
   check_exact "nor one whose flag returns before storage opens (--stacktrace)" "$(head -1 "$OPENED")" "1.15.5"
-  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.19.2; CONTAINER_STATE=exited; CONTAINER_EXIT=143; CONTAINER_CMD='["./qdrant"]'; run "" "")"
-  check_exact "a Qdrant stopped cleanly by SIGTERM (143) names it" "$(cat "$RECORD")" "1.19.2"
   # Started Qdrant without showing it served: a newer image that crashed on older storage looks like this.
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=1; CONTAINER_CMD='["./qdrant"]'; run "" "")"
   check "a crashed newer Qdrant on an unmarked volume stops the install" "$out" "DIE No record of the Qdrant release that last opened qa_qdrant_storage, and this project's Qdrant container (1.20.2, exited 1) shows no run"
   check_exact "before anything is written or opened" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true)" "none 0"
-  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=running; CONTAINER_RESTARTS=4; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+  # Cursor's case: a newer image that crash-looped on older storage, then docker compose stop (exit 0 or 143, restarts).
+  for _code in 0 143; do
+    out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=$_code; CONTAINER_RESTARTS=4; CONTAINER_CMD='["./qdrant"]'; run "" "")"
+    check "a crash-looped newer Qdrant, then stopped (exit $_code), does not name the release" "$out" "DIE No record of the Qdrant release"
+    check_exact "and the volume gets no record (exit $_code)" "$([[ -e "$RECORD" || -e "$FINISHED" ]] && echo written || echo none)" "none"
+  done
+  out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=restarting; CONTAINER_RESTARTING=true; CONTAINER_READY=1; CONTAINER_CMD='["./qdrant"]'; run "" "")"
   check "and so does one in a restart loop" "$out" "DIE No record of the Qdrant release"
   out="$(CONTAINER_IMAGE=qdrant/qdrant:v1.20.2; CONTAINER_STATE=exited; CONTAINER_EXIT=1; CONTAINER_CMD='["./qdrant"]'; OVERRIDE=1.17.1; run "" "")"
   check_exact "unless PIPESHUB_QDRANT_STORAGE_VERSION names the release" "$(head -1 "$OPENED")" "1.17.1"
@@ -1656,6 +1675,17 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "without writing its older release over it or opening the volume" "$(cat "$RECORD") $(grep -c '^open' "$ORDER" || true)" "1.20.2 0"
   out="$(CHANGE_ON_STOP=1.17.1; run 1.17.1 "")"
   check "an unchanged record lets the walk go on" "$out" "OK Qdrant storage opened by"
+
+  # The upgrade lock: one walk of a project's volume at a time, released however the walk ends.
+  out="$(run 1.17.1 "")"
+  check_exact "a walk takes the project's upgrade lock and releases it" "$(tr '\n' ' ' <"$LOCKLOG")" "create rm "
+  out="$(LOCK_HELD=1; run "" "")"
+  check "a lock another run holds stops the install" "$out" "DIE Another install.sh run is upgrading this project's Qdrant volume (lock qa-qdrant-upgrade-lock, created 2026-11-29T18:00:00Z)"
+  check_exact "before it reads, writes or opens the volume" "$([[ -e "$RECORD" ]] && echo written || echo none) $(grep -c '^open' "$ORDER" || true) $(tr '\n' ' ' <"$LOCKLOG")" "none 0 "
+  out="$(FAIL_STEP=1.18.3; run 1.17.1 "")"
+  check_exact "a walk that dies still releases its lock" "$(tr '\n' ' ' <"$LOCKLOG")" "create rm "
+  out="$(LOCK_OTHER=1; run 1.17.1 "")"
+  check_exact "and never removes a lock that is not its own" "$(tr '\n' ' ' <"$LOCKLOG")" "create "
 
   out="$(PINNED=qdrant/qdrant:v1.17.1; run 1.16.3 "")"
   check_exact "a volume on 1.16 is walked to 1.17, so its move off RocksDB is waited for" "$(tr '\n' ' ' <"$OPENED")" "1.16.3 1.17.1 "
