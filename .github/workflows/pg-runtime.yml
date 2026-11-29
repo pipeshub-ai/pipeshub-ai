@@ -138,7 +138,7 @@ jobs:
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
             graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current
           # test_kg_read.py stays in shard 5, behind most of the files that run before it in the whole folder: its plan gate
-          # depends on the statistics they leave.
+          # depends on the statistics they leave. From shard 5, by test: the corpus of test_kh_all_records_grants.py (4-5 min).
           - shard: 4
             graph_tests: >-
               tests/integration/graph_db/postgres/test_accessible_scope_differential.py
@@ -148,8 +148,10 @@ jobs:
               tests/integration/graph_db/postgres/test_kh_listing_flat.py
               tests/integration/graph_db/postgres/test_robustness.py
               tests/integration/graph_db/postgres/test_role_batch.py
+              tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
           # from shard 5, by test: the corpus and generated worlds of three kg readers, which sit in its slowest stretches (7-8 min
-          # each). The rest of their files, plan gates included, stays in shard 5 behind the files it followed.
+          # each), and the generated worlds of test_kh_all_records_grants.py (8-9 min). The rest of their files, plan gates included,
+          # stays in shard 5 behind the files it followed.
           - shard: 7
             graph_tests: >-
               tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_the_corpus_trail_from_kg_equals_the_walk
@@ -157,6 +159,7 @@ jobs:
               tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_the_corpus_read_from_kg_equals_the_walk
               tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_generated_worlds_read_from_kg_equal_the_walk
               tests/integration/graph_db/postgres/test_kg_trash.py::test_after_every_mutation_the_trash_from_kg_equals_the_walk
+              tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
           # from shard 5, by test, as shard 7: the corpus and generated worlds of test_kg_read.py (8-10 min) and the mutation
           # worlds of test_kg_kb_root.py (3 min), with test_conformance.py from shard 4 (7 min)
           - shard: 8
@@ -185,6 +188,8 @@ jobs:
               --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle
               --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle
               --deselect=tests/integration/graph_db/postgres/test_kg_kb_root.py::test_after_every_mutation_the_root_from_kg_equals_the_walk
+              --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
+              --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
