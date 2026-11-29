@@ -299,6 +299,18 @@ _RECORD_PRESENCE_MAX_AGE_S = 2.0
 # Ids per existence request: bounds the request on every backend (one mget, one pipeline, one query).
 _EXISTENCE_CHUNK = 500
 
+
+def _config_max_age(raw: str | None) -> float:
+    try:
+        value = float(raw) if raw is not None else 30.0
+    except ValueError:
+        return 30.0
+    return value if value > 0 else 30.0
+
+
+#: The longest an embedding-settings read may be served from the configuration cache (``EMBED_CONFIG_MAX_AGE_SECONDS``, default 30).
+EMBED_CONFIG_MAX_AGE_SECONDS = _config_max_age(os.getenv("EMBED_CONFIG_MAX_AGE_SECONDS"))
+
 # Blocks are already capped at this size by the parsers (text_splitting.MAX_TEXT_BLOCK_CHARS),
 # but connector-authored blocks can bypass that path — guard defensively here too.
 _MAX_BLOCK_CHARS_FOR_SENTENCE_SPLIT = 50_000
@@ -2397,12 +2409,13 @@ class VectorStore(Transformer):
         self.logger.debug("Getting embedding model")
 
         # Settings never saved means the default model, like an empty list.
-        ai_models = await load_ai_models(self.config_service)
+        ai_models = await load_ai_models(self.config_service, max_age_seconds=EMBED_CONFIG_MAX_AGE_SECONDS)
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
 
-        # The config is re-read every record so an admin-UI change takes effect
-        # immediately, but rebuilding the client is not free: it opens a fresh
+        # The config is looked up for every record, from the configuration service's cache: an admin-UI change
+        # invalidates the entry (and takes effect from the next record), and the maximum age bounds a change that
+        # arrived while the invalidation subscription was down. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:

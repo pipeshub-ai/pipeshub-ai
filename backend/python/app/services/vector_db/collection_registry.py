@@ -104,6 +104,11 @@ class _ExistenceCache:
         entry = self._fresh(name)
         return entry is not None and entry.dimension == dimension
 
+    def stale_matches_dimension(self, name: str, dimension: int) -> bool:
+        """True when an entry past its TTL still records this width (what a refresh in flight may be served from)."""
+        entry = self._entries.get(name)
+        return entry is not None and entry.dimension == dimension
+
     def mark(self, name: str, dimension: int | None = None) -> None:
         self._entries[name] = _ExistenceEntry(
             checked_at=time.monotonic(), dimension=dimension
@@ -142,6 +147,10 @@ class CollectionRegistry:
         # no other reason to know what the provider supports.
         self._max_collections_advisory = max_collections_advisory
         self._existence = _ExistenceCache()
+        # One slow-path run per collection and width at a time (see ensure_collection), and the refreshes kept running behind
+        # the callers that were served from an expired entry.
+        self._flights: dict[tuple[str, int, str | None], asyncio.Future[str]] = {}
+        self._refreshes: set[asyncio.Task[None]] = set()
         listen = getattr(type(vector_db_service), "add_space_replaced_listener", None)
         if callable(listen):
             listen(vector_db_service, self.replace_stale_org_pin)
@@ -282,13 +291,64 @@ class CollectionRegistry:
         Byte-identical to the pre-strategy behaviour under
         ``SingleCollectionStrategy``: always the same name, dimension checked
         against the existing collection, payload indexes ensured.
+
+        The check is shared. Every record in flight asks this, and when the entry expired each of them used
+        to run the whole check at once (the collection read, the payload indexes, and a fresh read of the
+        manifest under its lock, one caller after the other): a stall of tens of seconds on a loaded
+        store, every minute, for all slots together. Now one caller runs it; callers that arrive
+        meanwhile either wait for that run (nothing is known of the collection yet) or, when an expired entry
+        still records the width they need, go on with it while the refresh runs behind them. A refresh that
+        fails or finds the collection changed drops the entry, so the next caller checks for itself.
         """
         name = self.resolve_write_collection(ctx)
         if self._existence.matches_dimension(name, embedding_size):
             if name in self._fence_missing:
                 await self._ensure_payload_indexes(name, only=_FENCE_FIELDS)
             return name
+        key = (name, embedding_size, ctx.embedding_model)
+        flight = self._flights.get(key)
+        if self._existence.stale_matches_dimension(name, embedding_size):
+            if flight is None:
+                self._start_refresh(key, ctx, embedding_size)
+            return name
+        if flight is None:
+            flight = self._start_flight(key, ctx, embedding_size)
+        return await asyncio.shield(flight)
 
+    def _start_flight(self, key: tuple[str, int, str | None], ctx: RecordContext, embedding_size: int) -> "asyncio.Future[str]":
+        flight = asyncio.ensure_future(self._ensure_collection_checked(ctx, embedding_size))
+        self._flights[key] = flight
+
+        def done(finished: "asyncio.Future[str]") -> None:
+            self._flights.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()  # read, so a flight nobody awaits any more does not log "never retrieved"
+
+        flight.add_done_callback(done)
+        return flight
+
+    def _start_refresh(self, key: tuple[str, int, str | None], ctx: RecordContext, embedding_size: int) -> None:
+        flight = self._start_flight(key, ctx, embedding_size)
+
+        async def watch() -> None:
+            try:
+                await flight
+            except Exception as error:
+                # The collection could not be checked again: the entry is no longer trusted, and the next caller checks for itself.
+                self._existence.invalidate(key[0])
+                self._logger.warning("Refreshing the check of collection '%s' failed: %s", key[0], error)
+
+        task = asyncio.ensure_future(watch())
+        self._refreshes.add(task)
+        task.add_done_callback(self._refreshes.discard)
+
+    async def drain_refreshes(self) -> None:
+        """Wait for the refreshes running behind callers (shutdown, tests)."""
+        while self._refreshes:
+            await asyncio.gather(*list(self._refreshes), return_exceptions=True)
+
+    async def _ensure_collection_checked(self, ctx: RecordContext, embedding_size: int) -> str:
+        name = self.resolve_write_collection(ctx)
         existing_dim = await self._existing_dimension(name)
         if existing_dim is not None:
             self._assert_dimension(name, existing_dim, embedding_size)
