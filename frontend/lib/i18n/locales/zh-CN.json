@@ -5923,7 +5923,48 @@
         "generic": "无法安装许可证密钥。请重试。"
       },
       "startsOn": "此密钥将于 {{date}} 生效。",
-      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，每个连接器的下一次完整同步完成时，其访问权限就会恢复。"
+      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，每个连接器的下一次完整同步完成时，其访问权限就会恢复。",
+      "procurement": {
+        "trialTitle": "免费试用 14 天",
+        "trialDescription": "为最多 100 名用户试用全部功能，包括权限同步。无需银行卡。我们会通过电子邮件发送验证码以确认您的地址。",
+        "startTrial": "开始 14 天试用",
+        "emailLabel": "工作邮箱",
+        "sendCode": "发送验证码",
+        "codeSent": "我们已向 {{email}} 发送 6 位验证码，10 分钟内有效。",
+        "codeLabel": "6 位验证码",
+        "verify": "验证并安装",
+        "cancel": "取消",
+        "trialInstalled": "试用密钥已安装",
+        "buyTitle": "购买许可证",
+        "buyDescription": "为期一年，可用银行卡或发票付款。付款确认后，密钥会立即安装到此处。",
+        "buy": "购买",
+        "seatsLabel": "用户数",
+        "getQuote": "查看价格",
+        "quoteTotal": "一年总计：{{total}}",
+        "quoteMinimum": "最低购买 {{seats}} 名用户，因此价格按 {{seats}} 名计算。",
+        "quoteUnlimited": "不限用户数。",
+        "quoteDiscount": "含上市优惠：在标价 {{list}} 基础上减免 {{amount}}。",
+        "billingEmailLabel": "接收收据和密钥的邮箱",
+        "continueToPayment": "继续付款",
+        "claiming": "正在安装您购买的密钥…",
+        "pending": "正在等待付款。密钥也会通过电子邮件发送，收到后可粘贴到下方。",
+        "checkAgain": "再次检查",
+        "purchaseInstalled": "许可证密钥已安装。感谢您的购买。",
+        "cancelled": "付款已取消，未产生任何费用。",
+        "errors": {
+          "domain_used": "贵公司已使用过试用。请购买许可证，如需更多时间请联系 PipesHub。",
+          "email_used": "此邮箱地址已使用过试用。",
+          "install_used": "此安装已使用过试用。",
+          "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
+          "wrong_code": "验证码不正确。请检查邮件后重试。",
+          "expired": "验证码已过期。请重新发送。",
+          "too_many_tries": "错误次数过多。请重新发送验证码。",
+          "unreachable": "此服务器无法连接许可证网站。请改为在网站上获取密钥并粘贴到下方。",
+          "no_address": "开始试用或购买前，请将 FRONTEND_PUBLIC_URL 设置为用户打开的网址，然后重启。",
+          "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
+          "generic": "出了点问题。请重试。"
+        }
+      }
     }
   },
   "filePreview": {

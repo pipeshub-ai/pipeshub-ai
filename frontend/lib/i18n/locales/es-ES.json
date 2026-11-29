@@ -5948,7 +5948,48 @@
         "generic": "No se pudo instalar la clave de licencia. Inténtalo de nuevo."
       },
       "startsOn": "Esta clave empieza el {{date}}.",
-      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando termine su próxima sincronización completa."
+      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando termine su próxima sincronización completa.",
+      "procurement": {
+        "trialTitle": "Prueba gratuita de 14 días",
+        "trialDescription": "Prueba todas las funciones, incluida la sincronización de permisos, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
+        "startTrial": "Iniciar prueba de 14 días",
+        "emailLabel": "Correo electrónico del trabajo",
+        "sendCode": "Enviar código",
+        "codeSent": "Hemos enviado un código de 6 dígitos a {{email}}. Es válido durante 10 minutos.",
+        "codeLabel": "Código de 6 dígitos",
+        "verify": "Verificar e instalar",
+        "cancel": "Cancelar",
+        "trialInstalled": "Clave de prueba instalada",
+        "buyTitle": "Comprar una licencia",
+        "buyDescription": "Un año, con pago por tarjeta o factura. La clave se instala aquí en cuanto se confirma el pago.",
+        "buy": "Comprar",
+        "seatsLabel": "Número de usuarios",
+        "getQuote": "Ver precio",
+        "quoteTotal": "Total por un año: {{total}}",
+        "quoteMinimum": "La compra mínima es de {{seats}} usuarios, así que el precio cubre {{seats}}.",
+        "quoteUnlimited": "Cubre usuarios ilimitados.",
+        "quoteDiscount": "Incluye la oferta de lanzamiento: {{amount}} de descuento sobre el precio de lista de {{list}}.",
+        "billingEmailLabel": "Correo para el recibo y la clave",
+        "continueToPayment": "Continuar al pago",
+        "claiming": "Instalando la clave que compraste…",
+        "pending": "Esperando el pago. La clave también llegará por correo y podrás pegarla abajo cuando llegue.",
+        "checkAgain": "Comprobar de nuevo",
+        "purchaseInstalled": "Clave de licencia instalada. Gracias por tu compra.",
+        "cancelled": "Pago cancelado. No se ha cobrado nada.",
+        "errors": {
+          "domain_used": "Tu empresa ya ha tenido una prueba. Compra una licencia o contacta con PipesHub si necesitas más tiempo.",
+          "email_used": "Esta dirección de correo ya ha tenido una prueba.",
+          "install_used": "Esta instalación ya ha tenido una prueba.",
+          "install_licensed": "Esta instalación ya tiene una clave de licencia, así que no puede iniciar una prueba.",
+          "wrong_code": "Ese código no es correcto. Revisa el correo e inténtalo de nuevo.",
+          "expired": "Este código ha caducado. Envía uno nuevo.",
+          "too_many_tries": "Demasiados códigos incorrectos. Envía uno nuevo.",
+          "unreachable": "No se puede acceder al sitio de licencias desde este servidor. Consigue una clave en el sitio web y pégala abajo.",
+          "no_address": "Configura FRONTEND_PUBLIC_URL con la dirección web que abren tus usuarios y reinicia antes de iniciar una prueba o comprar.",
+          "no_checkout": "No se ha iniciado ninguna compra desde esta instalación. Si has pagado, la clave llegará por correo; pégala abajo.",
+          "generic": "Algo ha salido mal. Inténtalo de nuevo."
+        }
+      }
     }
   },
   "filePreview": {

@@ -1,0 +1,300 @@
+// Copyright (c) 2026 PipesHub Inc.
+// Licensed under the PipesHub Enterprise License. See the LICENSE file in this
+// ee folder. Free for development, testing and evaluation. Production use needs
+// a PipesHub licence key.
+
+import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import {
+  BadGatewayError,
+  BadRequestError,
+  ConflictError,
+  HttpError,
+  NotFoundError,
+} from '../../../libs/errors/http.errors';
+import { emailCheck } from '../../../libs/utils/zod-formats';
+import { configPaths } from '../../../modules/configuration_manager/paths/paths';
+import { PUBLIC_URL_ENV } from './license-binding';
+import { upgradeGraceEndsAt } from './license-notice';
+import { MAX_LICENSE_SEATS } from './license-policy';
+import {
+  LICENSE_FILES_KEY,
+  licenseStatus,
+  type LicenseStore,
+} from './license.service';
+import { webOrigin } from './license.types';
+
+/**
+ * The procurement site's server-to-server API. Nothing is sent to it unless
+ * an admin presses Start trial or Buy on the licence page.
+ */
+export const PROCUREMENT_API_URL_ENV = 'PROCUREMENT_API_URL';
+export const DEFAULT_PROCUREMENT_API_URL = 'https://procurement.pipeshub.com';
+/** This install's identifier for the procurement site, made once. */
+export const INSTALL_ID_KEY = '/services/licence/installId';
+/** The checkout this install started last: `{ claimToken, startedAt }`. The token is the only proof the key is ours to claim. */
+export const CHECKOUT_KEY = '/services/licence/checkout';
+
+const TIMEOUT_MS = 15_000;
+const MAX_ID_LENGTH = 255;
+
+/** Why the call failed, for the page to word: procurement's own reasons, plus these. */
+export const UNREACHABLE = 'unreachable';
+export const NO_ADDRESS = 'no_address';
+export const NO_CHECKOUT = 'no_checkout';
+export const INSTALL_LICENSED = 'install_licensed';
+
+/** The statuses procurement refuses with that mean something to the admin; anything else is a failure of the site. */
+const PASSED_ON = new Set([400, 404, 409, 422, 429]);
+
+const reasonPattern = /^[a-z][a-z0-9_]{1,63}$/;
+
+/** POSTs to `/api/install/v1/<path>`; a refusal keeps procurement's reason and plain-language message. */
+async function call(path: string, body: unknown): Promise<unknown> {
+  const configured = process.env[PROCUREMENT_API_URL_ENV]?.trim() ?? '';
+  const base = (
+    configured === '' ? DEFAULT_PROCUREMENT_API_URL : configured
+  ).replace(/\/+$/, '');
+  let response: Response;
+  let answer: unknown;
+  try {
+    response = await fetch(`${base}/api/install/v1/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: 'error',
+    });
+    answer = await response.json().catch(() => null);
+  } catch {
+    throw new BadGatewayError(
+      'The license site could not be reached from this server. Get a key on the website instead and paste it here.',
+      { reasonCode: UNREACHABLE },
+    );
+  }
+  if (response.ok && answer !== null && typeof answer === 'object') {
+    return answer;
+  }
+  const { reason, message } = (answer ?? {}) as {
+    reason?: unknown;
+    message?: unknown;
+  };
+  if (!PASSED_ON.has(response.status)) {
+    throw new BadGatewayError(
+      'The license site could not complete the request. Try again in a few minutes.',
+      { reasonCode: UNREACHABLE },
+    );
+  }
+  throw new HttpError(
+    'PROCUREMENT_REFUSED',
+    typeof message === 'string' && message !== ''
+      ? message.slice(0, 500)
+      : 'The license site refused the request.',
+    response.status,
+    typeof reason === 'string' && reasonPattern.test(reason)
+      ? { reasonCode: reason }
+      : undefined,
+  );
+}
+
+/** The address users open: keys are issued for it, and Stripe returns there. */
+function installUrl(): string {
+  const origin = webOrigin(process.env[PUBLIC_URL_ENV]);
+  if (origin === null) {
+    throw new BadRequestError(
+      'Set FRONTEND_PUBLIC_URL to the web address your users open, then restart, before starting a trial or buying.',
+      { reasonCode: NO_ADDRESS },
+    );
+  }
+  return origin;
+}
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length <= MAX_ID_LENGTH;
+
+/** The usage-metrics install id when there is one, read like the metrics service reads it; null otherwise. */
+async function metricsInstallId(store: LicenseStore): Promise<string | null> {
+  try {
+    const config = (await store.read(configPaths.metricsCollection)) as {
+      installId?: unknown;
+    } | null;
+    return isId(config?.installId) ? config.installId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This install's identifier, kept once made so it never changes: the
+ * install's existing one (from usage metrics) if it has one, else a new UUID.
+ * shortcut: read then write, so two first calls at the same moment can each
+ * send a different id once; both are admin button presses.
+ */
+export async function installId(store: LicenseStore): Promise<string> {
+  const stored = await store.read(INSTALL_ID_KEY);
+  if (isId(stored)) return stored;
+  const id = (await metricsInstallId(store)) ?? randomUUID();
+  await store.write(INSTALL_ID_KEY, id);
+  return id;
+}
+
+/** When the upgrade grace ends, for a quote's launch offer; left out when none runs. */
+async function graceEndsAt(
+  store: LicenseStore,
+): Promise<{ graceEndsAt?: string }> {
+  const now = new Date();
+  const endsAt = upgradeGraceEndsAt(await licenseStatus(store, now), now);
+  return endsAt === null ? {} : { graceEndsAt: endsAt };
+}
+
+/** Parses a request body; the message names the field, never echoes a value. */
+function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+  const result = schema.safeParse(body ?? {});
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new BadRequestError(
+      `Invalid ${issue && issue.path.length > 0 ? issue.path.map(String).join('.') : 'request'}`,
+    );
+  }
+  return result.data;
+}
+
+const email = z.string().trim().max(254).check(emailCheck());
+const seats = z.number().int().min(1).max(MAX_LICENSE_SEATS);
+const opaqueId = z
+  .string()
+  .min(1)
+  .max(MAX_ID_LENGTH)
+  .regex(/^[\w.:-]+$/);
+
+const trialStartBody = z.object({ email });
+const trialVerifyBody = z.object({
+  requestId: opaqueId,
+  code: z.string().regex(/^\d{6}$/),
+});
+const quoteBody = z.object({ seats });
+const checkoutBody = z.object({ email, seats });
+const claimBody = z.object({ sessionId: opaqueId });
+
+/** What procurement answers with a key: the key file as JSON text or as the parsed object. */
+const keyOf = (answer: unknown): unknown => {
+  const key = (answer as { licenseKey?: unknown }).licenseKey;
+  if (typeof key !== 'string') return key;
+  try {
+    return JSON.parse(key) as unknown;
+  } catch {
+    return key; // the install path refuses it as malformed
+  }
+};
+
+/** Sends the verification code to the email. Refused once any key was installed here: a trial is for a new install. */
+export async function startTrial(
+  store: LicenseStore,
+  body: unknown,
+): Promise<{ requestId: unknown; expiresAt: unknown }> {
+  const { email: address } = parse(trialStartBody, body);
+  const files = (await store.read(LICENSE_FILES_KEY)) as {
+    licenses?: unknown;
+  } | null;
+  if (Array.isArray(files?.licenses) && files.licenses.length > 0) {
+    throw new ConflictError(
+      'This installation already has a license key, so it cannot start a trial.',
+      { reasonCode: INSTALL_LICENSED },
+    );
+  }
+  const answer = (await call('trial/start', {
+    email: address,
+    installUrl: installUrl(),
+    installId: await installId(store),
+  })) as { requestId?: unknown; expiresAt?: unknown };
+  return { requestId: answer.requestId, expiresAt: answer.expiresAt };
+}
+
+/** Checks the code; the answer's key is for the caller to install. */
+export async function verifyTrial(body: unknown): Promise<unknown> {
+  return keyOf(await call('trial/verify', parse(trialVerifyBody, body)));
+}
+
+export async function quote(
+  store: LicenseStore,
+  body: unknown,
+): Promise<unknown> {
+  const { seats: count } = parse(quoteBody, body);
+  return call('quote', {
+    seats: count,
+    installUrl: installUrl(),
+    ...(await graceEndsAt(store)),
+  });
+}
+
+/** Starts a Stripe checkout; keeps the claim token here and gives the browser only the checkout address. */
+export async function startCheckout(
+  store: LicenseStore,
+  body: unknown,
+): Promise<{ checkoutUrl: string }> {
+  const { email: address, seats: count } = parse(checkoutBody, body);
+  const url = installUrl();
+  const answer = (await call('checkout', {
+    email: address,
+    seats: count,
+    installUrl: url,
+    installId: await installId(store),
+    returnUrl: `${url}/workspace/license`,
+    ...(await graceEndsAt(store)),
+  })) as { checkoutUrl?: unknown; claimToken?: unknown };
+  const { checkoutUrl, claimToken } = answer;
+  // The browser is sent there: only an https address, never a script or a page of our own choosing.
+  if (
+    typeof checkoutUrl !== 'string' ||
+    !checkoutUrl.startsWith('https://') ||
+    webOrigin(checkoutUrl) === null ||
+    !isId(claimToken)
+  ) {
+    throw new BadGatewayError(
+      'The license site gave an answer this installation cannot use. Try again in a few minutes.',
+      { reasonCode: UNREACHABLE },
+    );
+  }
+  // shortcut: only the latest checkout is kept, so paying an earlier one leaves its key to the email; keep a list if that bites.
+  await store.write(CHECKOUT_KEY, {
+    claimToken,
+    startedAt: new Date().toISOString(),
+  });
+  return { checkoutUrl };
+}
+
+export type ClaimAnswer =
+  { status: 'pending' } | { status: 'issued'; key: unknown };
+
+/** Asks for the key of the checkout Stripe returned from; pending until Stripe confirms payment. */
+export async function claimCheckout(
+  store: LicenseStore,
+  body: unknown,
+): Promise<ClaimAnswer> {
+  const { sessionId } = parse(claimBody, body);
+  const started = (await store.read(CHECKOUT_KEY)) as {
+    claimToken?: unknown;
+  } | null;
+  if (!isId(started?.claimToken)) {
+    throw new NotFoundError(
+      'No purchase was started from this installation. If you paid, the key will arrive by email; paste it here.',
+      { reasonCode: NO_CHECKOUT },
+    );
+  }
+  const answer = (await call('claim', {
+    sessionId,
+    claimToken: started.claimToken,
+  })) as { status?: unknown };
+  if (answer.status === 'pending') return { status: 'pending' };
+  if (answer.status !== 'issued') {
+    throw new BadGatewayError(
+      'The license site gave an answer this installation cannot use. Try again in a few minutes.',
+      { reasonCode: UNREACHABLE },
+    );
+  }
+  return { status: 'issued', key: keyOf(answer) };
+}
+
+/** Forgets the checkout once its key is installed, so the token is not kept longer than needed. */
+export const forgetCheckout = (store: LicenseStore): Promise<void> =>
+  store.write(CHECKOUT_KEY, null);

@@ -6134,7 +6134,48 @@
         "generic": "Licenční klíč se nepodařilo nainstalovat. Zkuste to znovu."
       },
       "startsOn": "Tento klíč začíná platit {{date}}.",
-      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile skončí jeho příští úplná synchronizace."
+      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile skončí jeho příští úplná synchronizace.",
+      "procurement": {
+        "trialTitle": "Bezplatná 14denní zkušební verze",
+        "trialDescription": "Vyzkoušejte všechny funkce včetně synchronizace oprávnění až pro 100 uživatelů. Karta není potřeba. Na e-mail vám pošleme kód k ověření adresy.",
+        "startTrial": "Spustit 14denní zkušební verzi",
+        "emailLabel": "Pracovní e-mail",
+        "sendCode": "Poslat kód",
+        "codeSent": "Poslali jsme 6místný kód na {{email}}. Platí 10 minut.",
+        "codeLabel": "6místný kód",
+        "verify": "Ověřit a nainstalovat",
+        "cancel": "Zrušit",
+        "trialInstalled": "Zkušební klíč nainstalován",
+        "buyTitle": "Koupit licenci",
+        "buyDescription": "Jeden rok, platba kartou nebo na fakturu. Klíč se zde nainstaluje, jakmile bude platba potvrzena.",
+        "buy": "Koupit",
+        "seatsLabel": "Počet uživatelů",
+        "getQuote": "Zobrazit cenu",
+        "quoteTotal": "Celkem za jeden rok: {{total}}",
+        "quoteMinimum": "Minimální nákup je {{seats}} uživatelů, takže cena pokrývá {{seats}}.",
+        "quoteUnlimited": "Pokrývá neomezený počet uživatelů.",
+        "quoteDiscount": "Zahrnuje zaváděcí nabídku: sleva {{amount}} z ceníkové ceny {{list}}.",
+        "billingEmailLabel": "E-mail pro doklad a klíč",
+        "continueToPayment": "Pokračovat k platbě",
+        "claiming": "Instaluje se zakoupený klíč…",
+        "pending": "Čeká se na platbu. Klíč přijde také e-mailem a pak ho můžete vložit níže.",
+        "checkAgain": "Zkontrolovat znovu",
+        "purchaseInstalled": "Licenční klíč nainstalován. Děkujeme za nákup.",
+        "cancelled": "Platba zrušena. Nic nebylo účtováno.",
+        "errors": {
+          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte licenci, nebo kontaktujte PipesHub, pokud potřebujete více času.",
+          "email_used": "Tato e-mailová adresa už zkušební verzi měla.",
+          "install_used": "Tato instalace už zkušební verzi měla.",
+          "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",
+          "wrong_code": "Tento kód není správný. Zkontrolujte e-mail a zkuste to znovu.",
+          "expired": "Platnost kódu vypršela. Pošlete si nový.",
+          "too_many_tries": "Příliš mnoho chybných kódů. Pošlete si nový.",
+          "unreachable": "Licenční web není z tohoto serveru dostupný. Získejte klíč na webu a vložte ho níže.",
+          "no_address": "Než spustíte zkušební verzi nebo nakoupíte, nastavte FRONTEND_PUBLIC_URL na webovou adresu, kterou otevírají vaši uživatelé, a restartujte.",
+          "no_checkout": "Z této instalace nebyl zahájen žádný nákup. Pokud jste zaplatili, klíč přijde e-mailem; vložte ho níže.",
+          "generic": "Něco se pokazilo. Zkuste to znovu."
+        }
+      }
     }
   },
   "filePreview": {

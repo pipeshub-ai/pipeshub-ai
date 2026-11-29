@@ -5874,7 +5874,48 @@
         "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut."
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
-      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Connectors, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Connectors kehrt zurück, sobald seine nächste vollständige Synchronisierung abgeschlossen ist."
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Connectors, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Connectors kehrt zurück, sobald seine nächste vollständige Synchronisierung abgeschlossen ist.",
+      "procurement": {
+        "trialTitle": "Kostenlose 14-Tage-Testversion",
+        "trialDescription": "Testen Sie alle Funktionen, einschließlich der Berechtigungssynchronisierung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
+        "startTrial": "14-Tage-Test starten",
+        "emailLabel": "Geschäftliche E-Mail-Adresse",
+        "sendCode": "Code senden",
+        "codeSent": "Wir haben einen 6-stelligen Code an {{email}} gesendet. Er ist 10 Minuten lang gültig.",
+        "codeLabel": "6-stelliger Code",
+        "verify": "Bestätigen und installieren",
+        "cancel": "Abbrechen",
+        "trialInstalled": "Testschlüssel installiert",
+        "buyTitle": "Lizenz kaufen",
+        "buyDescription": "Ein Jahr, bezahlt per Karte oder Rechnung. Der Schlüssel wird hier installiert, sobald die Zahlung bestätigt ist.",
+        "buy": "Kaufen",
+        "seatsLabel": "Anzahl der Benutzer",
+        "getQuote": "Preis anzeigen",
+        "quoteTotal": "Gesamt für ein Jahr: {{total}}",
+        "quoteMinimum": "Der Mindestkauf beträgt {{seats}} Benutzer, daher gilt der Preis für {{seats}}.",
+        "quoteUnlimited": "Gilt für unbegrenzt viele Benutzer.",
+        "quoteDiscount": "Enthält das Einführungsangebot: {{amount}} Rabatt auf den Listenpreis von {{list}}.",
+        "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
+        "continueToPayment": "Weiter zur Zahlung",
+        "claiming": "Der gekaufte Schlüssel wird installiert…",
+        "pending": "Warten auf die Zahlung. Der Schlüssel kommt auch per E-Mail, und Sie können ihn dann unten einfügen.",
+        "checkAgain": "Erneut prüfen",
+        "purchaseInstalled": "Lizenzschlüssel installiert. Vielen Dank für Ihren Kauf.",
+        "cancelled": "Zahlung abgebrochen. Es wurde nichts berechnet.",
+        "errors": {
+          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie eine Lizenz oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
+          "email_used": "Diese E-Mail-Adresse hatte bereits eine Testversion.",
+          "install_used": "Diese Installation hatte bereits eine Testversion.",
+          "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",
+          "wrong_code": "Dieser Code ist falsch. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+          "expired": "Dieser Code ist abgelaufen. Fordern Sie einen neuen an.",
+          "too_many_tries": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
+          "unreachable": "Die Lizenzseite ist von diesem Server aus nicht erreichbar. Holen Sie sich stattdessen einen Schlüssel auf der Website und fügen Sie ihn unten ein.",
+          "no_address": "Setzen Sie FRONTEND_PUBLIC_URL auf die Webadresse, die Ihre Benutzer öffnen, und starten Sie neu, bevor Sie eine Testversion starten oder kaufen.",
+          "no_checkout": "Von dieser Installation wurde kein Kauf gestartet. Wenn Sie bezahlt haben, kommt der Schlüssel per E-Mail; fügen Sie ihn unten ein.",
+          "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
+        }
+      }
     }
   },
   "filePreview": {

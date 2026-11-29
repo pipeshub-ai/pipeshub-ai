@@ -1,0 +1,555 @@
+// Copyright (c) 2026 PipesHub Inc.
+// Licensed under the PipesHub Enterprise License. See the LICENSE file in this
+// ee folder. Free for development, testing and evaluation. Production use needs
+// a PipesHub licence key.
+
+import 'reflect-metadata';
+import { expect } from 'chai';
+import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
+import express from 'express';
+import { Container } from 'inversify';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import sinon from 'sinon';
+import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
+import { createLicenseRouter } from '../../../../src/ee/modules/license/license-boot';
+import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
+import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
+import {
+  CHECKOUT_KEY,
+  INSTALL_ID_KEY,
+  PROCUREMENT_API_URL_ENV,
+} from '../../../../src/ee/modules/license/license-procurement';
+import {
+  LICENSE_FILES_KEY,
+  UPGRADE_KEY,
+  type LicenseStore,
+} from '../../../../src/ee/modules/license/license.service';
+import {
+  LICENSE_FORMAT,
+  type LicensePayload,
+  type SignedLicense,
+} from '../../../../src/ee/modules/license/license.types';
+import { BaseError } from '../../../../src/libs/errors/base.error';
+import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
+import { setIdentityPort } from '../../../../src/libs/repositories/identity';
+import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ADDRESS = 'https://search.procurement.test';
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CLAIM_TOKEN = 'claim_token_never_leaves_the_server';
+
+class MemoryStore implements LicenseStore {
+  data = new Map<string, string>();
+  async read(key: string): Promise<unknown> {
+    const value = this.data.get(key);
+    return value === undefined ? null : JSON.parse(value);
+  }
+  async write(key: string, value: unknown): Promise<void> {
+    this.data.set(key, JSON.stringify(value));
+  }
+}
+
+/** What the fake procurement site answers next, per path; the default is a 500. */
+type Reply = { status: number; body: unknown };
+
+// Four parameters, or Express does not treat it as the error handler.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const sendError: express.ErrorRequestHandler = (err, _req, res, _next) => {
+  const error = err as BaseError;
+  res.status(err instanceof BaseError ? error.statusCode : 500).json({
+    code: error.code,
+    message: error.message,
+    reasonCode: error.metadata?.reasonCode,
+  });
+};
+
+describe('licence: trial and purchase through the procurement site', () => {
+  let privateKey: KeyObject;
+  let otherKey: KeyObject;
+  let restoreKeys: () => void;
+  let previous: Record<string, string | undefined>;
+  let store: MemoryStore;
+  let caller: Record<string, unknown>;
+  let replies: Record<string, Reply>;
+  let calls: { path: string; body: Record<string, unknown> }[];
+  let procurement: Server;
+  let procurementUrl: string;
+
+  const signed = (
+    overrides: Partial<LicensePayload> = {},
+    key: KeyObject = privateKey,
+  ): SignedLicense => {
+    const now = new Date();
+    const license: LicensePayload = {
+      version: 1,
+      licenseId: 'lic_procurement_test',
+      licensee: 'Example Labs',
+      type: 'trial',
+      seats: 100,
+      features: ['permissionSync'],
+      startDate: now.toISOString(),
+      endDate: new Date(now.getTime() + 14 * DAY_MS).toISOString(),
+      issuedAt: now.toISOString(),
+      ...overrides,
+    };
+    return {
+      format: LICENSE_FORMAT,
+      keyId: 'test-key',
+      license,
+      signature: sign(null, licenseSigningInput(license), key).toString(
+        'base64url',
+      ),
+    };
+  };
+
+  const serve = async <T>(fn: (url: string) => Promise<T>): Promise<T> => {
+    const app = express();
+    app.use(express.json());
+    app.use(xssSanitizationMiddleware);
+    const container = new Container();
+    container.bind('AuthMiddleware').toConstantValue({
+      authenticate(req: any, _res: unknown, next: () => void) {
+        req.user = caller;
+        next();
+      },
+    } as never);
+    app.use('/api/v1/license', createLicenseRouter(container, store));
+    app.use(sendError);
+    const server = app.listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      return await fn(`http://127.0.0.1:${port}/api/v1/license`);
+    } finally {
+      server.close();
+    }
+  };
+  const post = async (url: string, body: unknown) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    return { status: response.status, text, json: JSON.parse(text) as any };
+  };
+  const route = (path: string, body: unknown) =>
+    serve((url) => post(`${url}/${path}`, body));
+
+  before(async () => {
+    const pair = generateKeyPairSync('ed25519');
+    privateKey = pair.privateKey;
+    otherKey = generateKeyPairSync('ed25519').privateKey;
+    restoreKeys = useLicenseKeysForTesting([
+      pair.publicKey.export({ format: 'pem', type: 'spki' }),
+    ]);
+    const site = express();
+    site.use(express.json());
+    site.post(/^\/api\/install\/v1\/.+/, (req, res) => {
+      const path = req.path.replace('/api/install/v1/', '');
+      calls.push({ path, body: req.body as Record<string, unknown> });
+      const reply = replies[path] ?? { status: 500, body: {} };
+      res.status(reply.status).json(reply.body);
+    });
+    procurement = site.listen(0);
+    procurementUrl = `http://127.0.0.1:${(procurement.address() as AddressInfo).port}/`;
+    previous = {
+      address: process.env[PUBLIC_URL_ENV],
+      procurement: process.env[PROCUREMENT_API_URL_ENV],
+    };
+  });
+
+  after(() => {
+    restoreKeys();
+    procurement.close();
+    for (const [name, value] of [
+      [PUBLIC_URL_ENV, previous.address],
+      [PROCUREMENT_API_URL_ENV, previous.procurement],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  beforeEach(() => {
+    process.env[PUBLIC_URL_ENV] = ADDRESS;
+    process.env[PROCUREMENT_API_URL_ENV] = procurementUrl;
+    store = new MemoryStore();
+    caller = { userId: 'admin', orgId: 'org' };
+    replies = {};
+    calls = [];
+    sinon
+      .stub(userAdminService, 'isUserOrgAdmin')
+      .callsFake(async (userId: string) => userId === 'admin');
+    setIdentityPort({ oldestOrgId: async () => null } as never);
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    setIdentityPort();
+  });
+
+  describe('trial/start', () => {
+    it('sends the email, the web address and an install id made once, and answers the request id', async () => {
+      replies['trial/start'] = {
+        status: 200,
+        body: { requestId: 'req_1', expiresAt: '2026-11-28T12:10:00.000Z' },
+      };
+      const first = await route('trial/start', { email: 'admin@example.com' });
+      expect(first.status).to.equal(200);
+      expect(first.json).to.deep.equal({
+        requestId: 'req_1',
+        expiresAt: '2026-11-28T12:10:00.000Z',
+      });
+      expect(calls[0]?.body).to.include({
+        email: 'admin@example.com',
+        installUrl: ADDRESS,
+      });
+      const id = calls[0]?.body.installId as string;
+      expect(id).to.match(UUID);
+      expect(await store.read(INSTALL_ID_KEY)).to.equal(id);
+      await route('trial/start', { email: 'admin@example.com' });
+      expect(calls[1]?.body.installId).to.equal(id);
+    });
+
+    it("uses the install's existing usage-metrics id when it has one", async () => {
+      await store.write(configPaths.metricsCollection, {
+        installId: 'existing-install-id',
+      });
+      replies['trial/start'] = {
+        status: 200,
+        body: { requestId: 'req_1', expiresAt: 'x' },
+      };
+      await route('trial/start', { email: 'admin@example.com' });
+      expect(calls[0]?.body.installId).to.equal('existing-install-id');
+      expect(await store.read(INSTALL_ID_KEY)).to.equal('existing-install-id');
+    });
+
+    for (const reason of [
+      'domain_used',
+      'email_used',
+      'install_used',
+      'install_licensed',
+    ]) {
+      it(`passes on a 409 ${reason} with its reason and message`, async () => {
+        replies['trial/start'] = {
+          status: 409,
+          body: { reason, message: 'Plain words for the admin.' },
+        };
+        const answer = await route('trial/start', {
+          email: 'admin@example.com',
+        });
+        expect(answer.status).to.equal(409);
+        expect(answer.json).to.include({
+          reasonCode: reason,
+          message: 'Plain words for the admin.',
+        });
+      });
+    }
+
+    it('passes on a 422 for a disposable address', async () => {
+      replies['trial/start'] = {
+        status: 422,
+        body: { reason: 'disposable_email', message: 'Use a work address.' },
+      };
+      const answer = await route('trial/start', {
+        email: 'someone@mailinator.com',
+      });
+      expect(answer.status).to.equal(422);
+      expect(answer.json).to.include({ reasonCode: 'disposable_email' });
+    });
+
+    it('refuses a malformed email without calling the site', async () => {
+      for (const email of [
+        'not-an-email',
+        '',
+        42,
+        'a'.repeat(250) + '@x.com',
+      ]) {
+        expect((await route('trial/start', { email })).status).to.equal(400);
+      }
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('refuses once any key was installed here, without calling the site', async () => {
+      await store.write(LICENSE_FILES_KEY, { licenses: [signed()] });
+      const answer = await route('trial/start', { email: 'admin@example.com' });
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('install_licensed');
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('asks for FRONTEND_PUBLIC_URL when it is not set', async () => {
+      delete process.env[PUBLIC_URL_ENV];
+      const answer = await route('trial/start', { email: 'admin@example.com' });
+      expect(answer.status).to.equal(400);
+      expect(answer.json.reasonCode).to.equal('no_address');
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('answers 502 unreachable when the site is down or fails', async () => {
+      const down = await route('trial/start', { email: 'admin@example.com' });
+      expect(down.status).to.equal(502);
+      expect(down.json.reasonCode).to.equal('unreachable');
+      process.env[PROCUREMENT_API_URL_ENV] = 'http://127.0.0.1:9/';
+      const closed = await route('trial/start', { email: 'admin@example.com' });
+      expect(closed.status).to.equal(502);
+      expect(closed.json.reasonCode).to.equal('unreachable');
+    });
+  });
+
+  describe('trial/verify', () => {
+    it('installs the trial key the code unlocks, given as JSON text', async () => {
+      replies['trial/verify'] = {
+        status: 200,
+        body: {
+          licenseKey: JSON.stringify(signed()),
+          expiresAt: 'x',
+        },
+      };
+      const answer = await route('trial/verify', {
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.status).to.equal(200);
+      expect(calls[0]?.body).to.deep.equal({
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.json).to.include({ installed: true });
+      expect(answer.json.status).to.include({ status: 'active' });
+      expect(answer.json.status.license).to.include({ type: 'trial' });
+      expect(answer.text).to.not.include(signed().signature);
+    });
+
+    it('installs a key given as the parsed file too', async () => {
+      replies['trial/verify'] = {
+        status: 200,
+        body: { licenseKey: signed(), expiresAt: 'x' },
+      };
+      const answer = await route('trial/verify', {
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.json).to.include({ installed: true });
+    });
+
+    for (const reason of ['wrong_code', 'expired', 'too_many_tries']) {
+      it(`passes on a 400 ${reason}`, async () => {
+        replies['trial/verify'] = {
+          status: 400,
+          body: { reason, message: 'Plain words.' },
+        };
+        const answer = await route('trial/verify', {
+          requestId: 'req_1',
+          code: '000000',
+        });
+        expect(answer.status).to.equal(400);
+        expect(answer.json.reasonCode).to.equal(reason);
+        expect(await store.read(LICENSE_FILES_KEY)).to.equal(null);
+      });
+    }
+
+    it('refuses a code that is not six digits without calling the site', async () => {
+      for (const code of ['12345', '1234567', 'abcdef', 123456]) {
+        const answer = await route('trial/verify', {
+          requestId: 'req_1',
+          code,
+        });
+        expect(answer.status).to.equal(400);
+      }
+      expect(
+        (await route('trial/verify', { requestId: 'a b', code: '123456' }))
+          .status,
+      ).to.equal(400);
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('refuses a key that fails verification and stores nothing', async () => {
+      replies['trial/verify'] = {
+        status: 200,
+        body: { licenseKey: signed({}, otherKey), expiresAt: 'x' },
+      };
+      const answer = await route('trial/verify', {
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.status).to.equal(400);
+      expect(answer.json.code).to.equal('HTTP_LICENSE_BAD_SIGNATURE');
+      expect(await store.read(LICENSE_FILES_KEY)).to.equal(null);
+    });
+  });
+
+  describe('quote', () => {
+    const offer = {
+      seats: 5,
+      chargedSeats: 10,
+      unlimited: false,
+      listCents: 500000,
+      discountCents: 150000,
+      totalCents: 350000,
+      currency: 'usd',
+      launchOffer: true,
+    };
+
+    it('sends the seats and address, and the grace end while the upgrade grace runs', async () => {
+      replies.quote = { status: 200, body: offer };
+      const answer = await route('quote', { seats: 5 });
+      expect(answer.json).to.deep.equal(offer);
+      expect(calls[0]?.body).to.deep.equal({ seats: 5, installUrl: ADDRESS });
+      const upgradedAt = new Date(Date.now() - DAY_MS).toISOString();
+      await store.write(UPGRADE_KEY, { upgradedAt, affected: true });
+      await route('quote', { seats: 5 });
+      expect(calls[1]?.body.graceEndsAt).to.be.a('string');
+    });
+
+    it('refuses seats that are not a positive whole number', async () => {
+      for (const seats of [0, -1, 1.5, '10', 100_001]) {
+        expect((await route('quote', { seats })).status).to.equal(400);
+      }
+      expect(calls).to.deep.equal([]);
+    });
+  });
+
+  describe('checkout and claim', () => {
+    const startCheckout = async () => {
+      replies.checkout = {
+        status: 200,
+        body: {
+          checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_test_1',
+          claimToken: CLAIM_TOKEN,
+        },
+      };
+      return route('checkout', { email: 'buyer@example.com', seats: 25 });
+    };
+
+    it('keeps the claim token here and gives the browser only the checkout address', async () => {
+      const answer = await startCheckout();
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal({
+        checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_test_1',
+      });
+      expect(answer.text).to.not.include(CLAIM_TOKEN);
+      expect(calls[0]?.body).to.include({
+        email: 'buyer@example.com',
+        seats: 25,
+        installUrl: ADDRESS,
+        returnUrl: `${ADDRESS}/workspace/license`,
+      });
+      expect(calls[0]?.body.installId).to.match(UUID);
+      const kept = (await store.read(CHECKOUT_KEY)) as Record<string, string>;
+      expect(kept.claimToken).to.equal(CLAIM_TOKEN);
+      expect(Date.parse(kept.startedAt)).to.be.closeTo(Date.now(), 60_000);
+    });
+
+    it('passes on a 409 for a second purchase and a 422 for a loopback address', async () => {
+      for (const [status, reason] of [
+        [409, 'already_purchased'],
+        [422, 'loopback_address'],
+      ] as const) {
+        replies.checkout = { status, body: { reason, message: 'Words.' } };
+        const answer = await route('checkout', {
+          email: 'buyer@example.com',
+          seats: 25,
+        });
+        expect(answer.status).to.equal(status);
+        expect(answer.json.reasonCode).to.equal(reason);
+      }
+      expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+    });
+
+    it('refuses a checkout address that is not https', async () => {
+      replies.checkout = {
+        status: 200,
+        body: { checkoutUrl: 'javascript:alert(1)', claimToken: CLAIM_TOKEN },
+      };
+      const answer = await route('checkout', {
+        email: 'buyer@example.com',
+        seats: 25,
+      });
+      expect(answer.status).to.equal(502);
+      expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+    });
+
+    it('answers pending while Stripe has not confirmed payment, and keeps the checkout', async () => {
+      await startCheckout();
+      replies.claim = { status: 200, body: { status: 'pending' } };
+      const answer = await route('checkout/claim', { sessionId: 'cs_test_1' });
+      expect(answer.json).to.deep.equal({ claim: 'pending' });
+      expect(calls[1]?.body).to.deep.equal({
+        sessionId: 'cs_test_1',
+        claimToken: CLAIM_TOKEN,
+      });
+      expect(await store.read(CHECKOUT_KEY)).to.not.equal(null);
+    });
+
+    it('installs the issued pro key and forgets the checkout', async () => {
+      await startCheckout();
+      replies.claim = {
+        status: 200,
+        body: {
+          status: 'issued',
+          licenseKey: JSON.stringify(
+            signed({ type: 'pro', seats: 25, url: ADDRESS }),
+          ),
+        },
+      };
+      const answer = await route('checkout/claim', { sessionId: 'cs_test_1' });
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.include({ claim: 'issued', installed: true });
+      expect(answer.json.status.license).to.include({ type: 'pro', seats: 25 });
+      expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+    });
+
+    it('refuses an issued key that fails verification and keeps nothing installed', async () => {
+      await startCheckout();
+      replies.claim = {
+        status: 200,
+        body: {
+          status: 'issued',
+          licenseKey: signed({ type: 'pro', url: ADDRESS }, otherKey),
+        },
+      };
+      const answer = await route('checkout/claim', { sessionId: 'cs_test_1' });
+      expect(answer.status).to.equal(400);
+      expect(answer.json.code).to.equal('HTTP_LICENSE_BAD_SIGNATURE');
+      expect(await store.read(LICENSE_FILES_KEY)).to.equal(null);
+    });
+
+    it('passes on a 404 when the session and token do not match', async () => {
+      await startCheckout();
+      replies.claim = {
+        status: 404,
+        body: { reason: 'not_found', message: 'No such purchase.' },
+      };
+      const answer = await route('checkout/claim', { sessionId: 'cs_other' });
+      expect(answer.status).to.equal(404);
+      expect(answer.json.reasonCode).to.equal('not_found');
+    });
+
+    it('answers no_checkout, without calling the site, when no purchase was started here', async () => {
+      const answer = await route('checkout/claim', { sessionId: 'cs_test_1' });
+      expect(answer.status).to.equal(404);
+      expect(answer.json.reasonCode).to.equal('no_checkout');
+      expect(calls).to.deep.equal([]);
+    });
+  });
+
+  it('refuses anyone who is not an admin, on every route, without calling the site', async () => {
+    caller = { userId: 'member', orgId: 'org' };
+    for (const [path, body] of [
+      ['trial/start', { email: 'admin@example.com' }],
+      ['trial/verify', { requestId: 'req_1', code: '123456' }],
+      ['quote', { seats: 10 }],
+      ['checkout', { email: 'admin@example.com', seats: 10 }],
+      ['checkout/claim', { sessionId: 'cs_test_1' }],
+    ] as const) {
+      expect((await route(path, body)).status, path).to.equal(403);
+    }
+    expect(calls).to.deep.equal([]);
+    expect(store.data.size).to.equal(0);
+  });
+});

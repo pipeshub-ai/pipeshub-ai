@@ -57,8 +57,17 @@ import {
   type SeatLimit,
 } from './license-seats';
 import {
+  claimCheckout,
+  forgetCheckout,
+  quote,
+  startCheckout,
+  startTrial,
+  verifyTrial,
+} from './license-procurement';
+import {
   installLicense,
   licenseStatus,
+  type InstallResult,
   publishPermissionSync,
   type LicenseStatusView,
   type LicenseStore,
@@ -381,32 +390,57 @@ export function createLicenseRouter(
       }
     },
   );
-  // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
-  router.post(
-    '/',
-    ...admin,
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const result = await installLicense(
-          licenseStore,
-          (req.body as { license?: unknown } | undefined)?.license,
-        );
-        if (result.installed) {
-          logger.info('License installed', {
-            licenseId: result.status.license?.licenseId,
-            status: result.status.status,
-            permissionSync: result.status.permissionSync,
-          });
+  /** Installs a key file and answers with the install result; the key itself is never logged. */
+  const install = async (
+    license: unknown,
+    from: string,
+  ): Promise<InstallResult> => {
+    const result = await installLicense(licenseStore, license);
+    if (result.installed) {
+      logger.info('License installed', {
+        from,
+        licenseId: result.status.license?.licenseId,
+        status: result.status.status,
+        permissionSync: result.status.permissionSync,
+      });
+    }
+    return { ...result, status: await withSeats(licenseStore, result.status) };
+  };
+  const adminPost = (
+    path: string,
+    handle: (body: unknown) => Promise<unknown>,
+  ): void => {
+    router.post(
+      path,
+      ...admin,
+      async (req: Request, res: Response, next: NextFunction) => {
+        try {
+          res.json(await handle(req.body));
+        } catch (error) {
+          next(error);
         }
-        res.json({
-          ...result,
-          status: await withSeats(licenseStore, result.status),
-        });
-      } catch (error) {
-        next(error);
-      }
-    },
+      },
+    );
+  };
+  // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
+  adminPost('/', (body) =>
+    install((body as { license?: unknown } | undefined)?.license, 'paste'),
   );
+  // The procurement site, server to server, only when an admin presses Start trial or Buy.
+  adminPost('/trial/start', (body) => startTrial(licenseStore, body));
+  adminPost('/trial/verify', async (body) =>
+    install(await verifyTrial(body), 'trial'),
+  );
+  adminPost('/quote', (body) => quote(licenseStore, body));
+  adminPost('/checkout', (body) => startCheckout(licenseStore, body));
+  adminPost('/checkout/claim', async (body) => {
+    const claimed = await claimCheckout(licenseStore, body);
+    // `claim`, not `status`: the install result's `status` is the licence view.
+    if (claimed.status === 'pending') return { claim: 'pending' };
+    const result = await install(claimed.key, 'purchase');
+    await forgetCheckout(licenseStore);
+    return { claim: 'issued', ...result };
+  });
   return router;
 }
 

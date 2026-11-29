@@ -31,3 +31,19 @@ export interface InstallResult {
   alreadyInstalled: boolean;
   status: LicenseStatusView;
 }
+
+/** What POST /api/v1/license/quote answers: the procurement site's list price. */
+export interface Quote {
+  seats: number;
+  /** At least the 10-user minimum. */
+  chargedSeats: number;
+  unlimited: boolean;
+  listCents: number;
+  discountCents: number;
+  totalCents: number;
+  currency: string;
+  launchOffer: boolean;
+}
+
+/** `pending` until Stripe confirms payment; `issued` carries the install result. */
+export type CheckoutClaim = { claim: 'pending' } | ({ claim: 'issued' } & InstallResult);

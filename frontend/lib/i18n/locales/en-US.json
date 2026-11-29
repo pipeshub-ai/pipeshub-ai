@@ -5964,7 +5964,48 @@
         "generic": "The license key couldn't be installed. Try again."
       },
       "startsOn": "This key starts on {{date}}.",
-      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back when its next full sync finishes."
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back when its next full sync finishes.",
+      "procurement": {
+        "trialTitle": "Free 14-day trial",
+        "trialDescription": "Try every feature, including permission sync, for up to 100 users. No card needed. We email you a code to confirm your address.",
+        "startTrial": "Start 14-day trial",
+        "emailLabel": "Work email",
+        "sendCode": "Send code",
+        "codeSent": "We sent a 6-digit code to {{email}}. It works for 10 minutes.",
+        "codeLabel": "6-digit code",
+        "verify": "Verify and install",
+        "cancel": "Cancel",
+        "trialInstalled": "Trial key installed",
+        "buyTitle": "Buy a license",
+        "buyDescription": "One year, paid by card or invoice. The key is installed here as soon as the payment is confirmed.",
+        "buy": "Buy",
+        "seatsLabel": "Number of users",
+        "getQuote": "See price",
+        "quoteTotal": "Total for one year: {{total}}",
+        "quoteMinimum": "The minimum purchase is {{seats}} users, so the price covers {{seats}}.",
+        "quoteUnlimited": "Covers unlimited users.",
+        "quoteDiscount": "Includes the launch offer: {{amount}} off the list price of {{list}}.",
+        "billingEmailLabel": "Email for the receipt and the key",
+        "continueToPayment": "Continue to payment",
+        "claiming": "Installing the key you bought…",
+        "pending": "Waiting for payment. The key will also arrive by email, and you can paste it below when it does.",
+        "checkAgain": "Check again",
+        "purchaseInstalled": "License key installed. Thank you for your purchase.",
+        "cancelled": "Payment cancelled. Nothing was charged.",
+        "errors": {
+          "domain_used": "Your company has already had a trial. Buy a license, or contact PipesHub if you need more time.",
+          "email_used": "This email address has already had a trial.",
+          "install_used": "This installation has already had a trial.",
+          "install_licensed": "This installation already has a license key, so it can't start a trial.",
+          "wrong_code": "That code isn't right. Check the email and try again.",
+          "expired": "This code has expired. Send a new one.",
+          "too_many_tries": "Too many wrong codes. Send a new one.",
+          "unreachable": "The license site couldn't be reached from this server. Get a key on the website instead and paste it below.",
+          "no_address": "Set FRONTEND_PUBLIC_URL to the web address your users open, then restart, before starting a trial or buying.",
+          "no_checkout": "No purchase was started from this installation. If you paid, the key will arrive by email; paste it below.",
+          "generic": "Something went wrong. Try again."
+        }
+      }
     }
   },
   "filePreview": {

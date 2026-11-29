@@ -1,7 +1,7 @@
 import { isAxiosError } from 'axios';
 import { apiClient } from '@/lib/api';
 import type { ProcessedError } from '@/lib/api';
-import type { InstallResult, LicenseStatusView } from './types';
+import type { CheckoutClaim, InstallResult, LicenseStatusView, Quote } from './types';
 
 const LICENSE_URL = '/api/v1/license';
 
@@ -50,6 +50,52 @@ export const LicenseApi = {
     );
     return data;
   },
+
+  /** POST /api/v1/license/trial/start — the procurement site emails a 6-digit code. */
+  async startTrial(email: string): Promise<{ requestId: string; expiresAt: string }> {
+    const { data } = await apiClient.post<{ requestId: string; expiresAt: string }>(
+      `${LICENSE_URL}/trial/start`,
+      { email },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /** POST /api/v1/license/trial/verify — checks the code and installs the trial key. */
+  async verifyTrial(requestId: string, code: string): Promise<InstallResult> {
+    const { data } = await apiClient.post<InstallResult>(
+      `${LICENSE_URL}/trial/verify`,
+      { requestId, code },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /** POST /api/v1/license/quote — the list price for a number of users. */
+  async quote(seats: number): Promise<Quote> {
+    const { data } = await apiClient.post<Quote>(`${LICENSE_URL}/quote`, { seats }, { suppressErrorToast: true });
+    return data;
+  },
+
+  /** POST /api/v1/license/checkout — the Stripe checkout address to send the browser to. */
+  async checkout(email: string, seats: number): Promise<{ checkoutUrl: string }> {
+    const { data } = await apiClient.post<{ checkoutUrl: string }>(
+      `${LICENSE_URL}/checkout`,
+      { email, seats },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /** POST /api/v1/license/checkout/claim — installs the purchased key once Stripe has confirmed payment. */
+  async claim(sessionId: string): Promise<CheckoutClaim> {
+    const { data } = await apiClient.post<CheckoutClaim>(
+      `${LICENSE_URL}/checkout/claim`,
+      { sessionId },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
 };
 
 /** The backend's reason for refusing a key (`LICENSE_BAD_SIGNATURE` and so on), or null. */
@@ -58,4 +104,12 @@ export function licenseErrorReason(error: unknown): string | null {
   if (!isAxiosError(original)) return null;
   const code = (original.response?.data as { error?: { code?: unknown } } | undefined)?.error?.code;
   return typeof code === 'string' ? code.replace(/^HTTP_/, '') : null;
+}
+
+/** Why the procurement site (or the install, on its way there) refused: `wrong_code`, `domain_used` and so on, or null. */
+export function procurementReason(error: unknown): string | null {
+  const original = (error as ProcessedError | null)?.originalError;
+  if (!isAxiosError(original)) return null;
+  const reason = (original.response?.data as { error?: { reasonCode?: unknown } } | undefined)?.error?.reasonCode;
+  return typeof reason === 'string' ? reason : null;
 }

@@ -41,6 +41,26 @@ export function installErrorMessage(t: TFunction, reason: string | null, serverM
   }
 }
 
+/** Reasons the procurement site (or the install on its way there) gives that the page words itself. */
+const PROCUREMENT_REASONS = new Set([
+  'domain_used',
+  'email_used',
+  'install_used',
+  'install_licensed',
+  'wrong_code',
+  'expired',
+  'too_many_tries',
+  'unreachable',
+  'no_address',
+  'no_checkout',
+]);
+
+/** Plain words for a refused trial or purchase; the site's own sentence for reasons not worded here. */
+export function procurementErrorMessage(t: TFunction, reason: string | null, serverMessage: string): string {
+  if (reason && PROCUREMENT_REASONS.has(reason)) return t(`workspace.license.procurement.errors.${reason}`);
+  return serverMessage || t('workspace.license.procurement.errors.generic');
+}
+
 const isFuture = (iso: string | null | undefined): iso is string =>
   !!iso && Date.parse(iso) > Date.now();
 

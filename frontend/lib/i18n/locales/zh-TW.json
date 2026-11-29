@@ -5923,7 +5923,48 @@
         "generic": "無法安裝授權金鑰。請再試一次。"
       },
       "startsOn": "此金鑰將於 {{date}} 生效。",
-      "keyLacksPermissionSync": "此金鑰不包含權限同步。從資料來源複製存取權限的全公司連接器僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，每個連接器的下一次完整同步完成時，其存取權限就會恢復。"
+      "keyLacksPermissionSync": "此金鑰不包含權限同步。從資料來源複製存取權限的全公司連接器僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，每個連接器的下一次完整同步完成時，其存取權限就會恢復。",
+      "procurement": {
+        "trialTitle": "免費試用 14 天",
+        "trialDescription": "為最多 100 位使用者試用所有功能，包括權限同步。無需信用卡。我們會透過電子郵件傳送驗證碼以確認您的地址。",
+        "startTrial": "開始 14 天試用",
+        "emailLabel": "工作電子郵件",
+        "sendCode": "傳送驗證碼",
+        "codeSent": "我們已將 6 位數驗證碼傳送至 {{email}}，10 分鐘內有效。",
+        "codeLabel": "6 位數驗證碼",
+        "verify": "驗證並安裝",
+        "cancel": "取消",
+        "trialInstalled": "試用金鑰已安裝",
+        "buyTitle": "購買授權",
+        "buyDescription": "為期一年，可用信用卡或發票付款。付款確認後，金鑰會立即安裝在這裡。",
+        "buy": "購買",
+        "seatsLabel": "使用者人數",
+        "getQuote": "查看價格",
+        "quoteTotal": "一年總計：{{total}}",
+        "quoteMinimum": "最低購買 {{seats}} 位使用者，因此價格以 {{seats}} 位計算。",
+        "quoteUnlimited": "不限使用者人數。",
+        "quoteDiscount": "含上市優惠：以定價 {{list}} 折抵 {{amount}}。",
+        "billingEmailLabel": "接收收據和金鑰的電子郵件",
+        "continueToPayment": "繼續付款",
+        "claiming": "正在安裝您購買的金鑰…",
+        "pending": "正在等待付款。金鑰也會透過電子郵件寄送，收到後可貼到下方。",
+        "checkAgain": "再次檢查",
+        "purchaseInstalled": "授權金鑰已安裝。感謝您的購買。",
+        "cancelled": "付款已取消，未收取任何費用。",
+        "errors": {
+          "domain_used": "貴公司已使用過試用。請購買授權，如需更多時間請聯絡 PipesHub。",
+          "email_used": "此電子郵件地址已使用過試用。",
+          "install_used": "此安裝已使用過試用。",
+          "install_licensed": "此安裝已有授權金鑰，因此無法開始試用。",
+          "wrong_code": "驗證碼不正確。請檢查電子郵件後再試一次。",
+          "expired": "驗證碼已過期。請重新傳送。",
+          "too_many_tries": "錯誤次數過多。請重新傳送驗證碼。",
+          "unreachable": "此伺服器無法連線至授權網站。請改從網站取得金鑰並貼到下方。",
+          "no_address": "開始試用或購買前，請將 FRONTEND_PUBLIC_URL 設為使用者開啟的網址，然後重新啟動。",
+          "no_checkout": "此安裝未發起任何購買。若已付款，金鑰會透過電子郵件寄送；請將其貼到下方。",
+          "generic": "發生錯誤。請再試一次。"
+        }
+      }
     }
   },
   "filePreview": {
