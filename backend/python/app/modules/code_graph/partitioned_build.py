@@ -233,6 +233,22 @@ async def build_partitioned_edges(
         learn_fact_bytes(records)
         return {r for r in records if file_bytes(r) > limit}
 
+    def prefetch_for(work: list[tuple[str, dict]], records: set[str]) -> None:
+        """Warm the cache for a unit in a few batched queries: the unit's own blocks, the names its facts refer to, and
+        the blocks defining those names (what the resolution ladder will otherwise read one lookup at a time)."""
+        if scratch is None:
+            return
+        own = [b for r in records for b in index.blocks_by_record.get(r, ())]
+        names = {f.get("toName") for _, f in work if f.get("toName")}
+        index.by_name.prefetch(names)
+        candidates = [b for n in names for b in index.by_name.get(n, ())][:200_000]
+        for table in (index.rows, index.file_by_block, index.record_by_block, index.family_by_block,
+                      index.callable_blocks, index.type_blocks):
+            table.prefetch(own + candidates)
+        by_record = {index.record_by_block.get(b) for b in candidates} - {None}
+        index.blocks_by_record.prefetch(by_record)
+        index.file_by_record.prefetch(by_record)
+
     def restore(keep: dict[str, object]) -> None:
         for block_id, row in keep.items():
             index.rows[block_id] = row
@@ -344,6 +360,7 @@ async def build_partitioned_edges(
         build_id = build_id or b.build_id
         b.build_id = build_id
         work = _work(index, part)
+        prefetch_for(work, part)
         b.result = result
 
         def resolve(b=b, work=work, part=part) -> list:

@@ -183,7 +183,7 @@ class _Overhead:
     def wants(self, value: Any) -> bool:
         """Whether this value is a sample: only sampled values are pickled and measured; the rest are sized by the ratio."""
         self._n += 1
-        return self._n % 16 == 1
+        return self._n % (16 if self._n < 4096 else 256) == 1     # the ratio settles; then sample rarely
 
     def size(self, value: Any, pickled: int) -> int:
         if pickled:
@@ -226,12 +226,15 @@ class SpillDict(MutableMapping):
         self._cache[key] = (value, size)
         self._used += size
         self._absent.pop(key, None)
-        while self._used > self._cap and len(self._cache) > 1:
+        if self._used > self._cap:
+            # Evict a tenth of the budget at once: the writes of the evicted entries go out in one batch, not one per entry.
             if self._dirty:
                 self.flush()        # an entry leaves the cache only once it is on disk
-            _, (_, s) = self._cache.popitem(last=False)
-            self._used -= s
-            self._evicted = True
+            target = self._cap * 0.9
+            while self._used > target and len(self._cache) > 1:
+                _, (_, s) = self._cache.popitem(last=False)
+                self._used -= s
+                self._evicted = True
 
     def _disk(self, key: str) -> Any:
         with self._s.lock:
@@ -325,6 +328,30 @@ class SpillDict(MutableMapping):
         for key in list(self):
             yield self[key]
 
+    def prefetch(self, keys) -> None:  # noqa: ANN001
+        """Read these keys from disk in a few queries instead of one by one when the ladder asks for them."""
+        if not self._evicted:
+            return
+        want = []
+        for key in keys:
+            enc = _enc(key)
+            if enc not in self._cache and enc not in self._absent:
+                want.append(enc)
+        for start in range(0, len(want), 500):
+            chunk = want[start:start + 500]
+            with self._s.lock:
+                rows = self._s.db.execute(
+                    f"SELECT k, v FROM {self._t} WHERE k IN ({','.join('?' * len(chunk))})", chunk).fetchall()
+            found = set()
+            for k, v in rows:
+                value = pickle.loads(v)[1]  # noqa: S301 -- our own scratch file
+                found.add(k)
+                self.faults += 1
+                self._remember(k, value, self._overhead.size(value, 0))
+            for k in chunk:
+                if k not in found:
+                    self._note_absent(k)
+
     def append(self, key: str, item: Any) -> None:
         """``d[key]`` is a list; add ``item`` to it (creating it)."""
         current = self.get(key)
@@ -369,6 +396,30 @@ class SpillMulti(SpillDict):
         with self._s.lock:
             self._s.db.executemany(f"INSERT INTO {self._t} VALUES(?,?)", rows)
             self._s.wrote(len(rows))
+
+    def prefetch(self, keys) -> None:  # noqa: ANN001
+        want = []
+        for key in keys:
+            enc = _enc(key)
+            if enc not in self._cache and enc not in self._absent:
+                want.append(enc)
+        if not want:
+            return
+        self.flush()
+        for start in range(0, len(want), 500):
+            chunk = want[start:start + 500]
+            with self._s.lock:
+                rows = self._s.db.execute(
+                    f"SELECT k, v FROM {self._t} WHERE k IN ({','.join('?' * len(chunk))}) ORDER BY rowid", chunk).fetchall()
+            grouped: dict[str, list] = {}
+            for k, v in rows:
+                grouped.setdefault(k, []).append(v)
+            for k in chunk:
+                if k in grouped:
+                    self.faults += 1
+                    self._remember(k, grouped[k], sum(len(v) + 56 for v in grouped[k]) + 200)
+                else:
+                    self._note_absent(k)
 
     def append(self, key: Any, item: Any) -> None:
         key = _enc(key)
@@ -472,6 +523,9 @@ class SpillSet(MutableSet):
     def update(self, keys) -> None:  # noqa: ANN001
         for key in keys:
             self.add(key)
+
+    def prefetch(self, keys) -> None:  # noqa: ANN001
+        self._d.prefetch(keys)
 
     def difference_update(self, keys) -> None:  # noqa: ANN001
         for key in list(keys):
