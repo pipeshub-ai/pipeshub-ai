@@ -527,8 +527,8 @@ def build_file_record(file: Mapping[str, object], directory: Directory, connecto
         record_type=RecordType.FILE,
         record_group_type=RecordGroupType.FILE_SHARE,
         external_record_id=record_external_id,
-        # Replacing a file's content in HubSpot moves updatedAt; nothing finer is exposed.
-        external_revision_id=str(updated or ""),
+        # The content checksum when HubSpot sends one, so a rename does not re-index; else the update time.
+        external_revision_id=f"md5:{file['file_md5']}" if file.get("file_md5") else f"updated:{updated or ''}",
         external_record_group_id=FILES_GROUP_ID,
         version=0,
         origin=OriginTypes.CONNECTOR,
