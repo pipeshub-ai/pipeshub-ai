@@ -199,6 +199,12 @@ def _over_idle_mib(result: dict[str, Any]) -> float | None:
 _REP = re.compile(r"-r(\d+)$")
 
 
+def _size_key(size_mib: float) -> float:
+    """A cell's size as the per-size summaries group it: exact (to the byte), so two files that round to the same
+    tenth of a MiB stay two sizes there, as they are two points of the fit."""
+    return round(size_mib, 6)
+
+
 def fit(directory: Path) -> dict[str, Any]:
     """Per type and copy count: b (MiB of anon per MiB of file) per replicate, with median and range."""
     cells: dict[tuple[str, int], dict[int, list[tuple[float, float, float]]]] = {}
@@ -232,7 +238,7 @@ def fit(directory: Path) -> dict[str, Any]:
             (size_mib, peak, over_anon))
         if isinstance(data.get("cgroup_memory_peak_mib"), (int, float)):
             kernel_peaks.setdefault((data["type"], int(data.get("copies") or 1)), {}).setdefault(
-                round(size_mib, 1), []).append(float(data["cgroup_memory_peak_mib"]))
+                _size_key(size_mib), []).append(float(data["cgroup_memory_peak_mib"]))
         sources.setdefault((data["type"], int(data.get("copies") or 1)), set()).add(anon_source(data) or "")
     out: dict[str, Any] = {
         "unit": "MiB anon per MiB of file",
@@ -253,7 +259,7 @@ def fit(directory: Path) -> dict[str, Any]:
                 bs_over.append(g["b"])
         for pts in by_rep.values():
             for x, y, z in pts:
-                per_size.setdefault(round(x, 1), []).append((y, z))
+                per_size.setdefault(_size_key(x), []).append((y, z))
         out["fits"][f"{kind}/copies={copies}"] = {
             # Best first: outer_cg_anon (outside the process), cg_anon, pss_anon. A mix means runs measured differently.
             "anon_source": sorted(sources[(kind, copies)]),

@@ -383,3 +383,40 @@ def test_a_pool_trial_that_fell_back_to_a_thread_is_not_counted_as_the_worker(tm
     out = abandon_probe.stats(rows)
     assert out["in_thread"] == 1 and out["abandoned_work_s"]["n"] == 1.0
 
+
+
+def test_thread_fallback_trials_are_kept_out_of_the_pool_worker_figures() -> None:
+    """A trial the pool ran in a thread does not enforce the timeout: its lateness is reported under its own key."""
+    from tests.perf.parse_bench import abandon_probe
+
+    rows = [{"caller_late_s": 0.08, "abandoned_work_s": 0.03}, {"caller_late_s": 0.09, "abandoned_work_s": 0.02},
+            {"caller_late_s": 9.0, "in_thread": True}]
+    out = abandon_probe.pool_stats(rows)
+    assert out["pool_worker"]["trials"] == 2 and out["pool_worker"]["caller_late_s"]["max"] == 0.09
+    assert out["pool_fallback_thread"]["trials"] == 1 and out["pool_fallback_thread"]["caller_late_s"]["max"] == 9.0
+    assert "pool_fallback_thread" not in abandon_probe.pool_stats(rows[:2])
+
+
+def test_a_pool_trial_without_a_valid_heartbeat_is_unobserved_not_zero_work() -> None:
+    from tests.perf.parse_bench import abandon_probe
+
+    t0 = 100.0
+    for last, pid in ((0.0, None), (0.0, 4242), (105.0, None)):
+        row = abandon_probe.pool_row(t0, t0 + 2.1, last, pid)
+        assert row.get("unobserved") is True and "abandoned_work_s" not in row, (last, pid)
+    worker = abandon_probe.pool_row(t0, t0 + 2.1, 102.5, 4242)
+    assert worker["abandoned_work_s"] == pytest.approx(0.5)
+
+
+def test_sizes_that_round_to_the_same_tenth_stay_two_sizes_in_the_summaries(tmp_path: Path) -> None:
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    for i, size in enumerate((1.21875, 1.234375, 30.0)):
+        result = _result("csv", size, 300 + 10 * size, 300)
+        result["cgroup_memory_peak_mib"] = 400 + 10 * size
+        (tmp_path / f"csv-{i}-c1-r0.json").write_text(json.dumps(result))
+    fit = spool_matrix.fit(tmp_path)["fits"]["csv/copies=1"]
+    assert len(fit["sizes_mib"]) == 3
+    assert len(fit["anon_peak_mib_by_size"]) == 3 and len(fit["kernel_peak_mib_by_size"]) == 3

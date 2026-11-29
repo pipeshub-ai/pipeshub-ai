@@ -66,11 +66,28 @@ async def pool_trial(tmp: str, i: int) -> dict[str, float]:
             raise RuntimeError(f"pool trial ended by {exc.cause}, not the deadline") from exc
     returned = time.time()
     await asyncio.sleep(0.6)
-    last, pid = heartbeat(hb)
+    return pool_row(t0, returned, *heartbeat(hb))
+
+
+def pool_row(t0: float, returned: float, last: float, pid: int | None) -> dict[str, Any]:
+    """One pool trial: the worker's figures, or why it has none."""
+    late = returned - t0 - DEADLINE_S
     if pid == os.getpid():
-        # The pool fell back to a thread in this process (no worker): not the pool worker's figure.
-        return {"caller_late_s": returned - t0 - DEADLINE_S, "in_thread": True}
-    return {"caller_late_s": returned - t0 - DEADLINE_S, "abandoned_work_s": max(0.0, last - (t0 + DEADLINE_S))}
+        # The pool fell back to a thread in this process (no worker): reported apart from the worker's figures.
+        return {"caller_late_s": late, "in_thread": True}
+    if pid is None or last <= 0.0:
+        # No valid heartbeat (stopped before its first, or mid-write): nothing was observed, not zero work.
+        return {"caller_late_s": late, "unobserved": True}
+    return {"caller_late_s": late, "abandoned_work_s": max(0.0, last - (t0 + DEADLINE_S))}
+
+
+def pool_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The worker's figures from worker trials only, and any thread fallback under its own key."""
+    out = {"pool_worker": stats([r for r in rows if not r.get("in_thread")])}
+    fallback = [r for r in rows if r.get("in_thread")]
+    if fallback:
+        out["pool_fallback_thread"] = stats(fallback)
+    return out
 
 
 async def thread_trial(tmp: str, i: int) -> dict[str, float]:
@@ -157,7 +174,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     governor, task = one_file.start_governor()
     result: dict[str, Any] = {"deadline_s": DEADLINE_S, "work_s": WORK_S}
     with tempfile.TemporaryDirectory() as tmp:
-        result["pool_worker"] = stats([await pool_trial(tmp, i) for i in range(args.n)])
+        result.update(pool_stats([await pool_trial(tmp, i) for i in range(args.n)]))
         result["thread"] = stats([await thread_trial(tmp, i) for i in range(min(args.n, args.thread_n))])
     http = await http_trials(args.n)
     result.update({k: stats(v) for k, v in http.items()})
