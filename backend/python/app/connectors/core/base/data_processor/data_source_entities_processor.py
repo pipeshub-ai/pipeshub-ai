@@ -577,6 +577,21 @@ class DataSourceEntitiesProcessor:
         RecordRelations.FOREIGN_KEY.value,
     ]
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """A subclass that replaces ``initialize`` without calling this one still reads the licence once it has
+        initialized, so the licence gate cannot be switched off by how a subclass sets itself up."""
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("initialize")
+        if own is None:
+            return
+
+        @functools.wraps(own)
+        async def initialize(self, *args: object, **kw: object) -> None:
+            self._reads_licence = True
+            await own(self, *args, **kw)
+
+        cls.initialize = initialize
+
     def __init__(self, logger, data_store_provider: DataStoreProvider, config_service: ConfigurationService) -> None:
         self.logger = logger
         self.data_store_provider: DataStoreProvider = data_store_provider

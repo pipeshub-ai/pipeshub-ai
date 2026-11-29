@@ -183,6 +183,23 @@ async def test_a_processor_not_yet_initialized_changes_nothing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subclass_that_replaces_initialize_still_reads_the_licence() -> None:
+    """A subclass whose own ``initialize`` never calls this one must not switch the gate off."""
+    ran = []
+
+    class OwnSetup(DataSourceEntitiesProcessor):
+        async def initialize(self, org_id=None, **kwargs) -> None:
+            ran.append(org_id)
+
+    proc, _ = _gate_processor(UNLICENSED, initialized=False)
+    proc.__class__ = OwnSetup
+    assert await proc.skips_permission_writes(CONNECTOR) is False  # not initialized yet
+    await proc.initialize("org-1")
+    assert ran == ["org-1"]
+    assert await proc.skips_permission_writes(CONNECTOR) is True
+
+
+@pytest.mark.asyncio
 async def test_a_licensed_install_reads_no_connector() -> None:
     proc, _ = _gate_processor(LICENSED)
     assert await proc.skips_permission_writes(CONNECTOR) is False
