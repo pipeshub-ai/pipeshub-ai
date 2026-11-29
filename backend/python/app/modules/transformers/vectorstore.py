@@ -1410,6 +1410,16 @@ def _bound_org() -> str | None:
         return None
 
 
+def _membership_walk_wanted(app: dict | None) -> bool:
+    """Whether a failed resync should arm a membership walk of ``app``: only one the backfill completed. A missing or clear
+    flag is a walk already pending, and an exhausted one was given up on."""
+    return bool(
+        app
+        and app.get(ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED) is True
+        and not app.get(ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED)
+    )
+
+
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
@@ -2374,18 +2384,28 @@ class VectorStore(Transformer):
             await mark_scope_stale(
                 self.vector_db_service, self.collection_locator, virtual_record_id, None if unavailable else self.logger,
             )
-            await self._request_membership_repair(record_id, virtual_record_id)
+            if not unavailable:
+                # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
+                # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
+                await self._request_membership_repair(record_id, virtual_record_id)
 
     async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
         """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
         finds from the graph: it picks up an app whose ``vectorMembershipBackfilled`` is clear. Best effort; a failure to
-        ask is logged once. Without a record id there is no connector to name, and the line above is all that is left."""
+        ask is logged once. Without a record id there is no connector to name, and the line above is all that is left.
+
+        Asked only of a connector the backfill finished: one whose flag is already clear has a walk pending, which this
+        record's VRID is part of, and one the backfill gave up on (``vectorMembershipBackfillExhausted``) waits for an
+        operator, so a run of failing records arms at most one walk rather than one after every pass."""
         if not record_id:
             return
         try:
             doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
             connector_id = (doc or {}).get("connectorId")
             if not connector_id:
+                return
+            app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+            if not _membership_walk_wanted(app):
                 return
             await self.graph_provider.update_node(
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED: False},
