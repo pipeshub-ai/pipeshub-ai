@@ -63,7 +63,21 @@ function client(port: number, leave: Leave, leaveAfter: number | Promise<unknown
   })
 }
 
-function gateway(connectorUrl: string, forwardDelayMs = 0) {
+// STREAM_FORWARD_DELAY_MS runs every case below with a proxy that reaches its upstream that much later, as a loaded host does.
+const FORWARD_DELAY_MS = Number(process.env.STREAM_FORWARD_DELAY_MS ?? 0)
+
+/** Resolves once the upstream has been asked ``n`` times (bounded): a client that leaves earlier leaves before its request reached the upstream. */
+async function asked(st: { requests: number }, n = 1, boundMs = 20000) {
+  const t = Date.now()
+  while (st.requests < n && Date.now() - t < boundMs) await tick(10)
+}
+/** Resolves once ``count`` is reached (bounded). */
+async function until(count: () => number, n: number, boundMs = 5000) {
+  const t = Date.now()
+  while (count() < n && Date.now() - t < boundMs) await tick(10)
+}
+
+function gateway(connectorUrl: string, forwardDelayMs = FORWARD_DELAY_MS) {
   const a = express()
   a.get(
     '/stream/:recordId',
@@ -152,9 +166,8 @@ describe('the record stream proxy when the client leaves', function () {
     const u = await up
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
     try {
-      const seen = await client(gw.port, 'before-headers', 150)
-      const t0 = Date.now()
-      while (st.closedAt.length === 0 && Date.now() - t0 < 3000) await tick(10)
+      const seen = await client(gw.port, 'before-headers', asked(st))
+      await until(() => st.closedAt.length, 1, 3000)
       const lag = (st.closedAt[0] ?? Infinity) - seen.leftAt
       console.log('before-headers: upstream closed', lag, 'ms after the client left; answered', st.answeredAt.length, 'errors', errorLines())
       expect(lag, 'upstream request closed long after the client left').to.be.lessThan(500)
@@ -209,8 +222,9 @@ describe('the record stream proxy when the client leaves', function () {
       const u = await up
       const gw = await gateway(`http://127.0.0.1:${u.port}`)
       try {
-        await client(gw.port, 'before-headers', 100)
-        await tick(900)
+        await client(gw.port, 'before-headers', asked(st))
+        await until(() => st.closedAt.length, 1)
+        await tick(500)      // past the upstream's own answer time: it must still answer nobody
         console.log(`leave-then-${status}: answered`, st.answeredAt.length, 'closed', st.closedAt.length, 'errors', errorLines())
         expect(gw.errors).to.deep.equal([])
         expect(unhandled).to.deep.equal([])
@@ -254,11 +268,8 @@ describe('the record stream proxy when the client leaves', function () {
       const u = await up
       const gw = await gateway(`http://127.0.0.1:${u.port}`, forwardDelayMs)
       try {
-        const asked = (async () => {
-          const t = Date.now()
-          while (st.requests < 100 && Date.now() - t < 20000) await tick(10)
-        })()
-        await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', asked)))
+        const allAsked = asked(st, 100)
+        await Promise.all(Array.from({ length: 100 }, () => client(gw.port, 'before-headers', allAsked)))
         const t0 = Date.now()
         while (st.closedAt.length < st.requests && Date.now() - t0 < 5000) await tick(20)
         console.log('100 leave: requests', st.requests, 'closed', st.closedAt.length, 'answered', st.answeredAt.length)
