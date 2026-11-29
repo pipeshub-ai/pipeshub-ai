@@ -291,9 +291,9 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
-One exception: the two paid features this repository ships itself, permission sync's readers and the licence check.
-Their code lives in named `ee/` directories here (listed under the edition guard below), and shared code may import
-from those directories and no other `ee/` directory.
+One exception: two paid features may live in this repository, permission sync's readers and the licence check.
+Their code goes in named `ee/` directories (listed under the edition guard below), and shared code may import from
+those directories and no other `ee/` directory.
 
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
@@ -326,8 +326,7 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
-The two paid features this repository ships, each in its own named `ee/` directory, are turned on by a licence
-key: permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
+Those two paid features, each in its own named `ee/` directory, are turned on by a licence key: permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
 `backend/python/tests/unit/ee/permission_sync/`) and the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
 tests in `backend/nodejs/apps/tests/ee/modules/license/`). The guard admits only these directories and imports that
 resolve into them (`OPEN_EE_ROOTS`), plus the `LICENSE` file at the top of each of those `ee/` directories. Every
@@ -335,7 +334,8 @@ other `ee/` path fails as before, and so does every other import of an `ee/` dir
 
 Code in these `ee/` directories is under the PipesHub Enterprise License (the `LICENSE` file in each), not Apache 2.0:
 it is free to develop, test, evaluate and prototype with, and production use needs a licence key. Each file there
-starts with a short header saying so. The root `NOTICE` explains the split. Contributions to it are accepted under the
+starts with a short header saying so, and the guard fails a file there without it: the header, not the folder, is what
+puts a file under that licence. The root `NOTICE` explains the split. Contributions to it are accepted under the
 [Contributor License Agreement](#contributor-license-agreement), like the rest of the repository.
 
 `scripts/edition_guard.py` keeps the repository neutral (CI: `.github/workflows/edition-guard.yml`). It fails a

@@ -21,8 +21,14 @@ MARKER = "LicenseRef-" + "PipesHub-Proprietary"
 PRIVATE = "pipeshub" + "ai-ee"
 
 
-def diff(path: str, *lines: str) -> str:
-    """A unified diff that adds ``lines`` to ``path`` from its first line."""
+HEADER = "# Licensed under the PipesHub Enterprise License."
+
+
+def diff(path: str, *lines: str, header: bool = True) -> str:
+    """A unified diff that adds ``lines`` to ``path`` from its first line. A new file in an open ee/ root starts with
+    the Enterprise License header, as real ones do, unless ``header`` is False."""
+    if header and edition_guard._open_ee_path(path) and not path.endswith("/LICENSE"):
+        lines = (HEADER, *lines)
     return f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)
 
 
@@ -231,6 +237,12 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.\" + \"harness\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{name}\")")),
             ("backend/python/app/x.py", ("mod = __import__(\"models\", globals(), None, [], 1)",)),
+            # Fully constant names resolve like literals, relative ones against their package.
+            (self.BRIDGE, ("import importlib", "m = importlib.import_module(\"..\" + \"harness\", \"app.ee.permission_sync\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"{'app.ee.harness'}\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.%s\" % \"harness\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.{}\".format(\"harness\"))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join([\"app\", \"ee\", \"harness\"]))")),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(self._errors(path, *lines)), 1, lines)
@@ -257,6 +269,7 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("mod = __import__(\"app.ee.permission_sync.zoom\")",),
             # A name with no constant start cannot be judged here.
             ("import importlib", "m = importlib.import_module(name)"),
+            ("import importlib", "m = importlib.import_module(\".\" + \"zoom\", __package__)"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(self._errors(self.BRIDGE, *lines), [])
@@ -287,6 +300,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const m = import(", "  `../billing/secret`", ");")),
             (self.BRIDGE, ("const m = import(", "  /* webpackChunkName: \"billing\" */", "  '../billing/secret'", ");")),
             (self.BRIDGE, ("const m = require(", "  // the billing module", "  '../billing/secret'", ");")),
+            (self.BRIDGE, ("const m = require(( '../billing/secret' ));",)),
+            (self.BRIDGE, ("const m = import(`../billing/${'secret'}`);",)),
+            ("backend/nodejs/apps/src/x.ts", ("const m = require('./' + 'ee/modules/billing/secret');",)),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
@@ -297,15 +313,17 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("import {", "  checkLicense,", "} from", "  './license-codec';"),
             ("const m = require ('../../../modules/auth/x');",),
             ("const m = import(", "  /* webpackChunkName: \"codec\" */", "  `./license-codec`", ");"),
+            ("const m = require('./license-' + 'codec');",),
+            ("const parts = Array.from(items);", "const m = import(`./${name}`);"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
 
     def test_the_error_is_at_the_first_added_line_of_the_import(self) -> None:
-        changed = f"+++ b/{self.BRIDGE}\n@@ -1,0 +2,1 @@\n+  '../billing/secret'\n"
-        source = "const m = require(\n  '../billing/secret'\n);\n"
+        changed = f"+++ b/{self.BRIDGE}\n@@ -2,0 +3,1 @@\n+  '../billing/secret'\n"
+        source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\n"
         (error,) = edition_guard.check([], changed, read=lambda _p: source).errors
-        self.assertTrue(error.startswith(f"{self.BRIDGE}:2:"), error)
+        self.assertTrue(error.startswith(f"{self.BRIDGE}:3:"), error)
 
 
 class Licence(unittest.TestCase):
@@ -556,3 +574,25 @@ class AdminSurfaces(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnterpriseHeader(unittest.TestCase):
+    """A file in an open ee/ root is under the Enterprise License because its header says so."""
+
+    ROOT_FILE = "backend/python/app/ee/permission_sync/box.py"
+
+    def test_a_file_without_the_header_fails(self) -> None:
+        (error,) = edition_guard.check([self.ROOT_FILE], diff(self.ROOT_FILE, "x = 1", header=False)).errors
+        self.assertIn("Enterprise License header", error)
+
+    def test_a_header_below_the_first_lines_fails(self) -> None:
+        lines = [*["# filler"] * edition_guard.HEADER_LINES, HEADER, "x = 1"]
+        self.assertEqual(len(edition_guard.check([self.ROOT_FILE], diff(self.ROOT_FILE, *lines, header=False)).errors), 1)
+
+    def test_a_file_with_the_header_and_the_licence_files_pass(self) -> None:
+        self.assertEqual(edition_guard.check([self.ROOT_FILE], diff(self.ROOT_FILE, "x = 1")).errors, [])
+        licence = "backend/python/app/ee/LICENSE"
+        self.assertEqual(edition_guard.check([licence], diff(licence, "PipesHub Enterprise License")).errors, [])
+
+    def test_shared_files_need_no_header(self) -> None:
+        self.assertEqual(edition_guard.check(["backend/python/app/x.py"], diff("backend/python/app/x.py", "x = 1")).errors, [])
