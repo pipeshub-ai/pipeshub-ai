@@ -151,8 +151,9 @@ so small installs never see one.
 
 ## Disk and io_uring
 
-Memory decides speed while the working set fits. Whatever does not fit, and
-every full-precision vector a query rescores, is read from disk, so the disk's
+Memory decides speed while the working set fits. A query that rescores reads the
+full-precision vectors it rescores, and whatever of them (or of anything else)
+is not in memory or in the page cache is read from disk, so the disk's
 random-read rate (IOPS) sets the floor once memory runs short.
 
 - **Disk class.** Qdrant recommends local SSDs with at least 50,000 IOPS for
@@ -172,11 +173,13 @@ random-read rate (IOPS) sets the floor once memory runs short.
   meant to sit in RAM keep using mmap
   ([Qdrant and io_uring](https://qdrant.tech/articles/io_uring/)). It helps only
   when reads actually reach the disk, most on a network disk with high latency.
-  Compose sets it from `QDRANT_IO_URING` (default `auto`; `disabled` turns it
-  off) and Helm sets it in `qdrant.env`. Qdrant 1.15 to 1.18 ignore the key, so
-  it takes effect once the bundled image is 1.19 or later. An empty or unknown
-  value stops Qdrant 1.20 at start (`enum IoUringMode does not have variant
-  constructor`).
+  Compose sets it from `QDRANT_IO_URING` (`auto` when unset or blank, through
+  the `:-auto` default; `disabled` turns it off) and Helm sets it in
+  `qdrant.env`. Qdrant 1.15 to 1.18 ignore the key, so it takes effect once the
+  bundled image is 1.19 or later. A value that reaches Qdrant empty or unknown
+  (for example an empty `QDRANT__STORAGE__PERFORMANCE__IO_URING` in Helm's
+  `qdrant.env`) stops Qdrant 1.20 at start (`enum IoUringMode does not have
+  variant constructor`).
 - **Seccomp.** Docker's default seccomp profile refuses `io_uring_setup`,
   `io_uring_enter` and `io_uring_register` (they fail with EPERM). Qdrant then
   falls back to mmap without a word: nothing in its log, even at trace level,
@@ -188,24 +191,37 @@ random-read rate (IOPS) sets the floor once memory runs short.
 - **Kubernetes.** Under `hardened`, the chart gives Qdrant `seccompProfile:
   RuntimeDefault`. The container runtime's default profile may refuse io_uring
   as Docker's does, and some node images turn it off in the kernel
-  (`/proc/sys/kernel/io_uring_disabled` set to 2). To allow it, copy the profile
-  above to each node under the kubelet's seccomp root (usually
-  `/var/lib/kubelet/seccomp/`) and set `qdrant.ioUring.localhostProfile:
-  qdrant-io-uring.json`. That applies the profile to the Qdrant container only
-  and keeps the rest of its hardened security context (chart README, "Qdrant
-  and io_uring").
-  `Unconfined` also works but removes every syscall filter; do not use it.
+  (`/proc/sys/kernel/io_uring_disabled` set to 2). To allow it, copy the chart's
+  profile for the node's architecture
+  (`deployment/helm/pipeshub-ai/seccomp/qdrant-io-uring-amd64.json` or `-arm64`)
+  to each node under the kubelet's seccomp root (usually
+  `/var/lib/kubelet/seccomp/`) and set `qdrant.ioUring.localhostProfile` to its
+  file name. These are the Compose profile in the OCI format the runtime reads
+  (containerd reads a `Localhost` profile as OCI JSON, which has no field for
+  Docker's per-capability and per-architecture conditions, so Docker's file
+  would allow more than it says). That applies the profile to the Qdrant
+  container only and keeps the rest of its hardened security context (chart
+  README, "Qdrant and io_uring"). A `qdrant.securityContext.seccompProfile` you
+  set yourself wins over `qdrant.ioUring.localhostProfile`: remove it, or set it
+  to `type: Localhost` with the same `localhostProfile` yourself.
+  `Unconfined` removes every syscall filter; do not use it. Neither it nor a
+  `Localhost` profile overrides the node's kernel setting: with
+  `kernel.io_uring_disabled` at 2 the kernel refuses every new ring.
 
 To check whether Qdrant uses io_uring, look for io_uring file descriptors in its
 process; their submission counters grow as searches read from disk:
 
 ```bash
 docker compose exec qdrant sh -c 'for f in /proc/[0-9]*/fd/*; do
-  case "$(readlink "$f")" in *io_uring*) grep -H SqHead "${f%/fd/*}/fdinfo/${f##*/}";; esac; done'
+  case "$(readlink "$f")" in *io_uring*)
+    echo "io_uring ring: $f $(grep -h SqHead "${f%/fd/*}/fdinfo/${f##*/}" 2>/dev/null)";; esac; done'
 ```
 
-No output means Qdrant reads through mmap: the image is older than 1.19, the
-setting is `disabled`, or the seccomp profile refuses io_uring.
+Each line is one ring, with its submission counter where the kernel reports one
+(Linux 5.15 does not show `SqHead`; the line is still printed). No line means no
+ring was open when you looked: most likely Qdrant reads through mmap (the image
+is older than 1.19, the setting is `disabled`, or seccomp or the kernel refuses
+io_uring), but it is not proof, so check again while searches run.
 
 ## Keeping the quantized vectors in RAM (`always_ram`)
 

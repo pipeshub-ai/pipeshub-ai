@@ -98,6 +98,12 @@ dl "$base_url/docker-compose.yml" "$DEST/docker-compose.yml" \
   || err "Failed to download docker-compose.yml (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
 dl "$base_url/install.sh" "$DEST/install.sh" \
   || err "Failed to download install.sh (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+# docker-compose.yml names files beside it that Compose reads when it creates a container (Qdrant's seccomp profile).
+for _file in seccomp/qdrant-io-uring.json; do
+  mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
+  dl "$base_url/$_file" "$DEST/$_file" \
+    || err "Failed to download $_file (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+done
 chmod +x "$DEST/install.sh"
 
 note "Launching installer..."
