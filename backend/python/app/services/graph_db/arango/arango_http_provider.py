@@ -26641,6 +26641,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FOR group IN 1..1 ANY principal_id {CollectionNames.BELONGS_TO.value}
                     // The user's organization is reached here too; orgGrants handles it, with the type check.
                     FILTER !IS_SAME_COLLECTION("{CollectionNames.ORGS.value}", group)
+                    FILTER (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))
                     FOR granted IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                         {granted_here}
                         RETURN granted._id
@@ -26652,6 +26653,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER IS_SAME_COLLECTION("{CollectionNames.GROUPS.value}", group)
                         OR IS_SAME_COLLECTION("{CollectionNames.ROLES.value}", group)
                         OR IS_SAME_COLLECTION("{CollectionNames.TEAMS.value}", group)
+                    FILTER ((IS_SAME_COLLECTION("teams", group) AND (@orgId != null AND group.orgId == @orgId)) OR ((IS_SAME_COLLECTION("groups", group) OR IS_SAME_COLLECTION("roles", group)) AND (@orgId != null AND (group.orgId == @orgId OR (NOT_NULL(group.orgId, "") == "" AND FIRST(FOR kh_pa IN apps FILTER kh_pa._key == group.connectorId RETURN kh_pa.orgId) == @orgId)))))
                     FOR granted IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                         {granted_here}
                         RETURN granted._id
@@ -26811,6 +26813,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "@users": CollectionNames.USERS.value,
+                "kbOrgId": org_id,
             }
 
             if kb_ids:
@@ -26848,6 +26851,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 FOR kb IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("apps", kb)
                     FILTER kb.type == @kb_type
+                    FILTER kb.orgId == @kbOrgId
                     {kb_filter_clause}
                 FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
                     FILTER IS_SAME_COLLECTION("records", record)
@@ -26866,6 +26870,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FILTER IS_SAME_COLLECTION("apps", kb)
                     FILTER kb.type == @kb_type
                     FILTER teamKbEdge.type == "TEAM"
+                    // Only a team and a collection of the request's organization count
+                    FILTER team.orgId == @kbOrgId AND kb.orgId == @kbOrgId
                     {kb_filter_clause}
                 FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
                     FILTER IS_SAME_COLLECTION("records", record)

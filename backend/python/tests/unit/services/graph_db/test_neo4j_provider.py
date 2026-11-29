@@ -3412,7 +3412,8 @@ class TestVirtualAccessAndRecordLookup:
         query = neo4j_provider.client.execute_query.await_args.args[0]
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
-        assert "WHERE (g:Group OR g:Role OR g:Teams)" in query
+        # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
+        assert "(g:Teams AND g.orgId = $orgId)" in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
@@ -3499,14 +3500,14 @@ class TestVirtualAccessAndRecordLookup:
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_excludes_hidden_by_default(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1")
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1")
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is False
 
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_includes_hidden_when_flagged(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1", include_hidden=True)
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1", include_hidden=True)
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is True
 

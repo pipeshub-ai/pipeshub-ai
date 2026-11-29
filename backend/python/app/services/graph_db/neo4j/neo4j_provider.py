@@ -9043,11 +9043,12 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     UNION
                     WITH userDoc
                     MATCH (userDoc)-[:BELONGS_TO]->(g:Group)-[:PERMISSION]->(granted)
+                    WHERE {cypher_group_or_role_of_org('g', '$orgId')}
                     RETURN granted
                     UNION
                     WITH userDoc
                     MATCH (userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)
-                    WHERE (g:Group OR g:Role OR g:Teams)
+                    WHERE {cypher_principal_of_org('g', '$orgId')}
                     RETURN granted
                     UNION
                     WITH userDoc
@@ -9142,9 +9143,9 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             # reaches its own hidden KB — is honoured as-is.
             kb_filter_clause = ""
             if kb_ids:
-                kb_filter_clause = " WHERE kb.id IN $kb_ids"
+                kb_filter_clause = " WHERE kb.orgId = $orgId AND kb.id IN $kb_ids"
             else:
-                kb_filter_clause = " WHERE coalesce(kb.isHidden, false) = false"
+                kb_filter_clause = " WHERE kb.orgId = $orgId AND coalesce(kb.isHidden, false) = false"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
@@ -9185,7 +9186,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
                 WHERE ute.type = "USER"
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
-                WHERE tke.type = "TEAM" {' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
+                // Only a team and a collection of the request's organization count
+                WHERE tke.type = "TEAM" AND team.orgId = $orgId AND kb.orgId = $orgId{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -9226,7 +9228,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return {}
 
     async def _get_accessible_kb_ids(
-        self, user_id: str, *, include_hidden: bool = False
+        self, user_id: str, org_id: str, *, include_hidden: bool = False
     ) -> list[str]:
         """KB App ids this user can reach, directly or through a team.
 
@@ -9247,7 +9249,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         CALL {
             WITH userDoc
             OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {type: "KB"})
-            WHERE __KB_EDGE_OK__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+            WHERE kb.orgId = $orgId AND __KB_EDGE_OK__ AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS directIds
         }
 
@@ -9256,7 +9258,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
             WHERE ute.type = "USER"
             OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {type: "KB"})
-            WHERE tke.type = "TEAM" AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
+            WHERE tke.type = "TEAM" AND team.orgId = $orgId AND kb.orgId = $orgId
+              AND ($includeHidden OR coalesce(kb.isHidden, false) = false)
             RETURN collect(DISTINCT kb.id) AS teamIds
         }
 
@@ -9266,7 +9269,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         RETURN DISTINCT kbId AS kbId
         """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp"))
         results = await self.client.execute_query(
-            query, parameters={"userId": user_id, "includeHidden": include_hidden}
+            query, parameters={"userId": user_id, "orgId": org_id, "includeHidden": include_hidden}
         )
         return [r.get("kbId") for r in results if r.get("kbId")]
 
@@ -9557,7 +9560,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         try:
             accessible = await self._get_accessible_kb_ids(
-                user_id, include_hidden=bool(kb_ids)
+                user_id, org_id, include_hidden=bool(kb_ids)
             )
             accessible_set = set(accessible)
             targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
