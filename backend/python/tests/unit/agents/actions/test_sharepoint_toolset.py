@@ -392,12 +392,14 @@ class TestGetSites:
                 return_value=_mock_response(data={"sites": [{"id": "s1", "name": "Marketing"}]})
             )
         })
-        body = _ok_tuple(await sp.get_sites(search="marketing", top=10))
+        body = _ok_tuple(await sp.get_sites(search="marketing", top=1, skip=20))
         assert body["count"] == 1
         assert body["sites"][0]["id"] == "s1"
         # Triple-key parity for planner placeholders
         assert body["results"] == body["sites"] == body["value"]
-        assert "pagination_hint" in body
+        assert body["has_more"] is True
+        assert body["next_skip"] == 21
+        assert "skip=21" in body["pagination_hint"]
 
     @pytest.mark.asyncio
     async def test_falls_back_to_value_key(self):
@@ -600,10 +602,12 @@ class TestSearchPages:
                 return_value=_mock_response(data={"pages": [{"page_id": "p1", "title": "Setup"}]})
             )
         })
-        body = _ok_tuple(await sp.search_pages(query="setup"))
+        body = _ok_tuple(await sp.search_pages(query="setup", top=1, skip=20))
         assert body["count"] == 1
         assert body["pages"][0]["page_id"] == "p1"
         assert body["results"] == body["pages"]
+        assert body["has_more"] is True
+        assert body["next_skip"] == 21
 
     @pytest.mark.asyncio
     async def test_no_matches_returns_empty(self):
@@ -634,10 +638,6 @@ class TestSearchPages:
         assert body["error"] == "boom"
 
 
-# ===========================================================================
-# @tool methods — drives & files
-# ===========================================================================
-
 class TestSearchPagesShortPage:
     @pytest.mark.asyncio
     async def test_skipped_hits_do_not_end_pagination(self) -> None:
@@ -654,6 +654,43 @@ class TestSearchPagesShortPage:
         assert body["has_more"] is True
         assert body["next_skip"] == 10
 
+
+@pytest.mark.parametrize(
+    ("action", "client_method", "result_key", "kwargs"),
+    [
+        ("get_sites", "list_sites_with_search_api", "sites", {}),
+        ("search_pages", "search_pages_with_search_api", "pages", {"query": "x"}),
+    ],
+)
+@pytest.mark.parametrize("raw_count", [0, 3])
+@pytest.mark.asyncio
+async def test_empty_search_page_pagination(
+    action, client_method, result_key, kwargs, raw_count
+) -> None:
+    sp = _build_sharepoint({
+        client_method: AsyncMock(
+            return_value=_mock_response(data={
+                result_key: [],
+                "raw_count": raw_count,
+                "more_results_available": True,
+            })
+        )
+    })
+
+    body = _ok_tuple(await getattr(sp, action)(top=10, skip=20, **kwargs))
+
+    assert body["count"] == 0
+    assert body["has_more"] is (raw_count > 0)
+    assert body["next_skip"] == 20 + raw_count
+    if raw_count:
+        assert "skip=23" in body["pagination_hint"]
+    else:
+        assert "skip=" not in body["pagination_hint"]
+
+
+# ===========================================================================
+# @tool methods — drives & files
+# ===========================================================================
 
 class TestListDrives:
     @pytest.mark.asyncio

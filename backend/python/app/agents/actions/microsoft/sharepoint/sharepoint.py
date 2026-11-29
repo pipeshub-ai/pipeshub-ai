@@ -556,10 +556,14 @@ class SharePoint:
                 sites = data.get("sites") or data.get("value") or []
                 page_size = min(top or 10, 50)
                 more_available = data.get("more_results_available")
-                # Graph may return fewer rows than requested (dedupe/skipped hits), so
-                # trust its flag and advance by hits consumed, not rows kept.
-                has_more = bool(more_available) if more_available is not None else len(sites) == page_size
-                next_skip = (skip or 0) + int(data.get("raw_count") or len(sites))
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(sites))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(sites) == page_size
+                )
+                next_skip = (skip or 0) + consumed
                 return True, json.dumps({
                     "sites": sites,
                     "results": sites,
@@ -761,10 +765,14 @@ class SharePoint:
                 pages = data.get("pages") or []
                 page_size = min(top or 10, 50)
                 more_available = data.get("more_results_available")
-                # Graph may return fewer rows than requested (dedupe/skipped hits), so
-                # trust its flag and advance by hits consumed, not rows kept.
-                has_more = bool(more_available) if more_available is not None else len(pages) == page_size
-                next_skip = (skip or 0) + int(data.get("raw_count") or len(pages))
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(pages))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(pages) == page_size
+                )
+                next_skip = (skip or 0) + consumed
                 logger.info(f"✅ search_pages found {len(pages)} pages for query={query!r}")
                 return True, json.dumps({
                     "pages": pages,
