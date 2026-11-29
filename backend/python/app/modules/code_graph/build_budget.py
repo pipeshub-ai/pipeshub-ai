@@ -1,0 +1,137 @@
+"""How much memory a code-graph build may use, and how big its next unit is (G-43).
+
+The reservation is a ceiling, not a grant: before every pre-pass batch and every partition the build re-reads what the
+container can still give and sizes the unit as ``min(what is left of its reservation, a share of current headroom)``.
+Below the floor it waits (``WaitingOnMemory``), it never runs on a guess.
+
+Where headroom comes from, in order: the cgroup (limit minus usage, plus reclaimable file cache), else the pod's memory
+request minus usage when there is no limit, else what the OS reports as available (psutil: Linux, macOS, Windows),
+never total memory. ``PIPESHUB_MEMORY_BUDGET`` caps it. Under ``PIPESHUB_CAPACITY_PROFILE=legacy`` other services in
+the container are not ledger members, so this is best effort against co-tenants that do not cooperate; only a ledger
+reservation makes it a guarantee.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol
+
+from app.capacity import cgroup
+from app.capacity.knobs import parse_bytes
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+__all__ = ["BuildBudget", "CgroupMemory", "MemorySource", "UnitSizer", "WaitingOnMemory"]
+
+_MIB = 1 << 20
+
+
+class WaitingOnMemory(RuntimeError):
+    """Headroom stayed below the floor for the whole wait: the build is retried later, not failed."""
+
+
+class MemorySource(Protocol):
+    def available(self) -> int | None:
+        """Bytes the container can still allocate, or None when unknown."""
+
+
+class CgroupMemory:
+    """Headroom from the cgroup, the pod request, or the OS, in that order."""
+
+    def available(self) -> int | None:
+        cap = parse_bytes(os.environ.get("PIPESHUB_MEMORY_BUDGET", ""))
+        found = self._cgroup_available() or self._os_available()
+        if found is None:
+            return cap
+        return min(found, cap) if cap else found
+
+    @staticmethod
+    def _usage() -> tuple[int | None, int]:
+        current = cgroup.read_int(cgroup.resolve_path("memory", "memory.usage_in_bytes", "memory.current"))
+        stat = cgroup.read_text(cgroup.resolve_path("memory", "memory.stat", "memory.stat")) or ""
+        match = re.search(r"^(?:total_)?inactive_file\s+(\d+)", stat, re.MULTILINE)
+        return current, int(match.group(1)) if match else 0
+
+    def _cgroup_available(self) -> int | None:
+        current, reclaimable = self._usage()
+        if current is None:
+            return None
+        limit, _kind = cgroup.memory_limit()
+        if limit is None:
+            request = parse_bytes(os.environ.get("PIPESHUB_MEMORY_REQUEST", ""))
+            limit = request or None
+        if limit is None:
+            return None
+        return max(0, limit - max(0, current - reclaimable))
+
+    @staticmethod
+    def _os_available() -> int | None:
+        try:
+            import psutil
+            return int(psutil.virtual_memory().available)
+        except Exception:  # noqa: BLE001 -- no psutil or no readable memory info: unknown, the caller fails closed
+            return None
+
+
+@dataclass
+class UnitSizer:
+    """Files per unit from accounted bytes: an EWMA of the live bytes one file's facts take, never process RSS."""
+
+    bytes_per_file: float = 0.0
+    alpha: float = 0.3
+
+    def observe(self, files: int, live_bytes: int) -> None:
+        if files <= 0 or live_bytes <= 0:
+            return
+        per = live_bytes / files
+        self.bytes_per_file = per if not self.bytes_per_file else (1 - self.alpha) * self.bytes_per_file + self.alpha * per
+
+    def files_for(self, budget_bytes: int, default: int = 64) -> int:
+        if not self.bytes_per_file:
+            return default
+        return max(1, int(budget_bytes // self.bytes_per_file))
+
+
+@dataclass
+class BuildBudget:
+    source: MemorySource = field(default_factory=CgroupMemory)
+    share: float = 0.5                  # of the headroom of the moment, a ratio, not a size
+    floor_bytes: int = 64 * _MIB        # below this a unit does not run: one file's bindings and one block's facts
+    wait_seconds: float = 600.0
+    poll_seconds: float = 2.0
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    reservation: int = 0
+    sizer: UnitSizer = field(default_factory=UnitSizer)
+
+    def headroom(self) -> int:
+        free = self.source.available()
+        if free is None:
+            raise WaitingOnMemory("memory headroom is unknown; not running a build on a guess")
+        return free
+
+    def admit(self, needed: int) -> int:
+        """Set the reservation (a ceiling) for a build that wants ``needed`` bytes."""
+        free = self.headroom()
+        self.reservation = int(min(needed, free * self.share))
+        if self.reservation < self.floor_bytes:
+            raise WaitingOnMemory(f"{free} bytes free: below the {self.floor_bytes} a build needs")
+        return self.reservation
+
+    async def unit_bytes(self) -> int:
+        """Bytes the next unit may use: re-read now, capped by the reservation. Waits while headroom is below the floor."""
+        waited = 0.0
+        while True:
+            now = int(self.headroom() * self.share)
+            allowed = min(self.reservation or now, now)
+            if allowed >= self.floor_bytes:
+                return allowed
+            if waited >= self.wait_seconds:
+                raise WaitingOnMemory(f"headroom stayed at {now} bytes for {waited:.0f}s")
+            await self.sleep(self.poll_seconds)
+            waited += self.poll_seconds
+
+    async def files_for_next_unit(self, default: int = 64) -> int:
+        return self.sizer.files_for(await self.unit_bytes(), default)

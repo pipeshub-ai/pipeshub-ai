@@ -1,0 +1,82 @@
+"""BuildBudget (G-43 TC-1): headroom is re-read per unit and the reservation is a ceiling."""
+import pytest
+
+from app.modules.code_graph.build_budget import BuildBudget, CgroupMemory, UnitSizer, WaitingOnMemory
+
+MIB = 1 << 20
+
+
+class Scripted:
+    def __init__(self, *values):
+        self.values, self.reads = list(values), 0
+
+    def available(self):
+        self.reads += 1
+        return self.values[min(self.reads - 1, len(self.values) - 1)]
+
+
+async def _nosleep(_):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_a_cotenant_taking_memory_between_units_shrinks_the_next_unit() -> None:
+    source = Scripted(4096 * MIB, 4096 * MIB, 1024 * MIB)      # admit, unit 1, then another process takes 3 GiB
+    budget = BuildBudget(source=source, sleep=_nosleep)
+    assert budget.admit(8192 * MIB) == 2048 * MIB
+    assert await budget.unit_bytes() == 2048 * MIB
+    assert await budget.unit_bytes() == 512 * MIB               # min(reservation, share x current headroom)
+
+
+@pytest.mark.asyncio
+async def test_the_reservation_is_a_ceiling_when_headroom_grows() -> None:
+    budget = BuildBudget(source=Scripted(2048 * MIB, 64000 * MIB), sleep=_nosleep)
+    reserved = budget.admit(10_000 * MIB)
+    assert await budget.unit_bytes() == reserved
+
+
+@pytest.mark.asyncio
+async def test_below_the_floor_it_waits_then_gives_up_without_failing_the_repo() -> None:
+    budget = BuildBudget(source=Scripted(4096 * MIB, 10 * MIB), sleep=_nosleep, wait_seconds=4, poll_seconds=2)
+    budget.admit(1000 * MIB)
+    with pytest.raises(WaitingOnMemory):
+        await budget.unit_bytes()
+
+
+def test_unknown_headroom_fails_closed() -> None:
+    with pytest.raises(WaitingOnMemory):
+        BuildBudget(source=Scripted(None)).admit(1)
+
+
+def test_admission_refuses_when_free_memory_is_below_the_floor() -> None:
+    with pytest.raises(WaitingOnMemory):
+        BuildBudget(source=Scripted(100 * MIB)).admit(10_000 * MIB)
+
+
+def test_units_are_sized_from_accounted_bytes_not_from_rss() -> None:
+    sizer = UnitSizer()
+    assert sizer.files_for(100 * MIB, default=64) == 64
+    sizer.observe(100, 50 * MIB)
+    assert sizer.files_for(100 * MIB) == 200
+
+
+def test_the_cgroup_source_uses_limit_minus_usage_plus_reclaimable(monkeypatch) -> None:
+    from app.modules.code_graph import build_budget as bb
+    monkeypatch.setattr(CgroupMemory, "_usage", staticmethod(lambda: (6000 * MIB, 1000 * MIB)))
+    monkeypatch.setattr(bb.cgroup, "memory_limit", lambda: (10_000 * MIB, "v2"))
+    monkeypatch.delenv("PIPESHUB_MEMORY_BUDGET", raising=False)
+    assert CgroupMemory().available() == 5000 * MIB
+    monkeypatch.setenv("PIPESHUB_MEMORY_BUDGET", str(2000 * MIB))
+    assert CgroupMemory().available() == 2000 * MIB
+
+
+def test_with_no_limit_a_pod_request_then_the_os_are_used(monkeypatch) -> None:
+    from app.modules.code_graph import build_budget as bb
+    monkeypatch.setattr(CgroupMemory, "_usage", staticmethod(lambda: (1000 * MIB, 0)))
+    monkeypatch.setattr(bb.cgroup, "memory_limit", lambda: (None, "none"))
+    monkeypatch.delenv("PIPESHUB_MEMORY_BUDGET", raising=False)
+    monkeypatch.setenv("PIPESHUB_MEMORY_REQUEST", str(4000 * MIB))
+    assert CgroupMemory().available() == 3000 * MIB
+    monkeypatch.delenv("PIPESHUB_MEMORY_REQUEST")
+    monkeypatch.setattr(CgroupMemory, "_usage", staticmethod(lambda: (None, 0)))
+    assert CgroupMemory().available() is None or CgroupMemory().available() > 0   # psutil answers, or unknown

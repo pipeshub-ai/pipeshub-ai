@@ -22,12 +22,14 @@ from typing import TYPE_CHECKING, Any, Protocol
 from app.modules.code_graph import edge_builder as eb
 from app.modules.code_graph.repo_globals import RepoGlobals, take_repo_globals
 from app.modules.code_graph.symbol_index import SymbolIndex
+from app.modules.code_graph.symbol_store import live_size
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from app.modules.code_graph.edge_builder import EdgeBuildResult
     from app.modules.code_graph.facts_source import CodeFactsSource
+    from app.modules.code_graph.build_budget import BuildBudget
     from app.modules.code_graph.symbol_store import ScratchStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -86,6 +88,7 @@ async def build_partitioned_edges(
     selection: set[str] | None = None,
     scratch: ScratchStore | None = None,
     scratch_factory: Callable[[], ScratchStore] | None = None,
+    budget: BuildBudget | None = None,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
 ) -> EdgeBuildResult:
@@ -155,9 +158,22 @@ async def build_partitioned_edges(
     shared.extend((probe.imports, probe._by_record_name))
 
     phase('repo globals taken')
-    for start in range(0, len(order), batch_files):               # phase 3: bindings (and type tables) of every file
-        batch = set(order[start:start + batch_files])
+    async def unit_files(default: int) -> int:
+        """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""
+        return default if budget is None else await budget.files_for_next_unit(default)
+
+    def observe(records: set[str]) -> None:
+        if budget is not None:
+            live = sum(live_size(index.rows[b].pending_edges) for r in records for b in index.blocks_by_record.get(r, ()))
+            budget.sizer.observe(len(records), live)
+
+    start = 0
+    while start < len(order):                                      # phase 3: bindings (and type tables) of every file
+        size = await unit_files(batch_files)
+        batch = set(order[start:start + size])
+        start += size
         keep = await facts_for(batch)
+        observe(batch)
         unit = scratch_factory() if scratch_factory else None
         b = await asyncio.to_thread(unit_builder, unit)
         await asyncio.to_thread(b.resolve_imports, _work(index, batch))
@@ -167,16 +183,20 @@ async def build_partitioned_edges(
                 if path in own:
                     bindings.put(path, {name: value})
         restore(keep)
-        phase('bindings batch', done=min(start + batch_files, len(order)))
+        phase('bindings batch', done=min(start, len(order)))
         if unit:
             unit.close()
 
     now = int(time.time() * 1000)
-    for start in range(0, len(order), partition_files):           # phase 4
-        part = set(order[start:start + partition_files]) & chosen
+    start = 0
+    while start < len(order):                                      # phase 4
+        size = await unit_files(partition_files)
+        part = set(order[start:start + size]) & chosen
+        start += size
         if not part:
             continue
         keep = await facts_for(part)
+        observe(part)
         unit = scratch_factory() if scratch_factory else None
         b = await asyncio.to_thread(unit_builder, unit)
         build_id = build_id or b.build_id
@@ -200,7 +220,7 @@ async def build_partitioned_edges(
         await eb._write_external_refs(graph_provider, b, index, part, fence)
         result.edges_written += len(edges)
         restore(keep)
-        phase('partition', done=min(start + partition_files, len(order)), edges=result.edges_written)
+        phase('partition', done=min(start, len(order)), edges=result.edges_written)
         if unit:
             unit.close()
 

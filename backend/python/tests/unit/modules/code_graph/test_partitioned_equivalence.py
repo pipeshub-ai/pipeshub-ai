@@ -60,3 +60,47 @@ async def test_the_spilled_prepass_build_writes_the_same_edges(family: str, seed
     from .partition_worlds import prepass_problems
     problems = await prepass_problems(family, seed, *sizes, spill_dir=str(tmp_path))
     assert not problems, "\n".join(problems)
+
+
+@pytest.mark.asyncio
+async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(tmp_path) -> None:
+    """The units follow the headroom of the moment (scripted), and the edges are still the whole build's."""
+    import random
+
+    from app.modules.code_graph.build_budget import BuildBudget
+    from app.modules.code_graph.partitioned_build import build_partitioned_edges
+    from .conftest import FakeGraphProvider
+    from .partition_worlds import GROUP_ID, ORG_ID, edge_rows, project, whole_build
+
+    files = GENERATORS["py"](random.Random(7700))
+    want_graph = FakeGraphProvider()
+    await project(want_graph, files)
+    want = await whole_build(want_graph)
+    graph = FakeGraphProvider()
+    await project(graph, files)
+
+    class Source:
+        reads = 0
+
+        def available(self):
+            Source.reads += 1
+            return (4096 << 20) if Source.reads < 4 else (130 << 20)    # a co-tenant takes the memory after a few units
+
+    async def nosleep(_):
+        return None
+
+    budget = BuildBudget(source=Source(), sleep=nosleep, floor_bytes=32 << 20)
+    budget.admit(1 << 40)
+    units = []
+    real = budget.files_for_next_unit
+
+    async def spy(default=64):
+        n = await real(1)
+        units.append(n)
+        return n
+
+    budget.files_for_next_unit = spy
+    await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                  batch_files=1, partition_files=1, budget=budget)
+    assert edge_rows(graph) == want
+    assert len(units) >= 3 and units[-1] < units[1], units   # smaller once the co-tenant took memory
