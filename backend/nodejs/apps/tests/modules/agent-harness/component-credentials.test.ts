@@ -256,14 +256,21 @@ function aclRedis(namespace = '') {
   const users = new Set<string>();
   const sets = new Map<string, Set<string>>();
   const calls: string[][] = [];
-  const hooks: { afterDelete: (() => Promise<void>) | null; refuseDelete: boolean } = { afterDelete: null, refuseDelete: false };
+  const hooks: {
+    afterDelete: (() => Promise<void>) | null;
+    refuseDelete: boolean;
+    recordWrongType: boolean;
+    recordFailsInTransaction: boolean;
+  } = { afterDelete: null, refuseDelete: false, recordWrongType: false, recordFailsInTransaction: false };
+  const wrongType = () => new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
   const set = (key: string) => {
     if (!sets.has(key)) sets.set(key, new Set());
     return sets.get(key)!;
   };
-  const run = (args: string[]): unknown => {
+  const run = (args: string[], inTransaction = false): unknown => {
     calls.push(args);
     const [command, ...rest] = args;
+    if (command === 'SADD' && (hooks.recordWrongType || (inTransaction && hooks.recordFailsInTransaction))) throw wrongType();
     if (command === 'ACL' && rest[0] === 'SETUSER') { users.add(rest[1]!); return 'OK'; }
     if (command === 'ACL' && rest[0] === 'DELUSER') {
       if (hooks.refuseDelete) throw new Error('NOPERM');
@@ -293,7 +300,7 @@ function aclRedis(namespace = '') {
       exec: async () => {
         const results = queued.map((args): [Error | null, unknown] => {
           try {
-            return [null, run(args)];
+            return [null, run(args, true)];
           } catch (error) {
             return [error as Error, null];
           }
@@ -502,6 +509,28 @@ describe('Key rotation: a component key moves through a ring, as SECRET_KEY does
     expect(redis.sets.get(record)!.has(userA)).to.equal(true);
   });
 
+  it('a record Redis cannot write fails the apply before any user exists', async () => {
+    const redis = aclRedis();
+    redis.hooks.recordWrongType = true;
+    const failed = await new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:', undefined, () => BROKER_KEY)
+      .apply('sandboxBroker', async () => true)
+      .catch((error: unknown) => error);
+    expect((failed as Error).message).to.match(/^WRONGTYPE/);
+    expect([...redis.users], 'no user is created that the record cannot hold').to.deep.equal([]);
+  });
+
+  it('a record write that fails inside the transaction fails the apply, with the user it created already recorded', async () => {
+    const redis = aclRedis();
+    const record = componentLoginRecordKey('sandboxBroker', '', 'pipeshub:kv:');
+    redis.hooks.recordFailsInTransaction = true;
+    const failed = await new RedisComponentLogins(redis.provider as never, () => ROTATED_BROKER_KEY, 'pipeshub:kv:', undefined, () => BROKER_KEY)
+      .apply('sandboxBroker', async () => true)
+      .catch((error: unknown) => error);
+    expect((failed as Error).message).to.match(/^WRONGTYPE/);
+    expect(redis.users.size, 'Redis ran SETUSER: EXEC does not roll it back').to.equal(1);
+    for (const user of redis.users) expect(redis.sets.get(record)!.has(user), `${user} is recorded`).to.equal(true);
+  });
+
   it("never deletes a name in the record that is not this component's user shape", async () => {
     const redis = aclRedis();
     redis.users.add('default');
@@ -557,7 +586,7 @@ describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
     };
     const provider = {
       keyNamespace: '',
-      getClient: () => ({ call: async () => { throw refusal(); }, multi }),
+      getClient: () => ({ call: async (...args: string[]) => { if (args[0] === 'ACL') throw refusal(); return 1; }, multi }),
       createClient: () => {
         const connection = { disconnected: false };
         opened.push(connection);

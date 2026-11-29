@@ -149,11 +149,13 @@ export class RedisComponentLogins implements ComponentStoreLogins {
   }
 
   /**
-   * Creates the key's user and records it in one transaction, as retirement deletes and unrecords one: another
-   * replica's retirement can then fall only before or after both, so a user exists exactly when it is recorded. A
-   * user change is an ACL command, which a script may not run, hence MULTI. Returns what refused the user, or null.
-   * A user Redis refuses while queueing aborts the transaction; one refused as it runs stays recorded, which is safe:
-   * retiring a recorded user that does not exist deletes nothing, and a store that refuses users never retires.
+   * Records the key's user, then creates it and records it again in one transaction, as retirement deletes and
+   * unrecords one: another replica's retirement can then fall only before or after both, so a user exists only while
+   * it is recorded. A user change is an ACL command, which a script may not run, hence MULTI. Redis does not roll back
+   * the other commands of a transaction when one fails as it runs, so the record is written on its own first: a record
+   * Redis cannot write (WRONGTYPE) fails the apply before any user exists, and a record write that fails inside the
+   * transaction fails it with the user already recorded. Returns what refused the user, or null. A user Redis refuses
+   * while queueing aborts the transaction; a recorded user that does not exist is harmless: retiring it deletes nothing.
    */
   private async applyUser(
     component: SandboxPlaneComponent,
@@ -166,15 +168,17 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       this.kvPrefix,
     );
     const { username } = componentRedisLogin(component, key);
+    const record = this.record(component);
+    await this.client().call('SADD', record, username);
+    let results: Array<[Error | null, unknown]>;
     try {
-      const results = await this.transaction([
-        command,
-        ['SADD', this.record(component), username],
-      ]);
-      return results[0]?.[0] ?? null;
+      results = await this.transaction([command, ['SADD', record, username]]);
     } catch (refused) {
       return refused instanceof Error ? refused : new Error(String(refused));
     }
+    const recordFailed = results[1]?.[0] ?? null;
+    if (recordFailed !== null) throw recordFailed;
+    return results[0]?.[0] ?? null;
   }
 
   /** Runs `commands` as one MULTI/EXEC; each result as `[error, reply]`. A transaction Redis aborted throws. */
@@ -224,7 +228,8 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       ]);
       const refused = results[0]?.[0] ?? null;
       if (refused !== null) {
-        // The user may still exist, so it stays recorded for the next publish to retire.
+        // The user may still exist, so it stays recorded for the next publish to retire. An ACL denial aborts the
+        // transaction while queueing; one as it runs needs the ACL rules changed between MULTI and EXEC.
         await this.client().call('SADD', record, member);
         throw refused;
       }
