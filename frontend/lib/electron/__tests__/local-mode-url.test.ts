@@ -49,7 +49,7 @@ describe('local mode URL', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock).not.toHaveBeenCalled();
     storage.setLocalModeApiBaseUrl('http://127.0.0.1:52000');
-    expect(await refreshed).toBe(true);
+    expect(await refreshed).toBe('refreshed');
     // Keeping the sign-in's refresh token and the refresh itself both wait, and both go to this launch's server.
     expect(fetchMock).toHaveBeenCalled();
     for (const [url] of fetchMock.mock.calls as unknown as [string][]) {
