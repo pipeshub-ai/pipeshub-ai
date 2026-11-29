@@ -216,8 +216,8 @@ Options:
                        changes only what engines need: tries to install gVisor on a Linux Docker
                        Engine (and the bzip2/tar it unpacks with; without it engine runs are
                        refused, and the summary says so), moves code execution to
-                       the sandbox broker, builds the engine images, sets
-                       HARNESS_ENGINE_RUNS=true and PIPESHUB_ENGINES=on in .env, and restarts
+                       the sandbox broker, builds the engine images,
+                       sets HARNESS_ENGINE_RUNS=true and PIPESHUB_ENGINES=on in .env, and restarts
                        the broker, its proxies and then the app. A second run changes nothing.
                        The images are the ones the app image's own allowlist names (read with
                        its python: no pull, no network). Building a missing one needs curl,
