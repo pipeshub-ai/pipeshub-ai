@@ -39,14 +39,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import RecordType
+from app.sources.external.github.github_async import GhObject
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
 
 from .models import path_from_external_id
+from .pins import PinError
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -172,7 +172,12 @@ class TimestampBackfill:
 
         file_paths = list(path_to_record_ids.keys())
         owner, name = repo.owner.login, repo.name
-        ref = c.repos.branch_for(repo)
+        try:
+            ref = await c.repos.ref_of(repo)
+        except PinError as why:
+            # A pinned repository's dates are read at the pinned commit or not at all, never from the moving branch.
+            self.logger.warning("Commit dates of %s not backfilled: %s", repo.full_name, why)
+            return
         for offset in range(0, len(file_paths), _BATCH_SIZE):
             await c.runtime.refresh_token_if_needed()
             batch_paths = file_paths[offset:offset + _BATCH_SIZE]

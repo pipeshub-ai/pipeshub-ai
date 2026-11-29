@@ -39,23 +39,35 @@ def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
     return any(old.get(key) != new.get(key) for key in _CODE_INDEXING_KEYS)
 
 
+_REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
+
+
+def _without_ref_filters(filters: dict | None) -> dict:
+    filters = dict(filters or {})
+    values = filters.get("values")
+    if isinstance(values, dict):
+        kept = {k: v for k, v in values.items() if k not in _REF_KEYS}
+        if kept:
+            filters["values"] = kept
+        else:
+            filters.pop("values")  # no filters left: the same as never having saved any
+    return filters
+
+
+def _only_pins(filters: dict | None) -> bool:
+    """A first save that holds nothing but pinned revisions: a pin is a difference sync, never a reason to walk everything."""
+    values = (filters or {}).get("values")
+    return isinstance(values, dict) and bool(values) and set(values) == {SyncFilterKey.PINNED_REVISIONS.value}
+
+
 def sync_filters_changed_beyond_branch(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed the sync filters, as stored config dicts, other than the branch.
+    """Whether a save changed the sync filters, as stored config dicts, other than the branch and the pinned revisions.
 
-    A branch change alone needs no full resync: each code connector keeps the
-    branch it synced in its checkpoint, and on a different one syncs the
-    difference between the two heads. The full resync deleted that checkpoint
-    and the code graph's build state with it, so every file was walked and every
-    edge rebuilt.
+    A branch or pin change alone needs no full resync: each code connector keeps the ref it synced in its checkpoint, and
+    on a different one syncs the difference between the two commits. The full resync deleted that checkpoint and the code
+    graph's build state with it, so every file was walked and every edge rebuilt.
     """
-    def without_branch(filters: dict | None) -> dict:
-        filters = dict(filters or {})
-        values = filters.get("values")
-        if isinstance(values, dict):
-            filters["values"] = {k: v for k, v in values.items() if k != SyncFilterKey.BRANCH.value}
-        return filters
-
-    return without_branch(old) != without_branch(new)
+    return _without_ref_filters(old) != _without_ref_filters(new)
 
 
 def code_filters_need_full_sync(old_config: dict | None, new_config: dict | None) -> bool:
@@ -70,7 +82,7 @@ def code_filters_need_full_sync(old_config: dict | None, new_config: dict | None
     old_sync, new_sync = old_filters.get("sync") or {}, new_filters.get("sync") or {}
     return (
         sync_filters_changed_beyond_branch(old_sync, new_sync)
-        or (not old_sync and bool(new_sync))
+        or (not old_sync and bool(new_sync) and not _only_pins(new_sync))
         or code_indexing_filters_changed(old_filters.get("indexing"), new_filters.get("indexing"))
     )
 
@@ -107,6 +119,43 @@ def exclude_paths_filter_field() -> FilterField:
             "Paths to leave out of the index, gitignore-style: `docs/`, `**/fixtures/**`, "
             "`*.snap`. Dependency, build-output, generated and credential files are "
             "always left out."
+        ),
+        option_source_type=OptionSourceType.MANUAL,
+        default_operator=ListOperator.IN.value,
+    )
+
+
+def pinned_revisions_filter_field() -> FilterField:
+    """The "Pinned revisions" sync filter of the GitHub connectors: one entry per repository."""
+    return FilterField(
+        name=SyncFilterKey.PINNED_REVISIONS.value,
+        display_name="Pinned Revisions",
+        filter_type=FilterType.LIST,
+        category=FilterCategory.SYNC,
+        description=(
+            "Sync a repository at a fixed tag or commit instead of its branch. One entry per repository: "
+            "`owner/repo@v1.2.0` for a tag, or `owner/repo@<40-character commit id>` for a commit; a commit must be on "
+            "the repository's default branch, or on the branch or tag you add as `~<branch>` "
+            "(`owner/repo@<commit>~release/1.2`). Repositories without an entry follow their branch."
+        ),
+        option_source_type=OptionSourceType.MANUAL,
+        default_operator=ListOperator.IN.value,
+    )
+
+
+def include_paths_filter_field() -> FilterField:
+    """The "Include paths" sync filter of the GitHub connectors: one entry per repository and path."""
+    return FilterField(
+        name=SyncFilterKey.INCLUDE_PATHS.value,
+        display_name="Include Paths",
+        filter_type=FilterType.LIST,
+        category=FilterCategory.SYNC,
+        description=(
+            "Sync only these paths of a repository: `owner/repo:chrome/`, `owner/repo:third_party/blink/renderer`, "
+            "`owner/repo:components/*/content`. A path is matched from the repository root, whole; a directory that "
+            "matches includes everything below it, and a trailing `/` does not restrict a pattern to directories. "
+            "Several entries for one repository add up. Repositories without an entry are synced in full. "
+            "Exclude Paths, credential files and the built-in rules still apply."
         ),
         option_source_type=OptionSourceType.MANUAL,
         default_operator=ListOperator.IN.value,

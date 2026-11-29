@@ -328,7 +328,7 @@ class _Drop(Exception):
 def _path_values(template: str, path: str) -> list[str]:
     names = re.findall(r"\{([^}]+)\}", template)
     pattern = "^" + re.sub(r"\\\{[^}]+\\\}", "([^/]+)", re.escape(template)) + "$"
-    if template.endswith("{path}"):
+    if template.endswith(("{path}", "/git/ref/{ref}")):
         pattern = pattern[:-len("([^/]+)$")] + "(.+)$"
     m = re.match(pattern, path)
     return [unquote(v) for v in m.groups()] if m else [""] * len(names)
@@ -853,6 +853,50 @@ def list_commits(s, viewer, p, q) -> Response:
     history = ws.path_history(repo, q["path"], start) if q.get("path") else [repo.commits[c] for c in ws.ancestors(repo, start)]
     page, links = paginate([commit_obj(repo, c.sha) for c in history], q, f"/repos/{p['owner']}/{p['repo']}/commits")
     return 200, page, links
+
+
+@route("GET", "/repos/{owner}/{repo}/commits/{ref}")
+def get_commit(s, viewer, p, q) -> Response:
+    """Live (octocat/Hello-World, 2026-11-28): an unknown id or name answers 422 "No commit found for SHA"; a commit held
+    only by a fork of the repository answers 200 (one object store per fork network)."""
+    ws = s.ws
+    repo = _repo(s, viewer, p)
+    sha = ws.resolve(repo, p["ref"])
+    if sha is None:
+        raise Reply(422, {"message": f"No commit found for SHA: {p['ref']}", "documentation_url": "", "status": "422"})
+    return 200, commit_obj(repo, sha), {}
+
+
+def _git_ref_object(repo: Repo, name: str) -> dict[str, Any]:
+    target = repo.tags[name]
+    kind = "tag" if target in repo.tag_objects else "commit"
+    return {"type": kind, "sha": target, "url": ""}
+
+
+@route("GET", "/repos/{owner}/{repo}/git/ref/{ref}")
+def get_git_ref(s, viewer, p, q) -> Response:
+    """Exact, singular: ``heads/<branch>`` or ``tags/<tag>``; the qualified ``refs/..`` form is a 404 (live)."""
+    repo = _repo(s, viewer, p)
+    ref = p["ref"]
+    if ref.startswith("heads/") and ref[len("heads/"):] in repo.branches and not ref.startswith("heads/__"):
+        obj = {"type": "commit", "sha": repo.branches[ref[len("heads/"):]], "url": ""}
+    elif ref.startswith("tags/") and ref[len("tags/"):] in repo.tags:
+        obj = _git_ref_object(repo, ref[len("tags/"):])
+    else:
+        raise not_found()
+    return 200, spec.make("git-ref", ref=f"refs/{ref}", url="", object=obj), {}
+
+
+@route("GET", "/repos/{owner}/{repo}/git/tags/{tag_sha}")
+def get_git_tag(s, viewer, p, q) -> Response:
+    repo = _repo(s, viewer, p)
+    found = repo.tag_objects.get(p["tag_sha"])
+    if found is None:
+        raise not_found()
+    kind, target = found
+    sig = {"name": "dev", "email": "dev@example.com", "date": iso(0)}
+    return 200, spec.make("git-tag", sha=p["tag_sha"], url="", tag="t", message="tag", tagger=sig,
+                          object={"type": kind, "sha": target, "url": ""}), {}
 
 
 @route("GET", "/rate_limit")

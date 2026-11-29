@@ -23,13 +23,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-__all__ = ["PathMatcher", "refusal", "spec_refusal", "spec_selects", "spec_viable"]
+__all__ = ["PathMatcher", "compile_spec", "refusal", "spec_refusal", "spec_selects", "spec_viable", "tokens_select", "tokens_viable"]
 
 # Inside a class these mean something to one reader and not to the other: refused.
 _BAD_IN_CLASS: Final = frozenset("][\\:/!^-")
@@ -303,8 +302,8 @@ def _spec_segments(spec: str) -> list[str]:
     return spec.strip("/").split("/")
 
 
-@lru_cache(maxsize=256)
-def _compiled(spec: str) -> _Tokens:
+def compile_spec(spec: str) -> _Tokens:
+    """A spec compiled once: a policy holds its repository's specs, so nothing is cached behind a fixed-size table."""
     return _Tokens.of(_spec_segments(spec))
 
 
@@ -312,23 +311,29 @@ def _parts(path: str) -> list[bytes]:
     return path.strip("/").encode("utf-8", "surrogateescape").split(b"/")
 
 
-def spec_selects(spec: str, path: str) -> bool:
-    """Whether the root-anchored spec selects the path: it matches the path, or a directory above it, whole."""
-    return any(_accepting_prefixes(_compiled(spec), _parts(path)))
+def tokens_select(tokens: _Tokens, path: str) -> bool:
+    """Whether compiled spec ``tokens`` select the path: they match it, or a directory above it, whole."""
+    return any(_accepting_prefixes(tokens, _parts(path)))
 
 
-def spec_viable(spec: str, folder: str) -> bool:
-    """Whether some path under ``folder`` could be selected (no false negative): used by a walk that cannot see the files.
-
-    Built from the same segment compiler as ``spec_selects`` (classes, byte semantics), not from a second rule.
-    """
-    tokens = _compiled(spec)
+def tokens_viable(tokens: _Tokens, folder: str) -> bool:
+    """Whether some path under ``folder`` could be selected (no false negative): used by a walk that cannot see the files."""
     states = _closure(tokens, {0})
     for part in _parts(folder):
         states = _advance(tokens, states, part)
         if not states:
             return False
     return True
+
+
+def spec_selects(spec: str, path: str) -> bool:
+    """``tokens_select`` for a one-off spec text (tests, tools); policies hold compiled specs instead."""
+    return tokens_select(compile_spec(spec), path)
+
+
+def spec_viable(spec: str, folder: str) -> bool:
+    """``tokens_viable`` for a one-off spec text."""
+    return tokens_viable(compile_spec(spec), folder)
 
 
 def compile_all(patterns: Sequence[str]) -> PathMatcher:

@@ -235,6 +235,8 @@ class Repo:
     pulls: dict[int, PullRequest] = field(default_factory=dict)
     commits: dict[str, Commit] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
+    tags: dict[str, str] = field(default_factory=dict)  # tag name -> the object it names: a commit sha, or an annotated tag object's sha
+    tag_objects: dict[str, tuple[str, str]] = field(default_factory=dict)  # annotated tag object sha -> (type, sha it names)
     old_names: list[str] = field(default_factory=list)  # (owner_login/name) that redirect here
     _number: int = 0
 
@@ -368,6 +370,31 @@ class World:
         repo.commits[sha] = c
         repo.branches[branch] = sha
         return c
+
+    def orphan_commit(self, repo: Repo, changes: dict[str, str | None], message: str = "orphan", *, parent: str) -> Commit:
+        """A commit the repository's object store holds but no branch or tag reaches: a commit pushed to a fork of this
+        repository (GitHub keeps one object store per fork network), or one force-pushed away. ``commits/{sha}`` and a git
+        fetch by sha serve it (live spike); ``compare`` against the branch says ``behind`` when ``parent`` is the tip."""
+        scratch = "__orphan__"
+        repo.branches[scratch] = parent
+        try:
+            return self.commit(repo, changes, message, branch=scratch)
+        finally:
+            repo.branches.pop(scratch, None)
+
+    def tag(self, repo: Repo, name: str, sha: str, *, annotated: bool = False, nested: str | None = None) -> str:
+        """Create a tag at commit ``sha``. ``annotated`` makes a tag object; ``nested`` makes a second one naming the first."""
+        target = sha
+        if annotated or nested:
+            first = hashlib.sha1(f"tag:{repo.id}:{name}:{sha}".encode()).hexdigest()
+            repo.tag_objects[first] = ("commit", sha)
+            target = first
+            if nested:
+                second = hashlib.sha1(f"tag:{repo.id}:{nested}:{first}".encode()).hexdigest()
+                repo.tag_objects[second] = ("tag", first)
+                target = second
+        repo.tags[name] = target
+        return target
 
     def ancestors(self, repo: Repo, sha: str) -> list[str]:
         out, cur = [], sha

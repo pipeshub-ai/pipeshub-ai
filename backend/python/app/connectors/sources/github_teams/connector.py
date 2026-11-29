@@ -56,6 +56,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -191,6 +193,8 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",

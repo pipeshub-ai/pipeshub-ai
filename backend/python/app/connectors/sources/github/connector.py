@@ -23,7 +23,7 @@ Overridden here:
   Anyone needing the latter for an org repo should use the team connector.
 - User sync is skipped entirely (no org member enumeration, no email
   resolution phases — there is only one user, the connector creator).
-- Filters: repository filter only.
+- Filters: repository, branch, pinned revisions, updated-since, exclude and include paths, and the indexing switches.
 
 BREAKING CHANGE (pre-release, no migration shipped): re-basing on
 ``GitHubTeamsConnector`` moved external IDs from URL-derived to
@@ -57,6 +57,8 @@ from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType, OAu
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -239,6 +241,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",

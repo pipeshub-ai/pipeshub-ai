@@ -61,6 +61,16 @@ class TestOneRuleForTheNextSync:
         new = {"filters": {"sync": {"values": {"branch": {"value": ["b"]}}}}}
         assert not code_filters_need_full_sync(old, new)
 
+    def test_a_pin_change_alone_does_not_and_a_first_save_of_only_pins_does_not(self) -> None:
+        pins = lambda *e: {"filters": {"sync": {"values": {"pinned_revisions": {"operator": "in", "value": list(e)}}}}}  # noqa: E731
+        assert not code_filters_need_full_sync(pins("o/r@v1"), pins("o/r@v2"))
+        assert not code_filters_need_full_sync({}, pins("o/r@v1"))
+        assert code_filters_need_full_sync({}, {"filters": {"sync": _values("a/")}})
+
+    def test_an_include_change_does(self) -> None:
+        inc = lambda *e: {"filters": {"sync": {"values": {"include_paths": {"operator": "in", "value": list(e)}}}}}  # noqa: E731
+        assert code_filters_need_full_sync(inc("o/r:src/"), inc("o/r:src/", "o/r:docs/"))
+
     def test_a_code_indexing_switch_does(self) -> None:
         old = {"filters": {"sync": _values("a/"), "indexing": {"test_files": False}}}
         new = {"filters": {"sync": _values("a/"), "indexing": {"test_files": True}}}

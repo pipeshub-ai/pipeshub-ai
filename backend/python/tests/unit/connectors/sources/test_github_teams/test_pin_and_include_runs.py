@@ -1,0 +1,377 @@
+"""How ReposSync.run uses pins and include entries: the commit synced, the checkpoint, the applying marker, the guards,
+and the ref outside a run. The commit graph is a real one (tests/support/fake_github_git.py)."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
+from app.connectors.sources.github_teams.pins import PinError
+from app.connectors.sources.github_teams.repos import ReposSync
+from app.modules.parsers.code_parser.path_policy import PathPolicy
+from tests.support.fake_github_git import FakeGitRepo
+from tests.unit.connectors.sources.test_github_teams.conftest import (
+    make_mock_connector,
+    make_repo,
+    ok_response,
+)
+
+pytestmark = pytest.mark.anyio
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.fixture()
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def _filters(*, pins: list[str] | None = None, includes: list[str] | None = None, excludes: list[str] | None = None) -> FilterCollection:
+    rows = []
+    for key, values in ((SyncFilterKey.PINNED_REVISIONS, pins), (SyncFilterKey.INCLUDE_PATHS, includes), (SyncFilterKey.EXCLUDE_PATHS, excludes)):
+        if values is not None:
+            rows.append({"key": key.value, "type": "list", "operator": "in", "value": values})
+    return FilterCollection.model_validate({"filters": rows})
+
+
+def _git() -> FakeGitRepo:
+    git = FakeGitRepo()
+    git.commit(A)
+    git.commit(B, A)
+    git.commit(C, B)
+    git.refs["heads/main"] = ("commit", C)
+    git.refs["tags/v1"] = ("commit", A)
+    git.refs["tags/v2"] = ("commit", B)
+    return git
+
+
+def _connector(git: FakeGitRepo, filters: FilterCollection | None, checkpoint: dict | None = None) -> MagicMock:
+    c = make_mock_connector()
+    git.wire(c)
+    c.sync_filters = filters
+    c.data_source.get_branch = AsyncMock(return_value=ok_response(SimpleNamespace(commit=SimpleNamespace(sha=C))))
+    store: dict[str, dict] = {}
+
+    async def read(key: str) -> dict | None:
+        if "-code-repository" in key and checkpoint is not None:
+            return checkpoint
+        return store.get(key)
+
+    async def update(key: str, data: dict) -> None:
+        store[key] = {**store.get(key, {}), **data}
+
+    c.record_sync_point.read_sync_point = AsyncMock(side_effect=read)
+    c.record_sync_point.update_sync_point = AsyncMock(side_effect=update)
+    c._store = store
+    return c
+
+
+def _sync(c: MagicMock) -> ReposSync:
+    sync = ReposSync(c)
+    sync._full_sync = AsyncMock(return_value=True)
+    sync._incremental_sync = AsyncMock(return_value=True)
+    sync._load_linguist_exclusions = AsyncMock(return_value=None)
+    sync._record_synced_commit = AsyncMock()
+    return sync
+
+
+def _checkpoint(c: MagicMock, repo_id: int = 1001) -> dict:
+    return next(v for k, v in c._store.items() if f"{repo_id}-code-repository" in k)
+
+
+class TestPinnedRuns:
+    async def test_a_tag_pin_syncs_the_tags_commit_and_never_reads_the_branch(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is True
+
+        sync._full_sync.assert_awaited_once()
+        assert sync._full_sync.await_args.args[1] == A
+        c.data_source.get_branch.assert_not_awaited()
+        assert _checkpoint(c)["last_commit_sha"] == A and _checkpoint(c)["default_branch"] == "pin:v1"
+
+    async def test_the_branch_moving_on_changes_nothing_for_a_pinned_repository(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is True
+
+        sync._full_sync.assert_not_awaited()
+        sync._incremental_sync.assert_not_awaited()
+
+    async def test_moving_the_pin_syncs_the_difference_between_the_two_commits(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is True
+
+        sync._incremental_sync.assert_awaited_once()
+        assert sync._incremental_sync.await_args.args[1:] == (A, B)
+        sync._full_sync.assert_not_awaited()
+        assert _checkpoint(c)["default_branch"] == "pin:v2"
+
+    async def test_a_pin_that_cannot_be_applied_keeps_the_records_and_reads_nothing_else(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v9"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is False
+
+        sync._full_sync.assert_not_awaited()
+        sync._incremental_sync.assert_not_awaited()
+        c.data_source.get_branch.assert_not_awaited()  # never falls back to the branch head
+        assert "v9" in str(c.logger.error.call_args)
+
+    async def test_a_repository_without_an_entry_follows_its_branch_whatever_its_neighbours_pin(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/other#77@v1"]))
+        sync = _sync(c)
+
+        assert await sync.run(make_repo(repo_id=1001)) is True
+
+        assert sync._full_sync.await_args.args[1] == C
+        c.data_source.get_branch.assert_awaited_once()
+
+    async def test_the_pin_follows_a_renamed_repository_by_id(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["old/name#1001@v1"]))
+        sync = _sync(c)
+
+        await sync.run(make_repo(repo_id=1001, owner_login="new", name="name"))
+
+        assert sync._full_sync.await_args.args[1] == A
+
+
+class TestApplyingMarker:
+    async def test_the_marker_is_written_before_the_difference_is_applied_and_cleared_after(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        sync = _sync(c)
+        order: list[str] = []
+        sync._incremental_sync = AsyncMock(side_effect=lambda *a: order.append("apply") or True)
+        real = c.record_sync_point.update_sync_point.side_effect
+
+        async def update(key: str, data: dict) -> None:
+            order.append("marker" if data.get("applying") else "checkpoint")
+            await real(key, data)
+
+        c.record_sync_point.update_sync_point = AsyncMock(side_effect=update)
+
+        await sync.run(make_repo())
+
+        assert order == ["marker", "apply", "checkpoint"]
+        assert _checkpoint(c)["applying"] is None
+
+    async def test_a_failed_difference_leaves_the_marker_and_the_next_run_syncs_in_full_even_at_the_old_pin(self) -> None:
+        git = _git()
+        # A checkpoint at A under pin v1; the admin moves the pin to v2 and the run fails after writing some records.
+        c2 = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        s2 = _sync(c2)
+        s2._incremental_sync = AsyncMock(return_value=False)
+        s2._full_sync = AsyncMock(return_value=False)
+        assert await s2.run(make_repo()) is False
+        assert (_checkpoint(c2)["applying"], _checkpoint(c2)["applying_label"]) == (B, "pin:v2")
+        assert "last_commit_sha" not in _checkpoint(c2) or _checkpoint(c2)["last_commit_sha"] != B  # the checkpoint did not advance
+        # The pin goes back to A: same commit and label as the checkpoint says, but the index is a mix of A and B.
+        c3 = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={
+            "last_commit_sha": A, "default_branch": "pin:v1", "applying": B, "applying_label": "pin:v2"})
+        s3 = _sync(c3)
+        assert await s3.run(make_repo()) is True
+        s3._full_sync.assert_awaited_once()  # not "unchanged; skipping"
+        s3._incremental_sync.assert_not_awaited()
+        assert _checkpoint(c3)["applying"] is None
+
+    async def test_a_null_marker_reads_as_clean(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "applying": None})
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        sync._full_sync.assert_not_awaited()
+
+
+class TestIncludeRuns:
+    async def test_an_include_entry_narrows_the_policy_and_is_remembered_in_the_checkpoint(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(includes=["acme/widgets#1001:src/"]))
+        sync = _sync(c)
+
+        await sync.run(make_repo())
+
+        assert sync._policy.include_specs == ("src/",)
+        assert _checkpoint(c)["included"] == ["src/"]
+
+    async def test_a_vanished_include_list_never_widens_to_the_whole_repository(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(), checkpoint={"last_commit_sha": A, "default_branch": "main", "included": ["src/"]})
+        sync = _sync(c)
+
+        assert await sync.run(make_repo()) is False
+
+        sync._full_sync.assert_not_awaited()
+        sync._incremental_sync.assert_not_awaited()
+        assert "Include paths" in str(c.logger.error.call_args)
+
+
+def _tree(*paths: str) -> SimpleNamespace:
+    return SimpleNamespace(truncated=False, tree=[SimpleNamespace(path=p, type="blob", sha=f"s{i}", size=1) for i, p in enumerate(paths)])
+
+
+async def _full(c: MagicMock, paths: tuple[str, ...]) -> tuple[bool, ReposSync]:
+    sync = ReposSync(c)
+    sync._load_linguist_exclusions = AsyncMock(return_value=None)
+    sync._persist_tree_entries = AsyncMock(return_value=(True, 0, len(paths)))
+    sync._prune_deleted_paths = AsyncMock(return_value=True)
+    c.runtime.ds_call = AsyncMock(return_value=ok_response(_tree(*paths)))
+    c.record_sync_point.update_sync_point = AsyncMock()
+    sync._policy = PathPolicy(include_specs=getattr(c, "_include", ()), exclude_globs=getattr(c, "_exclude", ()))
+    return await sync._full_sync(make_repo(), A), sync
+
+
+class TestPruneGuards:
+    async def test_one_misspelt_include_among_good_ones_refuses_before_anything_is_written(self) -> None:
+        c = make_mock_connector()
+        c._include = ("src/", "contnet/")
+        ok, sync = await _full(c, ("src/a.py", "content/b.py"))
+        assert ok is False
+        sync._persist_tree_entries.assert_not_awaited()
+        sync._prune_deleted_paths.assert_not_awaited()
+        assert "contnet/" in str(c.logger.error.call_args)
+
+    async def test_filters_that_leave_nothing_refuse(self) -> None:
+        c = make_mock_connector()
+        c._exclude = ("src",)
+        ok, sync = await _full(c, ("src/a.py", "src/b.py"))
+        assert ok is False
+        sync._prune_deleted_paths.assert_not_awaited()
+
+    async def test_a_repository_the_builtin_rules_alone_empty_is_pruned_not_refused(self) -> None:
+        c = make_mock_connector()
+        c._exclude = ("docs/",)  # an unrelated admin filter, active
+        ok, sync = await _full(c, ("package-lock.json", "yarn.lock", "node_modules/x/index.js"))
+        assert ok is True
+        sync._prune_deleted_paths.assert_awaited_once()
+
+    async def test_a_refusal_is_remembered_for_the_same_commit_and_filters(self) -> None:
+        c = make_mock_connector()
+        c._include = ("nothing/",)
+        ok, sync = await _full(c, ("src/a.py",))
+        assert ok is False
+        written = [call.args for call in c.record_sync_point.update_sync_point.await_args_list]
+        assert any("1001-code-refusal" in k and d["sha"] == A for k, d in written)
+
+
+class TestRefOutsideARun:
+    """After a filter save the checkpoints are gone until each repository's next full sync; links, the timestamp backfill
+    and streams must still name the pinned commit, never the moving branch."""
+
+    async def test_a_sha_pin_is_its_own_ref_without_any_call(self) -> None:
+        c = _connector(_git(), _filters(pins=[f"acme/widgets@{A}"]))
+        sync = ReposSync(c)
+        assert await sync.ref_of(make_repo()) == A
+        c.data_source.get_branch.assert_not_awaited()
+
+    async def test_a_tag_pin_is_resolved_once_and_cached(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        sync = ReposSync(c)
+        assert await sync.ref_of(make_repo()) == A
+        assert await sync.ref_of(make_repo()) == A
+        assert git.count("get_git_ref") == 1
+
+    async def test_a_missing_tag_fails_closed_instead_of_falling_back_to_the_branch(self) -> None:
+        c = _connector(_git(), _filters(pins=["acme/widgets@gone"]))
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())
+
+    async def test_two_repositories_with_different_pins_each_get_their_own_ref(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets#1@v1", "acme/gadgets#2@v2"]))
+        sync = ReposSync(c)
+        assert await sync.ref_of(make_repo(repo_id=1, name="widgets")) == A
+        assert await sync.ref_of(make_repo(repo_id=2, name="gadgets")) == B
+        assert await sync.ref_of(make_repo(repo_id=3, name="plain")) == "main"
+
+    async def test_in_a_run_the_target_of_that_repository_is_used(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets#1001@v1"]))
+        sync = _sync(c)
+        await sync.run(make_repo(repo_id=1001))
+        assert sync.ref_in_run(make_repo(repo_id=1001)) == A
+        assert sync.ref_in_run(make_repo(repo_id=5)) == "main"
+
+    async def test_a_stream_uses_the_records_own_commit_and_the_404_retry_does_too(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]))
+        sync = ReposSync(c)
+        sync._fetch_blob_by_sha = AsyncMock(return_value=None)
+        repo = make_repo(repo_id=1001)
+        c.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(repo))
+        c.runtime.forget_repo_lookup = AsyncMock()
+        calls: list[str | None] = []
+
+        async def contents(owner: str, name: str, path: str, ref: str | None = None) -> MagicMock:
+            calls.append(ref)
+            res = MagicMock()
+            res.success, res.data, res.status_code, res.error = False, None, 404, "Not Found"
+            return res
+
+        c.data_source.get_file_contents = contents
+        c.runtime.ds_call = lambda method, *a, **k: method(*a, **k)
+        record = SimpleNamespace(
+            id="r1", external_record_group_id="1001-code-repository", file_path="src/a.py", file_hash=None, size_in_bytes=None, commit_sha=A,
+        )
+        with pytest.raises(Exception):  # noqa: B017 - the 404 is the point; the refs asked are what is asserted
+            await sync.fetch_code_file_content(record)
+        assert calls and set(calls) == {A}
+
+
+class TestAnUnreadableStoredEntry:
+    async def test_the_repository_it_names_is_not_synced_and_nothing_is_read(self) -> None:
+        """QA-GH2-2: `acme/widgets#1001:a:b` cannot be applied; the run fails with the reason, never "include everything"."""
+        c = _connector(_git(), _filters(includes=["acme/widgets#1001:a:b"]))
+        sync = _sync(c)
+
+        assert await sync.run(make_repo(repo_id=1001)) is False
+
+        c.data_source.get_branch.assert_not_awaited()
+        sync._full_sync.assert_not_awaited()
+        assert "`:`" in str(c.logger.error.call_args)
+        assert await sync.run(make_repo(repo_id=2002, name="other")) is True  # another repository is untouched
+
+
+class TestTheContentRetryIsGuardedLikeTheFirstRead:
+    async def test_a_pin_that_goes_missing_during_the_404_retry_is_a_503_not_an_unhandled_error(self) -> None:
+        """QA-GH2-4: a legacy record (no commit) of a renamed, pinned repository whose tag is gone when the retry asks."""
+        from fastapi import HTTPException
+
+        c = _connector(_git(), _filters(pins=["acme/widgets@v1"]))
+        sync = ReposSync(c)
+        sync._fetch_blob_by_sha = AsyncMock(return_value=None)
+        old, renamed = make_repo(repo_id=1001), make_repo(repo_id=1001, name="renamed")
+        answers = iter([ok_response(old), ok_response(renamed)])
+        c.runtime.get_repo_by_id = AsyncMock(side_effect=lambda _id: next(answers))
+        c.runtime.forget_repo_lookup = AsyncMock()
+        asked = iter([A, PinError("no tag 'v1'")])
+
+        async def ref_of(_repo: object) -> str:
+            value = next(asked)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        sync.ref_of = ref_of
+        not_found = MagicMock()
+        not_found.success, not_found.data, not_found.status_code, not_found.error = False, None, 404, "Not Found"
+        c.runtime.ds_call = AsyncMock(return_value=not_found)
+        record = SimpleNamespace(id="r1", external_record_group_id="1001-code-repository", file_path="a.py", file_hash=None, size_in_bytes=None, commit_sha=None)
+
+        with pytest.raises(HTTPException) as raised:
+            await sync.fetch_code_file_content(record)
+
+        assert raised.value.status_code == 503

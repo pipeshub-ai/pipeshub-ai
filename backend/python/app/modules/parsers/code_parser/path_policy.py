@@ -22,7 +22,13 @@ from app.modules.parsers.code_parser.file_role import (
     should_index_code_folder,
 )
 from app.modules.parsers.code_parser.gitattributes import LinguistExclusions, glob_regex
-from app.modules.parsers.code_parser.path_match import PathMatcher, refusal
+from app.modules.parsers.code_parser.path_match import (
+    PathMatcher,
+    compile_spec,
+    refusal,
+    tokens_select,
+    tokens_viable,
+)
 
 if TYPE_CHECKING:
     import re
@@ -43,18 +49,38 @@ class PathPolicy:
     # gitignore-style globs from the connector's "Exclude paths" filter. They
     # only ever exclude more: credential files stay excluded whatever is set.
     exclude_globs: tuple[str, ...] = ()
+    # Root-anchored glob pathspecs from the connector's "Include paths" entries for THIS repository. Empty: everything
+    # the other rules allow. Exclude, credential and built-in rules always win over an include.
+    include_specs: tuple[str, ...] = ()
 
     def keeps_file(self, path: str, name: str | None = None) -> bool:
-        if is_sensitive_path(path or name) or self._excluded(path, is_dir=False):
+        if is_sensitive_path(path or name) or self._excluded(path, is_dir=False) or not self.included(path):
             return False
         if self.linguist.forces_in(path):
             return True
         return should_index_code_file(path, name)[0] and not self.linguist.excludes(path)
 
     def keeps_folder(self, path: str) -> bool:
-        if self._excluded(path, is_dir=True):
+        if self._excluded(path, is_dir=True) or not self.folder_may_hold_included(path):
             return False
         return should_index_code_folder(path) or self.linguist.may_force_in_under(path)
+
+    @cached_property
+    def include_tokens(self) -> tuple:
+        """This repository's include specs, each compiled once (however many there are)."""
+        return tuple(compile_spec(spec) for spec in self.include_specs)
+
+    def selects_with(self, index: int, path: str) -> bool:
+        """Whether include spec number ``index`` selects the path."""
+        return tokens_select(self.include_tokens[index], path)
+
+    def included(self, path: str) -> bool:
+        """Whether the include entries select this file (always true with none)."""
+        return not self.include_specs or any(tokens_select(tokens, path) for tokens in self.include_tokens)
+
+    def folder_may_hold_included(self, path: str) -> bool:
+        """Whether a folder is selected by an include entry or lies on the way to one (always true with none)."""
+        return not self.include_specs or any(tokens_select(t, path) or tokens_viable(t, path) for t in self.include_tokens)
 
     @property
     def invalid_patterns(self) -> tuple[tuple[str, str], ...]:

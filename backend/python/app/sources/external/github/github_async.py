@@ -533,6 +533,28 @@ class GitHubAsyncDataSource:
         basehead = f"{quote(base, safe='')}...{quote(head, safe='')}"
         return await self._get_wrapped(f"/repos/{owner}/{repo}/compare/{basehead}")
 
+    async def get_commit(self, owner: str, repo: str, sha: str) -> GitHubResponse:
+        """One commit by its full sha. 200 does not prove the commit is in THIS repository: GitHub keeps one object
+        store per fork network, so a commit of a fork answers here too (containment is checked by the caller)."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/commits/{quote(sha, safe='')}")
+
+    async def get_git_ref(self, owner: str, repo: str, ref: str) -> GitHubResponse:
+        """One ref by exact name, ``heads/<branch>`` or ``tags/<tag>`` (the singular endpoint: the plural one
+        prefix-matches ``v1`` to ``v1.0``). ``/`` in a nested name stays a ``/``. ``data.object`` has ``type`` and ``sha``."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/git/ref/{quote(ref, safe='/')}")
+
+    async def get_git_tag(self, owner: str, repo: str, sha: str) -> GitHubResponse:
+        """An annotated tag object, to peel it to the object it names."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/git/tags/{quote(sha, safe='')}")
+
+    async def compare_status(self, owner: str, repo: str, base: str, head: str) -> GitHubResponse:
+        """``compare/{base}...{head}`` for its ``status`` only (``per_page=1``: no file list, one commit).
+
+        ``ahead`` means base is an ancestor of head (head has commits base lacks and base none head lacks),
+        ``identical`` equal, ``behind`` head is an ancestor of base, ``diverged`` neither. Pass full shas."""
+        basehead = f"{quote(base, safe='')}...{quote(head, safe='')}"
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/compare/{basehead}", params={"per_page": 1})
+
     async def list_commits_first_and_last(
         self, owner: str, repo: str, path: str | None = None, sha: str | None = None,
     ) -> GitHubResponse:

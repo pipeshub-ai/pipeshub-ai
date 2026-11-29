@@ -10,7 +10,6 @@ import os
 import random
 import secrets
 import subprocess
-import subprocess
 from typing import TYPE_CHECKING
 
 import pytest

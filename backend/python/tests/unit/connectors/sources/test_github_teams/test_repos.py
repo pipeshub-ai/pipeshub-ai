@@ -1242,7 +1242,10 @@ class TestRunDispatch:
 
         sync._incremental_sync.assert_awaited_once()
         sync._full_sync.assert_awaited_once()
-        c.record_sync_point.update_sync_point.assert_awaited_once()
+        # The marker (which commit is being written toward), then the checkpoint that clears it.
+        marker, checkpoint = (call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list)
+        assert marker == {"applying": "head-sha", "applying_label": "main"}
+        assert checkpoint["last_commit_sha"] == "head-sha" and checkpoint["applying"] is None
 
 
 class TestPersistenceFailurePropagation:

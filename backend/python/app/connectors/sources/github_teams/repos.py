@@ -42,6 +42,7 @@ or a record's identity. Source timestamps live in ``timestamps.py``.
 from __future__ import annotations
 
 import base64
+import hashlib
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
@@ -68,6 +69,14 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_exclude_globs,
     code_indexing_flags,
 )
+from app.connectors.core.registry.code_repo_entries import (
+    code_include_for,
+    code_pin_for,
+    is_sha40,
+    stored_entry_problem,
+)
+from app.connectors.sources.github_teams.pins import PinError, PinResolver, Target
+from app.connectors.sources.github_teams.prune_guard import FilterTally
 from app.models.entities import (
     CodeFileRecord,
     FileRecord,
@@ -147,6 +156,11 @@ class ReposSync:
         self.timestamps = TimestampBackfill(connector)
         # Per repo, loaded at the start of each run.
         self._policy = PathPolicy()
+        self.pins = PinResolver(connector)
+        # What each repository syncs in the run in progress, by repository id (never one shared field: one ReposSync serves
+        # every repository in turn, and the timestamp backfill reads these after all of them).
+        self._targets: dict[int, Target] = {}
+        self._tag_commits: dict[tuple[int, str], str] = {}
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -156,22 +170,61 @@ class ReposSync:
         """The branch whose code is synced: the admin's pick, else the repo's default."""
         return code_branch(self.c.sync_filters) or repo.default_branch
 
-    async def run(self, repo: GhObject) -> bool:
-        """Sync a repo's code: incremental from the checkpoint's commit, full
-        sync when there is none or the incremental pass fails.
-        Returns False when the code could not be brought up to date."""
-        c = self.c
-        owner, name = repo.owner.login, repo.name
-        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
-        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
-        if not self._exclude_patterns_usable(repo):
-            return False
-        branch = self.branch_for(repo)
-        if not branch:
-            self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
-            return True
+    def ref_in_run(self, repo: GhObject) -> str | None:
+        """The ref names and links use while a repository is being synced: the pinned commit, else the branch."""
+        target = self._targets.get(repo.id)
+        return target.sha if target is not None and target.pinned else self.branch_for(repo)
 
-        branch_res = await c.runtime.ds_call(c.data_source.get_branch, owner, name, branch)
+    async def ref_of(self, repo: GhObject) -> str | None:
+        """The ref for a repository outside its run (backfill, a stream after a restart), never read from the checkpoint:
+        saving filters deletes every checkpoint until each repository's next full sync. In a run: the run's target.
+        Otherwise the filter's pin (a sha is the sha; a tag is resolved once per run of that repository), else the branch.
+        Raises ``PinError`` when a pinned tag cannot be resolved: callers fail closed, never fall back to the branch."""
+        target = self._targets.get(repo.id)
+        if target is not None:
+            return target.sha if target.pinned else self.branch_for(repo)
+        entry = code_pin_for(self.c.sync_filters, repo.id, repo.full_name)
+        if entry is None:
+            return self.branch_for(repo)
+        if is_sha40(entry.revision):
+            return entry.revision
+        key = (repo.id, entry.revision)
+        if key not in self._tag_commits:
+            sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
+            if sha is None:
+                raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
+            self._tag_commits[key] = sha
+        return self._tag_commits[key]
+
+    def _sync_point_key(self, repo_id: int, what: str) -> str:
+        return generate_record_sync_point_key(Connectors.GITHUB_TEAMS.value, f"{repo_id}-{what}", "")
+
+    async def _read_point(self, repo_id: int, what: str) -> dict[str, Any] | None:
+        try:
+            return await self.c.record_sync_point.read_sync_point(self._sync_point_key(repo_id, what))
+        except Exception:
+            return None
+
+    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:  # noqa: ANN401
+        """Resolve a repository's pin; None (nothing read or written, records kept) when it cannot be applied."""
+        verified = await self._read_point(repo.id, "pin-check")
+        try:
+            target = await self.pins.resolve(repo, entry, verified=verified)
+        except PinError as why:
+            self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, repo.full_name, why)
+            return None
+        self._tag_commits.pop((repo.id, entry.revision), None)
+        if target.ref_tip is not None and (
+            (verified or {}).get("tip") != target.ref_tip or (verified or {}).get("sha") != target.sha
+        ):
+            await self.c.record_sync_point.update_sync_point(
+                self._sync_point_key(repo.id, "pin-check"), {"sha": target.sha, "ref": target.ref, "tip": target.ref_tip},
+            )
+        return target
+
+    async def _branch_target(self, repo: GhObject, branch: str) -> Target | None:
+        c = self.c
+        branch_res = await c.runtime.ds_call(c.data_source.get_branch, repo.owner.login, repo.name, branch)
         if not branch_res.success or not branch_res.data:
             if branch_res.status_code == HttpStatusCode.NOT_FOUND.value and branch != repo.default_branch:
                 # Never fall back to the default branch: its files would replace the
@@ -184,27 +237,77 @@ class ReposSync:
                 self.logger.error(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error
                 )
-            return False
+            return None
         commit = getattr(branch_res.data, "commit", None)
         current_sha = getattr(commit, "sha", None) if commit else None
         if not current_sha:
             self.logger.error("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
+            return None
+        return Target(label=branch, sha=current_sha)
+
+    async def run(self, repo: GhObject) -> bool:
+        """Sync a repo's code: incremental from the checkpoint's commit, full
+        sync when there is none or the incremental pass fails.
+        Returns False when the code could not be brought up to date."""
+        c = self.c
+        self._targets.pop(repo.id, None)
+        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        if not self._exclude_patterns_usable(repo):
             return False
+        broken = stored_entry_problem(c.sync_filters, repo.id, repo.full_name)
+        if broken is not None:
+            # Skipped, an entry that does not parse would sync its repository unpinned or whole.
+            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
+            return False
+        pin = code_pin_for(c.sync_filters, repo.id, repo.full_name)
+        if pin is not None:
+            target = await self._pinned_target(repo, pin)
+        else:
+            branch = self.branch_for(repo)
+            if not branch:
+                self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
+                return True
+            target = await self._branch_target(repo, branch)
+        if target is None:
+            return False
+        self._targets[repo.id] = target
+        branch, current_sha = target.label, target.sha
+        include = code_include_for(c.sync_filters, repo.id, repo.full_name)
 
         self._policy = PathPolicy(
             linguist=await self._load_linguist_exclusions(repo, current_sha),
             exclude_globs=code_exclude_globs(c.sync_filters),
+            include_specs=include,
         )
 
         checkpoint = await self._get_checkpoint(repo.id)
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
+        if checkpoint and checkpoint.get("included") and not include:
+            # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some
+            # other way (the full-sync prep failed to delete it). Widening to the whole repository would be a surprise.
+            self.logger.error(
+                "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
+                "Re-save the filters to index the whole repository.", repo.full_name, checkpoint["included"],
+            )
+            return False
+        if await self._refused_before(repo, current_sha):
+            return False
+        # A difference sync that did not finish leaves records of two commits behind one checkpoint. Checked before both
+        # short-circuits below: the unchanged-sha skip and the branch-change shortcut would call that index current.
+        dirty = bool(checkpoint and checkpoint.get("applying"))
+        marker_written = False
 
-        if last_sha is None:
-            self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+        if last_sha is None or dirty:
+            if dirty:
+                self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
+                marker_written = await self._mark_applying(repo, target)
+            else:
+                self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
             ok = await self._full_sync(repo, current_sha)
             if ok:
-                await self._update_checkpoint(repo, current_sha, branch)
+                await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written or dirty)
             else:
                 self.logger.warning("Full code sync for %s completed with errors; checkpoint not advanced", repo.full_name)
             return ok
@@ -219,7 +322,7 @@ class ReposSync:
                 repo.full_name, last_branch, branch,
             )
             if last_sha == current_sha:
-                await self._update_checkpoint(repo, current_sha, branch)
+                await self._update_checkpoint(repo, current_sha, branch, include=include)
                 return True
         elif last_sha == current_sha:
             self.logger.debug("Code repo unchanged for %s (HEAD %s); skipping", repo.full_name, current_sha[:8])
@@ -227,18 +330,50 @@ class ReposSync:
             await self._record_synced_commit(repo, current_sha)
             return True
 
+        marker_written = await self._mark_applying(repo, target)
         ok = await self._incremental_sync(repo, last_sha, current_sha)
         if ok:
-            await self._update_checkpoint(repo, current_sha, branch)
+            await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written)
             return True
 
         self.logger.warning("Incremental code sync failed for %s; falling back to full sync", repo.full_name)
         ok = await self._full_sync(repo, current_sha)
         if ok:
-            await self._update_checkpoint(repo, current_sha, branch)
+            await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written)
         else:
             self.logger.warning("Full sync fallback for %s completed with errors; checkpoint not advanced", repo.full_name)
         return ok
+
+    async def _mark_applying(self, repo: GhObject, target: Target) -> bool:
+        """Say, in the checkpoint, which commit this run is about to write toward. True when written.
+
+        A run that finds it still there knows the index may hold records of two commits and syncs in full (a difference
+        cannot describe a partial write). Stored flat (``applying`` is the commit's sha, ``applying_label`` its label): Neo4j properties cannot hold a map. Merged into the checkpoint; the success write sets both to null explicitly, because
+        the stores merge rather than replace and ArangoDB keeps null attributes (readers treat null as absent).
+        """
+        await self.c.record_sync_point.update_sync_point(
+            self._checkpoint_key(repo.id), {"applying": target.sha, "applying_label": target.label},
+        )
+        return True
+
+    async def _refused_before(self, repo: GhObject, sha: str) -> bool:
+        """True when this commit under these filters was refused before: the answer is the same, so no listing is paid for."""
+        record = await self._read_point(repo.id, "code-refusal")
+        if record and record.get("sha") == sha and record.get("filters") == self._filters_hash():
+            self.logger.error("Code of %s at %s still refused under the current filters: %s", repo.full_name, sha[:8], record.get("why"))
+            return True
+        return False
+
+    def _filters_hash(self) -> str:
+        policy = self._policy
+        text = "\0".join([*sorted(policy.exclude_globs), "|", *sorted(policy.include_specs)])
+        return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+    async def _refuse(self, repo: GhObject, sha: str, why: str) -> None:
+        self.logger.error("Code of %s not synced, existing records kept: %s", repo.full_name, why)
+        await self.c.record_sync_point.update_sync_point(
+            self._sync_point_key(repo.id, "code-refusal"), {"sha": sha, "filters": self._filters_hash(), "why": why},
+        )
 
     # ------------------------------------------------------------------
     # Which paths get records
@@ -342,15 +477,22 @@ class ReposSync:
         except Exception:
             return None
 
-    async def _update_checkpoint(self, repo: GhObject, commit_sha: str, branch: str) -> None:
-        await self.c.record_sync_point.update_sync_point(
-            self._checkpoint_key(repo.id),
-            {
-                GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
-                GitHubLiterals.SYNCED_BRANCH.value: branch,
-                GitHubLiterals.FULL_NAME.value: repo.full_name,
-            },
-        )
+    async def _update_checkpoint(
+        self, repo: GhObject, commit_sha: str, branch: str, *, include: tuple[str, ...] = (), clear_applying: bool = False,
+    ) -> None:
+        data: dict[str, Any] = {
+            GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
+            GitHubLiterals.SYNCED_BRANCH.value: branch,
+            GitHubLiterals.FULL_NAME.value: repo.full_name,
+        }
+        if include:
+            data["included"] = list(include)  # remembered, so a vanished include list is not read as "the whole repository"
+        if clear_applying:
+            data["applying"] = None
+            data["applying_label"] = None
+            if not include:
+                data["included"] = None
+        await self.c.record_sync_point.update_sync_point(self._checkpoint_key(repo.id), data)
         await self._record_synced_commit(repo, commit_sha)
 
     async def _record_synced_commit(self, repo: GhObject, commit_sha: str) -> None:
@@ -386,6 +528,13 @@ class ReposSync:
             for el in (tree.tree or [])
             if el.path
         ]
+        tally = FilterTally(self._policy)
+        if tally.active:
+            tally.add(p for p, kind, *_ in all_entries if kind == "blob")
+            why = tally.refusal(repo.full_name, head_sha)
+            if why is not None:
+                await self._refuse(repo, head_sha, why)
+                return False
         entries = self._kept_entries(all_entries)
         persisted_ok, folders, blobs = await self._persist_tree_entries(repo, entries, head_sha)
         self.logger.info(
@@ -422,6 +571,7 @@ class ReposSync:
         # The root's recursive fetch already returned truncated — that is why
         # this path is running — so it is seeded as pre-split instead of being
         # re-fetched recursively just to be told the same thing again.
+        tally = FilterTally(self._policy)
         queue: deque[tuple[str, str, bool]] = deque([("", head_sha, True)])
         while queue:
             prefix, sha, known_truncated = queue.popleft()
@@ -470,6 +620,8 @@ class ReposSync:
                 entries = _git_tree_entries(prefix, res.data)
                 children = [(p, sha_) for p, t, sha_, _sz in entries if t == "tree"]
 
+            if tally.active:
+                tally.add(p for p, kind, *_ in entries if kind == "blob")
             # Excluded subtrees are not walked at all, which also saves their
             # tree calls on a giant repo.
             entries = self._kept_entries(entries)
@@ -505,6 +657,11 @@ class ReposSync:
         )
         # Deliberately no pruning after a partial walk: anything "missing" may
         # simply not have been walked.
+        if all_ok:
+            why = tally.refusal(repo.full_name, head_sha)
+            if why is not None:
+                await self._refuse(repo, head_sha, why)
+                return False
         return all_ok and await self._prune_deleted_paths(repo, walked_paths)
 
     async def _persist_tree_entries(
@@ -905,7 +1062,7 @@ class ReposSync:
         # None, and the backfill's missing-only query never revisits an
         # already-dated record.
         dates = await self.timestamps.fetch_commit_dates(
-            repo.owner.login, repo.name, list(path_to_sha.keys()), commit_sha or self.branch_for(repo),
+            repo.owner.login, repo.name, list(path_to_sha.keys()), commit_sha or self.ref_in_run(repo),
         )
         records: list[Record] = []
         for path, sha in path_to_sha.items():
@@ -992,7 +1149,7 @@ class ReposSync:
         parent_path = path.rpartition("/")[0] if "/" in path else None
         external_id = tree_external_id(repo.id, path)
         parent_external_id = tree_external_id(repo.id, parent_path) if parent_path else None
-        weburl = f"{repo.html_url}/tree/{self.branch_for(repo)}/{path}"
+        weburl = f"{repo.html_url}/tree/{self.ref_in_run(repo)}/{path}"
         record = FileRecord(
             id=str(uuid.uuid4()), org_id=c.data_entities_processor.org_id, record_name=name,
             record_type=RecordType.FILE.value, connector_name=c.connector_name, connector_id=c.connector_id,
@@ -1049,7 +1206,7 @@ class ReposSync:
             parent_record_type=(RecordType.FILE if parent_external_id else None),
             # Pinned to the commit the file was synced at: a citation keeps
             # pointing at the lines it quoted after the branch moves (P-8, A-12).
-            weburl=f"{repo.html_url}/blob/{commit_sha or self.branch_for(repo)}/{path}",
+            weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
             commit_sha=commit_sha,
         )
         if not code_files_enabled:
@@ -1133,9 +1290,13 @@ class ReposSync:
 
         # At the commit the record was synced at, not the moving branch head:
         # the content indexed is the content the record describes (P-8).
+        try:
+            ref = getattr(record, "commit_sha", None) or await self.ref_of(repo)
+        except PinError as why:
+            # A pinned repository never falls back to the moving branch.
+            raise HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, f"Cannot resolve the pin of {repo.full_name}: {why}") from why
         content_res = await c.runtime.ds_call(
-            c.data_source.get_file_contents, repo.owner.login, repo.name, file_path,
-            getattr(record, "commit_sha", None) or self.branch_for(repo),
+            c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, ref,
         )
         if content_res.status_code == HttpStatusCode.NOT_FOUND.value:
             # The lookup may be remembered from before the default branch was
@@ -1160,8 +1321,14 @@ class ReposSync:
                 repo.owner.login, repo.name, self.branch_for(repo),
             ):
                 repo = fresh
+                # The record's own commit when it has one (a renamed repository serves it too); otherwise the ref of the
+                # repository as it is now. Never the moving branch of a pinned repository (ref_of refuses that).
+                try:
+                    retry_ref = getattr(record, "commit_sha", None) or await self.ref_of(repo)
+                except PinError as why:
+                    raise HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, f"Cannot resolve the pin of {repo.full_name}: {why}") from why
                 content_res = await c.runtime.ds_call(
-                    c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, self.branch_for(repo),
+                    c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, retry_ref,
                 )
         if not content_res.success or content_res.data is None:
             raise_for_stream_fetch(

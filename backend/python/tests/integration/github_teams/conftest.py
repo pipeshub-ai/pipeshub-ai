@@ -25,7 +25,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if "backend" in metafunc.fixturenames:
-        metafunc.parametrize("backend", ["neo4j", "arango"])
+        # PostgreSQL joins when a migrated database is configured (PG_CORE_URL, scripts/prepare_pg_test_db.sh).
+        metafunc.parametrize("backend", ["neo4j", "arango", *(["postgres"] if os.environ.get("PG_CORE_URL") else [])])
     if "trash" in metafunc.fixturenames:
         both = getattr(metafunc.module, "BOTH_TRASH_MODES", False)
         metafunc.parametrize("trash", [False, True] if both else [False],

@@ -1,0 +1,60 @@
+"""Stop a filter change from emptying a repository (the guards before any prune; D5 of the GH2 slice).
+
+Only the admin's filters can be blamed. ``builtin_kept`` is what the built-in rules (dependency, build output, generated,
+credentials, ``.gitattributes``) keep with no admin filter; ``kept`` is what is left after Exclude and Include.
+
+* an Include entry that selects none of ``builtin_kept`` is refused by name (a typo among good entries still wipes the
+  rest of its own subtree otherwise);
+* ``builtin_kept > 0`` and ``kept == 0``: the filters removed everything; refused;
+* ``builtin_kept == 0``: the built-in rules alone leave nothing, which is not the admin's doing; no refusal, the prune
+  runs (a repository that now holds only lock files must not fail on every run).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+
+class FilterTally:
+    def __init__(self, policy: PathPolicy) -> None:
+        self._policy = policy
+        self._builtin = PathPolicy(linguist=policy.linguist)
+        self.builtin_kept = 0
+        self.kept = 0
+        self._missing = set(range(len(policy.include_specs)))  # indexes of the specs that have selected nothing yet
+
+    @property
+    def active(self) -> bool:
+        return bool(self._policy.include_specs or self._policy.exclude_globs)
+
+    def add(self, file_paths: Iterable[str]) -> None:
+        for path in file_paths:
+            if not self._builtin.keeps_file(path):
+                continue
+            self.builtin_kept += 1
+            if self._policy.keeps_file(path):
+                self.kept += 1
+            if self._missing:
+                self._missing = {i for i in self._missing if not self._policy.selects_with(i, path)}
+
+    def refusal(self, repo_name: str, sha: str) -> str | None:
+        """The error to log and keep records for, or None when the prune may run."""
+        if not self.active or self.builtin_kept == 0:
+            return None
+        if self._missing:
+            specs = ", ".join(repr(self._policy.include_specs[i]) for i in sorted(self._missing))
+            return (
+                f"Include path {specs} selects no file of {repo_name} at {sha[:10]}: check the entry. "
+                "Nothing was removed and the checkpoint was not advanced."
+            )
+        if self.kept == 0:
+            return (
+                f"The Exclude and Include filters leave no file of {repo_name} at {sha[:10]}. "
+                "Nothing was removed and the checkpoint was not advanced."
+            )
+        return None

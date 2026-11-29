@@ -41,6 +41,7 @@ def make_mock_connector() -> MagicMock:
     c.created_by = "test-user-1"
 
     c.logger = MagicMock()
+    c.repos.ref_of = AsyncMock(return_value="main")  # the ref the backfill reads dates at: the branch, or a pinned commit
     c.data_source = MagicMock()
     c.display_name = "GitHub"
     c.run_state = SyncRunState()
