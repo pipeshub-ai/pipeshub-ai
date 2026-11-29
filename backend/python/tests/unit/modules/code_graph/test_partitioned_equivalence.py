@@ -90,18 +90,18 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
 
     budget = BuildBudget(source=Source(), sleep=nosleep, floor_bytes=32 << 20)
     budget.admit(1 << 40)
-    real = budget.files_for_next_unit
+    real = budget.unit_bytes
 
-    async def spy(default=64):
-        n = await real(1)
-        units.append(n)
-        return n
+    async def spy() -> int:
+        allowed = await real()
+        units.append(allowed)
+        return allowed
 
-    budget.files_for_next_unit = spy
+    budget.unit_bytes = spy
     await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
                                   batch_files=1, partition_files=1, budget=budget)
     assert edge_rows(graph) == want
-    assert len(units) >= 3 and units[-1] < units[1], units   # smaller once the co-tenant took memory
+    assert len(units) >= 3 and units[-1] < units[0], units   # the unit allowance shrank once the co-tenant took memory
 
 
 @pytest.mark.asyncio

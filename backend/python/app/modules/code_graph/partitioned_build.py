@@ -112,6 +112,9 @@ def readers_of(bindings: MemoryBindingStore, index: SymbolIndex, skipped: set[st
 _last_release = [0.0]
 
 
+_UNIT_STATE_FACTOR = 4
+
+
 def _prefetch(table: Any, keys: Any) -> None:
     """Warm a spilled table for the keys a unit will read; a table held in memory has nothing to warm."""
     warm = getattr(table, "prefetch", None)
@@ -174,7 +177,12 @@ async def build_partitioned_edges(
     started = time.monotonic()
     gc_counts: dict[str, int] = {}
 
+    sql_seen = [0]
+
     def phase(name: str, **fields: object) -> None:
+        if scratch is not None and scratch.statements:
+            fields = {**fields, "sql": scratch.statements - sql_seen[0]}
+            sql_seen[0] = scratch.statements
         log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
         if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
             with open("/proc/self/statm") as f:
@@ -307,7 +315,12 @@ async def build_partitioned_edges(
     phase('repo globals taken')
     async def unit_files(default: int) -> int:
         """Files in the next unit: fixed, or from the budget (headroom re-read now) and the accounted bytes per file."""
-        return default if budget is None else await budget.files_for_next_unit(default)
+        if budget is None:
+            return default
+        # A unit holds more than its facts: bindings, memos, edges and the resolution's working sets. Measured on real C++
+        # (Chromium, 100k blocks): the process grew about 4 times the unit's accounted facts bytes.
+        allowed = await budget.unit_bytes() // _UNIT_STATE_FACTOR
+        return budget.sizer.files_for(allowed, default)
 
     fact_bytes = [0.0]   # live bytes per pending fact, learned from a sample of each unit's facts
 

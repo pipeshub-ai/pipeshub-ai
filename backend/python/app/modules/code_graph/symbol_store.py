@@ -62,6 +62,9 @@ class ScratchStore:
         fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.db = sqlite3.connect(self.path, check_same_thread=False)   # implicit transactions: writes batch up
         self._pending = 0
+        self.statements = 0
+        if os.environ.get("CODE_GRAPH_SQL_COUNT"):
+            self.db.set_trace_callback(self._count)
         for pragma in ("journal_mode=OFF", "synchronous=OFF", "temp_store=FILE"):
             self.db.execute(f"PRAGMA {pragma}")
         self.lock = threading.RLock()
@@ -69,6 +72,9 @@ class ScratchStore:
         self._tables = 0
         self.shares = 0.0
         self.closed = False
+
+    def _count(self, _sql: str) -> None:
+        self.statements += 1
 
     def wrote(self, n: int = 1) -> None:
         """Count writes; commit every few thousand (one transaction per write made the scan the slowest phase)."""

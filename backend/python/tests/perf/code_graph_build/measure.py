@@ -69,6 +69,7 @@ async def main() -> None:
     ap.add_argument("--no-facts", action="store_true")
     ap.add_argument("--keep-edges")
     ap.add_argument("--partitioned", action="store_true", help="the bounded build (pre-pass + partitions, scratch store)")
+    ap.add_argument("--budget-mb", type=int, default=0, help="size units from this many MB of accounted facts bytes")
     ap.add_argument("--cache-mb", type=int, default=256)
     ap.add_argument("--batch", type=int, default=500)
     ap.add_argument("--part", type=int, default=500)
@@ -118,7 +119,17 @@ async def main() -> None:
             cache = a.cache_mb * 1_000_000
             store = ScratchStore(directory, cache)
             try:
-                res = await build_partitioned_edges(
+                budget = None
+                if a.budget_mb:
+                    from app.modules.code_graph.build_budget import BuildBudget
+
+                    class _Fixed:
+                        def available(self) -> int:
+                            return a.budget_mb << 20
+
+                    budget = BuildBudget(source=_Fixed(), share=1.0, floor_bytes=1 << 20)
+                    budget.admit(a.budget_mb << 20)
+                res = await build_partitioned_edges(budget=budget,
                     graph_provider=prov, org_id=ORG, record_group_id=GROUP, facts_source=prov,
                     batch_files=a.batch, partition_files=a.part, scratch=store,
                     scratch_factory=lambda: ScratchStore(directory, max(1_000_000, cache // 8)))
