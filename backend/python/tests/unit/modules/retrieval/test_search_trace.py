@@ -408,9 +408,20 @@ def _later_in_block(fn: ast.AST, target: ast.AST) -> list[ast.AST]:
     return []
 
 
+def _noted_on_its_success_path(fn: ast.AST, call: ast.Call) -> bool:
+    """A ``note_access_check`` statement runs after ``call`` whenever ``call`` returns: it is a plain statement among the
+    ones that follow it (a note under an ``if``, in a nested function or after a ``return`` does not count)."""
+    for stmt in _later_in_block(fn, call):
+        if isinstance(stmt, ast.Expr) and _attr(stmt.value) == "note_access_check":
+            return True
+        if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+            return False
+    return False
+
+
 def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
     """Each hit-admission graph call in ``retrieval_service.py`` is awaited through ``watch_check`` (so a check that raises
-    is traced) and is followed, in its own function and block, by a ``note_access_check`` of its answer. A new call that
+    is traced) and is followed, on its success path in its own function, by a ``note_access_check`` of its answer. A new call that
     does not fails here: add both, or allow it by function path in ``_SHADOW``'s place with a reason."""
     tree = ast.parse(pathlib.Path(mod.__file__).read_text())
     parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
@@ -421,26 +432,27 @@ def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
         seen += 1
         parent = parents.get(id(call))
         watched = _attr(parent) == "watch_check" and parent.args and parent.args[0] is call
-        later = [n for stmt in _later_in_block(fn, call) for n in [stmt, *_own(stmt)]]
-        noted = any(_attr(n) == "note_access_check" for n in later)
+        noted = _noted_on_its_success_path(fn, call)
         if not (watched and noted):
             offenders.append((".".join(path), call.lineno, "watched" if watched else "not watched", "noted" if noted else "no note"))
     assert seen >= 6, "the scan found too few call sites: it no longer matches the module"
     assert offenders == []
 
 
-def test_the_static_check_catches_a_note_only_in_a_nested_function() -> None:
-    src = """
-async def f(self):
-    def cb():
-        note_access_check([], [])
-    out = await self.graph_provider.check_access("u", "o")
-    return out
-"""
-    tree = ast.parse(src)
+@pytest.mark.parametrize(("body", "noted"), [
+    ("    def cb():\n        note_access_check([], [])\n    out = await check_access()\n    return out\n", False),
+    ("    out = await check_access()\n    if False:\n        note_access_check([], [])\n    return out\n", False),
+    ("    out = await check_access()\n    return out\n    note_access_check([], [])\n", False),
+    ("    try:\n        out = await check_access()\n    except E:\n        note_access_check([], [])\n    return out\n", False),
+    ("    out = await check_access()\n    note_access_check([], [])\n    return out\n", True),
+    ("    try:\n        out = await check_access()\n    except E:\n        out = None\n    else:\n        note_access_check([], [])\n", True),
+    ("    if x:\n        out = await check_access()\n        note_access_check([], [])\n", True),
+])
+def test_the_static_check_counts_only_a_note_on_the_success_path(body: str, noted: bool) -> None:
+    body = body.replace("check_access()", "self.graph_provider.check_access()").replace("note_", "search_trace.note_")
+    tree = ast.parse("async def f(self):\n" + body)
     ((_path, fn, call),) = list(_admission_sites(tree))
-    later = [n for stmt in _later_in_block(fn, call) for n in [stmt, *_own(stmt)]]
-    assert not any(_attr(n) == "note_access_check" for n in later)
+    assert _noted_on_its_success_path(fn, call) is noted
 
 
 # ---- the delegated caller and published hits are OSS-only paths (see test_search_trace_publications.py) -----------------

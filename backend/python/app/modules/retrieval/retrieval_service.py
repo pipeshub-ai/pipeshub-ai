@@ -2636,19 +2636,18 @@ class RetrievalService:
             accessible = dict(check.records_by_vrid)
             search_trace.note_access_check(returned, accessible)
         elif containers is not None:
-            accessible = (
-                await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
-                    list(returned),
-                    user_id,
-                    org_id,
-                    trusted_app_ids=containers.app_ids_trusted,
-                    trusted_group_ids=containers.record_group_ids_trusted,
-                    scope_connector_ids=containers.scope_connector_ids,
-                ), returned)
-                if returned
-                else {}
-            ) or {}
+            accessible = {}
             if returned:
+                accessible = (
+                    await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
+                        list(returned),
+                        user_id,
+                        org_id,
+                        trusted_app_ids=containers.app_ids_trusted,
+                        trusted_group_ids=containers.record_group_ids_trusted,
+                        scope_connector_ids=containers.scope_connector_ids,
+                    ), returned)
+                ) or {}
                 search_trace.note_access_check(returned, accessible)
         else:
             # The enumerated map does not apply the access rules: every hit is
