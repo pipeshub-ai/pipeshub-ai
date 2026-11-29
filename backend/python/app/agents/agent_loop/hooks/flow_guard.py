@@ -206,11 +206,15 @@ def legacy_flow_guard(context: Any, rules: tuple[FlowRule, ...]) -> Middleware[T
     return _middleware
 
 
-async def register_legacy_flow_guard(hooks: HookRegistry, context: Any) -> bool:  # noqa: ANN401
-    """Adds the guard to today's loop; says whether any flow rule applies to the request (without one it only notes
-    what the request read, for the answer's label). The rules are the turn's resolved ones when the request carries
-    them (``context.resolved_flow_rules``), else the approvals document's while it is the record; with neither it
-    raises ``ResolvedPolicyRequired`` and registers nothing."""
+async def build_legacy_flow_guard(context: Any) -> tuple[Middleware[ToolCallContext], bool]:  # noqa: ANN401
+    """The guard for today's loop, and whether any flow rule applies to the request (without one it only notes what
+    the request read, for the answer's label). The rules are the turn's resolved ones when the request carries them
+    (``context.resolved_flow_rules``), else the approvals document's while it is the record; with neither it raises
+    ``ResolvedPolicyRequired``.
+
+    It belongs before the tool approval gate (``PipesHubAgentFactory._build_hooks`` takes it): a call the flow rules
+    refuse is refused whatever anyone answers, so the gate must not first stop the turn on a card for it, nor tell
+    the model the call only needs someone to approve it."""
     rules = await legacy_flow_rules(
         context.config_service,
         org_id=context.org_id,
@@ -219,9 +223,15 @@ async def register_legacy_flow_guard(hooks: HookRegistry, context: Any) -> bool:
         log=HarnessLog.named("app.agents.agent_loop.flow_guard"),
     )
     context.tool_state[_WATCHED] = True
+    return legacy_flow_guard(context, rules), bool(rules)
+
+
+async def register_legacy_flow_guard(hooks: HookRegistry, context: Any) -> bool:  # noqa: ANN401
+    """Adds the guard (``build_legacy_flow_guard``) to ``hooks``; says whether any flow rule applies to the request."""
+    guard, ruled = await build_legacy_flow_guard(context)
     # The hook library's Pipeline is not generic over its context, hence the ignore.
-    hooks.on(HookEvent.PRE_TOOL_USE).use(legacy_flow_guard(context, rules))  # pyright: ignore[reportUnknownMemberType, reportUnusedCallResult]
-    return bool(rules)
+    hooks.on(HookEvent.PRE_TOOL_USE).use(guard)  # pyright: ignore[reportUnknownMemberType, reportUnusedCallResult]
+    return ruled
 
 
 __all__ = [
@@ -230,6 +240,7 @@ __all__ = [
     "LEGACY_REFUSALS",
     "LEGACY_SEND_REFUSAL",
     "LEGACY_WEB_REFUSAL",
+    "build_legacy_flow_guard",
     "is_loop_machinery",
     "legacy_flow_guard",
     "register_legacy_flow_guard",

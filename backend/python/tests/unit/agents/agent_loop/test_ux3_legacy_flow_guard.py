@@ -113,6 +113,23 @@ async def test_lg5_the_durable_loops_hooks_carry_no_legacy_guard() -> None:
     assert ctx.decision == PreDecision.ALLOW
 
 
+async def test_lg6_the_flow_rule_refuses_before_the_approval_gate_can_stop_the_turn() -> None:
+    """A call the flow rule refuses is refused whatever a person answers: the per-tool approval gate (last) must not
+    first stop the turn on a card for it, or tell the model it only needs approving (QA6 T3-067: an MCP write)."""
+    from app.agents.agent_loop.factory import PipesHubAgentFactory
+    from harness_core.kernel.hooks.events import HookEvent
+
+    context = SimpleNamespace(
+        tool_state={}, previous_conversations=[{"role": "user_query"}], event_sink=None,
+        context_length=None, include_retrieval_context=False,
+    )
+    guard = legacy_flow_guard(context, (ASK,))
+    hooks = PipesHubAgentFactory._build_hooks(context, legacy_flow_guard=guard)  # type: ignore[arg-type]
+    ctx = ToolCallContext(tool_path=MCP[0], tool_input={}, tags=list(MCP[1]))
+    await hooks.on(HookEvent.PRE_TOOL_USE).dispatch(ctx)
+    assert ctx.decision == PreDecision.DENY and ctx.decision_reason == LEGACY_FLOW_REFUSAL
+
+
 @pytest.mark.parametrize("mode", ["react", "planExecute"])
 async def test_lg1_todays_loop_is_built_with_the_guard(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     from app.agents.agent_loop.factory import PipesHubAgentFactory

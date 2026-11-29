@@ -138,7 +138,7 @@ from app.agents.agent_loop.hooks import (
 )
 from app.agents.agent_loop.hooks.attachment_resolver import default_message_budget
 from app.agents.agent_loop.hooks.context_reduction import report_context_reduction
-from app.agents.agent_loop.hooks.flow_guard import register_legacy_flow_guard
+from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
 )
@@ -244,6 +244,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
+    from app.agent_loop_lib.hooks.middleware.pipeline import Middleware
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
@@ -706,16 +708,15 @@ class PipesHubAgentFactory:
         _mark("f:sandbox+skills")
         artifact_store = build_artifact_store(context)
         harness_on = await is_agent_harness_on(context.config_service)
+        # Today's loop cannot hold a call for approval: the flow guard refuses there (UX3). Where the agent harness is
+        # off for the org the loop runs as a release without the harness, which had no flow guard (ADR-OPS-08).
+        legacy_flow_guard = (await build_legacy_flow_guard(context))[0] if harness_on else None
         hooks = self._build_hooks(
             context, sandbox_manager, allow_network=network_enabled,
             artifact_store=artifact_store, tool_registry=tool_registry,
             transport_registry=transport_registry, model_name=model_name,
-            harness_on=harness_on,
+            harness_on=harness_on, legacy_flow_guard=legacy_flow_guard,
         )
-        # Today's loop cannot hold a call for approval: the flow guard refuses there (UX3). Where the agent harness is
-        # off for the org the loop runs as a release without the harness, which had no flow guard (ADR-OPS-08).
-        if harness_on:
-            _ = await register_legacy_flow_guard(hooks, context)
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
@@ -1160,6 +1161,7 @@ class PipesHubAgentFactory:
         repeated_reads: RepeatedReadGuard | None = None,
         reduce_history: bool = True,
         harness_on: bool = True,
+        legacy_flow_guard: Middleware[ToolCallContext] | None = None,
     ) -> HookRegistry:
         """Phase 5's hooks, wired onto a fresh `HookRegistry` (never a
         shared/global one — see that phase's hook docstrings for why
@@ -1171,7 +1173,9 @@ class PipesHubAgentFactory:
         `reduce_history=False` leaves out the shapers that cut history (L2-L8): a durable
         run reduces it only through its journaled ladder (`app/harness/assembly/hooks.py`).
         `harness_on=False` (the org's harness off, ADR-OPS-08) streams what a release without the harness streamed:
-        no context-compacted row and the provider wait as the plain ``status`` frame."""
+        no context-compacted row and the provider wait as the plain ``status`` frame.
+        `legacy_flow_guard`: today's loop's flow guard (``build_legacy_flow_guard``), registered just before the
+        approval gate."""
         hooks = HookRegistry()
 
         # --- POST_TOOL_USE: artifact registration (Phase 1 of two-phase compaction) ---
@@ -1273,6 +1277,8 @@ class PipesHubAgentFactory:
                 allow_network=allow_network, artifact_store=artifact_store,
             )
 
+        if legacy_flow_guard is not None:
+            hooks.on(HookEvent.PRE_TOOL_USE).use(legacy_flow_guard)
         # Per-tool approvals. Last, so no later middleware can still deny a call it leaves
         # waiting for a person (the card would show for a call that was refused anyway).
         hooks.on(HookEvent.PRE_TOOL_USE).use(approval_gate(context))
