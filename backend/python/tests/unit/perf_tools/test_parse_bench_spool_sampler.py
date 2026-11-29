@@ -173,3 +173,152 @@ async def test_a_binary_log_is_refused_not_measured_whole(tmp_path: Path) -> Non
     f.write_bytes(b"\x00\x01\x02" * 4096)
     result = await one_file.parse_one(None, "log", f)
     assert result["error"] == "refused as binary" and result["blocks"] == 0
+
+
+# ---- spool_matrix.run_one: a result file is always the run's own ----------------------------------------------------
+
+
+class _FakeProc:
+    """Stands in for the systemd-run process: exits with *code* after writing *writes* to the --out file, or never."""
+
+    def __init__(self, cmd: list[str], code: int | None, writes: str | None) -> None:
+        self.returncode: int | None = None
+        self._code = code
+        self.killed = False
+        if writes is not None:
+            Path(cmd[cmd.index("--out") + 1]).write_text(writes)
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.killed:
+            self.returncode = -9
+            return -9
+        if self._code is None:
+            raise subprocess.TimeoutExpired("systemd-run", timeout or 0)
+        self.returncode = self._code
+        return self._code
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def _matrix_args(tmp_path: Path, **over: object) -> object:
+    import argparse
+
+    f = tmp_path / "f.csv"
+    f.write_bytes(b"x" * 1024)
+    base = {"type": "csv", "file": str(f), "copies": 1, "memory_max": "8G", "wait": 1.0, "cpus": "0",
+            "max_wait": 1.0, "timeout": 60.0}
+    return argparse.Namespace(**{**base, **over})
+
+
+def _patch_matrix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, code: int | None, writes: str | None,
+                  quiet: bool = True) -> list[_FakeProc]:
+    from tests.perf.parse_bench import spool_matrix
+
+    made: list[_FakeProc] = []
+    monkeypatch.setattr(spool_matrix, "wait_for_quiet", lambda _s: quiet)
+    monkeypatch.setattr(spool_matrix, "CGROUP_APP_SLICE", tmp_path / "slice")
+    monkeypatch.setattr(spool_matrix.subprocess, "Popen",
+                        lambda cmd, **_k: made.append(_FakeProc(cmd, code, writes)) or made[-1])
+    return made
+
+
+def _stale(out_dir: Path, stem: str) -> Path:
+    import json
+
+    out = out_dir / f"{stem}.json"
+    out.write_text(json.dumps({"type": "csv", "size_bytes": 1024, "copies": 1, "outcome": "ok",
+                               "memory": {"peak_mib": {"cg_anon": 999.0}}}))
+    return out
+
+
+def test_a_run_that_writes_no_result_does_not_reuse_the_previous_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    args = _matrix_args(tmp_path)
+    out = _stale(tmp_path, spool_matrix._stem(args, 0))
+    _patch_matrix(monkeypatch, tmp_path, code=137, writes=None)
+    note = spool_matrix.run_one(args, 0, tmp_path, "python")
+    assert note["outcome"] == "killed" and json.loads(out.read_text())["outcome"] == "killed"
+
+
+def test_a_cut_short_result_file_is_a_failure_not_a_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    args = _matrix_args(tmp_path)
+    _patch_matrix(monkeypatch, tmp_path, code=1, writes='{"type": "csv", "outco')
+    note = spool_matrix.run_one(args, 0, tmp_path, "python")
+    assert note["outcome"] == "failed"
+    assert json.loads((tmp_path / f"{spool_matrix._stem(args, 0)}.json").read_text())["outcome"] == "failed"
+
+
+def test_a_run_not_started_on_a_busy_host_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    args = _matrix_args(tmp_path)
+    out = _stale(tmp_path, spool_matrix._stem(args, 0))
+    _patch_matrix(monkeypatch, tmp_path, code=0, writes=None, quiet=False)
+    assert spool_matrix.run_one(args, 0, tmp_path, "python")["outcome"] == "not_run"
+    assert json.loads(out.read_text())["outcome"] == "not_run"
+
+
+def test_a_scope_that_cannot_be_killed_stops_the_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed scope kill still kills the systemd-run process, and a scope still present stops the next replicate."""
+    from tests.perf.parse_bench import spool_matrix
+
+    args = _matrix_args(tmp_path, timeout=0.0)
+    made = _patch_matrix(monkeypatch, tmp_path, code=None, writes=None)
+    unit = f"s1cell-{os.getpid()}-{spool_matrix._stem(args, 0)}".replace(".", "_")
+    (tmp_path / "slice" / f"{unit}.scope").mkdir(parents=True)
+
+    def kill_times_out(*_a: object, **_k: object) -> None:
+        raise subprocess.TimeoutExpired("systemctl", 30)
+
+    monkeypatch.setattr(spool_matrix.subprocess, "run", kill_times_out)
+    monkeypatch.setattr(spool_matrix, "SCOPE_GONE_S", 0.1)
+    with pytest.raises(RuntimeError, match="may still run"):
+        spool_matrix.run_one(args, 0, tmp_path, "python")
+    assert made[0].killed
+
+
+def test_a_memory_pressure_cell_keeps_its_copy_count_in_the_name(tmp_path: Path) -> None:
+    from tests.perf.parse_bench import spool_matrix
+
+    one = spool_matrix._stem(_matrix_args(tmp_path, memory_max="1700M"), 0)
+    two = spool_matrix._stem(_matrix_args(tmp_path, memory_max="1700M", copies=2), 0)
+    assert one != two and one.endswith("-c1-m1700M-r0")
+
+
+def test_fit_skips_a_result_that_is_not_a_matrix_cell_and_prefers_the_outside_reading(tmp_path: Path) -> None:
+    import json
+
+    from tests.perf.parse_bench import spool_matrix
+
+    for size in (1.0, 30.0):
+        result = _result("csv", size, 300 + 10 * size, 300)
+        result["memory"]["idle_mib"] = {"cg_anon": 300.0}
+        result["outer_cg_anon_peak_mib"] = 300 + 20 * size     # the outside reading saw the higher peak
+        result["cgroup_memory_peak_mib"] = 400 + 20 * size
+        (tmp_path / f"csv-{int(size)}M-c1-r0.json").write_text(json.dumps(result))
+    (tmp_path / "run.json").write_text(json.dumps(_result("csv", 1.0, 1.0, 1.0)))   # a hand-run one_file result
+    fit = spool_matrix.fit(tmp_path)["fits"]["csv/copies=1"]
+    assert fit["anon_source"] == ["outer_cg_anon"]
+    assert fit["b_anon_peak"]["median"] == pytest.approx(20.0)
+    assert set(fit["kernel_peak_mib_by_size"]) == {"1.0", "30.0"}
+
+
+def test_abandon_stats_count_unobserved_trials_without_averaging_them() -> None:
+    from tests.perf.parse_bench import abandon_probe
+
+    rows = [{"caller_late_s": 0.1, "abandoned_work_s": 0.2}, {"caller_late_s": 0.1, "unobserved": True}]
+    out = abandon_probe.stats(rows)
+    assert out["trials"] == 2 and out["unobserved"] == 1 and out["abandoned_work_s"]["n"] == 1.0
+    assert "abandoned_work_s" not in abandon_probe.stats([{"caller_late_s": 0.1, "unobserved": True}])
+    with pytest.raises(SystemExit):
+        abandon_probe.main(["--n", "0", "--out", "/dev/null"])

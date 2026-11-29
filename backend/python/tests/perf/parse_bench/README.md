@@ -71,13 +71,19 @@ own `systemd-run --user --scope` with `CPUQuota`, `MemoryMax` and `MemorySwapMax
 `memory.peak`, `memory.stat` and `memory.events` belong to that run:
 
 ```bash
-python -m tests.perf.parse_bench.one_file gen --type csv --size-mb 30 --out /tmp/f.csv
-python -m tests.perf.parse_bench.spool_matrix cell --type csv --file /tmp/f.csv --reps 3 --out /tmp/cells
+for mb in 1 30; do  # a slope needs at least two sizes, with the same replicates each
+  python -m tests.perf.parse_bench.one_file gen --type csv --size-mb $mb --out /tmp/f$mb.csv
+  python -m tests.perf.parse_bench.spool_matrix cell --type csv --file /tmp/f$mb.csv --reps 3 --out /tmp/cells
+done
 python -m tests.perf.parse_bench.spool_matrix fit --dir /tmp/cells --out /tmp/fits.json
 ```
 
-Gate on the scope's counters, not on the in-process Pss sampler: the sampler is a thread and
-under-reads while a long C call holds the GIL (by up to 1.6 GiB on a 190 MiB file).
+Every anon figure is sampled, so it is a lower bound of the true peak. The best one,
+`outer_cg_anon`, is the scope's `memory.stat` anon read every 50 ms by `spool_matrix` from
+outside the measured process. The in-process readings (`cg_anon`, `pss_anon`) come from a
+thread that cannot run while a long C call holds the GIL, and `pss_anon` under-reads by up to
+1.6 GiB on a 190 MiB file. `fit` reports the kernel's `memory.peak` beside them as the upper
+bound (it counts page cache too). A fit's `anon_source` names the figure its runs had.
 
 ## 3. The tier runs (owner, needs Docker)
 

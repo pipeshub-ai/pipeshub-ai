@@ -106,22 +106,38 @@ async def http_trials(n: int) -> dict[str, list[dict[str, float]]]:
                         async with s.get(f"http://127.0.0.1:{port}/") as r:
                             await r.read()
                 else:
-                    async with httpx.AsyncClient(timeout=DEADLINE_S) as c:
+                    # trust_env off: a proxy from the environment must not stand between the client and the loopback server
+                    async with httpx.AsyncClient(timeout=DEADLINE_S, trust_env=False) as c:
                         await c.get(f"http://127.0.0.1:{port}/")
             except Exception:  # the timeout is the expected outcome
                 pass
             returned = time.time()
             await asyncio.sleep(0.5)
-            closed = srv.closed_at[0] if srv.closed_at else t0 + DEADLINE_S + WORK_S
+            if not srv.closed_at:
+                # The server never saw this client close (the request did not reach it): not a measured duration.
+                out[name].append({"caller_late_s": returned - t0 - DEADLINE_S, "unobserved": True})
+                continue
             out[name].append({"caller_late_s": returned - t0 - DEADLINE_S,
-                              "abandoned_work_s": max(0.0, closed - (t0 + DEADLINE_S))})
+                              "abandoned_work_s": max(0.0, srv.closed_at[0] - (t0 + DEADLINE_S))})
     server.close()
     return out
 
 
 def stats(rows: list[dict[str, float]]) -> dict[str, Any]:
-    return {k: spool_sampler.median_range([r[k] for r in rows]) | {"max": max(r[k] for r in rows)}
-            for k in ("caller_late_s", "abandoned_work_s")} | {"trials": len(rows)}
+    """Median and range per figure over the trials that measured it; unobserved trials are counted, not averaged."""
+    out: dict[str, Any] = {"trials": len(rows), "unobserved": sum(1 for r in rows if r.get("unobserved"))}
+    for key in ("caller_late_s", "abandoned_work_s"):
+        values = [r[key] for r in rows if key in r]
+        if values:
+            out[key] = spool_sampler.median_range(values)
+    return out
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
 
 
 async def main_async(args: argparse.Namespace) -> dict[str, Any]:
@@ -144,8 +160,8 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--n", type=int, default=20)
-    ap.add_argument("--thread-n", type=int, default=3, help="a thread runs its whole WORK_S, so fewer trials")
+    ap.add_argument("--n", type=_positive, default=20)
+    ap.add_argument("--thread-n", type=_positive, default=3, help="a thread runs its whole WORK_S, so fewer trials")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     Path(args.out).write_text(json.dumps(asyncio.run(main_async(args)), indent=1))
