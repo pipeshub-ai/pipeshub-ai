@@ -63,7 +63,9 @@ function bodyParserError(error: Error): HttpError | null {
         'The request body does not match its Content-Length.',
       );
     case 'entity.too.large':
-      return new LargePayloadError('The request body is too large.');
+      return new LargePayloadError('The request body is too large.', {
+        reasonCode: 'body_too_large',
+      });
     case 'parameters.too.many':
       return new LargePayloadError('The form body has too many fields.');
     case 'encoding.unsupported':

@@ -110,6 +110,11 @@ describe('Local repositories gateway', () => {
     const q = await run({ statusCode: 413, data: quota })
     expect(q.status.calledWith(413)).to.equal(true)
     expect(q.json.firstCall.args[0]).to.deep.equal(quota)
+    const coded = await run({ statusCode: 413, data: { detail: { reasonCode: 'too_many_entries', message: 'At most 3', limit: 3 } } })
+    expect(coded.json.firstCall.args[0].error).to.deep.equal({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'At most 3', reasonCode: 'too_many_entries' })
+    expect(coded.json.firstCall.args[0].detail.limit).to.equal(3) // the connectors service's own body stays
+    const busy = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } } })
+    expect(busy.json.firstCall.args[0].error.reasonCode).to.equal('repository_busy')
     const c = await run({ statusCode: 409, data: { detail: 'You already have 20 repositories' } })
     expect(c.status.calledWith(409)).to.equal(true)
     expect(c.json.firstCall.args[0]).to.deep.equal({ detail: 'You already have 20 repositories' })

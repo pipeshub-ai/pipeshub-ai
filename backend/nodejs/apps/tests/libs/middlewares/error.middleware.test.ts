@@ -258,6 +258,7 @@ describe('ErrorMiddleware', () => {
       handler(parserError('entity.too.large', 413), createMockRequest(), res, createMockNext())
 
       expect(res.status.calledWith(413)).to.be.true
+      expect(res.json.firstCall.args[0].error.reasonCode).to.equal('body_too_large') // a client can tell this 413 from the others
     })
 
     for (const [type, message] of [
