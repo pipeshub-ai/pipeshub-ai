@@ -292,23 +292,6 @@ class TestComplete:
         assert response.stop_reason == StopReason.MAX_TOKENS
         assert response.message.truncated is True
 
-    @pytest.mark.parametrize(
-        "metadata",
-        [
-            {"finish_reason": "MAX_TOKENS"},  # Gemini / Vertex
-            {"done_reason": "length"},  # Ollama
-            {"stopReason": "max_tokens"},  # Bedrock Converse
-        ],
-    )
-    async def test_max_tokens_stop_reason_for_provider_specific_truncation_fields(
-        self, metadata: dict[str, str],
-    ) -> None:
-        ai_message = AIMessage(content="cut off mid-sen", response_metadata=metadata)
-        transport = LangChainTransport(_FakeModel(ai_message))
-        response = await transport.complete([UserMessage(content="write an essay")])
-        assert response.stop_reason == StopReason.MAX_TOKENS
-        assert response.message.truncated is True
-
     async def test_max_tokens_stop_reason_from_responses_api_incomplete_details(self) -> None:
         """The Responses API reports truncation as `incomplete_details`
         instead of the Chat Completions `finish_reason="length"`."""
@@ -491,6 +474,43 @@ class TestCompleteStructured:
         )
         assert result.usage.input_tokens == 12
         assert result.usage.output_tokens == 4
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"finish_reason": "MAX_TOKENS"}, StopReason.MAX_TOKENS),
+        ({"finish_reason": "Length"}, StopReason.MAX_TOKENS),
+        ({"done_reason": "length"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "max_tokens"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "end_turn"}, StopReason.END_TURN),
+    ],
+    ids=["gemini", "mixed-case-length", "ollama", "bedrock-max-tokens", "bedrock-end-turn"],
+)
+class TestProviderStopReasons:
+    async def test_complete(self, metadata: dict[str, str], expected: StopReason) -> None:
+        message = AIMessage(content="answer", response_metadata=metadata)
+        transport = LangChainTransport(_FakeModel(message))
+
+        response = await transport.complete([UserMessage(content="hi")])
+
+        assert response.stop_reason == expected
+        assert response.message.truncated is (expected == StopReason.MAX_TOKENS)
+
+    async def test_stream(self, metadata: dict[str, str], expected: StopReason) -> None:
+        chunks = [
+            AIMessageChunk(content="answer"),
+            AIMessageChunk(content="", response_metadata=metadata),
+        ]
+        transport = LangChainTransport(_FakeModel(stream_chunks=chunks))
+
+        events = [event async for event in transport.stream([UserMessage(content="hi")])]
+
+        final = events[-1]
+        assert isinstance(final, StreamCompleteEvent)
+        assert final.response.message.text == "answer"
+        assert final.response.stop_reason == expected
+        assert final.response.message.truncated is (expected == StopReason.MAX_TOKENS)
 
 
 class TestStream:
