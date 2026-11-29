@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": null
+        "installSh": "written only by ./install.sh --enable-engines (true) and --disable-engines (false); an install or an upgrade without either leaves .env as it is"
       },
       "parser": "env_flag"
     },
