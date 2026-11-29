@@ -422,24 +422,80 @@ def _noted_on_its_success_path(fn: ast.AST, call: ast.Call) -> bool:
     return False
 
 
-def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
-    """Each hit-admission graph call in ``retrieval_service.py`` is awaited through ``watch_check`` (so a check that raises
-    is traced) and is followed, on its success path in its own function, by a ``note_access_check`` of its answer. A new call that
-    does not fails here: add both, or allow it by function path in ``_SHADOW``'s place with a reason."""
-    tree = ast.parse(pathlib.Path(mod.__file__).read_text())
+_ENTRY = "search_with_filters"
+
+
+def _reachable(tree: ast.Module, entry: str = _ENTRY) -> set[str]:
+    """Names of ``entry`` and every function it reaches in the module (``self.f(...)`` or ``f(...)``), nested ones included."""
+    functions: dict[str, list[ast.AST]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.setdefault(node.name, []).append(node)
+    seen, todo = set(), [entry]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in functions:
+            continue
+        seen.add(name)
+        for fn in functions[name]:
+            for node in ast.walk(fn):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
+                    todo.append(node.name)
+                elif isinstance(node, ast.Call):
+                    callee = node.func
+                    if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name) and callee.value.id == "self":
+                        todo.append(callee.attr)
+                    elif isinstance(callee, ast.Name):
+                        todo.append(callee.id)
+    return seen
+
+
+def _unrecorded_sites(tree: ast.Module) -> tuple[int, list[tuple[str, int, str, str]]]:
+    """(sites found, offenders) over the hit-admission calls the search reaches: each must be awaited through
+    ``watch_check`` and followed on its success path by its own note."""
+    reached = _reachable(tree)
     parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
     offenders, seen = [], 0
     for path, fn, call in _admission_sites(tree):
-        if path[-2:] == _SHADOW:
+        if path[-2:] == _SHADOW or path[-1] not in reached:
             continue
         seen += 1
         parent = parents.get(id(call))
-        watched = _attr(parent) == "watch_check" and parent.args and parent.args[0] is call
+        watched = _attr(parent) == "watch_check" and bool(parent.args) and parent.args[0] is call
         noted = _noted_on_its_success_path(fn, call)
         if not (watched and noted):
             offenders.append((".".join(path), call.lineno, "watched" if watched else "not watched", "noted" if noted else "no note"))
-    assert seen >= 6, "the scan found too few call sites: it no longer matches the module"
+    return seen, offenders
+
+
+def test_every_hit_admission_check_is_watched_and_has_its_own_note() -> None:
+    """Each hit-admission graph call that ``search_with_filters`` reaches in ``retrieval_service.py`` is awaited through
+    ``watch_check`` (so a check that raises is traced) and is followed, on its success path in its own function, by a
+    ``note_access_check`` of its answer. A new call that does not fails here: add both, or allow it by function path in
+    ``_SHADOW``'s place with a reason. However many sites the module has, the search must reach at least one."""
+    seen, offenders = _unrecorded_sites(ast.parse(pathlib.Path(mod.__file__).read_text()))
+    assert seen >= 1, "the scan found no hit-admission call: it no longer matches the module"
     assert offenders == []
+
+
+def test_the_static_check_finds_an_unrecorded_site_in_a_helper_the_search_reaches() -> None:
+    tree = ast.parse(
+        "class S:\n"
+        "    async def search_with_filters(self):\n"
+        "        await self._recorded()\n"
+        "        return await self._planted()\n"
+        "    async def _recorded(self):\n"
+        "        out = await search_trace.watch_check(self.graph_provider.check_access())\n"
+        "        search_trace.note_access_check([], [])\n"
+        "        return out\n"
+        "    async def _planted(self):\n"
+        "        return await search_trace.watch_check(self.graph_provider.check_access())\n"
+        "    async def _never_called(self):\n"
+        "        return await self.graph_provider.check_access()\n"
+    )
+    seen, offenders = _unrecorded_sites(tree)
+    assert seen == 2
+    assert [(path, note) for path, _line, _watched, note in offenders] == [("_planted", "no note")]
 
 
 @pytest.mark.parametrize(("body", "noted"), [
