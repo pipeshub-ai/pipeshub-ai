@@ -1,4 +1,4 @@
-"""A parse job for a spooled record carries the file's path, never its bytes (S7, H8).
+"""A parse job for a spooled record carries the file's path, never its bytes.
 
 The job is pickled to a worker process, so a 200 MB file used to be copied into the pipe and again in the worker.
 Now the job is a few hundred bytes and the worker opens the record's file read-only.
@@ -134,3 +134,36 @@ async def test_a_timed_out_job_is_killed_before_the_file_goes(spool, pool) -> No
     assert raised.value.cause == "timed_out"
     handle.release()
     assert not os.path.exists(handle.path) and spool.reserved_bytes == 0
+
+
+async def test_a_docling_job_on_a_file_system_that_cannot_link_reads_the_file_and_says_so_once(
+    spool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,  # noqa: F811
+) -> None:
+    """The hard link gives the library a name with the extension; without one the file is read into memory, which
+    is the old path, and the process says so once rather than silently."""
+    import errno
+    import logging
+
+    handle = handle_of(spool, b"PK\x03\x04 docx bytes")
+
+    def cannot_link(_suffix: str) -> str:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(handle, "link_as", cannot_link)
+    monkeypatch.setattr(docling_processor, "_LINK_FALLBACK_SAID", False)
+    with caplog.at_level(logging.WARNING):
+        first = await docling_processor._job_input("a.docx", handle)
+        second = await docling_processor._job_input("a.docx", handle)
+    assert first == second == b"PK\x03\x04 docx bytes"
+    assert len([r for r in caplog.records if "cannot hard-link" in r.getMessage()]) == 1
+    handle.release()
+
+
+def test_a_name_without_an_extension_gives_the_file_itself(spool) -> None:  # noqa: F811
+    """A link onto the file's own name cannot be made: with nothing to add, the path is the file."""
+    handle = handle_of(spool, b"content")
+    try:
+        assert handle.link_as("") == handle.path
+    finally:
+        handle.release()
+

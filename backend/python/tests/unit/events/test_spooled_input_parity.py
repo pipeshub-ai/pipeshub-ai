@@ -1,4 +1,4 @@
-"""A large record's spool file reaches the parser as the same content as its bytes would (S6, G-S4).
+"""A large record's spool file reaches the parser as the same content as its bytes would.
 
 ``EventProcessor.on_event`` takes the record's ``SpoolHandle`` next to the payload. The parsers that open a file
 (PDF layout, Docling for DOCX and PPTX, the workbook load) are handed the handle; every other reader is handed the

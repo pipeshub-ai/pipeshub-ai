@@ -181,6 +181,9 @@ def _source_of(doc_name: str, content: bytes | str) -> object:
     return DocumentStream(name=doc_name, stream=BytesIO(content))
 
 
+_LINK_FALLBACK_SAID = False
+
+
 async def _job_input(doc_name: str, content: bytes | BytesIO | SpoolHandle) -> bytes | str:
     """The conversion's input as a job carries it: bytes, or for a spool file its path (no read, no copy).
 
@@ -189,7 +192,14 @@ async def _job_input(doc_name: str, content: bytes | BytesIO | SpoolHandle) -> b
     if isinstance(content, SpoolHandle):
         try:
             return content.link_as(Path(doc_name).suffix)
-        except OSError:
+        except OSError as e:
+            global _LINK_FALLBACK_SAID  # noqa: PLW0603 - said once per process, not per record
+            if not _LINK_FALLBACK_SAID:
+                _LINK_FALLBACK_SAID = True
+                logging.getLogger(__name__).warning(
+                    "the spool file system cannot hard-link; Docling reads spooled files into memory (errno %s)",
+                    getattr(e, "errno", None),
+                )
             return await asyncio.to_thread(content.read_bytes)
     return content.getvalue() if isinstance(content, BytesIO) else content
 

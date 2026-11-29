@@ -1,4 +1,4 @@
-"""The hash of a spooled file runs in a worker thread, in pieces (S17, H14), and equals the hash of its bytes."""
+"""The hash of a spooled file runs in a worker thread, in pieces, and equals the hash of its bytes."""
 from __future__ import annotations
 
 import asyncio

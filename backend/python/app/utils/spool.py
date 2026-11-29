@@ -436,6 +436,8 @@ class SpoolHandle:
         with self._lock:
             if self.released:
                 raise SpoolUnavailable("the spool file is closed")
+            if not suffix:
+                return self.path  # no extension to add: the file itself (a link onto itself would fail)
             alias = f"{self.path}{suffix}"
             if alias not in self._aliases:
                 os.link(self.path, alias)
