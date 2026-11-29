@@ -285,7 +285,7 @@ async def test_a_content_read_returns_the_committed_bytes_while_a_replacement_wa
     response = await env.c.stream_record(record)
     body = b"".join([chunk async for chunk in response.body_iterator])
     assert body == b"v = 1\n"  # what the record was indexed from, not the upload
-    assert (env.repo.staging / "a.py").read_text() == "v = 2\n"
+    assert env.repo.staged_bytes("a.py") == b"v = 2\n"
 
 
 async def test_a_sync_that_runs_while_a_commit_lands_reads_one_generation_from_start_to_end(env):
@@ -321,6 +321,7 @@ async def test_a_failed_commit_indexes_nothing_of_it(env, monkeypatch):
     real_link, real_copy = store.os.link, store.shutil.copy2
     monkeypatch.setattr(store.os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError("disk went away")))
     monkeypatch.setattr(store.shutil, "copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk went away")))
+    monkeypatch.setattr(store, "_clone_or_copy", lambda *a, **k: (_ for _ in ()).throw(OSError("disk went away")))
     with pytest.raises(OSError):
         env.repo.commit()
     monkeypatch.setattr(store.os, "link", real_link)
@@ -548,3 +549,49 @@ async def test_a_bundle_committed_under_dist_or_build_is_left_out_as_generated_a
     for rel in ("dist/index.js", "build/bundle.js", "lib/main.js"):
         assert type(recs.get(rel)).__name__ != "CodeFileRecord", rel
     assert type(recs["dist/tool.js"]).__name__ == "CodeFileRecord"
+
+
+# --- identical files: every path gets its own inode, so the sync's walk (which skips a file with many links) sees them all ----------------
+
+CORPUS_LIKE = {  # (copies, content): the empty file, a few contents with 8 or more copies, and unique ones
+    **{f"empty/p{i}/__init__.py": "" for i in range(40)},
+    **{f"owners/d{i}/OWNERS": "someone@example.com\n" for i in range(12)},
+    **{f"meta/d{i}/DIR_METADATA": "team: x\n" for i in range(9)},
+    **{f"u/f{i}.py": f"x = {i}\n" for i in range(10)},
+}
+
+
+async def test_identical_files_get_their_own_inodes_and_all_become_records(env):
+    push(env.repo, **CORPUS_LIKE)
+    await env.c.run_sync()
+    tree = env.repo.current_tree()
+    assert len(env.graph.records) >= len(CORPUS_LIKE)  # a record for every file (plus the folders)
+    for path in CORPUS_LIKE:
+        assert path in env.graph.records, f"{path} was dropped by the walk"
+    inodes = {(tree / p).stat().st_ino for p in CORPUS_LIKE if CORPUS_LIKE[p]}
+    assert len(inodes) == len({p for p in CORPUS_LIKE if CORPUS_LIKE[p]})  # no two paths share an inode
+
+
+async def test_a_second_path_staged_after_the_first_was_committed_does_not_share_its_inode(env):
+    push(env.repo, **{"a/OWNERS": "someone\n"})
+    first = env.repo.current_tree()
+    for i in range(12):  # path after path, one build each, with the same bytes: the cross-build case
+        push(env.repo, **{f"b{i}/OWNERS": "someone\n"})
+    tree = env.repo.current_tree()
+    assert tree != first
+    assert max((tree / p).stat().st_nlink for p in ["a/OWNERS"] + [f"b{i}/OWNERS" for i in range(12)]) <= 2
+    await env.c.run_sync()
+    assert all(f"b{i}/OWNERS" in env.graph.records for i in range(12)) and "a/OWNERS" in env.graph.records
+
+
+async def test_the_walk_skips_what_a_shared_inode_would_leave_with_too_many_links(env, monkeypatch):
+    """Negative control: linking every path of one content to one object (what content addressing alone would do) loses files in the walk."""
+    import os
+
+    def share_one_inode(self, src, dest, *, own_inode):  # noqa: ANN001
+        os.link(src, dest)
+
+    monkeypatch.setattr(store.Repo, "_place", share_one_inode)
+    push(env.repo, **{f"d{i}/OWNERS": "someone\n" for i in range(20)})
+    await env.c.run_sync()
+    assert sum(1 for i in range(20) if f"d{i}/OWNERS" in env.graph.records) < 20

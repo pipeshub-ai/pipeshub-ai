@@ -206,7 +206,8 @@ def test_oversized_batches_are_413(world):
     world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     many = {f"f{i}.py": "x" for i in range(101)}
     assert put_files(world, **many).status_code == 413
-    assert put_files(world, **{"big.py": "x" * (4 * 1024 * 1024 + 1)}).status_code == 413
+    assert put_files(world, **{"a.py": "x" * (3 * 1024 * 1024), "b.py": "y" * (3 * 1024 * 1024)}).status_code == 413  # several files over the batching advice
+    assert put_files(world, **{"big.py": "x" * (4 * 1024 * 1024 + 1)}).status_code == 200  # one file may exceed it (up to its reader's limit)
 
 
 def test_a_repo_is_invisible_to_another_user_and_the_same_key_is_their_own_empty_repo(world):
@@ -460,7 +461,7 @@ def test_a_connector_lookup_that_fails_or_misses_what_exists_is_a_503_that_chang
     assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).status_code == 503
     assert world.c.delete(f"/api/v1/local-repos/{KEY}").status_code == 503
     assert store.Repo("org1", "u1", KEY).meta()["connectorId"] == before["connectorId"] and len(world.created) == created
-    assert store.Repo("org1", "u1", KEY).exists() and (store.Repo("org1", "u1", KEY).staging / "a.py").is_file()  # nothing was removed
+    assert store.Repo("org1", "u1", KEY).exists() and store.Repo("org1", "u1", KEY).staged_bytes("a.py") is not None  # nothing was removed
     # and when the graph cannot be read either
     monkeypatch.setattr(world.graph, "get_document", AsyncMock(side_effect=RuntimeError("graph down")))
     assert world.c.get(f"/api/v1/local-repos/{KEY}").status_code == 503
@@ -512,3 +513,127 @@ def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_
     world.stats["data"]["stats"] = {"total": len(records.records), "indexingStatus": {"COMPLETED": len(records.records)}}
     status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert status["state"] == "ready" and status["indexing"]["excluded"] == {"sensitive": 1}
+
+
+def test_a_resumable_manifest_page_reports_how_much_it_judged_and_a_plain_one_is_judged_whole(world, monkeypatch):
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    files = [{"path": f"src/f{i}.py", "sha256": sha(f"{i}\n"), "size": 2} for i in range(5)]
+    plain = world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": files}).json()
+    assert plain["processed"] == 5 and plain["deletedProcessed"] == 0 and len(plain["upload"]) == 5
+    monkeypatch.setattr(store, "_DEADLINE_EVERY", 1)
+    monkeypatch.setattr(local_repos, "CALL_BUDGET_SECONDS", -1.0)  # already over budget at the first look
+    cut = world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": files, "resumable": True}).json()
+    assert cut["processed"] == 0  # the client sends the same page again
+    whole = world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": files}).json()  # a client that did not ask is not cut short
+    assert whole["processed"] == 5
+    complete = world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": files, "complete": True, "resumable": True}).json()
+    assert complete["processed"] == 5
+
+
+def test_the_deadline_is_the_arrival_time_plus_the_budget_not_the_time_the_handler_started(world, monkeypatch):
+    from types import SimpleNamespace
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    seen = {}
+    real = store.Repo.diff
+    clock = iter([100.0])  # the first reading is the body-limit middleware's, at arrival; every later one is much later
+
+    def spy(self, files, complete, deleted, *, deadline=None):
+        seen["deadline"] = deadline
+        return real(self, files, complete, deleted, deadline=deadline)
+
+    monkeypatch.setattr(store.Repo, "diff", spy)
+    monkeypatch.setattr(local_repos, "CALL_BUDGET_SECONDS", 60.0)
+    monkeypatch.setattr(local_repos, "time", SimpleNamespace(monotonic=lambda: next(clock, 9999.0)))
+    world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": [], "resumable": True})
+    assert seen["deadline"] == 160.0
+
+
+def test_the_call_budget_runs_from_the_arrival_of_the_request(world, monkeypatch):
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    seen = {}
+    real = store.Repo.diff
+
+    def spy(self, files, complete, deleted, *, deadline=None):
+        seen["deadline"] = deadline
+        return real(self, files, complete, deleted, deadline=deadline)
+
+    monkeypatch.setattr(store.Repo, "diff", spy)
+    monkeypatch.setattr(local_repos, "CALL_BUDGET_SECONDS", 60.0)
+    before = local_repos.time.monotonic()
+    world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": [], "resumable": True})
+    assert before + 60.0 <= seen["deadline"] <= local_repos.time.monotonic() + 60.0  # not the far future a stale clock would give
+
+
+def test_a_commit_that_outlasts_its_wait_answers_202_with_an_epoch_and_the_legacy_state_stays_syncing_until_it_is_published(world, monkeypatch):
+    import threading
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    files = {"a.py": "a = 1\n"}
+    world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"complete": True, "files": [{"path": p, "sha256": sha(t), "size": len(t)} for p, t in files.items()]})
+    world.c.put(f"/api/v1/local-repos/{KEY}/files", json={"files": [{"path": p, "sha256": sha(t), "content": t} for p, t in files.items()]})
+    inside, release = threading.Event(), threading.Event()
+    real = store.Repo._build_generation
+
+    def slow(self, db, progress=None):
+        inside.set()
+        assert release.wait(30)
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", slow)
+    monkeypatch.setattr(local_repos, "COMMIT_WAIT_SECONDS", 0.05)
+    reply = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert reply.status_code == 202
+    body = reply.json()
+    assert body["commit"]["epoch"] == 1 and body["commit"]["committedEpoch"] == 0
+    assert body["state"] == "syncing"  # never ready or stuck while the build runs: an old client keeps polling this field
+    assert inside.wait(10)
+    polled = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert polled["state"] == "syncing" and polled["commit"]["state"] == "building"
+    release.set()
+    store.Repo("org1", "u1", KEY).wait_commit(1, 30)
+    after = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert after["commit"]["committedEpoch"] == 1 and after["generation"] == 1
+
+
+def test_each_413_says_which_limit_it_is(world, monkeypatch):
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    monkeypatch.setitem(store.DEFAULT_LIMITS, "maxManifestEntries", 2)
+    many = world.c.post(f"/api/v1/local-repos/{KEY}/manifest", json={"files": [{"path": f"f{i}.py", "sha256": sha(str(i)), "size": 1} for i in range(3)]})
+    assert many.status_code == 413 and many.json()["detail"]["reasonCode"] == "too_many_entries" and many.json()["detail"]["limit"] == 2
+    batch = [{"path": f"f{i}.py", "content": "x" * 10, "sha256": sha("x" * 10)} for i in range(2)]
+    monkeypatch.setitem(store.DEFAULT_LIMITS, "maxBatchBytes", 5)
+    too_big = world.c.put(f"/api/v1/local-repos/{KEY}/files", json={"files": batch})
+    assert too_big.status_code == 413 and too_big.json()["detail"]["reasonCode"] == "batch_too_large"
+    one = world.c.put(f"/api/v1/local-repos/{KEY}/files", json={"files": batch[:1]})  # one file may exceed the batching advice
+    assert one.status_code == 200 and one.json()["stored"] == ["f0.py"]
+    huge = world.c.put(f"/api/v1/local-repos/{KEY}/files", content=b'{"files":[{"path":"a","content":"' + b"x" * (store.MAX_BODY_BYTES + 10) + b'"}]}', headers={"content-type": "application/json"})
+    assert huge.status_code == 413 and huge.json()["detail"]["reasonCode"] == "body_too_large" and huge.json()["detail"]["maxBodyBytes"] == store.MAX_BODY_BYTES
+
+
+def test_the_registration_reply_gives_the_client_what_it_needs_to_size_its_calls(world):
+    reply = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).json()
+    limits = reply["limits"]
+    assert limits["maxBodyBytes"] == store.MAX_BODY_BYTES and limits["maxPathBytes"] == store.MAX_PATH_BYTES
+    assert limits["manifestPageSize"] >= 1 and "budget" in reply
+
+
+def test_a_busy_repository_is_a_503_and_a_full_disk_a_507_each_with_its_code(world, monkeypatch):
+    import errno
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    body = {"files": [{"path": "a.py", "sha256": sha("a\n"), "content": "a\n"}]}
+
+    def busy(self, files):
+        raise store.StoreError("repository_busy")
+
+    monkeypatch.setattr(store.Repo, "store", busy)
+    reply = world.c.put(f"/api/v1/local-repos/{KEY}/files", json=body)
+    assert reply.status_code == 503 and reply.headers["retry-after"] == "5" and reply.json()["detail"]["reasonCode"] == "repository_busy"
+
+    def full(self, files):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store.Repo, "store", full)
+    reply = world.c.put(f"/api/v1/local-repos/{KEY}/files", json=body)
+    assert reply.status_code == 507 and reply.json()["detail"]["reasonCode"] == "disk_full"

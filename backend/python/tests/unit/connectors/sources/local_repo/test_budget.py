@@ -1,0 +1,136 @@
+"""What a push may take from the volume: live free space, the bytes the store already holds, and a reserve derived from the other writers."""
+
+# ruff: noqa: ANN201, ANN202, ANN001
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from app.connectors.sources.local_repo import budget, store
+
+KEY = "repo-key-0001"
+GIB = 1024**3
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    r = store.Repo("org1", "user1", KEY, base=tmp_path)
+    r.save_meta(name="x")
+    return r
+
+
+def volume(monkeypatch, *, available: int, used: int, total: int = 100 * GIB):
+    state = {"available": available, "used": used}
+    monkeypatch.setattr(budget, "statvfs", lambda path: (state["available"], state["used"], total))
+    return state
+
+
+def put(repo, **files):
+    return repo.store([{"path": p, "sha256": sha(t), "content": t} for p, t in files.items()])
+
+
+def test_a_push_the_volume_cannot_take_without_eating_the_reserve_is_refused_with_a_reason(repo, monkeypatch):
+    volume(monkeypatch, available=3 * 1024 * 1024, used=50 * GIB)  # 3 MiB free; the largest step alone (1 MiB file + 4 MiB checkpoint) is more
+    stored, rejected = put(repo, **{"a.py": "a = 1\n"})
+    assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]
+    assert repo.manifest() == {}  # nothing was recorded for it
+
+
+def test_a_repository_that_fits_keeps_accepting_a_replacement_of_the_same_size_when_the_volume_is_nearly_full(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a.py": "v = 1\n", "b.py": "w = 1\n"})
+    state["available"] = 1024  # the volume is now full, below even the reserve
+    stored, rejected = put(repo, **{"a.py": "v = 2\n"})  # the same size: it needs no new block
+    assert stored == ["a.py"] and rejected == []
+    _, rejected = put(repo, **{"c.py": "new file\n"})  # a new file does need one
+    assert rejected == [{"path": "c.py", "reason": "insufficient_space"}]
+
+
+def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    before = repo.budget().budget
+    put(repo, **{f"f{i}.py": "x" * 5000 for i in range(20)})
+    state["available"] -= 20 * 8192  # what the files took from the volume
+    after = repo.budget()
+    assert after.terms["ownHeld"] == 20 * 8192 and after.budget >= before - 4096  # held bytes are added back: the repository's size is not charged twice
+
+
+def test_a_push_does_not_move_the_others_estimate_because_held_bytes_are_counted_physically(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    repo.budget()
+    put(repo, **{f"f{i}.py": "x" * 100 for i in range(50)})  # 50 small files: 4 KiB each on disk, 100 bytes logically
+    state["used"] += 50 * 4096
+    state["available"] -= 50 * 4096
+    terms = repo.budget().terms
+    assert terms["others"] == 10 * GIB  # the store's own block overhead is not "other writers growing"
+
+
+def test_the_reserve_follows_the_growth_of_the_other_writers_and_the_largest_step(tmp_path, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    kw = {"base": tmp_path, "repo_dir_name": "o/u/r", "own_physical": 0, "pending_bytes": 1000, "ingest_rate": 10.0, "largest_file": 1024 * 1024,
+          "dir_count": 0, "physical_of": lambda p: 0}
+    first = budget.compute(now=1000.0, **kw)
+    assert first.terms["source"] == "bootstrap" and first.reserve == 1024 * 1024 + budget.CHECKPOINT_BYTES  # only the largest step is known
+    state["used"] += 100 * 1024 * 1024  # another writer took 100 MiB in 60 s
+    second = budget.compute(now=1060.0, **kw)
+    assert second.terms["source"] == "observed" and second.terms["swing"] == 100 * 1024 * 1024
+    rate = 100 * 1024 * 1024 / 60
+    assert second.reserve == int(max(100 * 1024 * 1024, rate * 100) + 1024 * 1024 + budget.CHECKPOINT_BYTES)  # swing beats rate x (1000 B at 10 B/s)
+
+
+def test_a_dedicated_volume_reserves_only_the_largest_step(tmp_path, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    kw = {"base": tmp_path, "repo_dir_name": "o/u/r", "own_physical": 0, "pending_bytes": 10**9, "ingest_rate": 1.0, "largest_file": 1024 * 1024,
+          "dir_count": 0, "physical_of": lambda p: 0}
+    budget.compute(now=1000.0, **kw)
+    stable = budget.compute(now=2000.0, **kw)  # others did not move
+    assert stable.terms["swing"] == 0 and stable.reserve == 1024 * 1024 + budget.CHECKPOINT_BYTES
+
+
+def test_the_summary_is_a_cache_that_is_rebuilt_from_the_repositories_when_it_is_damaged(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{f"f{i}.py": "x" * 10 for i in range(5)})
+    base = repo.dir.parents[2]
+    name = str(repo.dir.relative_to(base))
+    assert budget.read_summary(base, store._physical_of)[name] == 5 * 4096
+    (base / budget.SUMMARY).write_text("{not json")
+    assert budget.read_summary(base, store._physical_of)[name] == 5 * 4096  # rebuilt from the database
+    (base / budget.SUMMARY).write_text('{"repos": {"%s": 1}, "total": 1, "sum": "wrong"}' % name)
+    assert budget.read_summary(base, store._physical_of)[name] == 5 * 4096  # a checksum that does not match is not believed
+
+
+def test_a_removed_repository_leaves_the_summary(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a.py": "a\n"})
+    base = repo.dir.parents[2]
+    name = str(repo.dir.relative_to(base))
+    repo.destroy()
+    assert name not in budget.read_summary(base, store._physical_of)
+
+
+def test_the_stock_limits_have_no_fixed_cap_on_files_or_bytes(monkeypatch):
+    for env in ("PIPESHUB_LOCAL_REPO_MAX_FILES", "PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES"):
+        monkeypatch.delenv(env, raising=False)
+    lim = store.limits()
+    assert lim["maxFiles"] == lim["maxTotalBytes"] == lim["maxUserBytes"] == store.UNLIMITED
+
+
+def test_pending_bytes_come_from_the_diff_and_are_cleared_at_the_commit(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    repo.diff([{"path": "a.py", "sha256": sha("a" * 100), "size": 100}, {"path": "b.py", "sha256": sha("b" * 50), "size": 50}], False, [])
+    assert repo.budget().terms["remainingSeconds"] == 0.0  # no ingest rate yet: nothing to divide by
+    with repo._db().read() as conn:
+        assert store.ManifestDB.get_meta(conn, "pending_upload_bytes") == "150"
+    put(repo, **{"a.py": "a" * 100})
+    with repo._db().read() as conn:
+        assert store.ManifestDB.get_meta(conn, "pending_upload_bytes") == "50"
+    status = repo.request_commit()
+    repo.wait_commit(status["epoch"], 30)
+    with repo._db().read() as conn:
+        assert store.ManifestDB.get_meta(conn, "pending_upload_bytes") == "0"

@@ -1,0 +1,250 @@
+"""The background build against pushes, deletions, janitors and locks that arrive while it runs (promoted from QA's round 2 probes)."""
+
+# ruff: noqa: ANN201, ANN202, ANN001, S603
+from __future__ import annotations
+
+import errno
+import hashlib
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from app.connectors.sources.local_repo import budget, store
+
+KEY = "repo-key-0001"
+ROOT = Path(__file__).resolve().parents[5]
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def e(path, text):
+    return {"path": path, "sha256": sha(text), "content": text}
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    r = store.Repo("org1", "user1", KEY, base=tmp_path)
+    r.save_meta(name="x")
+    return r
+
+
+def tree_map(repo):
+    tree = repo.current_tree()
+    return {str(p.relative_to(tree)): p.read_bytes() for p in tree.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    real = store.Repo._build_generation
+
+    def slow(self, db, progress=None):
+        started.set()
+        assert release.wait(60)
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", slow)
+    return started, release
+
+
+def test_a_deletion_during_a_build_does_not_fail_the_build(repo, gate):
+    started, release = gate
+    repo.store([e("a.py", "1\n"), e("b.py", "1\n"), e("z.py", "z\n")])
+    first = repo.request_commit()
+    assert started.wait(30)
+    assert repo.diff([], False, ["z.py"]).deleted == ["z.py"]  # a normal push: the object stays while the build may still name it
+    assert repo._object(sha("z\n")).exists()
+    release.set()
+    assert repo.wait_commit(first["epoch"], 120)
+    assert repo.commit_status()["state"] != "failed"
+    second = repo.request_commit()
+    repo.wait_commit(second["epoch"], 120)
+    assert tree_map(repo) == {"a.py": b"1\n", "b.py": b"1\n"}
+    assert not repo._object(sha("z\n")).exists()  # taken by the cleanup after the switch, once no row names it
+
+
+def test_a_build_whose_object_vanished_is_repeated_not_failed(repo, monkeypatch):
+    repo.store([e("a.py", "1\n"), e("b.py", "1\n")])
+    real = store.Repo._build_generation
+    calls = []
+
+    def losing(self, db, progress=None):
+        if not calls:
+            calls.append(1)
+            self.diff([], False, ["b.py"])  # the row goes while the build reads its snapshot
+            raise store.StoreError("staged_bytes_missing")
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", losing)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 120)  # the second attempt, from a fresh snapshot, publishes
+    assert repo.commit_status()["state"] == "idle" and "a.py" in tree_map(repo)
+
+
+def test_the_janitor_leaves_the_objects_a_running_build_names(repo, gate):
+    started, release = gate
+    repo.store([e("a.py", "1\n")])
+    first = repo.request_commit()
+    assert started.wait(30)
+    out = repo.janitor()
+    assert out["objects"] == 0 and repo._object(sha("1\n")).exists()
+    release.set()
+    assert repo.wait_commit(first["epoch"], 120)
+
+
+def test_a_code_change_pushed_after_the_builds_snapshot_moves_code_changed_at_in_the_next_epoch(repo, monkeypatch):
+    repo.store([e("a.py", "def f():\n    return 1\n")])
+    repo.commit()
+    before = int(repo.meta().get("codeChangedAt", 0))
+    real = store.Repo._changes_code
+    fired = []
+
+    def changes_code(self, db, current, *rest):
+        out = real(self, db, current, *rest)
+        if not fired:
+            fired.append(1)
+            time.sleep(0.01)
+            self.store([e("a.py", "def f():\n    return 2\n")])  # another client's push, after this build's snapshot was read
+        return out
+
+    monkeypatch.setattr(store.Repo, "_changes_code", changes_code)
+    status = repo.request_commit()
+    repo.wait_commit(status["epoch"], 120)
+    status = repo.request_commit()  # that client commits too
+    repo.wait_commit(status["epoch"], 120)
+    assert tree_map(repo)["a.py"] == b"def f():\n    return 2\n"
+    assert int(repo.meta().get("codeChangedAt", 0)) > before  # the code graph is owed a build
+
+
+def test_the_decision_about_code_comes_from_the_rows_the_build_read(repo):
+    repo.store([e("a.py", "def f():\n    return 1\n"), e("README.md", "# x\n")])
+    repo.commit()
+    first = int(repo.meta()["codeChangedAt"])
+    repo.store([e("README.md", "# y\n")])  # no code row changes
+    repo.commit()
+    assert int(repo.meta()["codeChangedAt"]) == first
+    repo.diff([], False, ["a.py"])  # a code file removed
+    repo.commit()
+    assert int(repo.meta()["codeChangedAt"]) > first
+
+
+def test_the_store_wide_lock_timeout_is_a_busy_error_not_an_os_error(repo, tmp_path, monkeypatch):
+    holder = textwrap.dedent(f"""
+        import sys, time
+        sys.path.insert(0, {str(ROOT)!r})
+        from pathlib import Path
+        from app.connectors.sources.local_repo import budget
+        with budget.store_lock(Path({str(tmp_path)!r})):
+            print("held", flush=True)
+            time.sleep(5)
+        """)
+    other = subprocess.Popen([sys.executable, "-I", "-c", holder], stdout=subprocess.PIPE)
+    assert other.stdout.readline().strip() == b"held"
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.5)
+    with pytest.raises(store.StoreError) as exc:
+        repo.store([e("b.py", "2\n")])
+    assert exc.value.reason == "repository_busy"
+    other.wait(30)
+
+
+def test_the_store_wide_lock_is_not_held_while_a_batch_writes_and_syncs(repo, tmp_path, monkeypatch):
+    real = store.Repo._make_durable
+    seen = []
+
+    def durable(self, written):
+        try:
+            with budget.store_lock(tmp_path, 0.3):  # another repository's admission must be able to get in
+                seen.append("free")
+        except BlockingIOError:
+            seen.append("held")
+        return real(self, written)
+
+    monkeypatch.setattr(store.Repo, "_make_durable", durable)
+    repo.store([e("a.py", "1\n")])
+    assert seen == ["free"]
+
+
+def test_two_batches_cannot_spend_the_same_free_bytes(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    first = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    second = store.Repo("org1", "user2", "repo-key-0002", base=tmp_path)
+    for r in (first, second):
+        r.save_meta(name="x")
+    monkeypatch.setattr(budget, "statvfs", lambda path: (10 * 1024**3, 10 * 1024**3, 100 * 1024**3))
+    reserve = second.budget().reserve
+    monkeypatch.setattr(budget, "statvfs", lambda path: (reserve + 3 * 4096, 10 * 1024**3, 100 * 1024**3))  # room for three blocks beyond the reserve
+    # the first batch is mid-flight with a promise of two blocks; the second sees only what is left
+    budget.write_reservation(tmp_path, str(first.dir.relative_to(tmp_path)), 2 * 4096)
+    stored, rejected = second.store([e(f"f{i}.py", f"{i}\n") for i in range(3)])
+    assert len(stored) == 1 and {r["reason"] for r in rejected} == {"insufficient_space"}  # three blocks of room, two promised away
+    assert budget.reserved_by_others(tmp_path, "someone-else") >= 0
+
+
+def test_a_file_the_volume_cannot_take_is_refused_alone_when_it_fills_mid_batch(repo, monkeypatch):
+    real = store.Repo._put_object
+    n = [0]
+
+    def put(self, sha_, data, written):
+        n[0] += 1
+        if n[0] == 3:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, sha_, data, written)
+
+    monkeypatch.setattr(store.Repo, "_put_object", put)
+    stored, rejected = repo.store([e(f"f{i}.py", f"{i}\n") for i in range(5)])
+    assert len(stored) == 4 and rejected == [{"path": "f2.py", "reason": "insufficient_space"}]
+    with repo._db().read() as conn:
+        assert store.ManifestDB.counters(conn) == store.ManifestDB.recount(conn) == (4, 8)
+
+
+def test_a_janitor_run_resumes_where_the_last_one_stopped_so_no_repository_is_starved(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    for i in range(6):
+        r = store.Repo("org1", f"user{i}", f"repo-key-000{i}", base=tmp_path)
+        r.save_meta(name=f"r{i}")
+        r.store([e("a.py", "1\n")])
+    seen = []
+    real = store.Repo.janitor
+
+    def slow(self):
+        seen.append(self.dir.parent.name)
+        time.sleep(0.3)
+        return real(self)
+
+    monkeypatch.setattr(store.Repo, "janitor", slow)
+    for _ in range(4):
+        store.janitor_all(tmp_path, max_seconds=0.5)
+    assert len(set(seen)) == 6  # four short runs reach every repository, not the first two each time
+
+
+def test_the_slice_of_a_janitor_run_follows_the_measured_cost(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    monkeypatch.setattr(store, "JANITOR_BUDGET_SECONDS", 0.0)
+    for i in range(3):
+        r = store.Repo("org1", f"user{i}", f"repo-key-000{i}", base=tmp_path)
+        r.save_meta(name=f"r{i}")
+        r.store([e("a.py", "1\n")])
+    done = store.janitor_all(tmp_path)
+    assert done["repositories"] == 3 and done["stopped"] == 0  # a small store fits the minimum slice
+    import json
+
+    cursor = json.loads((tmp_path / store.JANITOR_CURSOR).read_text())
+    assert cursor["after"] == "" and cursor["cost"] > 0  # the whole store was visited; the cost of one repository is remembered
+
+
+def test_a_summary_left_stale_by_a_crash_is_rebuilt_at_start(repo):
+    repo.store([e(f"f{i}.py", "x" * 5000) for i in range(4)])
+    good = repo.budget().held
+    base = repo.dir.parents[2]
+    budget.write_summary(base, {k: 0 for k in budget.read_summary(base, store._physical_of)})  # valid checksum, wrong numbers
+    assert repo.budget().held != good
+    store.janitor_all(base, revalidate=True)
+    assert repo.budget().held == good

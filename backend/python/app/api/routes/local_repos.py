@@ -8,9 +8,13 @@ code indexing, symbols, edges and permissions are the connector framework's. See
 from __future__ import annotations  # noqa: I001
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
+import os
+import sqlite3
+import time
 import unicodedata
 from typing import Any
 
@@ -44,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 # The same ceiling as the Node API's JSON body limit. Enforced on the bytes that actually arrive, before FastAPI buffers or parses the body
 # (a dependency runs after that), so a client that talks to this service directly cannot make it hold more than this per request.
-MAX_BODY_BYTES = 10 * 1024 * 1024
+MAX_BODY_BYTES = store.MAX_BODY_BYTES
 
 
 class BodyLimit:
@@ -60,6 +64,7 @@ class BodyLimit:
         if scope["type"] != "http" or not scope["path"].startswith("/api/v1/local-repos") or scope["method"] not in ("POST", "PUT"):
             await self.app(scope, receive, send)
             return
+        scope.setdefault("state", {})["received_at"] = time.monotonic()  # a call's time budget runs from here, not from when its handler got a thread
         declared = dict(scope["headers"]).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > MAX_BODY_BYTES):
             await self._refuse(send)
@@ -90,10 +95,15 @@ class BodyLimit:
 
     @staticmethod
     async def _refuse(send: Any) -> None:  # noqa: ANN401
-        body = json.dumps({"detail": f"A request body is at most {MAX_BODY_BYTES} bytes"}).encode()
+        body = json.dumps({"detail": {"reasonCode": "body_too_large", "message": f"A request body is at most {MAX_BODY_BYTES} bytes", "maxBodyBytes": MAX_BODY_BYTES}}).encode()
         await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
 
+
+# How long a commit call waits for its build before it answers 202 (a quarter of the call budget below).
+COMMIT_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_COMMIT_WAIT_SECONDS") or 15)
+# How long a resumable manifest page may work before it returns what it has judged: half the gateway's 120 s timeout (local_repos.controller.ts).
+CALL_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_CALL_BUDGET_SECONDS") or 60)
 
 router = APIRouter(prefix="/api/v1/local-repos", tags=["Local repositories"])
 WRITE = Depends(require_scopes(OAuthScopes.CODE_WRITE))
@@ -135,7 +145,10 @@ class ManifestFile(_Body):
 class ManifestBody(_Body):
     files: list[ManifestFile] = Field(default_factory=list)
     complete: bool = False
-    deleted: list[str] = Field(default_factory=list, max_length=100_000)  # the exact cap is the repository's maxManifestEntries, checked in the route
+    # A client that sends only part of what it has, and can send the rest again (see ``processed`` in the reply), lets the server stop at its time
+    # budget instead of working past the gateway's timeout. Without it a page is always judged whole, as before.
+    resumable: bool = False
+    deleted: list[str] = Field(default_factory=list, max_length=store.MAX_BODY_BYTES // store.ENTRY_BYTES)  # the exact cap is the repository's maxManifestEntries, checked in the route
 
 
 class CommitBody(_Body):
@@ -220,6 +233,25 @@ async def _instance(request: Request, connector_id: str | None) -> dict[str, Any
     raise unavailable
 
 
+async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    """Run a store call in a thread; a repository that another process holds is a 503 the client retries, not a 500."""
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except store.StoreError as exc:
+        if exc.reason == "repository_busy":
+            raise HTTPException(status_code=503, headers={"Retry-After": "5"}, detail={
+                "reasonCode": "repository_busy", "message": "This repository is busy (another request is changing it); try again in a moment"}) from exc
+        raise
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:  # the volume filled: a refusal the client can show, not a 500
+            raise HTTPException(status_code=507, detail={"reasonCode": "disk_full", "message": "The server's disk is full; the repository was not changed"}) from exc
+        raise
+    except sqlite3.OperationalError as exc:
+        if "full" in str(exc).lower():
+            raise HTTPException(status_code=507, detail={"reasonCode": "disk_full", "message": "The server's disk is full; the repository was not changed"}) from exc
+        raise
+
+
 async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
     org_id, _ = _caller(request)
     dispatcher = get_dispatcher()
@@ -230,16 +262,32 @@ async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
 
 
 async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
+    """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
+    legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
+    out = await _status_of_sync(request, repo, with_limits=with_limits)
+    commit = await asyncio.to_thread(repo.commit_status)
+    out["commit"] = commit
+    if commit["epoch"] > commit["committedEpoch"]:
+        if commit["state"] == "failed":
+            out["state"], out["error"] = "failed", f"publishing the pushed files failed ({commit['reason']}); commit again"
+        else:
+            out["state"] = "syncing"
+            out.pop("error", None)
+    return out
+
+
+async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     meta = await asyncio.to_thread(repo.meta)
-    manifest = await asyncio.to_thread(repo.manifest)
+    file_count = await asyncio.to_thread(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
     out: dict[str, Any] = {
         "repoKey": repo.key, "name": meta.get("name"), "connectorId": meta.get("connectorId"), "generation": generation,
-        "files": len(manifest), "lastCommitAt": committed_at or None,
+        "files": file_count, "lastCommitAt": committed_at or None,
     }
     if with_limits:
-        out["limits"] = repo.limits
+        out["limits"] = {**repo.limits, **await asyncio.to_thread(repo.transport_limits, CALL_BUDGET_SECONDS)}
+        out["budget"] = (await asyncio.to_thread(repo.budget)).to_json()
     instance = await _instance(request, meta.get("connectorId"))
     if instance is None:
         out.update(state="empty" if generation == 0 else "syncing", syncedGeneration=0)
@@ -269,7 +317,7 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     else:
         # Files the sync left out on purpose (a generator's header, say) never get a record: they are not "pushed and not yet visible".
         left_out = meta.get("excludedFiles") or {}
-        awaiting = sum(1 for path in manifest if scan.safe_name(path) not in left_out)
+        awaiting = await asyncio.to_thread(lambda: sum(1 for path in repo.iter_paths() if scan.safe_name(path) not in left_out))
         out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting))
         excluded: dict[str, int] = dict(meta.get("clientExcluded") or {})
         for why in (meta.get("excludedFiles") or {}).values():
@@ -367,20 +415,28 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
 async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[str, Any]:
     repo = _existing(request, repo_key)
     if len(body.files) > repo.limits["maxManifestEntries"]:
-        raise HTTPException(status_code=413, detail=f"At most {repo.limits['maxManifestEntries']} manifest entries per call")
+        raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
+                                                     "message": f"At most {repo.limits['maxManifestEntries']} manifest entries per call"})
     if len(body.deleted) > repo.limits["maxManifestEntries"]:
-        raise HTTPException(status_code=413, detail=f"At most {repo.limits['maxManifestEntries']} deleted paths per call")
-    diff = await asyncio.to_thread(repo.diff, [f.model_dump() for f in body.files], body.complete, body.deleted)
-    return {"upload": diff.upload, "deleted": diff.deleted, "unchanged": diff.unchanged, "rejected": diff.rejected}
+        raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
+                                                     "message": f"At most {repo.limits['maxManifestEntries']} deleted paths per call"})
+    started = getattr(request.state, "received_at", None) or time.monotonic()  # when the request arrived: the body read and any queueing count
+    deadline = started + CALL_BUDGET_SECONDS if body.resumable and not body.complete else None
+    diff = await _guarded(repo.diff, [f.model_dump() for f in body.files], body.complete, body.deleted, deadline=deadline)
+    return {"upload": diff.upload, "deleted": diff.deleted, "unchanged": diff.unchanged, "rejected": diff.rejected,
+            "processed": diff.processed, "deletedProcessed": diff.deleted_processed}
 
 
 @router.put("/{repo_key}/files", dependencies=[WRITE])
 async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str, Any]:
     repo = _existing(request, repo_key)
     lim = repo.limits
-    if len(body.files) > lim["maxBatchFiles"] or sum(len(f.content.encode("utf-8", "replace")) for f in body.files) > lim["maxBatchBytes"]:
-        raise HTTPException(status_code=413, detail=f"At most {lim['maxBatchFiles']} files and {lim['maxBatchBytes']} bytes per call")
-    stored, rejected = await asyncio.to_thread(repo.store, [f.model_dump() for f in body.files])
+    size = sum(len(f.content.encode("utf-8", "replace")) for f in body.files)
+    # One file may be as large as the body allows (a data file that no parser limits); a batch of several is held to the batching advice.
+    if len(body.files) > lim["maxBatchFiles"] or (len(body.files) > 1 and size > lim["maxBatchBytes"]):
+        raise HTTPException(status_code=413, detail={"reasonCode": "batch_too_large", "maxBatchFiles": lim["maxBatchFiles"], "maxBatchBytes": lim["maxBatchBytes"],
+                                                     "message": f"At most {lim['maxBatchFiles']} files and {lim['maxBatchBytes']} bytes per call (one file may be larger)"})
+    stored, rejected = await _guarded(repo.store, [f.model_dump() for f in body.files])
     if any(r["reason"] == "user_quota" for r in rejected):
         # What was within the quota is stored; the rest is refused with a code the client can show.
         return JSONResponse(status_code=413, content={
@@ -392,11 +448,18 @@ async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str,
 @router.post("/{repo_key}/commit", dependencies=[WRITE])
 async def commit(request: Request, repo_key: str, body: CommitBody | None = None) -> JSONResponse:
     repo = _existing(request, repo_key)
-    meta = await asyncio.to_thread(repo.commit)
+    status = await _guarded(repo.request_commit)
+    # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
+    # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
+    try:
+        await asyncio.to_thread(repo.wait_commit, status["epoch"], COMMIT_WAIT_SECONDS)
+    except Exception:  # noqa: BLE001 - the failure is in the status; this reply says the commit was accepted
+        logger.warning("local repo: commit of %s failed", repo.key, exc_info=True)
+    meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
     meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)
-    if meta.get("connectorId"):
-        await _kick(request, repo, meta["connectorId"])
+    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["epoch"]:
+        await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
     return JSONResponse(status_code=202, content=await _status(request, repo))
 
 

@@ -59,7 +59,7 @@ class LocalRepoConnector(FolderConnector):
     FILTER_KEY = "localrepository"
     DEFAULT_IGNORES = scan.PUSHED_REPO_IGNORES  # the client already applied .gitignore; see scan.PUSHED_REPO_IGNORES
 
-    MAX_LINKS = 8  # a generation shares the inodes of the files it has in common with the next one and with the staging area (all server-made)
+    MAX_LINKS = store.MAX_FILE_LINKS  # one link per retained generation that shares the file, plus a staged object and one spare (all server-made)
 
     async def run_sync(self) -> None:
         """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root."""
