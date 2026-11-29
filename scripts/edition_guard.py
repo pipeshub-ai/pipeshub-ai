@@ -116,9 +116,10 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
     """What an ``import_module(name, package)`` call loads, its arguments bound by position or keyword. A relative
     name resolves against a literal package, or ``__package__`` (this file's package); against anything else it is
     unknown, and read as closed."""
+    args = _spread_args(node.args)
     bound: dict[str, ast.expr | None] = {
-        "name": node.args[0] if node.args else None,
-        "package": node.args[1] if len(node.args) > 1 else None,
+        "name": args[0] if args else None,
+        "package": args[1] if len(args) > 1 else None,
     }
     for keyword in node.keywords:
         if keyword.arg in bound:
@@ -139,6 +140,17 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
     return [posixpath.join(PYTHON_ROOT, "app", "ee")]
 
 
+def _spread_args(args: Sequence[ast.expr]) -> list[ast.expr]:
+    """Positional arguments with a starred list or tuple of literals spread in place (``f(*["a", "b"])``)."""
+    out: list[ast.expr] = []
+    for arg in args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
+            out.extend(arg.value.elts)
+        else:
+            out.append(arg)
+    return out
+
+
 def _literal_name(node: ast.expr | None) -> str | None:
     """The value of a name made only of constants: a literal, ``+`` and ``%`` of constants, an f-string whose parts
     are constants, ``"...".format(...)`` and ``".".join([...])`` of constants. None for anything else."""
@@ -151,13 +163,21 @@ def _literal_name(node: ast.expr | None) -> str | None:
         if isinstance(node.op, ast.Add):
             right = _literal_name(node.right)
             return None if right is None else left + right
-        values = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
-        args = [_literal_name(v) for v in values]
-        if any(a is None for a in args):
-            return None
+        if isinstance(node.right, ast.Dict):
+            keys = [_literal_name(k) for k in node.right.keys]
+            values = [_literal_name(v) for v in node.right.values]
+            if any(x is None for x in (*keys, *values)):
+                return None
+            operand: object = dict(zip(keys, values))
+        else:
+            items = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+            args = [_literal_name(v) for v in items]
+            if any(a is None for a in args):
+                return None
+            operand = tuple(args)
         try:
-            return left % tuple(args)
-        except (TypeError, ValueError):
+            return left % operand
+        except (TypeError, ValueError, KeyError):
             return None
     if isinstance(node, ast.JoinedStr):
         parts = []
@@ -171,13 +191,21 @@ def _literal_name(node: ast.expr | None) -> str | None:
                 return None
             parts.append(text)
         return "".join(parts)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not node.keywords:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         owner = _literal_name(node.func.value)
         if owner is None:
             return None
         if node.func.attr == "format":
-            args = [_literal_name(a) for a in node.args]
-            return None if any(a is None for a in args) else owner.format(*args)
+            args = [_literal_name(a) for a in _spread_args(node.args)]
+            kwargs = {k.arg: _literal_name(k.value) for k in node.keywords}
+            if None in kwargs or any(v is None for v in (*args, *kwargs.values())):
+                return None
+            try:
+                return owner.format(*args, **kwargs)
+            except (IndexError, KeyError, ValueError):
+                return None
+        if node.keywords:
+            return None
         if node.func.attr == "join" and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
             items = [_literal_name(a) for a in node.args[0].elts]
             return None if any(i is None for i in items) else owner.join(items)
@@ -212,8 +240,9 @@ def _built_name_targets(name: ast.expr | None) -> list[str]:
 def _dunder_import_targets(node: ast.Call) -> list[str]:
     """``__import__(name, globals, locals, fromlist, level)``: absolute unless ``level`` is set; a relative or built
     name against an unknown package is read as closed."""
-    name = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
-    level = node.args[4] if len(node.args) > 4 else next((k.value for k in node.keywords if k.arg == "level"), None)
+    args = _spread_args(node.args)
+    name = args[0] if args else next((k.value for k in node.keywords if k.arg == "name"), None)
+    level = args[4] if len(args) > 4 else next((k.value for k in node.keywords if k.arg == "level"), None)
     module = _literal_name(name)
     if module is None:
         return _built_name_targets(name)
@@ -296,10 +325,67 @@ def _open_script_import(path: str, text: str) -> bool:
     )
 
 
+# Limit, on purpose: the guard catches mistakes and constant tricks (any layout, brackets, comments, escapes, joins
+# and formats of constants). A name computed from run-time values cannot be read without running the code; review
+# catches that, not this script.
 # A script import over the whole file: the specifier may sit on a later line, inside extra brackets, after a comment,
 # or be built from constant strings with ``+`` or a template whose substitutions are constants.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
 _SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
+
+
+_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+def _script_escape(source: str, i: int) -> tuple[str, int]:
+    """The character a JavaScript escape at ``source[i]`` (a backslash) stands for, and where it ends:
+    ``\\xHH``, ``\\uHHHH``, ``\\u{H…}`` and the one-letter escapes; anything else is the next character itself."""
+    nxt = source[i + 1]
+    hexes = None
+    if nxt == "x":
+        hexes, end = source[i + 2 : i + 4], i + 4
+    elif nxt == "u" and source.startswith("{", i + 2):
+        close = source.find("}", i + 3)
+        hexes, end = (source[i + 3 : close], close + 1) if close != -1 else (None, i + 2)
+    elif nxt == "u":
+        hexes, end = source[i + 2 : i + 6], i + 6
+    if hexes is not None:
+        try:
+            return chr(int(hexes, 16)), end
+        except ValueError:
+            return nxt, i + 2
+    return _SIMPLE_ESCAPES.get(nxt, nxt), i + 2
+
+
+def _script_joined(source: str, i: int) -> tuple[str, int] | None:
+    """``['a', 'b'].join('')`` of constants at ``source[i]`` (an opening bracket): its value and where it ends."""
+    items, i = [], _SCRIPT_GAP.match(source, i + 1).end()
+    while i < len(source) and source[i] != "]":
+        item = _script_constant(source, i)
+        if item is None:
+            return None
+        text, i = item
+        items.append(text)
+        if i < len(source) and source[i] == ",":
+            i = _SCRIPT_GAP.match(source, i + 1).end()
+    if i >= len(source):
+        return None
+    i = _SCRIPT_GAP.match(source, i + 1).end()
+    if not source.startswith(".join", i):
+        return None
+    i = _SCRIPT_GAP.match(source, i + len(".join")).end()
+    if i >= len(source) or source[i] != "(":
+        return None
+    i = _SCRIPT_GAP.match(source, i + 1).end()
+    sep = ","
+    if i < len(source) and source[i] != ")":
+        found = _script_constant(source, i)
+        if found is None:
+            return None
+        sep, i = found
+    if i >= len(source) or source[i] != ")":
+        return None
+    return sep.join(items), _SCRIPT_GAP.match(source, i + 1).end()
 
 
 def _script_constant(source: str, i: int) -> tuple[str, int] | None:
@@ -312,12 +398,23 @@ def _script_constant(source: str, i: int) -> tuple[str, int] | None:
         i = _SCRIPT_GAP.match(source, i + 1).end()
     value = ""
     while True:
+        if i < len(source) and source[i] == "[":
+            joined = _script_joined(source, i)
+            if joined is None:
+                return None
+            piece, i = joined
+            value += piece
+            if i < len(source) and source[i] == "+":
+                i = _SCRIPT_GAP.match(source, i + 1).end()
+                continue
+            break
         if i >= len(source) or source[i] not in "'\"`":
             return None
         quote, i, piece = source[i], i + 1, ""
         while i < len(source) and source[i] != quote:
             if source[i] == "\\" and i + 1 < len(source):
-                piece, i = piece + source[i + 1], i + 2
+                char, i = _script_escape(source, i)
+                piece += char
             elif quote == "`" and source.startswith("${", i):
                 inner = _script_constant(source, i + 2)
                 if inner is None:
@@ -487,14 +584,25 @@ def check(
         parsed[path] = None if spans is None else {
             min(hit) for start, end in spans if (hit := added_at[path] & set(range(start, end + 1)))
         }
-    for path in sorted(added_at):
-        if _open_ee_path(path) and posixpath.basename(path) != "LICENSE":
-            source = read(path)
-            if source is not None and ENTERPRISE_HEADER not in "\n".join(source.splitlines()[:HEADER_LINES]):
-                report.errors.append(
-                    f"{path}: a file in an ee/ directory needs the PipesHub Enterprise License header in its first"
-                    f" {HEADER_LINES} lines"
-                )
+    # Every file the diff changes, including one it only deletes lines from, read as it now stands.
+    changed = set(added_at) | {m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", diff, re.M)}
+    for path in sorted(changed):
+        if posixpath.basename(path) == "LICENSE":
+            continue
+        source = read(path)
+        if source is None:
+            continue
+        headed = ENTERPRISE_HEADER in "\n".join(source.splitlines()[:HEADER_LINES])
+        if _open_ee_path(path) and not headed:
+            report.errors.append(
+                f"{path}: a file in an ee/ directory needs the PipesHub Enterprise License header in its first"
+                f" {HEADER_LINES} lines"
+            )
+        elif headed and not _open_ee_path(path):
+            report.errors.append(
+                f"{path}: the PipesHub Enterprise License header belongs only to files in the ee/ directories the"
+                " guard admits; this file is Apache-2.0"
+            )
     for path in added_paths:
         if any(pattern.search(path) for pattern in EDITION_PATHS) and not _open_ee_path(path):
             report.errors.append(f"{path}: an edition-only path; it belongs in that edition's repository")
