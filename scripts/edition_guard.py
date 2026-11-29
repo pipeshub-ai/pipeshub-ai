@@ -141,11 +141,11 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
 
 
 def _spread_args(args: Sequence[ast.expr]) -> list[ast.expr]:
-    """Positional arguments with a starred list or tuple of literals spread in place (``f(*["a", "b"])``)."""
+    """Arguments or elements with a starred list or tuple literal spread in place, at any depth (``f(*[*["a"]])``)."""
     out: list[ast.expr] = []
     for arg in args:
         if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
-            out.extend(arg.value.elts)
+            out.extend(_spread_args(arg.value.elts))
         else:
             out.append(arg)
     return out
@@ -177,11 +177,23 @@ def _spread_keywords(keywords: Sequence[ast.keyword]) -> list[tuple[str | None, 
     return out
 
 
+def _constant_int(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and type(node.value) is int
+
+
 def _literal_name(node: ast.expr | None) -> str | None:
-    """The value of a name made only of constants: a literal, ``+`` and ``%`` of constants, an f-string whose parts
-    are constants, ``"...".format(...)`` and ``".".join([...])`` of constants. None for anything else."""
+    """The value of a name made only of constants: a literal, ``+``, ``%`` and ``*`` of constants, an f-string whose
+    parts are constants, ``"...".format(...)``, ``.format_map({...})`` and ``".".join([...])`` of constants, with
+    starred lists and ``**`` dicts of constants spread. None for anything else."""
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        texts = [t for x in (node.left, node.right) if (t := _literal_name(x)) is not None]
+        counts = [x.value for x in (node.left, node.right) if _constant_int(x)]
+        # shortcut: a repeat longer than any module name is left unread; it could not name one.
+        if len(texts) == 1 and len(counts) == 1 and len(texts[0]) * counts[0] <= 4096:
+            return texts[0] * counts[0]
+        return None
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
         left = _literal_name(node.left)
         if left is None:
@@ -237,28 +249,37 @@ def _literal_name(node: ast.expr | None) -> str | None:
                 return owner.format(*args, **kwargs)
             except (IndexError, KeyError, ValueError):
                 return None
+        args = _spread_args(node.args)
+        if node.func.attr == "format_map" and len(args) == 1 and isinstance(args[0], ast.Dict) and not node.keywords:
+            entries = _dict_items(args[0])
+            values = {key: _literal_name(value) for key, value in entries or []}
+            if entries is None or None in values.values():
+                return None
+            try:
+                return owner.format_map(values)
+            except (IndexError, KeyError, ValueError):
+                return None
         if node.keywords:
             return None
-        if node.func.attr == "join" and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
-            items = [_literal_name(a) for a in node.args[0].elts]
+        if node.func.attr == "join" and len(args) == 1 and isinstance(args[0], (ast.List, ast.Tuple)):
+            items = [_literal_name(a) for a in _spread_args(args[0].elts)]
             return None if any(i is None for i in items) else owner.join(items)
     return None
 
 
 def _leading_text(node: ast.expr | None) -> str:
     """The constant text a built-up name starts with: ``"app.ee." + x`` and ``f"app.ee.{x}"`` give ``app.ee.``."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+    if (whole := _literal_name(node)) is not None:
+        return whole
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left = _leading_text(node.left)
-        right = _literal_name(node.right)
-        return left + right if right is not None and _literal_name(node.left) is not None else left
+        return left + _leading_text(node.right) if _literal_name(node.left) is not None else left
     if isinstance(node, ast.JoinedStr):
         text = ""
         for part in node.values:
-            if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+            if (piece := _literal_name(ast.JoinedStr(values=[part]))) is None:
                 break
-            text += part.value
+            text += piece
         return text
     return ""
 
@@ -294,7 +315,8 @@ def _dunder_import_targets(path: str, node: ast.Call) -> list[str]:
     module = _literal_name(name)
     if module is None:
         return _built_name_targets(name)
-    names = [n for e in fromlist.elts if (n := _literal_name(e))] if isinstance(fromlist, (ast.List, ast.Tuple)) else []
+    elements = _spread_args(fromlist.elts) if isinstance(fromlist, (ast.List, ast.Tuple)) else []
+    names = [n for e in elements if (n := _literal_name(e))]
     parts = [part for part in module.split(".") if part]
 
     def targets(module_path: str) -> list[str]:
@@ -422,87 +444,150 @@ def _script_escape(source: str, i: int) -> tuple[str, int]:
     return _SIMPLE_ESCAPES.get(nxt, nxt), i + 2
 
 
-def _script_joined(source: str, i: int) -> tuple[str, int] | None:
-    """``['a', 'b'].join('')`` of constants at ``source[i]`` (an opening bracket): its value and where it ends."""
-    items, i = [], _SCRIPT_GAP.match(source, i + 1).end()
-    while i < len(source) and source[i] != "]":
-        item = _script_constant(source, i)
-        if item is None:
-            return None
-        text, i = item
-        items.append(text)
-        if i < len(source) and source[i] == ",":
-            i = _SCRIPT_GAP.match(source, i + 1).end()
-    if i >= len(source):
+def _gap(source: str, i: int) -> int:
+    return _SCRIPT_GAP.match(source, i).end()
+
+
+def _script_args(source: str, i: int) -> tuple[list[str | list[str]], int] | None:
+    """The arguments of a call at ``source[i]`` (an opening parenthesis), each a constant string or a constant array,
+    and where the call ends. None when any argument is something else."""
+    if not source.startswith("(", i):
         return None
-    i = _SCRIPT_GAP.match(source, i + 1).end()
-    if not source.startswith(".join", i):
-        return None
-    i = _SCRIPT_GAP.match(source, i + len(".join")).end()
-    if i >= len(source) or source[i] != "(":
-        return None
-    i = _SCRIPT_GAP.match(source, i + 1).end()
-    sep = ","
-    if i < len(source) and source[i] != ")":
-        found = _script_constant(source, i)
+    args: list[str | list[str]] = []
+    i = _gap(source, i + 1)
+    while i < len(source) and source[i] != ")":
+        found = _script_constant(source, i) or _script_array(source, i)
         if found is None:
             return None
-        sep, i = found
-        if i < len(source) and source[i] == ",":  # a trailing comma: ``.join('',)``
-            i = _SCRIPT_GAP.match(source, i + 1).end()
-    if i >= len(source) or source[i] != ")":
+        arg, i = found
+        args.append(arg)
+        if i < len(source) and source[i] == ",":
+            i = _gap(source, i + 1)
+        elif i < len(source) and source[i] != ")":
+            return None
+    return (args, _gap(source, i + 1)) if i < len(source) else None
+
+
+def _script_array(source: str, i: int) -> tuple[list[str], int] | None:
+    """A constant array at ``source[i]`` (an opening bracket): its items, with ``...`` of a constant array or string
+    spread in, and any ``.concat(...)`` of constants after it. None when any item is something else."""
+    if not source.startswith("[", i):
         return None
-    return sep.join(items), _SCRIPT_GAP.match(source, i + 1).end()
+    items: list[str] = []
+    i = _gap(source, i + 1)
+    while i < len(source) and source[i] != "]":
+        spread = source.startswith("...", i)
+        if spread:
+            i = _gap(source, i + 3)
+        found = _script_constant(source, i) or (_script_array(source, i) if spread else None)
+        if found is None:
+            return None
+        item, i = found
+        items.extend(item) if spread else items.append(item)
+        if i < len(source) and source[i] == ",":
+            i = _gap(source, i + 1)
+        elif i < len(source) and source[i] != "]":
+            return None
+    if i >= len(source):
+        return None
+    i = _gap(source, i + 1)
+    while source.startswith(".concat", i):
+        found = _script_args(source, _gap(source, i + len(".concat")))
+        if found is None:
+            return None
+        args, i = found
+        for arg in args:
+            items.extend(arg) if isinstance(arg, list) else items.append(arg)
+    return items, i
+
+
+def _script_joined(source: str, i: int) -> tuple[str, int] | None:
+    """``['a', 'b'].join('')`` of a constant array at ``source[i]`` (an opening bracket): its value and where it
+    ends."""
+    found = _script_array(source, i)
+    if found is None:
+        return None
+    items, i = found
+    if not source.startswith(".join", i):
+        return None
+    called = _script_args(source, _gap(source, i + len(".join")))
+    if called is None:
+        return None
+    args, i = called
+    if len(args) > 1 or (args and not isinstance(args[0], str)):
+        return None
+    return (args[0] if args else ",").join(items), i
+
+
+def _script_string(source: str, i: int) -> tuple[str, int] | None:
+    """A quoted or template string of constants at ``source[i]`` (its quote): its value and where it ends."""
+    quote, i, value = source[i], i + 1, ""
+    while i < len(source) and source[i] != quote:
+        if source[i] == "\\" and i + 1 < len(source):
+            char, i = _script_escape(source, i)
+            value += char
+        elif quote == "`" and source.startswith("${", i):
+            inner = _script_constant(source, i + 2)
+            if inner is None:
+                return None
+            text, i = inner
+            if i >= len(source) or source[i] != "}":
+                return None
+            value, i = value + text, i + 1
+        else:
+            value, i = value + source[i], i + 1
+    return (value, _gap(source, i + 1)) if i < len(source) else None
+
+
+def _script_term(source: str, i: int) -> tuple[str, int] | None:
+    """One operand of a constant expression: a string, a template, a joined array, or a bracketed expression, with
+    any ``.concat(...)`` of constants after it."""
+    i = _gap(source, i)
+    if i >= len(source):
+        return None
+    if source[i] == "(":
+        inner = _script_constant(source, i + 1)
+        if inner is None:
+            return None
+        value, i = inner
+        if i >= len(source) or source[i] != ")":
+            return value, i  # a call's own parenthesis (``require('x', options)``): the first argument is the name
+        i = _gap(source, i + 1)
+    elif source[i] == "[":
+        found = _script_joined(source, i)
+        if found is None:
+            return None
+        value, i = found
+    elif source[i] in "'\"`":
+        found = _script_string(source, i)
+        if found is None:
+            return None
+        value, i = found
+    else:
+        return None
+    while source.startswith(".concat", i):
+        called = _script_args(source, _gap(source, i + len(".concat")))
+        if called is None or not all(isinstance(arg, str) for arg in called[0]):
+            return None
+        value, i = value + "".join(called[0]), called[1]
+    return value, i
 
 
 def _script_constant(source: str, i: int) -> tuple[str, int] | None:
-    """A constant string expression at ``source[i:]``: quoted or template strings joined by ``+``, in any number of
-    brackets. Returns its value and where it ends, or None when any piece is not a constant."""
-    i = _SCRIPT_GAP.match(source, i).end()
-    opened = 0
-    while i < len(source) and source[i] == "(":
-        opened += 1
-        i = _SCRIPT_GAP.match(source, i + 1).end()
+    """A constant string expression at ``source[i:]``: strings, templates whose substitutions are constants, joined
+    arrays and ``.concat`` of constants, joined by ``+`` in any number of brackets. Returns its value and where it ends,
+    or None when any piece is not a constant."""
     value = ""
     while True:
-        if i < len(source) and source[i] == "[":
-            joined = _script_joined(source, i)
-            if joined is None:
-                return None
-            piece, i = joined
-            value += piece
-            if i < len(source) and source[i] == "+":
-                i = _SCRIPT_GAP.match(source, i + 1).end()
-                continue
-            break
-        if i >= len(source) or source[i] not in "'\"`":
+        found = _script_term(source, i)
+        if found is None:
             return None
-        quote, i, piece = source[i], i + 1, ""
-        while i < len(source) and source[i] != quote:
-            if source[i] == "\\" and i + 1 < len(source):
-                char, i = _script_escape(source, i)
-                piece += char
-            elif quote == "`" and source.startswith("${", i):
-                inner = _script_constant(source, i + 2)
-                if inner is None:
-                    return None
-                text, i = inner
-                i = _SCRIPT_GAP.match(source, i).end()
-                if i >= len(source) or source[i] != "}":
-                    return None
-                piece, i = piece + text, i + 1
-            else:
-                piece, i = piece + source[i], i + 1
-        if i >= len(source):
-            return None
-        value, i = value + piece, _SCRIPT_GAP.match(source, i + 1).end()
+        piece, i = found
+        value += piece
         if i < len(source) and source[i] == "+":
-            i = _SCRIPT_GAP.match(source, i + 1).end()
+            i += 1
             continue
-        break
-    while opened and i < len(source) and source[i] == ")":
-        opened, i = opened - 1, _SCRIPT_GAP.match(source, i + 1).end()
-    return value, i
+        return value, i
 
 
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int]] | None:
