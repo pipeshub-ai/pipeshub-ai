@@ -94054,7 +94054,8 @@ paths:
       summary: List the entities mentioned with an entity
       description: |
         The named entities (people, organisations, products, places, events, ...)
-        mentioned in the readable records that mention one entity, with how many of
+        mentioned in the readable records that mention one entity, or are linked to it
+        (an organisation, record group, topic, person or record), with how many of
         those records mention each, most first. Pass every id `POST /search/entities`
         returned for that entity, aliases included.
       operationId: listCoMentionedEntities

@@ -230,3 +230,23 @@ async def test_an_account_is_an_entity_of_its_org_only(backend) -> None:
 
     rows = await provider.page_entity_index_source(ORGS, org, None, 10)
     assert [(r["_key"], r["name"]) for r in rows] == [(f"{org}-acme", "Acme"), (f"{org}-legacy", "Legacy Co")]
+
+
+async def test_an_account_id_probed_as_every_other_type_reads_records_as_an_organisation_only(backend) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity
+    type in one call; only the organisation's own edges may answer."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await _seed(provider, org)
+    await backfill(provider, GraphDataStore(logger, provider), org, apply=True, logger=logger, out=io.StringIO())
+
+    for account, expected in ((f"{org}-acme", [f"{org}-case", f"{org}-deal"]), (f"{org}-other", None)):
+        refs = [{"id": account, "type": t, "connectorIds": [f"{org}-conn"]} for t in _OTHER_TYPES]
+        permitted = await provider.get_permitted_entity_records(
+            refs, org, f"{org}-bob", app_level_connector_ids=[f"{org}-conn"],
+        )
+        found = {key: sorted(r["_key"] for r in rows) for key, rows in permitted.items() if rows}
+        assert found == ({("organization", account): expected} if expected else {})
+

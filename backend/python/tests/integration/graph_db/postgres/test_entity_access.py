@@ -123,6 +123,19 @@ async def test_groups_departments_people_and_organizations_link_records_each_the
     assert ids(one[("person", "p1")]) == ["a"]
 
 
+async def test_an_organisation_id_probed_as_every_other_type_is_found_through_its_own_edges_only(w: World) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity type in one call."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    await w.nodes("organizations", {"_key": "ext", "isExternal": True, "parentOrgId": w.org}, {"_key": "ext2", "isExternal": True, "parentOrgId": "other-org"})
+    await w.nodes("records", rec("a", **done()), rec("b", **done()))
+    await w.edge("entityRelations", ("records", "a"), ("organizations", "ext"), edgeType="ACCOUNT")
+    await w.edge("entityRelations", ("records", "b"), ("organizations", "ext2"), edgeType="ACCOUNT")
+    for key, expected in (("ext", {("organization", "ext"): ["a"]}), ("ext2", {}), ("nobody", {})):
+        got = await w.p.get_permitted_entity_records([ref(t, key) for t in _OTHER_TYPES], w.org, "u", app_level_connector_ids=[APP])
+        assert {k: ids(v) for k, v in got.items() if v} == expected
+
+
 # ---- the records a user holds a role on ------------------------------------------------------------------------------------------------
 
 def permitted_ids(rows: dict, key: tuple[str, str] = ("named_entity", "E")) -> list[str]:
