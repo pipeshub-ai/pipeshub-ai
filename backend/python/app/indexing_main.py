@@ -751,6 +751,17 @@ async def recover_in_progress_records(
                     raise
                 _org_pass_failed(logger, "stale_recovery", org_id, exc)
 
+        # The connectors that belong to no organisation (a legacy app with no org link and no orgId) are the sweeps' too: their records name
+        # their org, and each org's walk reads only its own.
+        unowned_connectors: list[str] = []
+        owned_by_org: dict[str, list[str]] = {}
+        if org_ids:
+            try:
+                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size, owned_by_org)
+            except Exception as exc:
+                # Said, not silent: the records of those connectors wait for the next pass, which asks again.
+                logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
+
         # QUEUED records on a disabled connector are unreachable by the scan
         # above: it filters on IN_PROGRESS, and a QUEUED row has no
         # processingStartedAt to age out. Nothing else moves them either — the
@@ -769,6 +780,8 @@ async def recover_in_progress_records(
                         logger=logger,
                         page_size=page_size,
                         org_id=org_id,
+                        unowned_connectors=unowned_connectors,
+                        owned_connectors=owned_by_org.get(org_id),
                     )
             except Exception as exc:       # one organisation's failure does not stop the later ones
                 _org_pass_failed(logger, "queued_sweep", org_id, exc)
@@ -777,14 +790,6 @@ async def recover_in_progress_records(
         # The counterpart for *live* connectors: a row whose event was lost or
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
-        unowned_connectors: list[str] = []
-        owned_by_org: dict[str, list[str]] = {}
-        if org_ids and messaging_env.stranded_record_republish_after_seconds > 0:
-            try:
-                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size, owned_by_org)
-            except Exception as exc:
-                # Said, not silent: the records of those connectors wait for the next pass, which asks again.
-                logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stranded_republish"):
@@ -1467,8 +1472,10 @@ async def _sweep_queued_records_for_inactive_connectors(
     logger: logging.Logger,
     page_size: int,
     org_id: str,
+    unowned_connectors: Sequence[str] = (),
+    owned_connectors: Sequence[str] | None = None,
 ) -> int:
-    """Move stranded records on gone/inactive connectors to AUTO_INDEX_OFF.
+    """Move stranded records on inactive connectors to AUTO_INDEX_OFF.
 
     Disabling a connector sweeps its backlog at the time of the toggle, but that
     cannot help rows queued during the toggle, a sweep that failed part-way, or a
@@ -1488,10 +1495,19 @@ async def _sweep_queued_records_for_inactive_connectors(
     pipeline that might still finish and wrong here: the connector has already
     been popped from connectors_map, so nothing in flight can succeed. One lease
     interval is enough to be sure no worker still owns the row.
+
+    The connectors come first: a handful of app documents, of which the
+    inactive ones are the only place a row can be stranded. With none, the pass
+    reads no record at all. A connector with rows to move is walked one status
+    at a time by key (a seek of its (connector, status, key) index), so a page
+    costs a page however many records wait on the live connectors, and rows
+    that leave the status as they are moved shift nothing. Records of a
+    connector that has no app document are not visited: deleting a connector
+    deletes its records.
     """
     swept = 0
     # None means "could not read this pass" -- recorded so the lookup is not
-    # repeated, but never mistaken for "gone". Rebuilt on the next tick.
+    # repeated, but never mistaken for "inactive". Rebuilt on the next tick.
     connector_active: dict[str, bool | None] = {}
     in_progress_cutoff_ms = get_epoch_timestamp_in_ms() - int(
         messaging_env.concurrency_lease_seconds * 1000
@@ -1510,92 +1526,111 @@ async def _sweep_queued_records_for_inactive_connectors(
                 )
             except Exception as e:
                 # Remembered as unreadable for the rest of this pass, not
-                # retried per record: on Neo4j a restart surfaces only after the
-                # 30s connection-acquisition timeout, so asking again for each
-                # of a hundred records would hold recovery for the best part of
-                # an hour while hammering the database trying to come back.
+                # retried: on Neo4j a restart surfaces only after the 30s
+                # connection-acquisition timeout, so asking again would hold
+                # recovery for the best part of an hour while hammering the
+                # database trying to come back.
                 logger.warning(
                     "Could not read connector %s, so leaving its records alone "
                     "this pass rather than parking them: %s", connector_id, e
                 )
                 connector_active[connector_id] = None
             else:
-                # A missing instance counts as inactive: its records can never
-                # be indexed again.
+                # A listed connector whose document is gone counts as inactive:
+                # its records can never be indexed again.
                 connector_active[connector_id] = bool(
                     instance and instance.get("isActive", False)
                 )
         # Unreadable is not inactive, so nothing is parked on a failed read.
         return connector_active[connector_id] is False
 
-    for status_value in (
-        ProgressStatus.QUEUED.value,
-        ProgressStatus.IN_PROGRESS.value,
-    ):
-        offset = 0
+    # A failed listing raises: an incomplete list is not a shorter one.
+    connector_ids = sorted({*(owned_connectors if owned_connectors is not None else await org_connector_ids(graph_provider, org_id, page_size)), *unowned_connectors})
+    inactive = [connector_id for connector_id in connector_ids if await _is_inactive(connector_id)]
+    if not inactive:
+        return 0
+
+    async def _pages(connector_id: str, status_value: str) -> AsyncGenerator[list[dict], None]:
+        if status_value == ProgressStatus.QUEUED.value:
+            # The page the stranded-record sweep reads: a seek of (connector, status, key) that stops at the limit. The unowned connectors are
+            # shared by the orgs, so a walk of one reads only this org's rows of it.
+            async for page in _waiting_record_pages(
+                graph_provider, logger, org_id=org_id, connector_id=connector_id, status=status_value, page_size=page_size,
+                count_foreign=connector_id not in unowned_set, walk=_WaitingWalk(), sweep="inactive_connector",
+            ):
+                yield page
+            return
+        # IN_PROGRESS is the rows being worked on: a handful per connector, which the keyset read of the generic page (a sort of the connector's
+        # rows of this status per page, on Neo4j) is cheap for. "" rather than None, so the first page has the key predicate too: Neo4j uses a
+        # composite index only when every property in it has one.
+        after_key = ""
         while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.RECORDS.value,
-                skip=offset,
-                limit=page_size,
-                filters={"indexingStatus": status_value, "orgId": org_id},
-                sort_field="_key",
-                raise_on_error=False,
-            )
+            try:
+                page = await graph_provider.get_documents_paginated(
+                    CollectionNames.RECORDS.value,
+                    limit=page_size,
+                    filters={"connectorId": connector_id, "indexingStatus": status_value, "orgId": org_id},
+                    sort_field="_key",
+                    raise_on_error=True,
+                    after_key=after_key,
+                )
+            except Exception as exc:
+                # Not an empty page: the rest of this walk waits for the next pass.
+                logger.warning(
+                    "Could not read the %s records of inactive connector %s; leaving them for the next pass: %s",
+                    status_value, connector_id, type(exc).__name__,
+                )
+                return
             if not page:
-                break
+                return
+            yield page
+            after_key = page[-1].get("_key") or page[-1].get("id") or ""
+            if len(page) < page_size or not after_key:
+                return
 
-            swept_this_page = 0
-            for record in page:
-                connector_id = record.get("connectorId")
-                if (
-                    not connector_id
-                    or record.get("origin") != OriginTypes.CONNECTOR.value
-                ):
-                    continue
-
-                if status_value == ProgressStatus.IN_PROGRESS.value:
-                    started_at = record.get("processingStartedAt")
-                    try:
-                        recently_started = (
-                            started_at is not None
-                            and float(started_at) > in_progress_cutoff_ms
-                        )
-                    except (TypeError, ValueError):
-                        recently_started = False
-                    if recently_started:
+    unowned_set = frozenset(unowned_connectors)
+    for connector_id in inactive:
+        for status_value in (
+            ProgressStatus.QUEUED.value,
+            ProgressStatus.IN_PROGRESS.value,
+        ):
+            async for page in _pages(connector_id, status_value):
+                for record in page:
+                    if record.get("origin") != OriginTypes.CONNECTOR.value:
                         continue
 
-                if not await _is_inactive(connector_id):
-                    continue
+                    if status_value == ProgressStatus.IN_PROGRESS.value:
+                        started_at = record.get("processingStartedAt")
+                        try:
+                            recently_started = (
+                                started_at is not None
+                                and float(started_at) > in_progress_cutoff_ms
+                            )
+                        except (TypeError, ValueError):
+                            recently_started = False
+                        if recently_started:
+                            continue
 
-                record_key = record.get("_key") or record.get("id")
-                if not record_key:
-                    continue
-                try:
-                    await graph_provider.update_node(
-                        record_key,
-                        CollectionNames.RECORDS.value,
-                        {
-                            "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
-                            "processingStartedAt": None,
-                            "reason": CONNECTOR_OFF,
-                        },
-                    )
-                    swept += 1
-                    swept_this_page += 1
-                except Exception as exc:
-                    logger.error(
-                        "Failed to move record %s to manual indexing: %s",
-                        record_key,
-                        exc,
-                    )
-
-            if len(page) < page_size:
-                break
-            # Swept rows leave this filtered result, so advance only over the
-            # rows still in front of the cursor — this page's removals.
-            offset += len(page) - swept_this_page
+                    record_key = record.get("_key") or record.get("id")
+                    if not record_key:
+                        continue
+                    try:
+                        await graph_provider.update_node(
+                            record_key,
+                            CollectionNames.RECORDS.value,
+                            {
+                                "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
+                                "processingStartedAt": None,
+                                "reason": CONNECTOR_OFF,
+                            },
+                        )
+                        swept += 1
+                    except Exception as exc:
+                        logger.error(
+                            "Failed to move record %s to manual indexing: %s",
+                            record_key,
+                            exc,
+                        )
 
     if swept:
         logger.info(
@@ -1948,6 +1983,47 @@ INDEX_NOT_READY_SKIPS = METRICS_BACKEND.counter(
 )
 
 
+class _WaitingWalk:
+    """What a walk of ``_waiting_record_pages`` saw besides its pages."""
+
+    def __init__(self) -> None:
+        self.foreign_org_rows = 0       # rows read on the connector that belong to another org than the walk's (counted, never sent)
+        self.index_not_ready = False    # the store said the index of the read is missing or populating: the walk was skipped for the pass
+
+
+async def _waiting_record_pages(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, *, org_id: str, connector_id: str, status: str, page_size: int,
+    count_foreign: bool, walk: _WaitingWalk, sweep: str = "stranded_waiting",
+) -> AsyncGenerator[list[dict], None]:
+    """The org's records of ``connector_id`` waiting in ``status`` (QUEUED or NOT_STARTED), in key order after the last key read.
+
+    A page is a seek of one index, so its cost is its own size however many records the store holds, and a record that leaves the status while
+    the walk runs shifts nothing (an offset paged walk skipped the next record for each one that left). A page that cannot be read ends this walk,
+    said once: it is not an empty page, and nothing is acted on from a page that was not read."""
+    after_key: str | None = None
+    while True:
+        try:
+            page = await graph_provider.get_waiting_record_page(org_id, connector_id, status, after_key, page_size, count_foreign=count_foreign)
+        except GraphIndexNotReady:
+            INDEX_NOT_READY_SKIPS.inc(sweep)
+            walk.index_not_ready = True         # the provider said so, once
+            return
+        except Exception as exc:
+            logger.warning(
+                "Could not read the %s records of connector %s; leaving them for the next pass: %s", status, connector_id, type(exc).__name__,
+            )
+            return
+        walk.foreign_org_rows += getattr(page, "foreign_org_rows", 0)
+        read = getattr(page, "rows_read", len(page))
+        if page:
+            yield page
+        if read < page_size:
+            return
+        after_key = getattr(page, "last_key", None) or (page[-1].get("_key") or page[-1].get("id") if page else None)
+        if not after_key:
+            return
+
+
 async def unowned_connector_ids(
     graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int, owned_by_org: dict[str, list[str]] | None = None,
 ) -> list[str]:
@@ -2288,30 +2364,17 @@ async def _republish_stranded_records(
         for connector_id in connector_ids:
             if not await _is_active(connector_id):
                 continue
-            after_key: str | None = None
-            while True:
-                try:
-                    page = await graph_provider.get_waiting_record_page(
-                        org_id, connector_id, status_value, after_key, page_size, count_foreign=connector_id not in unowned_set,
-                    )
-                except GraphIndexNotReady:
-                    INDEX_NOT_READY_SKIPS.inc("stranded_waiting")
-                    return          # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
-                except Exception as exc:
-                    logger.warning(
-                        "Could not read the %s records of connector %s; leaving them for the next pass: %s",
-                        status_value, connector_id, type(exc).__name__,
-                    )
-                    break
-                foreign_org_rows += getattr(page, "foreign_org_rows", 0)
-                read = getattr(page, "rows_read", len(page))
-                if page:
+            walk = _WaitingWalk()
+            try:
+                async for page in _waiting_record_pages(
+                    graph_provider, logger, org_id=org_id, connector_id=connector_id, status=status_value, page_size=page_size,
+                    count_foreign=connector_id not in unowned_set, walk=walk,
+                ):
                     yield page
-                if read < page_size:
-                    break
-                after_key = getattr(page, "last_key", None) or (page[-1].get("_key") or page[-1].get("id") if page else None)
-                if not after_key:
-                    break
+            finally:
+                foreign_org_rows += walk.foreign_org_rows
+            if walk.index_not_ready:
+                return          # the index is missing or populating: this walk is skipped for the pass
 
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
