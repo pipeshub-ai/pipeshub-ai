@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
 import tests.unit.test_indexing_main as base
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from tests.unit.test_indexing_main import _run_stranded, _stranded_env, _sweep_graph
 
 QUEUED = ProgressStatus.QUEUED.value
@@ -24,7 +24,7 @@ async def test_each_active_connector_is_walked_page_by_page_after_the_last_key_a
     graph = _sweep_graph({QUEUED: _rows("a", 230) + _rows("b", 5), NOT_STARTED: _rows("c", 3)}, active_ids={"a", "b", "c"})
     with _stranded_env():
         await _run_stranded(graph, AsyncMock())
-    calls = [c.args for c in graph.get_waiting_record_page.await_args_list]
+    calls = [(*c.args, c.kwargs["count_foreign"]) for c in graph.get_waiting_record_page.await_args_list]
     assert calls == [
         ("org-1", "a", QUEUED, None, 100, True), ("org-1", "a", QUEUED, "a-0099", 100, True), ("org-1", "a", QUEUED, "a-0199", 100, True),
         ("org-1", "b", QUEUED, None, 100, True), ("org-1", "c", QUEUED, None, 100, True),
@@ -48,7 +48,7 @@ async def test_a_page_that_cannot_be_read_ends_that_connectors_walk_and_sends_no
     graph = _sweep_graph({QUEUED: _rows("a", 150) + _rows("b", 3)}, active_ids={"a", "b"})
     served = graph.get_waiting_record_page.side_effect
 
-    async def flaky(org_id, connector_id, status, after_key, limit, count_foreign=True):
+    async def flaky(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
         if connector_id == "a" and after_key:
             raise ConnectionError("the store went away")
         return await served(org_id, connector_id, status, after_key, limit, count_foreign)
@@ -79,7 +79,7 @@ async def test_the_orgs_connectors_are_the_linked_apps_and_the_apps_whose_docume
     graph.get_org_apps = AsyncMock(return_value=[{"_key": "linked"}, {"id": "linked-too"}, {}])
     docs = [{"_key": "named-1"}, {"_key": "named-2"}, {"_key": "linked"}]
 
-    async def paged(collection, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None, **_):
+    async def paged(collection, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None, **_) -> list[dict]:
         assert collection == CollectionNames.APPS.value and filters == {"orgId": "org-1"} and raise_on_error is True
         return [d for d in docs if d["_key"] > (after_key or "")][:limit]
 
@@ -101,7 +101,7 @@ async def test_an_app_that_is_linked_to_no_org_and_names_none_is_still_swept_for
     with _stranded_env():
         from app.indexing_main import _republish_stranded_records
 
-        async def run_coordination(coro):  # noqa: ANN001, ANN202
+        async def run_coordination(coro) -> object:
             return await coro
 
         sent = await _republish_stranded_records(
@@ -128,7 +128,7 @@ async def test_the_unowned_connectors_are_every_app_that_no_org_owns() -> None:
     docs = {"org-1": [{"_key": "named-1"}], "org-2": []}
     every = ["legacy-a", "legacy-b", "linked-1", "linked-2", "named-1"]
 
-    async def paged(collection, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None, **_):
+    async def paged(collection, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None, **_) -> list[dict]:
         assert collection == CollectionNames.APPS.value and raise_on_error is True
         if filters:
             return [d for d in docs[filters["orgId"]] if d["_key"] > (after_key or "")][:limit]
@@ -191,7 +191,7 @@ async def test_a_stage_sweep_whose_index_is_not_online_waits_for_the_next_pass_w
 # ---- records of a connector that belongs to another org are counted and logged, never sent ---------------------------------------------------
 
 
-def _foreign_page(rows: list[dict], foreign: int, rows_read: int, last_key: str | None):
+def _foreign_page(rows: list[dict], foreign: int, rows_read: int, last_key: str | None) -> list[dict]:
     from app.services.graph_db.interface.graph_db_provider import WaitingRecordPage
 
     return WaitingRecordPage(rows, rows_read=rows_read, last_key=last_key, foreign_org_rows=foreign)
@@ -209,7 +209,7 @@ async def test_waiting_records_of_another_org_are_counted_logged_once_and_never_
     graph = _sweep_graph({QUEUED: own}, active_ids={"a"})
     calls: list[str | None] = []
 
-    async def serve(org_id, connector_id, status, after_key, limit, count_foreign=True):
+    async def serve(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
         if status != QUEUED:
             return _foreign_page([], 0, 0, None)
         calls.append(after_key)
@@ -246,7 +246,7 @@ async def test_a_connector_of_no_org_is_read_with_the_org_in_the_seek_and_its_ot
     graph = _sweep_graph({QUEUED: _rows("legacy", 2) + _rows("own", 2)}, active_ids={"legacy", "own"})
     graph.get_org_apps = AsyncMock(return_value=[{"_key": "own"}])
 
-    async def run_coordination(coro):  # noqa: ANN001, ANN202
+    async def run_coordination(coro) -> object:
         return await coro
 
     with _stranded_env():
@@ -254,5 +254,5 @@ async def test_a_connector_of_no_org_is_read_with_the_org_in_the_seek_and_its_ot
             graph_provider=graph, logger=MagicMock(), producer=AsyncMock(), run_coordination=run_coordination, concurrency_manager=None,
             page_size=100, org_id="org-1", unowned_connectors=["legacy"],
         )
-    counting = {c.args[1]: c.args[5] for c in graph.get_waiting_record_page.await_args_list}
+    counting = {c.args[1]: c.kwargs["count_foreign"] for c in graph.get_waiting_record_page.await_args_list}
     assert counting == {"legacy": False, "own": True}

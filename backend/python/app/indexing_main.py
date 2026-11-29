@@ -2261,7 +2261,7 @@ async def _republish_stranded_records(
             while True:
                 try:
                     page = await graph_provider.get_waiting_record_page(
-                        org_id, connector_id, status_value, after_key, page_size, connector_id not in unowned_set,
+                        org_id, connector_id, status_value, after_key, page_size, count_foreign=connector_id not in unowned_set,
                     )
                 except GraphIndexNotReady:
                     return          # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)

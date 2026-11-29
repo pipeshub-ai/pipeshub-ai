@@ -185,6 +185,33 @@ class TestABackgroundScanSkipsAnIndexThatIsNotOnline:
         assert await provider._execute_hinted("MATCH (n) USING INDEX n:X(a) RETURN 1", "RETURN 'twin'", {}, None, index="ix") == [{"which": "hinted"}]
         assert any(s.startswith("RETURN 'twin'") for s in statements)
 
+    async def test_an_equivalent_index_under_another_name_is_online(self) -> None:
+        """``CREATE INDEX ... IF NOT EXISTS`` creates nothing when the same index exists under another name: readiness is asked by definition."""
+        from app.services.graph_db.neo4j import neo4j_provider as module
+
+        asked: list[dict] = []
+
+        async def execute(query: str, parameters: dict | None = None, **kw: object) -> list[dict]:
+            if query.startswith("SHOW INDEXES"):
+                asked.append({"query": query, **(parameters or {})})
+                by_name = "$name" in query
+                return [] if by_name else [{"state": "ONLINE"}]
+            return [{"which": "hinted"}]
+
+        provider = _provider(AsyncMock(side_effect=execute))
+        assert await provider._execute_hinted(
+            "MATCH (n) USING INDEX n:Record(a) RETURN 1", "RETURN 'twin'", {}, None, index=module._UNSUPPORTED_PAGE_INDEX, background=True,
+        ) == [{"which": "hinted"}]
+        assert asked[0]["label"] == "Record" and asked[0]["properties"] == ["connectorId", "indexingStatus", "id"]
+
+    def test_the_definitions_of_the_background_indexes_are_those_of_their_hints(self) -> None:
+        from app.services.graph_db.neo4j import neo4j_provider as module
+
+        for index, hint in ((module._UNSUPPORTED_PAGE_INDEX, module._WAITING_PAGE_HINT), (module._STAGE_STATE_STALE_INDEX, module._STAGE_STATE_STALE_HINT),
+                            (module._MAPPING_PAGE_INDEX, module._MAPPING_PAGE_HINT)):
+            _, label, props = re.search(r"USING INDEX(?: SEEK)? (\w+):(\w+)\(([^)]*)\)", hint).groups()
+            assert module._HINTED_INDEX_DEFINITIONS[index] == (label, tuple(p.strip() for p in props.split(",")))
+
     async def test_the_scans_of_the_providers_are_background(self) -> None:
         for name, call in (
             ("get_waiting_record_page", lambda p: p.get_waiting_record_page("o", "c", "QUEUED", None, 5)),
