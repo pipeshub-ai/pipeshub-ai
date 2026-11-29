@@ -227,6 +227,13 @@ class ReposSync:
             target = await self.pins.resolve(repo, entry, verified=verified)
         except PinError as why:
             self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, repo.full_name, why)
+            if verified:
+                # The proof of an earlier run is no longer one (the commit may have been force-pushed off its ref): reads outside the run, which
+                # take the pin's id from it (ref_of), fail closed until a run proves the commit again.
+                try:
+                    await self.c.record_sync_point.delete_sync_point(self._sync_point_key(repo.id, "pin-check"))
+                except Exception:
+                    self.logger.warning("Could not clear the pin proof of %s", repo.full_name, exc_info=True)
             return None
         self._tag_commits.pop((repo.id, entry.revision), None)
         if target.ref_tip is not None and (

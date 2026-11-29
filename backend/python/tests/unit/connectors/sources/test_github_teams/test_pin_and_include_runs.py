@@ -64,6 +64,11 @@ def _connector(git: FakeGitRepo, filters: FilterCollection | None, checkpoint: d
 
     c.record_sync_point.read_sync_point = AsyncMock(side_effect=read)
     c.record_sync_point.update_sync_point = AsyncMock(side_effect=update)
+
+    async def delete(key: str) -> None:
+        store.pop(key, None)
+
+    c.record_sync_point.delete_sync_point = AsyncMock(side_effect=delete)
     c._store = store
     return c
 
@@ -325,6 +330,18 @@ class TestRefOutsideARun:
         c.record_sync_point.read_sync_point = AsyncMock(return_value=proof)
         with pytest.raises(PinError):
             await ReposSync(c).ref_of(make_repo())
+
+    async def test_a_commit_proved_once_and_then_force_pushed_off_its_branch_is_no_longer_read(self) -> None:
+        git = _git()
+        c = _connector(git, _filters(pins=[f"acme/widgets@{A}"]))
+        sync = _sync(c)
+        assert await sync.run(make_repo()) is True
+        assert await sync.ref_of(make_repo()) == A  # proved by that run
+        git.commit("d" * 40)  # the branch is force-pushed to a history that does not contain A
+        git.refs["heads/main"] = ("commit", "d" * 40)
+        assert await _sync(c).run(make_repo()) is False
+        with pytest.raises(PinError):
+            await ReposSync(c).ref_of(make_repo())  # the backfill and content reads fail closed
 
     async def test_a_tag_pin_is_resolved_once_and_cached(self) -> None:
         git = _git()
