@@ -1,8 +1,9 @@
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 import aiohttp  # type: ignore
 from fastapi.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 from tenacity import (  # type: ignore
     retry,
     retry_if_exception,
@@ -15,7 +16,7 @@ from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
 from app.utils.request_context import inject_request_headers
-from app.utils.spool import BodySink, SpoolFull
+from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 
 # 4xx responses that *are* worth retrying — caller may be rate-limited
 # (429) or the upstream timed out servicing the request (408). Every
@@ -64,7 +65,7 @@ async def _read_spooled(
         raise ResponseTooLargeError(max_bytes)
     sink = BodySink(size_hint=size_hint)
     try:
-        sink.begin(declared)
+        await sink.begin(declared)
         total = 0
         async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
             total += len(chunk)
@@ -174,6 +175,20 @@ async def make_api_call(
     Returns:
         dict: The response from the API
     """
+    # The file is the caller's only once this returns. An error or a cancel while the response and the session close
+    # comes after the body was read, so what was read is released here.
+    held: list[SpoolHandle] = []
+    try:
+        return await _call_once(route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held)
+    except BaseException:
+        for handle in held:
+            handle.release()
+        raise
+
+
+async def _call_once(
+    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle]
+) -> dict:
     try:
         async with aiohttp.ClientSession() as session:
             url = route
@@ -201,7 +216,10 @@ async def make_api_call(
                 content_type = response.headers.get("Content-Type", "").lower()
 
                 if spool_body and "application/json" not in content_type:
-                    return {"is_json": False, "data": await _read_spooled(response, max_bytes, size_hint)}
+                    data = await _read_spooled(response, max_bytes, size_hint)
+                    if isinstance(data, SpoolHandle):
+                        held.append(data)
+                    return {"is_json": False, "data": data}
 
                 if max_bytes is not None:
                     # Held to a size: the body is read in chunks and refused once it passes it.
@@ -230,7 +248,7 @@ async def make_api_call(
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError, SpoolFull):
+    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except Exception as e:
@@ -292,6 +310,14 @@ async def relay_stored_file(
         await _close(response, session)
         raise
 
+    closed = False
+
+    async def close_upstream() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            await _close(response, session)
+
     async def body() -> AsyncIterator[bytes]:
         sent = 0
         try:
@@ -303,12 +329,34 @@ async def relay_stored_file(
             if declared is not None and sent != declared:
                 raise aiohttp.ClientPayloadError(f"The stored file ended after {sent} of {declared} bytes")
         finally:
-            await _close(response, session)
+            await close_upstream()
 
     out = dict(headers or {})
     if declared is not None:
         out["Content-Length"] = str(declared)
-    return StreamingResponse(body(), media_type=media_type, headers=out)
+    return _RelayResponse(body(), close_upstream, media_type=media_type, headers=out)
+
+
+class _RelayResponse(StreamingResponse):
+    """A streaming answer that closes its upstream however it ends. The body generator's own ``finally`` only runs
+    once it has started, and the server sends the headers first: a client that leaves then never starts it."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        close_upstream: Callable[[], Awaitable[None]],
+        *,
+        media_type: str,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=dict(headers))
+        self._close_upstream = close_upstream
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close_upstream()
 
 
 async def _close(response: aiohttp.ClientResponse | None, session: aiohttp.ClientSession) -> None:
