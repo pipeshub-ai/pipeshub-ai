@@ -1059,8 +1059,13 @@ class Repo:
         generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
         from the database (``commit_status``)."""
         out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
-        if self._db() is None or self._commit_pending():
-            return out  # a commit is waiting for its build: the janitor leaves the repository to it and comes back
+        if self._db() is None:
+            return out
+        if self._commit_pending():
+            # A commit is waiting for its build, which the janitor leaves alone and comes back to. A build that died with its process is started
+            # again here (a restart is when the janitor runs), not left until some client reads the status.
+            self.commit_status()
+            return out
         with self._lock:
             fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
             try:
