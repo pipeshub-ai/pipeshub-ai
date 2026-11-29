@@ -51,6 +51,20 @@ def is_tmpfs(path: str) -> bool:
         return False
 
 
+class _CountingConnection(sqlite3.Connection):
+    """Counts the round trips to sqlite (an executemany is one), the cost the cache and the batching are meant to cut."""
+
+    calls = 0
+
+    def execute(self, *a, **k):  # noqa: ANN002, ANN003, ANN202
+        self.calls += 1
+        return super().execute(*a, **k)
+
+    def executemany(self, *a, **k):  # noqa: ANN002, ANN003, ANN202
+        self.calls += 1
+        return super().executemany(*a, **k)
+
+
 class ScratchStore:
     """One build's sqlite file. ``close`` removes it; the lock is held until then."""
 
@@ -60,11 +74,9 @@ class ScratchStore:
         self.path = os.path.join(directory, f"{os.getpid()}-{secrets.token_hex(6)}.sqlite")
         self._lock_fd = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.db = sqlite3.connect(self.path, check_same_thread=False)   # implicit transactions: writes batch up
+        self.db = sqlite3.connect(self.path, check_same_thread=False, factory=_CountingConnection)   # implicit transactions: writes batch up
         self._pending = 0
         self.statements = 0
-        if os.environ.get("CODE_GRAPH_SQL_COUNT"):
-            self.db.set_trace_callback(self._count)
         for pragma in ("journal_mode=OFF", "synchronous=OFF", "temp_store=FILE"):
             self.db.execute(f"PRAGMA {pragma}")
         self.lock = threading.RLock()
@@ -73,8 +85,9 @@ class ScratchStore:
         self.shares = 0.0
         self.closed = False
 
-    def _count(self, _sql: str) -> None:
-        self.statements += 1
+    @property
+    def calls(self) -> int:
+        return self.db.calls
 
     def wrote(self, n: int = 1) -> None:
         """Count writes; commit every few thousand (one transaction per write made the scan the slowest phase)."""

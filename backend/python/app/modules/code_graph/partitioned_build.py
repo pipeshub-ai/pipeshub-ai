@@ -180,9 +180,9 @@ async def build_partitioned_edges(
     sql_seen = [0]
 
     def phase(name: str, **fields: object) -> None:
-        if scratch is not None and scratch.statements:
-            fields = {**fields, "sql": scratch.statements - sql_seen[0]}
-            sql_seen[0] = scratch.statements
+        if scratch is not None:
+            fields = {**fields, "sql_calls": scratch.calls - sql_seen[0]}
+            sql_seen[0] = scratch.calls
         log.info("code graph build phase %s after %.1fs %s", name, time.monotonic() - started, fields)
         if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
             with open("/proc/self/statm") as f:

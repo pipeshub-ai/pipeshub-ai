@@ -70,6 +70,7 @@ async def main() -> None:
     ap.add_argument("--keep-edges")
     ap.add_argument("--partitioned", action="store_true", help="the bounded build (pre-pass + partitions, scratch store)")
     ap.add_argument("--budget-mb", type=int, default=0, help="size units from this many MB of accounted facts bytes")
+    ap.add_argument("--runner", action="store_true", help="the product path the edge-build runner takes: budget and cache derived from the host")
     ap.add_argument("--cache-mb", type=int, default=256)
     ap.add_argument("--batch", type=int, default=500)
     ap.add_argument("--part", type=int, default=500)
@@ -112,7 +113,11 @@ async def main() -> None:
     err = None
     scratch_bytes = 0
     try:
-        if a.partitioned:
+        if a.runner:
+            from app.modules.code_graph.bounded_build import build_repo_edges
+            res = await build_repo_edges(graph_provider=prov, org_id=ORG, record_group_id=GROUP, touched_record_ids=None,
+                                         deleted_names=set(), facts_source=prov, directory=a.scratch)
+        elif a.partitioned:
             from app.modules.code_graph.partitioned_build import build_partitioned_edges
             from app.modules.code_graph.symbol_store import ScratchStore, scratch_dir
             directory = scratch_dir(a.scratch)
