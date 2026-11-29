@@ -110,6 +110,8 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/harness_core",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
+        # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites.
+        "tests/unit/modules/pipeline/test_followers_model.py",
     ),
     # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
     # services/messaging in connectors-b.

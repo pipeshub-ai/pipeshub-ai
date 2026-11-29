@@ -9,6 +9,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.sources.localKB.push.contract import parse_revision_id
+from app.core.org_context import org_of
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -652,7 +653,7 @@ class SinkOrchestrator(Transformer):
         if not self.entity_vector_store:
             return True
         record_key = record_doc.get("_key") or record_doc.get("id")
-        org_id = record_doc.get("orgId")
+        org_id = org_of(record_doc)
         if not record_key or not org_id:
             return True
         connector_id = record_doc.get("connectorId")

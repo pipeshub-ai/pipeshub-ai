@@ -628,6 +628,16 @@ class TestSyncEntitiesForDuplicate:
         orch.entity_vector_store.upsert_entities_batch.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_record_that_names_its_org_as_org_id_is_projected(self) -> None:
+        """The copy paths read the org with ``org_of`` (``orgId``, else ``org_id``); the projection must not take such a record for one with no org."""
+        orch = self._make_orchestrator()
+        orch.graph_provider.get_taxonomy_entities_for_record = AsyncMock(return_value=[])
+
+        await orch.sync_entities_for_duplicate({"_key": "rec-dup-1", "org_id": "org-9", "connectorId": "c"})
+
+        orch.graph_provider.get_taxonomy_entities_for_record.assert_awaited_once_with("rec-dup-1")
+
+    @pytest.mark.asyncio
     async def test_people_a_duplicate_names_get_points(self) -> None:
         """A person named only on deduplicated records is still indexed; a
         failed write keeps the reconcile pending so it is retried."""

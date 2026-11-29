@@ -591,3 +591,55 @@ class TestArangoOwedCopyWritesRetryWriteConflicts:
         provider = _arango(side_effect=_conflict(ARANGO_CONFLICT))
         with pytest.raises(GraphLockUnavailableError):
             await getattr(provider, method)(*args, **kwargs)
+
+
+class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
+    """A mixed fleet during an upgrade: the replicas share one database. While the live ``records`` schema does not declare the owed markers and the
+    reconcile token, a replica of this release writes a copy as before they existed (COMPLETED, owing nothing) and arms no token; once the schema is
+    widened, every replica writes them, an older one that started first included."""
+
+    @staticmethod
+    def _fleet() -> tuple[dict, ArangoHTTPProvider, ArangoHTTPProvider]:
+        from app.schema.arango.documents import record_schema
+
+        live = {"schema": {"rule": {"properties": {k: v for k, v in record_schema["rule"]["properties"].items()
+                                                   if k not in ("classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken")}}}}
+        replicas = []
+        for _ in range(2):
+            provider = _arango()
+            provider.http_client.get_collection_schema = AsyncMock(side_effect=lambda _name: live["schema"])
+            replicas.append(provider)
+        return live, replicas[0], replicas[1]
+
+    @pytest.mark.asyncio
+    async def test_the_fields_wait_for_the_schema_on_every_replica_and_follow_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.schema.arango.documents import record_schema
+
+        live, first, second = self._fleet()
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [False, False]
+        live["schema"] = {"rule": {"properties": record_schema["rule"]["properties"]}}      # a replica of this release widened it
+        assert await first.accepts_owed_copy_fields() is False, "a no is read again only after the recheck interval"
+        first._owed_schema_recheck_at = 0.0
+        second._owed_schema_recheck_at = 0.0
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [True, True]
+        live["schema"] = {"rule": {"properties": {}}}
+        assert await first.accepts_owed_copy_fields() is True, "a yes is kept"
+
+    @pytest.mark.asyncio
+    async def test_a_copy_is_written_as_before_the_markers_while_the_schema_lacks_them(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import (
+            copy_enrichment_fields,
+        )
+
+        _live, first, _second = self._fleet()
+        twin = {"extractionStatus": "COMPLETED", "contentRev": "r1"}
+        fields = copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True, owed_markers=await first.accepts_owed_copy_fields())
+        assert fields == {"extractionStatus": "COMPLETED"}
+        assert "classifyOwed" in copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True)
+
+    @pytest.mark.asyncio
+    async def test_the_reconcile_token_is_not_written_while_the_schema_lacks_it(self) -> None:
+        _live, first, _second = self._fleet()
+        first.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await first.update_node_fields_if_match("r1", "records", {"duplicateReconcilePending": True, "duplicateReconcileToken": 2}, {"duplicateReconcilePending": None})
+        assert "duplicateReconcileToken" not in first.http_client.execute_aql.await_args.kwargs["bind_vars"]["updates"]

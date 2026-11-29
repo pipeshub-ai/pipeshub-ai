@@ -734,8 +734,10 @@ class FollowerSweep:
         representative = await self._picker.pick(members, rev)
         if representative is None:
             return False
-        _ = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
-        return True
+        outcome = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
+        # Only these leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or
+        # a stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
+        return outcome in (FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE)
 
 
 def _due_of(row: Mapping[str, Any], stage: str) -> int | None:

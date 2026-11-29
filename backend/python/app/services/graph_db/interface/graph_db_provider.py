@@ -291,6 +291,7 @@ def copy_enrichment_fields(
     now_ms: int,
     *,
     entities_owed: bool = False,
+    owed_markers: bool = True,
 ) -> dict[str, Any]:
     """The enrichment fields of a duplicate copy written COMPLETED, EMPTY or failed alongside ``primary``.
 
@@ -313,7 +314,9 @@ def copy_enrichment_fields(
         return {"extractionStatus": ProgressStatus.SKIPPED.value}
     if new_indexing_status != ProgressStatus.COMPLETED.value:
         return {"extractionStatus": ProgressStatus.FAILED.value}
-    if not primary.get("extractionStatus"):
+    if not primary.get("extractionStatus") or not owed_markers:
+        # A store whose record schema does not declare the owed markers yet (see ``accepts_owed_copy_fields``) is written as before they
+        # existed: the copy takes COMPLETED and owes nothing.
         return {"extractionStatus": ProgressStatus.COMPLETED.value}
     fields: dict[str, Any] = {"extractionStatus": ProgressStatus.NOT_STARTED.value}
     if primary.get("contentRev"):
@@ -6634,6 +6637,13 @@ class IGraphDBProvider(ABC):
         the next page, or None after the last one. A failed read raises.
         """
         raise NotImplementedError
+
+    async def accepts_owed_copy_fields(self) -> bool:
+        """Whether the store takes the fields a duplicate copy carries while it owes enrichment (the owed markers and their due times, the
+        reconcile token). True except on a store whose record schema is validated and does not declare them yet: while a mixed fleet is
+        upgrading, a replica that writes them there is refused (and an older replica's schema would refuse the copy's later writes), so it
+        writes the copy as before they existed and owes nothing."""
+        return True
 
     @abstractmethod
     async def is_trash_walk_index_ready(self) -> bool:

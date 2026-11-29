@@ -2135,7 +2135,10 @@ class EventProcessor:
                         # The copy is searchable now and owes its enrichment: status and owed markers are one write, and
                         # the extraction status is never the twin's pending one. The settle stamps the outcome.
                         **(
-                            copy_enrichment_fields(ProgressStatus.COMPLETED.value, twin, indexed_at, entities_owed=entities_owed)
+                            copy_enrichment_fields(
+                                ProgressStatus.COMPLETED.value, twin, indexed_at, entities_owed=entities_owed,
+                                owed_markers=await self.graph_provider.accepts_owed_copy_fields(),
+                            )
                             if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
                             # EMPTY duplicates never ran extraction, so this can be missing/None on the source record: don't propagate None.
                             else {

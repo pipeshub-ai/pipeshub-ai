@@ -105,7 +105,7 @@ MUTANTS: tuple[Mutant, ...] = (
            (f"{CONF}::test_a_due_time_a_follower_wrote_survives_a_settle_that_read_the_state_earlier",)),
     Mutant("M41", "a null read of the due time means unfenced (the removal only fences when a due time was read)", f"{P}/followers.py",
            (("keep_marker=True, fence_due=True, expected_due_ms=_due_of(row, stage)", "keep_marker=True, fence_due=_due_of(row, stage) is not None, expected_due_ms=_due_of(row, stage)"),
-            ("copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)", "copy_id, rev, stage, None, fence_due=_due_of(row, stage) is not None, expected_due_ms=_due_of(row, stage)")),
+            ("copy_id, rev, stage, due, fence_due=True, expected_due_ms=_due_of(row, stage)", "copy_id, rev, stage, due, fence_due=_due_of(row, stage) is not None, expected_due_ms=_due_of(row, stage)")),
            (f"{CONF}::test_a_due_time_written_after_a_read_that_found_none_survives",)),
 )
 

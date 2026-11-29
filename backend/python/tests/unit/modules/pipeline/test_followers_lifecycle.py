@@ -169,3 +169,18 @@ async def test_a_copy_whose_only_candidate_lease_is_busy_stays_due_for_the_copy_
     assert not world.redriver.picks, "no stage was started"
     assert world.graph.rows["copy-000"].get(due_field) is not None, "the copy stays due"
     assert row.get("classifyOwed") is True
+
+
+@pytest.mark.asyncio
+async def test_a_redrive_that_is_refused_leaves_the_copy_due_for_the_copy_sweep() -> None:
+    """REFUSED (another run owns the state, or it is not claimable) starts no stage job and no follower, so nothing durable carries the copy."""
+    world = _world(1, ("classify",))
+    await _stage_ends(world, "classify", ProgressStatus.SKIPPED, output=None, superseded=True)
+    await world.drain()
+    due_field = OWED_FIELDS["classify"][1]
+    row = world.graph.rows["copy-000"]
+    row[due_field] = world.clock.now_ms - 1
+    world.redriver.claimed.add(("vr-1", row["contentRev"], "classify"))      # the next redrive of this revision is refused
+    world.clock.advance(DUPLICATE_RECONCILE_GRACE_MS * 2)
+    _ = await world.sweep.run_org(ORG)
+    assert world.graph.rows["copy-000"].get(due_field) is not None, "the copy stays due"

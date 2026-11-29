@@ -45,10 +45,14 @@ ORG = "org-1"
 class RecordsStore:
     """The records collection, with the queries dedup and promotion run against it."""
 
+    async def accepts_owed_copy_fields(self) -> bool:
+        return self.owed_fields_accepted
+
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
         self.copied_relationships: list[tuple[str, str]] = []
         self.before_write: dict[tuple[str, str], Any] = {}
+        self.owed_fields_accepted = True        # whether the live record schema declares the owed markers
         self.failing_reads: set[str] = set()
         self.writes: list[tuple[str, dict[str, Any]]] = []
 
@@ -210,6 +214,17 @@ class TestTwinStillEnriching:
             fields.get(CLASSIFY_OWED_FIELD) is not None for key, fields in store.writes
             if key == "dup" and fields.get("indexingStatus") != COMPLETED
         ), "no marker is written apart from the status"
+
+    async def test_a_store_whose_schema_lacks_the_markers_gets_the_copy_as_before_they_existed(self, store, processor) -> None:
+        """A mixed fleet mid-upgrade: the live record schema does not declare the owed markers yet, so the copy is written COMPLETED and owes nothing."""
+        store.owed_fields_accepted = False
+        add_twin(store, processor, QUEUED)
+
+        await dedup(store, processor)
+
+        copy = store.records["dup"]
+        assert copy["indexingStatus"] == COMPLETED and copy["extractionStatus"] == COMPLETED
+        assert not ({CLASSIFY_OWED_FIELD, ENTITIES_OWED_FIELD, CLASSIFY_OWED_DUE_AT_FIELD, ENTITIES_OWED_DUE_AT_FIELD} & copy.keys())
 
     @pytest.mark.parametrize("twin_extraction", [QUEUED, IN_PROGRESS, ProgressStatus.PAUSED.value, COMPLETED, FAILED, NOT_STARTED])
     async def test_the_copy_never_carries_an_in_flight_extraction_status(self, store, processor, twin_extraction) -> None:
