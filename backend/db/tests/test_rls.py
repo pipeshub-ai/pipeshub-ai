@@ -45,8 +45,10 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
         retrieval |= {"retrieval.embedding_spaces": "global", "retrieval.collections": "global"}
         stored = {f"graph.{t}": "org" for t in ("nodes", "edges")}      # partitioned: the leaves are not registry rows
         stored |= {f"graph.{t}": "org" for t in ("stats_changes", "stats_records", "stats_counts", "stats_apps")}      # graph_0021, plain tables
+        stored["graph.stats_sweeps"] = "org"                                                                     # graph_0023
         stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
+        stored["identity.org_slugs"] = "global"                                                                  # identity_0008
         stored |= {f"oauth.{t}": "org" for t in ("apps", "access_tokens", "refresh_tokens", "authorization_codes", "device_authorizations", "service_account_delegations", "delegation_events", "agent_registrations", "agent_call_events")}
         stored |= {"integrations.slack_threads": "org", "integrations.slack_user_links": "org"}
         stored |= {f"kg.{t}": "org" for t in ("node_keys", "records", "links", "scope_members", "principal_closure", "scope_classes", "class_literals", "graph_changes", "projection_state", "restamp_queue", "scopes", "counts", "analyze_requests")}
@@ -875,10 +877,11 @@ def test_independently_written_plants_are_detected(org_db):
 
 
 def test_the_bootstrap_superuser_name_is_not_part_of_the_snapshot():
-    live = ["role dbadmin login=true", "database owner=dbadmin", "language c owner=dbadmin", "role dbadminx login=true", 'role "dbadmin" x']
-    assert surface.normalise(live, "dbadmin") == {"role <bootstrap-superuser> login=true", "database owner=<bootstrap-superuser>",
-                                                  "language c owner=<bootstrap-superuser>", "role dbadminx login=true", 'role "dbadmin" x'}
-    assert surface.normalise(["role postgres x"], "postgres") == surface.normalise(["role other x".replace("other", "postgres")], "postgres")
+    """The queries render the bootstrap superuser (oid 10), and a managed platform's administrator, as one token at every role-valued
+    column; nothing is replaced in the text afterwards, so a role's name never changes another word of a line."""
+    assert surface._role("o") == ("CASE WHEN (o) IN (10, __BOOTSTRAP_ADMIN_OID__) THEN '<bootstrap-superuser>' "
+                                  "ELSE (o)::regrole::text END")
+    assert not hasattr(surface, "normalise")
 
 
 def test_the_administrator_list_is_in_the_snapshot(org_db):

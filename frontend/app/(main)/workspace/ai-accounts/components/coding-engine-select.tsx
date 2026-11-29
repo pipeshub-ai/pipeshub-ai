@@ -49,6 +49,7 @@ export function CodingEngineSelect({
   onChange,
   disabled = false,
   error = null,
+  audience = 'member',
 }: {
   label: string;
   helper: string;
@@ -59,6 +60,8 @@ export function CodingEngineSelect({
   onChange: (value: string) => void;
   disabled?: boolean;
   error?: string | null;
+  /** Who reads it: an admin is told how to turn engines on, anyone else to ask their admin. */
+  audience?: 'admin' | 'member';
 }) {
   const id = useId();
   return (
@@ -79,12 +82,57 @@ export function CodingEngineSelect({
       <Text id={`${id}-helper`} size="1" color="gray">
         {helper}
       </Text>
+      <NotInstalled engines={engines} />
+      <RunsOff engines={engines} audience={audience} />
       {error && (
         <Text id={`${id}-error`} size="1" role="alert" style={{ color: 'var(--red-11)' }}>
           {error}
         </Text>
       )}
     </Flex>
+  );
+}
+
+/**
+ * An engine the server has no image for is not a setting anyone can turn on here: it says who installs it and how
+ * (`engine-build.sh KIND` on the server), so the person reading it can act or pass it on.
+ */
+function NotInstalled({ engines }: { engines: readonly CodingEngineOption[] }) {
+  const { t } = useTranslation();
+  const missing = engines.filter((engine) => !engine.available && engine.reason === 'engine_unavailable');
+  if (missing.length === 0) return null;
+  return (
+    <>
+      {missing.map((engine) => (
+        <Text key={engine.kind} size="1" color="gray" data-testid={`engine-not-installed-${engine.kind}`}>
+          {engine.kind === 'claude_code' && engine.version
+            ? // Claude Code is never pulled: it is built from the admin's own claude binary at the release's version.
+              t('aiAccounts.codingEngine.notInstalledClaudeCode', {
+                engine: engineName(engine.kind),
+                version: engine.version,
+                command: 'deployment/sandbox-images/claude-code/build.sh',
+              })
+            : t('aiAccounts.codingEngine.notInstalledHow', {
+                engine: engineName(engine.kind),
+                command: `deployment/sandbox-images/engine-build.sh ${engine.kind}`,
+              })}
+        </Text>
+      ))}
+    </>
+  );
+}
+
+/**
+ * Live workers run no engines (`HARNESS_ENGINE_RUNS` off): one switch on the server turns them all on, which only
+ * whoever runs the server can do, so an admin reads the fix and anyone else is told to ask.
+ */
+function RunsOff({ engines, audience }: { engines: readonly CodingEngineOption[]; audience: 'admin' | 'member' }) {
+  const { t } = useTranslation();
+  if (!engines.some((engine) => !engine.available && engine.reason === 'engine_runs_off')) return null;
+  return (
+    <Text size="1" color="gray" data-testid="engine-runs-off">
+      {t(audience === 'admin' ? 'aiAccounts.codingEngine.runsOffAdmin' : 'aiAccounts.codingEngine.runsOffMember')}
+    </Text>
   );
 }
 
