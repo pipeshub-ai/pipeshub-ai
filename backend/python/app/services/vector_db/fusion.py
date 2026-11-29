@@ -39,7 +39,7 @@ def stable_ties(
     out: list[T] = []
     start = 0
     while start < len(points):
-        end = start
+        end = start + 1                 # a NaN score equals nothing, itself included: it is a run of one, never an empty one
         while end < len(points) and score(points[end]) == score(points[start]):
             end += 1
         out.extend(sorted(points[start:end], key=lambda p: str(ident(p))) if end - start > 1 else points[start:end])

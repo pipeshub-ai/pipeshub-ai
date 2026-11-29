@@ -55,6 +55,14 @@ class TestStableTies:
 
         assert [p.id for p in stable_ties(points)] == ["z", "a", "b", "c"]
 
+    @pytest.mark.timeout(5)
+    def test_a_score_that_equals_nothing_is_its_own_run(self) -> None:
+        """NaN is not equal to itself: it still ends its run, so the call returns, and the points around it keep their order."""
+        nan = float("nan")
+        points = [SearchResult("z", 0.9), SearchResult("n", nan), SearchResult("b", 0.5), SearchResult("a", 0.5), SearchResult("m", nan)]
+
+        assert [p.id for p in stable_ties(points)] == ["z", "n", "a", "b", "m"]
+
     def test_the_direction_is_the_stores(self) -> None:
         """Lower is better in Euclid: runs are reordered in place, the run order is kept."""
         points = [SearchResult("y", 0.1), SearchResult("x", 0.1), SearchResult("a", 0.9)]
