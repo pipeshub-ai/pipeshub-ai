@@ -36,6 +36,7 @@ import {
   writeScopes,
 } from '../domain/memory';
 import { rankForRequest, relevanceScores } from '../domain/memory-ranking';
+import { tombstoneFor, tombstoneIdOf } from '../domain/memory-tombstones';
 import type { ActorAuthority } from '../ports/schedules';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { TurnLabel } from '../domain/turn-labels';
@@ -788,13 +789,28 @@ export class MemoryService {
       policy = { mode: 'user', review: 'always' };
     }
     const off = await this.personOff(run.orgId, run.actorId);
-    const counts = { accepted: 0, proposed: 0, discarded: 0 };
+    const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
     const now = this.now();
     const accepted: MemoryEntry[] = [];
+    const tombstoneIds = new Map(
+      pending.map((entry) => [entry.memoryId, tombstoneIdOf(entry)]),
+    );
+    const buried = await this.store.buried(
+      run.orgId,
+      [...tombstoneIds.values()].filter((id): id is string => id !== null),
+    );
     for (const entry of pending) {
-      const decided = off
-        ? 'discarded'
-        : settlement(entry.scope, label, policy);
+      let decided = off ? 'discarded' : settlement(entry.scope, label, policy);
+      // ADR-MEM-03 D4: what the person deleted is never kept again on its own; they see it and decide.
+      const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
+      if (
+        decided === 'accepted' &&
+        tombstoneId !== null &&
+        buried.has(tombstoneId)
+      ) {
+        decided = 'proposed';
+        counts.buried += 1;
+      }
       if (decided === 'discarded') {
         if (await this.store.delete(run.orgId, entry.memoryId)) {
           counts.discarded += 1;
@@ -936,7 +952,14 @@ export class MemoryService {
       throw memoryNotFound();
     }
     await this.store.delete(viewer.orgId, memoryId);
+    await this.bury(entry);
     this.logGovernance('memory.deleted', viewer, entry);
+  }
+
+  /** ADR-MEM-03 D4: the person deleted it, so the same fact proposed again waits for them. */
+  private async bury(entry: MemoryEntry): Promise<void> {
+    const tombstone = tombstoneFor(entry, this.now());
+    if (tombstone !== null) await this.store.bury(tombstone);
   }
 
   async reviewOwn(
@@ -961,6 +984,7 @@ export class MemoryService {
     }
     if (decision === 'rejected') {
       await this.store.delete(viewer.orgId, entry.memoryId);
+      await this.bury(entry);
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }
@@ -985,6 +1009,10 @@ export class MemoryService {
       );
     }
     await this.supersede(updated, now);
+    // The person kept it again: a later restatement of it is kept as any other.
+    const tombstoneId = tombstoneIdOf(updated);
+    if (tombstoneId !== null)
+      await this.store.unbury(viewer.orgId, tombstoneId);
     this.logGovernance('memory.reviewed', viewer, entry, {
       decision,
       declassified: entry.label?.complete !== true,

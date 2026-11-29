@@ -160,6 +160,15 @@ before that is not in the given notes.
   integrity is not carried: as for recall (ADR-MEM-01 "Recall treats a reviewed memory as first party"), an
   external memory is only ever accepted by its person's review.
 
+- **D4a (MEM-03d, tombstones).** `domain/memory-tombstones.ts` (`memoryKey`, the same rule as ADR-MEM-02's `_key`, with
+  the same cases in both languages; `tombstoneIdOf`, SHA-256 of owner, scope, conversation and key; none for an agent
+  memory). The store port gains `bury` (idempotent), `buried` and `unbury`, on the in-memory store, Mongo
+  (`agentMemoryTombstones`, index migration `memory-tombstones`) and PostgreSQL (`harness.memory_tombstones`, migration
+  `harness_0012`, row-level security as every harness table, the security surface snapshot updated), with two cases in
+  the store contract on all three. `deleteOwn` and a rejection bury; accepting on review lifts the tombstone;
+  settlement turns an `accepted` into `proposed` for a buried match and logs `buried`. Erasure of the person, the
+  conversation and the org takes the tombstones in the same unit.
+
 ## Deviations
 
 - D3 lists the tool wherever the run has a memory pin and its journal records labels, even on a deployment with no

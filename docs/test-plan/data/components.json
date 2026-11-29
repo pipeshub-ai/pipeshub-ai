@@ -1939,6 +1939,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/turn-memories-controller.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts",

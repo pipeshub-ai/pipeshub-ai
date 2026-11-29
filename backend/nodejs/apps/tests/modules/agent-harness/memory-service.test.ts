@@ -16,6 +16,7 @@ import {
   HarnessUnavailableError,
 } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEntry,
   PERSONAL_MEMORY,
@@ -276,6 +277,48 @@ describe('P7.3 memory service (SV)', () => {
     expect(asked).to.equal(0);
     await submit(false);
     expect(asked).to.equal(1);
+  });
+
+  describe('ADR-MEM-03 D4: a deleted fact stays deleted unless the person keeps it again', () => {
+    const RUN = { orgId: ORG, runId: 'run-tomb', actorId: 'alice', sessionId: 'ses-tomb' } as HarnessRun;
+    const proposeAgain = (content: string, scope = 'user') =>
+      service.propose(ORG, RUN.runId, { content, kind: 'fact', scope });
+    beforeEach(() => {
+      policy = { mode: 'agent', review: 'auto' };
+      subject = {
+        run: RUN,
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [], writeScopes: ['user', 'session', 'agent'] } } } } },
+      } as unknown as typeof subject;
+    });
+
+    it('deleted, the same fact said again in other case or punctuation waits for the person; kept, it is kept as before', async () => {
+      const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+      await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+      const again = await proposeAgain('is the cto of pipeshub');
+      const other = await proposeAgain('Lives in Pune.');
+      await service.settleRun(RUN, cleanOf());
+      expect((await store.get(ORG, again.memoryId))?.status).to.equal('proposed');
+      expect((await store.get(ORG, other.memoryId))?.status).to.equal('accepted');
+      expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.deep.include({ accepted: 1, proposed: 1, buried: 1 });
+      // The person keeps it on review: the tombstone is lifted, so a later restatement is kept at once again.
+      const id = tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Is the CTO of PipesHub.' })!;
+      expect(await store.buried(ORG, [id])).to.deep.equal(new Set([id]));
+      await service.reviewOwn(viewerOf('alice'), again.memoryId, 'accepted');
+      expect(await store.buried(ORG, [id])).to.deep.equal(new Set());
+    });
+
+    it('a rejected proposal is buried too; an agent memory never is', async () => {
+      policy = { mode: 'agent', review: 'always' };
+      const proposed = await proposeAgain('Prefers tables.');
+      await service.settleRun(RUN, cleanOf());
+      await service.reviewOwn(viewerOf('alice'), proposed.memoryId, 'rejected');
+      expect(await store.get(ORG, proposed.memoryId)).to.equal(null);
+      const ids = [tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Prefers tables.' })!];
+      expect(await store.buried(ORG, ids)).to.deep.equal(new Set(ids));
+      expect(tombstoneIdOf({ ownerId: 'alice', scope: 'agent', sessionId: null, content: 'Answer in French.' })).to.equal(null);
+    });
   });
 
   describe('ADR-MEM-03 D3: a run looks a memory up', () => {
