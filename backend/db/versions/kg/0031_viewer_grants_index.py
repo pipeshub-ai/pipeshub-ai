@@ -12,8 +12,10 @@ older_code_compatible = "adds an index and a statistics object only; neither cha
 # kg.viewer_grants (kh_listing.VIEWER_GRANTS) reads each principal of the viewer's closure, keeps the gated connectors' grants and tests gtype. By the primary key
 # (org, principal, node, gtype) it read every grant of the principal in every connector and fetched each heap row for its app_sk. Here the gated connectors are
 # ranges of the principal and every column the read tests is in the index, so it reads no heap row; the @uar rows (one per user and connector) are never read.
+# ``node_sk <> app_sk`` is in the read's text and in no other read of the table, so the chain-top read (grant_marks.CANDIDATES, which needs NOT parent_held) cannot take
+# this index in place of scope_members_tops: with no statistics the two looked alike.
 ONLINE_INDEXES = [
-    {"table": "kg.scope_members", "name": "scope_members_viewer", "cols": "org_id, principal_sk, app_sk, node_sk, gtype", "where": "gtype <> '@uar'"},
+    {"table": "kg.scope_members", "name": "scope_members_viewer", "cols": "org_id, principal_sk, app_sk, node_sk, gtype", "where": "gtype <> '@uar' AND node_sk <> app_sk"},
 ]
 # A principal and a connector each belong to one organisation. Taken as independent, org_id = $1 AND principal_sk = x is estimated at about one row on a database of
 # many organisations, so the primary key's range of a principal looks as cheap as the index above and wins (its heap fetches look free), or the connector's range
