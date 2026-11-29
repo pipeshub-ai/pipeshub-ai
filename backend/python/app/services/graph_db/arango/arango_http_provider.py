@@ -9063,7 +9063,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     ) -> list[str]:
         
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
             if not user:
                 return []
             user_key = user.get("_key") or user.get("id")
@@ -24609,8 +24609,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
 
-            # Get user document to verify user exists
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            # The user node of this org: a person in two orgs has one node in each.
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 self.logger.warning(f"User not found for userId: {user_id}")
                 return None
@@ -24651,7 +24651,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             access_query = f"""
             LET caller = FIRST(
                 FOR user IN @@users
-                FILTER user.userId == @userId
+                FILTER user._key == @userKey
                 RETURN user
             )
             LET recordDoc = DOCUMENT(CONCAT(@records, '/', @recordId))
@@ -24870,7 +24870,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             """
 
             bind_vars = {
-                "userId": user_id,
+                "userKey": user_key,
                 "recordId": record_id,
                 "user_apps_ids": user_apps_ids,
                 "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
@@ -26395,9 +26395,10 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return total
 
     def _user_anchor_filter(self, var: str, bind_vars: dict[str, Any], org_id: str) -> str:
-        """The filter a virtual-record-id query finds the asking user by (``@userId``). Extension point: a
-        subclass that keeps one user node per org narrows it to ``org_id``, binding what it adds."""
-        return f"FILTER {var}.userId == @userId"
+        """The filter a virtual-record-id query finds the asking user by (``@userId``), in ``org_id``: a person in
+        two orgs has one user node in each. Extension point: a subclass may narrow it further, binding what it adds."""
+        bind_vars["anchorOrgId"] = org_id
+        return f"FILTER {var}.userId == @userId AND {var}.orgId == @anchorOrgId"
 
     async def _get_virtual_ids_for_connector(
         self,
@@ -26831,7 +26832,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         reach" instead of two that can drift apart.
         """
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             if not user:
                 return []
             user_key = user.get("_key") or user.get("id")
@@ -26944,7 +26945,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if not user_id or not org_id or not self.http_client:
             return AccessibleContainers(fallback_reason="no_user_or_client")
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
                 return AccessibleContainers(fallback_reason="user_not_found")

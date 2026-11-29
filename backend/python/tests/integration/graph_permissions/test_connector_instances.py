@@ -9,8 +9,8 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 
-from .fixture_graph import _node, app, bt, perm, user_app
-from .loaders import load_into_arango, load_into_neo4j
+from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
+from .loaders import arango_shape, load_into_arango, load_into_neo4j
 
 pytestmark = pytest.mark.integration
 
@@ -188,17 +188,26 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     provider, neo4j_settings, arango_settings,
 ) -> None:
     """One person (one userId) has a user node in each of two orgs, the other org's stored first, so a lookup by userId alone
-    finds it. The connector list and the entity access context must judge org A's limited connectors on the org-A node: the
-    creator's and the company one are listed and reached, someone else's creator-limited one is not, and nothing linked to the
-    org-B node (an unlimited app of org B) comes back under org A."""
+    finds it. Every read that gates org A's limited connectors must judge them on the org-A node: the connector list, the
+    entity access context, search (record ids, containers, connector types) and the record check. The creator's and the company
+    connector pass, someone else's creator-limited one does not, and nothing linked to the org-B node (an unlimited app of
+    org B) comes back under org A."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-l-{suffix}", f"org-m-{suffix}"
     person = f"p-{suffix}"
     ids = {name: f"{name}-{suffix}" for name in ("there", "here", "mine", "company", "theirs", "foreign")}
 
-    def _limited(key: str, limit: str, created_by: str) -> dict:
-        return app(ids[key], ids[key], connector="JIRA", app_group="Test", orgId=org, permissionModel="APP_LEVEL",
-                   accessLimit=limit, createdBy=created_by)
+    def _limited(key: str, limit: str, created_by: str, connector: str = "JIRA") -> dict:
+        return app(ids[key], ids[key], connector=connector, app_group="Test", orgId=org, permissionModel="APP_LEVEL",
+                   accessLimit=limit, createdBy=created_by, vectorMembershipBackfilled=True)
+
+    def _content(key: str, connector: str) -> tuple[list[dict], list[dict]]:
+        """A group and an indexed record under the app ``key``, open to whoever passes its gate."""
+        group, record = f"g-{ids[key]}", f"r-{ids[key]}"
+        return ([rg(group, group, group_type="PROJECT", connector=connector, connectorId=ids[key], orgId=org),
+                 rec(record, record, record_type="TICKET", connector_id=ids[key], orgId=org, virtualRecordId=f"v-{ids[key]}",
+                     indexingStatus="COMPLETED")],
+                [nr(ids[key], group), bt(group, ids[key]), ip(group, ids[key]), nr(group, record), bt(record, group), ip(record, group)])
 
     nodes = [
         _node("User", ids["there"], orgId=other, userId=person, email=f"there-{suffix}@example.com", fullName="There"),
@@ -206,7 +215,7 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
         _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
         _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
         _limited("mine", "CREATOR", person), _limited("company", "ORG", f"someone-{suffix}"),
-        _limited("theirs", "CREATOR", f"someone-{suffix}"),
+        _limited("theirs", "CREATOR", f"someone-{suffix}", connector="CONFLUENCE"),
         app(ids["foreign"], ids["foreign"], connector="DRIVE", app_group="Test", orgId=other),
     ]
     edges = [
@@ -214,8 +223,12 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
         user_app(ids["there"], ids["foreign"]),
     ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
          for o, k in ((org, "mine"), (org, "company"), (org, "theirs"), (other, "foreign"))]
+    for key, connector in (("mine", "JIRA"), ("company", "JIRA"), ("theirs", "CONFLUENCE")):
+        more_nodes, more_edges = _content(key, connector)
+        nodes += more_nodes
+        edges += more_edges
     if provider.__class__.__name__.startswith("Arango"):
-        await load_into_arango(arango_settings, nodes, edges)
+        await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
     reached = {ids["mine"], ids["company"]}
@@ -230,3 +243,12 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     context = await provider.get_entity_access_context(person, org)
     assert context["user_key"] == ids["here"]
     assert {a["id"] for a in context["apps"]} == reached
+
+    found = await provider.get_accessible_virtual_record_ids(person, org, raise_on_error=True)
+    assert set(found) == {f"v-{ids['mine']}", f"v-{ids['company']}"}
+    containers = await provider.get_accessible_containers(person, org)
+    assert set(containers.app_ids) & {ids[k] for k in ("mine", "company", "theirs", "foreign")} == reached
+    assert set(await provider.get_accessible_connector_types(person, org)) == {"JIRA"}
+    assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
+    assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
+    assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
