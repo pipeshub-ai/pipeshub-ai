@@ -231,6 +231,7 @@ from app.services.graph_db.conditions import (
     Cond,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
     DatedRow,
     frozen_filters,
@@ -8852,79 +8853,111 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
-            fence (Optional[CopyFence]): the edges are read only while the target holds ``fence.target_rev`` and the
-                source ``fence.source_rev``; both are read again after the writes, and when either moved the edges this call
-                added are removed again and False is returned
+            fence (Optional[CopyFence]): with it the copy runs in one transaction that first takes the write locks of both
+                records (in key order), reads the revisions they hold and, when either is not the fence's, refuses by raising
+                ``CopyFenceError`` with nothing written. Nothing can move a record to another revision until the transaction
+                ends, so there is nothing to take back. In a caller's ``transaction`` the caller commits.
 
         Returns:
             bool: True if successful, False otherwise
         """
         try:
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
             self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
-
-            relationship_types = [
-                edge_collection_to_relationship(edge)
-                for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
-                if edge != CollectionNames.MENTIONS_ENTITY.value
-            ]
-
-            # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
-            # nodes. Resolving to a single hardcoded collection dropped every
-            # subcategory edge on copy (batch_create_edges MATCHes on the
-            # label). Build rel_type -> {label: collection} from the same
-            # taxonomy map get_taxonomy_entities_for_record uses, so the real
-            # node label picked out below always resolves correctly.
-            label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
-            for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
-                rel_type_key = edge_collection_to_relationship(edge_collection)
-                label_to_collection_by_rel_type[rel_type_key] = {
-                    collection_to_label(coll): coll for coll in node_map
-                }
-
-            written: list[tuple[str, list[dict]]] = []
-            for rel_type in relationship_types:
-                # Each step re-reads what the target lacks, so it is safe to
-                # repeat after a deadlock with another copy onto the same hubs.
-                await self._retry_idempotent_write(
-                    lambda rel_type=rel_type: self._copy_relationships_of_type(
-                        source_key, target_key, rel_type,
-                        label_to_collection_by_rel_type.get(rel_type, {}), transaction, fence, written,
-                    ),
-                    transaction,
-                )
-
-            if fence is not None and not await self._copy_fence_holds(source_key, target_key, fence, transaction):
-                # A record moved to another revision while the edges were written: take back what this call added (the read left
-                # out every edge the target already had), so the copy has none of the other revision's edges and stays owed.
-                for rel_type, edges in written:
-                    await self.batch_delete_edges(edges, rel_type, transaction=transaction)
-                return False
-
+            await self._copy_all_relationship_types(source_key, target_key, transaction)
             self.logger.debug(f"✅ Successfully copied all relationships to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
 
-    async def _copy_fence_holds(self, source_key: str, target_key: str, fence: CopyFence, transaction: str | None) -> bool:
-        """Both records exist and hold the revisions the fence names."""
+    async def _lock_and_check_revisions(
+        self, source_key: str, target_key: str, fence: CopyFence, transaction: str | None
+    ) -> None:
+        """Take the write locks of both records (a no-op write, in key order so two copies never wait on each other in opposite orders)
+        and read their revisions in the same transaction: raises ``CopyFenceError`` unless both exist and hold the fence's."""
         rows = await self.client.execute_query(
             """
-            UNWIND [$source_key, $target_key] AS key
-            OPTIONAL MATCH (record:Record {id: key})
-            RETURN key AS key, record IS NOT NULL AS found, coalesce(record.contentRev, '') AS rev
+            MATCH (record:Record) WHERE record.id IN [$source_key, $target_key]
+            WITH record ORDER BY record.id
+            SET record.id = record.id
+            RETURN record.id AS key, coalesce(record.contentRev, '') AS rev
             """,
             parameters={"source_key": source_key, "target_key": target_key},
             txn_id=transaction,
         )
-        held = {row["key"]: row for row in rows or []}
-        source, target = held.get(source_key), held.get(target_key)
-        return bool(
-            source and target and source["found"] and target["found"]
-            and source["rev"] == fence.source_rev and target["rev"] == fence.target_rev
-        )
+        held = {row["key"]: row["rev"] for row in rows or []}
+        if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
+            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+
+    async def _in_copy_transaction(
+        self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
+    ) -> bool:
+        """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
+        deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) there is no lock to hold: ``work`` runs
+        as before, checking the revisions once."""
+        if transaction is not None:
+            return await work(transaction)
+        if not self.opens_explicit_transaction(True):
+            return await work(None)
+        for attempt in range(WRITE_CONFLICT_ATTEMPTS):
+            tx = await self.begin_transaction([], [], explicit=True)
+            try:
+                done = await work(tx)
+                await self.commit_transaction(tx)
+                return done
+            except BaseException as exc:
+                with contextlib.suppress(Exception):
+                    await self.rollback_transaction(tx)
+                if attempt + 1 < WRITE_CONFLICT_ATTEMPTS and isinstance(exc, Exception) and self.is_transient_error(exc, explicit=True):
+                    await asyncio.sleep(random.uniform(0.02, 0.1) * (attempt + 1))
+                    continue
+                raise
+        raise AssertionError("unreachable")
+
+    async def _copy_relationships_fenced(self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence) -> bool:
+        async def work(tx: str | None) -> bool:
+            await self._lock_and_check_revisions(source_key, target_key, fence, tx)
+            await self._copy_all_relationship_types(source_key, target_key, tx)
+            return True
+
+        return await self._in_copy_transaction(transaction, work)
+
+    async def _copy_all_relationship_types(self, source_key: str, target_key: str, transaction: str | None) -> None:
+        relationship_types = [
+            edge_collection_to_relationship(edge)
+            for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
+            if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+
+        # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
+        # nodes. Resolving to a single hardcoded collection dropped every
+        # subcategory edge on copy (batch_create_edges MATCHes on the
+        # label). Build rel_type -> {label: collection} from the same
+        # taxonomy map get_taxonomy_entities_for_record uses, so the real
+        # node label picked out below always resolves correctly.
+        label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
+        for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
+            rel_type_key = edge_collection_to_relationship(edge_collection)
+            label_to_collection_by_rel_type[rel_type_key] = {
+                collection_to_label(coll): coll for coll in node_map
+            }
+
+        for rel_type in relationship_types:
+            # Each step re-reads what the target lacks, so it is safe to
+            # repeat after a deadlock with another copy onto the same hubs.
+            await self._retry_idempotent_write(
+                lambda rel_type=rel_type: self._copy_relationships_of_type(
+                    source_key, target_key, rel_type,
+                    label_to_collection_by_rel_type.get(rel_type, {}), transaction,
+                ),
+                transaction,
+            )
 
     async def _copy_relationships_of_type(
         self,
@@ -8933,29 +8966,18 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         rel_type: str,
         label_to_collection: dict[str, str],
         transaction: str | None,
-        fence: CopyFence | None = None,
-        written: list[tuple[str, list[dict]]] | None = None,
     ) -> None:
-        # Under a fence the edges are read only while both records hold the revisions the settle read.
-        fence_clause = (
-            "MATCH (dst:Record {id: $target_key})\n        "
-            "WHERE coalesce(dst.contentRev, '') = $target_rev AND coalesce(source.contentRev, '') = $source_rev\n        AND "
-            if fence is not None else "WHERE "
-        )
         query = f"""
         MATCH (source:Record {{id: $source_key}})-[r:{rel_type}]->(target)
         // An edge the target already has keeps its own spelling.
-        {fence_clause}NOT EXISTS {{ MATCH (:Record {{id: $target_key}})-[:{rel_type}]->(target) }}
+        WHERE NOT EXISTS {{ MATCH (:Record {{id: $target_key}})-[:{rel_type}]->(target) }}
         RETURN target.id as target_id, labels(target) as target_labels, r.createdAtTimestamp as timestamp,
                r.extractedName as extracted_name, r.extractedNames as extracted_names
         """
 
         results = await self.client.execute_query(
             query,
-            parameters={
-                "source_key": source_key, "target_key": target_key,
-                **({"source_rev": fence.source_rev, "target_rev": fence.target_rev} if fence is not None else {}),
-            },
+            parameters={"source_key": source_key, "target_key": target_key},
             txn_id=transaction
         )
 
@@ -9000,8 +9022,6 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
             # Batch create the new edges
             if new_edges:
-                if written is not None:
-                    written.append((rel_type, new_edges))
                 await self.batch_create_edges(new_edges, rel_type, transaction=transaction)
                 self.logger.debug(
                     f"✅ Copied {len(new_edges)} relationships of type {rel_type}"

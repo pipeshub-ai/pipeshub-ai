@@ -12,6 +12,7 @@ ARANGO_IT_PASSWORD.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import time
@@ -30,7 +31,7 @@ from app.modules.pipeline.followers import (
 )
 from app.modules.pipeline.models import Priority, StageJob, StageState
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.copy_fence import CopyFence
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
@@ -1319,12 +1320,17 @@ async def test_the_relationship_copy_runs_only_while_both_records_hold_the_revis
             f"{source}-{run}", f"{target}-copy-{run}", fence=CopyFence(target_rev=target_rev, source_rev=source_rev)
         )
 
+    async def refused(source: str, target: str, target_rev: str, source_rev: str) -> None:
+        with pytest.raises(CopyFenceError):
+            await copy(source, target, target_rev, source_rev)
+
     assert await copy("twin", "ok", REV, REV) is True
-    assert await copy("twin", "moved", REV, REV) is False, "the copy is on another revision"
-    assert await copy("twin", "twin-moved", REV, "rev-older") is False, "the source is on another revision"
+    await refused("twin", "moved", REV, REV)  # the copy is on another revision
+    await refused("twin", "twin-moved", REV, "rev-older")  # the source is on another revision
     assert await copy("bare", "bare", "", "") is True, "no revision on either side is the empty revision"
-    assert await copy("twin", "bare-vs-rev", REV, REV) is False, "a copy with no revision is not on the revision the settle read"
-    assert await provider.copy_document_relationships(f"twin-{run}", f"missing-{run}", fence=CopyFence(REV, REV)) is False
+    await refused("twin", "bare-vs-rev", REV, REV)  # a copy with no revision is not on the revision the settle read
+    with pytest.raises(CopyFenceError):
+        await provider.copy_document_relationships(f"twin-{run}", f"missing-{run}", fence=CopyFence(REV, REV))
     assert await _topics_of(provider, f"ok-copy-{run}") == [topic]
     assert await _topics_of(provider, f"bare-copy-{run}") == [bare_topic]
     for refused in ("moved", "twin-moved", "bare-vs-rev"):
@@ -1366,25 +1372,228 @@ async def test_a_legacy_copy_whose_twin_or_own_revision_moves_while_it_settles_g
     assert topic not in await _topics_of(provider, copy_key)
 
 
-async def test_a_relationship_copy_whose_twin_moves_while_it_writes_takes_its_edges_back(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fenced read saw both revisions, then the twin was indexed again onto another revision before the edges were written: the
-    check after the write finds it, the copy's new edges are removed, and the call reports the refusal."""
+# ---- two copies of one pair, and the copy's own next revision, inside a copy's window ----------------------------------------------
+
+
+async def _move(provider: IGraphDBProvider, org: str, key: str, rev: str) -> bool:
+    with for_org(org, job="dup-test"):
+        return await provider.update_node(key, RECORDS, {"contentRev": rev})
+
+
+def _topic_edge(copy_key: str, topic: str) -> dict[str, Any]:
+    return {"from_id": copy_key, "from_collection": RECORDS, "to_id": topic, "to_collection": TOPICS, "createdAtTimestamp": 1}
+
+
+async def _race_world(provider: IGraphDBProvider, run: str, label: str) -> tuple[str, str, str, str]:
+    org = f"org-{label}-{run}"
+    twin, copy = f"twin-{run}", f"copy-{run}"
+    await _twin(provider, twin, org)
+    topic = await _give_topic(provider, org, run, twin)
+    await _owed_copy(provider, copy, org)
+    return org, twin, copy, topic
+
+
+async def test_a_copy_that_loses_a_race_leaves_the_edges_the_winning_copy_wrote(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copy B is between its read and its write when copy A runs the same copy to the end and the twin is then indexed again. B must not
+    take back what A wrote and settled on. Neo4j: B's transaction holds both records' locks, so A and the re-index wait for its commit.
+    ArangoDB: B creates only what is absent and removes only what it created, so A's edges stay."""
     provider, run = world
-    org = f"org-undo-{run}"
-    await _twin(provider, f"twin-{run}", org)
-    await _give_topic(provider, org, run, f"twin-{run}")
-    await _owed_copy(provider, f"copy-{run}", org)
+    org, twin, copy, topic = await _race_world(provider, run, "win")
+    fence = CopyFence(REV, REV)
     real = provider.batch_create_edges
+    once: list[int] = []
+    waiting: list[asyncio.Task[Any]] = []
+    neo4j = isinstance(provider, Neo4jProvider)
+
+    async def between() -> None:
+        if once:
+            return
+        once.append(1)
+        if neo4j:
+            waiting.append(asyncio.create_task(provider.copy_document_relationships(twin, copy, fence=fence)))
+            waiting.append(asyncio.create_task(_move(provider, org, twin, "rev-2")))
+            await asyncio.sleep(1.5)
+            assert [t.done() for t in waiting] == [False, False], "a second copy and a re-index wait for the commit of the copy that holds the locks"
+        else:
+            assert await provider.copy_document_relationships(twin, copy, fence=fence) is True, "copy A wins"
+            assert await _move(provider, org, twin, "rev-2"), "and the twin is indexed again"
+
+    async def batch_create_edges(edges: Any, collection: str, *args: Any, **kwargs: Any) -> Any:
+        await between()
+        return await real(edges, collection, *args, **kwargs)
+
+    monkeypatch.setattr(provider, "batch_create_edges", batch_create_edges)
+    if not neo4j:
+        real_aql = provider.http_client.execute_aql  # type: ignore[attr-defined]
+
+        async def execute_aql(query: str, *args: Any, **kwargs: Any) -> Any:
+            if "UPSERT" in query and "UPDATE {}" in query:
+                await between()
+            return await real_aql(query, *args, **kwargs)
+
+        monkeypatch.setattr(provider.http_client, "execute_aql", execute_aql)  # type: ignore[attr-defined]
+        with pytest.raises(CopyFenceError):
+            await provider.copy_document_relationships(twin, copy, fence=fence)
+    else:
+        assert await provider.copy_document_relationships(twin, copy, fence=fence) is True
+        results = await asyncio.gather(*waiting, return_exceptions=True)
+        assert all(r is True or isinstance(r, CopyFenceError) for r in results), results
+
+    assert await _topics_of(provider, copy) == [topic], "the copy keeps the edge that was written for the revision it settled on"
+
+
+async def test_a_copy_that_loses_a_race_leaves_the_edge_the_copys_own_next_revision_wrote(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy is indexed again onto rev-2 and its own classification writes the same topic edge while a stale copy is between its read
+    and its write: the stale copy never takes that edge back."""
+    provider, run = world
+    org, twin, copy, topic = await _race_world(provider, run, "own")
+    fence = CopyFence(REV, REV)
+    real = provider.batch_create_edges
+    once: list[int] = []
+    waiting: list[asyncio.Task[Any]] = []
+    neo4j = isinstance(provider, Neo4jProvider)
+
+    async def next_revision() -> None:
+        assert await _move(provider, org, copy, "rev-2")
+        with for_org(org, job="dup-test"):
+            assert await real([_topic_edge(copy, topic)], BELONGS_TO_TOPIC)
+
+    async def between() -> None:
+        if once:
+            return
+        once.append(1)
+        if neo4j:
+            waiting.append(asyncio.create_task(next_revision()))
+            await asyncio.sleep(1.5)
+            assert not waiting[0].done(), "the copy's own re-index waits for the commit of the copy that holds its lock"
+        else:
+            await next_revision()
+
+    async def batch_create_edges(edges: Any, collection: str, *args: Any, **kwargs: Any) -> Any:
+        await between()
+        return await real(edges, collection, *args, **kwargs)
+
+    monkeypatch.setattr(provider, "batch_create_edges", batch_create_edges)
+    if neo4j:
+        assert await provider.copy_document_relationships(twin, copy, fence=fence) is True
+        await asyncio.gather(*waiting)
+    else:
+        real_aql = provider.http_client.execute_aql  # type: ignore[attr-defined]
+
+        async def execute_aql(query: str, *args: Any, **kwargs: Any) -> Any:
+            if "UPSERT" in query and "UPDATE {}" in query:
+                await between()
+            return await real_aql(query, *args, **kwargs)
+
+        monkeypatch.setattr(provider.http_client, "execute_aql", execute_aql)  # type: ignore[attr-defined]
+        with pytest.raises(CopyFenceError):
+            await provider.copy_document_relationships(twin, copy, fence=fence)
+
+    assert await _topics_of(provider, copy) == [topic], "the edge of the copy's own next revision stays"
+    assert (await _get(provider, copy))["contentRev"] == "rev-2"
+
+
+async def test_the_arango_copy_takes_back_only_the_edges_it_created_and_still_has_as_it_wrote_them(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ArangoDB has no record lock to take. The edge a copy created is removed again when a record moved, unless another writer
+    rewrote it since (its document revision changed)."""
+    provider, run = world
+    if not isinstance(provider, ArangoHTTPProvider):
+        return  # the Neo4j copy holds locks instead: see the two tests above
+    org, twin, copy, topic = await _race_world(provider, run, "tag")
+    fence = CopyFence(REV, REV)
+    real_check = provider._copy_fence_holds
+    calls: list[int] = []
+
+    async def check(*args: Any, **kwargs: Any) -> bool:
+        calls.append(1)
+        if len(calls) == 2:  # after the writes: the copy's own next revision rewrites the edge, then the copy moves on
+            with for_org(org, job="dup-test"):
+                assert await provider.batch_create_edges([{**_topic_edge(copy, topic), "createdAtTimestamp": 99}], BELONGS_TO_TOPIC)
+            assert await _move(provider, org, copy, "rev-2")
+        return await real_check(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "_copy_fence_holds", check)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_document_relationships(twin, copy, fence=fence)
+    assert await _topics_of(provider, copy) == [topic], "an edge rewritten since the copy wrote it is not the copy's to take back"
+
+    # without a rewrite the edge it created is taken back
+    monkeypatch.undo()
+    other = f"other-{run}"
+    await _owed_copy(provider, other, org)
+    calls.clear()
+
+    async def move_then_check(*args: Any, **kwargs: Any) -> bool:
+        calls.append(1)
+        if len(calls) == 2:
+            assert await _move(provider, org, twin, "rev-3")
+        return await real_check(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "_copy_fence_holds", move_then_check)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_document_relationships(twin, other, fence=CopyFence(REV, REV))
+    assert await _topics_of(provider, other) == [], "the edge the copy created is taken back"
+    monkeypatch.undo()
+    assert await _move(provider, org, twin, REV)
+    assert await provider.copy_document_relationships(twin, other, fence=CopyFence(REV, REV)) is True
+    assert await _topics_of(provider, other) == [topic]
+
+
+# ---- precedence among final siblings, and the entities settle's fence ------------------------------------------------------------------
+
+
+async def test_a_skipped_sibling_outranks_a_failed_one_whatever_the_key_order(world) -> None:
+    provider, run = world
+    org = f"org-prec-{run}"
+    await _twin(provider, f"a-skipped-{run}", org, extractionStatus="SKIPPED", reason="password_protected")
+    await _twin(provider, f"b-failed-{run}", org, extractionStatus="FAILED", reason="parse_error")
+    await _owed_copy(provider, f"copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    copy = await _get(provider, f"copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "password_protected")
+
+
+async def test_a_sibling_finalised_for_want_of_a_source_does_not_hide_a_failed_one(world) -> None:
+    provider, run = world
+    org = f"org-prec2-{run}"
+    await _twin(provider, f"a-nosrc-{run}", org, extractionStatus="SKIPPED", reason="no_enrichment_source")
+    await _twin(provider, f"b-failed-{run}", org, extractionStatus="FAILED", reason="parse_error")
+    await _owed_copy(provider, f"copy-{run}", org)
+    await _LegacyRig(provider, org).sweep_pass()
+    copy = await _get(provider, f"copy-{run}")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", "parse_error")
+
+
+async def test_the_entities_legacy_settle_is_fenced_too(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The twin moves to another revision after the entities settle chose it: the copy gets none of its mentions and stays owed."""
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
+    from tests.integration.graph_db.test_named_entity_graph_contract import (
+        _org as mention_org,
+    )
+
+    provider, run = world
+    org = f"org-ent-{run}"
+    twin, copy = f"twin-{run}", f"copy-{run}"
+    await _twin(provider, twin, org)
+    with for_org(org, job="dup-test"):
+        await NamedEntityGraphWriter(provider, GraphDataStore(logger, provider), logger).write(org, twin, [mention_org(org, "Acme")])
+    await _owed_copy(provider, copy, org, **{CLASSIFY_OWED: None, CLASSIFY_DUE: None})
+    real = provider.get_document
     moved: list[int] = []
 
-    async def racing(edges: Any, collection: str, *args: Any, **kwargs: Any) -> Any:
-        made = await real(edges, collection, *args, **kwargs)
-        if not moved:
+    async def racing(key: str, collection: str, *args: Any, **kwargs: Any) -> Any:
+        found = await real(key, collection, *args, **kwargs)
+        if key == twin and collection == RECORDS and not moved:
             moved.append(1)
-            with for_org(org, job="dup-test"):
-                assert await provider.update_node(f"twin-{run}", RECORDS, {"contentRev": "rev-moved"})
-        return made
+            assert await _move(provider, org, twin, "rev-moved")
+        return found
 
-    monkeypatch.setattr(provider, "batch_create_edges", racing)
-    assert await provider.copy_document_relationships(f"twin-{run}", f"copy-{run}", fence=CopyFence(REV, REV)) is False
-    assert moved and await _topics_of(provider, f"copy-{run}") == [], "the edges written for the old revision were taken back"
+    monkeypatch.setattr(provider, "get_document", racing)
+    await _LegacyRig(provider, org).sweep_pass()
+    monkeypatch.undo()
+
+    assert moved
+    with for_org(org, job="dup-test"):
+        assert await provider.get_named_entities_for_record(copy) == [], "none of the twin's mentions were written"
+    assert (await _get(provider, copy))[ENTITIES_OWED] is True, "and the copy stays owed"

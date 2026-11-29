@@ -20,6 +20,7 @@ from app.services.graph_db.common.utils import (
     deleted_record_taxonomy_refs,
     select_canonical_chain_names,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     PgBase,
@@ -188,7 +189,7 @@ class HierarchyMixin(PgBase):
                     held = {r["id"]: r["rev"] for r in await tx.fetch("""/* pipeshub:graph.copy_document_relationships_fence */ SELECT id, coalesce(doc->>'contentRev', '') AS rev
                         FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) ORDER BY id FOR SHARE""", org, [source_key, target_key])}
                     if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
-                        return False
+                        raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
                 await tx.execute("""/* pipeshub:graph.copy_document_relationships */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                     SELECT s.org_id, s.coll, 'records', $3, s.to_coll, s.to_id, s.ekey,
                            jsonb_strip_nulls(jsonb_build_object('createdAtTimestamp', coalesce(s.doc->'createdAtTimestamp', to_jsonb($4::bigint)),
@@ -200,6 +201,8 @@ class HierarchyMixin(PgBase):
                 return True
 
             return bool(await self._q(go, transaction, write=True))
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")

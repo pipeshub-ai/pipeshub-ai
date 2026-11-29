@@ -274,6 +274,7 @@ from app.services.graph_db.conditions import (
     Cond,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
     DatedRow,
     frozen_filters,
@@ -26899,14 +26900,17 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_key: Key/ID of the source document
             target_key: Key/ID of the target document
             transaction: Optional transaction ID
-            fence: the edges are read only while the target holds ``fence.target_rev`` and the source
-                ``fence.source_rev``; both are read again after the writes, and when either moved the edges this call
-                added are removed again and False is returned
+            fence: a fenced copy creates only edges the target does not have and notes the document revision of each; when
+                either record is not on the fence's revision after the writes, it removes exactly those still at that revision
+                (an edge another writer created, or rewrote since, has another one and is not touched) and raises
+                ``CopyFenceError``
 
         Returns:
             True if successful, False otherwise
         """
         try:
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
             self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
 
             # mentionsEntity carries mention counts and spans. The timestamp-only
@@ -26920,17 +26924,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             source_doc = f"{CollectionNames.RECORDS.value}/{source_key}"
             target_doc = f"{CollectionNames.RECORDS.value}/{target_key}"
 
-            written: list[tuple[str, list[dict]]] = []
-            fence_aql = (
-                """LET held = (
-                    FOR r IN [@source_doc, @target_doc]
-                        LET d = DOCUMENT(r)
-                        RETURN d == null ? null : (d.contentRev || "")
-                )
-                FILTER held[0] == @source_rev AND held[1] == @target_rev
-                """
-                if fence is not None else ""
-            )
             for collection in edge_collections:
                 # Find all edges from source document
                 query = f"""
@@ -26942,7 +26935,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 )
                 FOR edge IN {collection}
                     FILTER edge._from == @source_doc
-                    {fence_aql}
                     FILTER edge._to NOT IN present
                     RETURN {{
                         from: edge._from,
@@ -26954,8 +26946,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 """
 
                 bind_vars = {"source_doc": source_doc, "target_doc": target_doc}
-                if fence is not None:
-                    bind_vars |= {"source_rev": fence.source_rev, "target_rev": fence.target_rev}
                 edges = await self.http_client.execute_aql(query, bind_vars, txn_id=transaction)
 
                 if edges:
@@ -26975,26 +26965,78 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         }
                         for edge in edges
                     ]
-                    written.append((collection, new_edges))
                     await self.batch_create_edges(new_edges, collection, transaction=transaction)
 
                     self.logger.debug(
                         f"✅ Copied {len(edges)} edges from {collection}"
                     )
 
-            if fence is not None and not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
-                # A record moved to another revision while the edges were written: take back what this call added (the read left
-                # out every edge the target already had), so the copy has none of the other revision's edges and stays owed.
-                for collection, edges in written:
-                    await self.batch_delete_edges(edges, collection, transaction=transaction)
-                return False
             self.logger.debug(f"✅ Successfully copied all relationships from {source_key} to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
+
+    async def _copy_relationships_fenced(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence
+    ) -> bool:
+        source_doc = f"{CollectionNames.RECORDS.value}/{source_key}"
+        target_doc = f"{CollectionNames.RECORDS.value}/{target_key}"
+        edge_collections = [
+            edge for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+            raise stale
+        created: dict[str, list[str]] = {}   # collection -> the document revision of each edge this call created
+        try:
+            for collection in edge_collections:
+                # Insert-only, and what it returns is the document revision of each edge this call made: an edge the target has (a copy
+                # that got there first, the record's own next revision) is neither rewritten nor noted. A schema that allows no marker
+                # field on the edge needs none: every write to a document gives it a new revision.
+                made = await self.http_client.execute_aql(
+                    f"""
+                    FOR edge IN {collection}
+                        FILTER edge._from == @source_doc
+                        UPSERT {{ _from: @target_doc, _to: edge._to }}
+                        INSERT MERGE(
+                            {{ _from: @target_doc, _to: edge._to, createdAtTimestamp: edge.createdAtTimestamp || @now }},
+                            edge.extractedName != null ? {{ extractedName: edge.extractedName }} : {{}},
+                            edge.extractedNames != null ? {{ extractedNames: edge.extractedNames }} : {{}}
+                        )
+                        UPDATE {{}}
+                        IN {collection}
+                        RETURN OLD == null ? NEW._rev : null
+                    """,
+                    {"source_doc": source_doc, "target_doc": target_doc, "now": get_epoch_timestamp_in_ms()},
+                    txn_id=transaction,
+                )
+                created[collection] = [rev for rev in made or [] if rev]
+            if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+                raise stale
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._remove_created_edges(created, target_doc, transaction)
+            raise
+        return True
+
+    async def _remove_created_edges(self, created: dict[str, list[str]], target_doc: str, transaction: str | None) -> None:
+        """Remove the edges a copy created and nobody has written since (they still have the document revision they got when it wrote them)."""
+        for collection, revs in created.items():
+            if revs:
+                await self.http_client.execute_aql(
+                    f"""
+                    FOR e IN {collection}
+                        FILTER e._from == @target_doc AND e._rev IN @revs
+                        REMOVE e IN {collection}
+                    """,
+                    {"target_doc": target_doc, "revs": revs},
+                    txn_id=transaction,
+                )
 
     @staticmethod
     def _append_source_created_time_filters(

@@ -659,7 +659,16 @@ async def test_a_failed_read_of_a_snapshot_node_raises_and_nothing_is_written() 
     sink = _sink()
     io = _classify_io(_Blob({"block_containers": {"blocks": [], "block_groups": []}}), sink=sink)
     io._document = AsyncMock(return_value={**_record_document("rev-a"), "orgId": "org-1"})  # type: ignore[method-assign]
-    io._graph.get_document = AsyncMock(side_effect=ConnectionError("store down"))  # type: ignore[attr-defined]
+    record_reads = io._graph.get_document  # type: ignore[attr-defined]
+
+    async def get_document(key: str, collection: str, *args: Any, **kwargs: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        if collection == CollectionNames.CATEGORIES.value:
+            if kwargs.get("raise_on_error"):
+                raise ConnectionError("store down")
+            return None  # what a read that swallows its failure answers: the node looks absent
+        return await record_reads(key, collection, *args, **kwargs)
+
+    io._graph.get_document = AsyncMock(side_effect=get_document)  # type: ignore[attr-defined]
     from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
 
     category = CollectionNames.CATEGORIES.value

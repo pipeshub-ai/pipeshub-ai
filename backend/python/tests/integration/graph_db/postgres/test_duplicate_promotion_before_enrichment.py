@@ -15,6 +15,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_A
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -32,7 +33,7 @@ from app.modules.pipeline.followers import (
 )
 from app.modules.pipeline.models import stage_state_key
 from app.schema.node_validator import SchemaValidationError
-from app.services.graph_db.copy_fence import CopyFence
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.utils.user_errors import CONNECTOR_OFF
 
 if TYPE_CHECKING:
@@ -883,12 +884,17 @@ async def test_the_relationship_copy_runs_only_while_both_records_hold_the_revis
     async def copy(source: str, target: str, target_rev: str, source_rev: str) -> bool:
         return await w.p.copy_document_relationships(source, f"{target}-copy", fence=CopyFence(target_rev=target_rev, source_rev=source_rev))
 
+    async def refused(source: str, target: str, target_rev: str, source_rev: str) -> None:
+        with pytest.raises(CopyFenceError):
+            await copy(source, target, target_rev, source_rev)
+
     assert await copy("twin", "ok", REV, REV) is True
-    assert await copy("twin", "moved", REV, REV) is False, "the copy is on another revision"
-    assert await copy("twin", "twin-moved", REV, "rev-older") is False, "the source is on another revision"
+    await refused("twin", "moved", REV, REV)  # the copy is on another revision
+    await refused("twin", "twin-moved", REV, "rev-older")  # the source is on another revision
     assert await copy("bare", "bare", "", "") is True, "no revision on either side is the empty revision"
-    assert await copy("twin", "bare-vs-rev", REV, REV) is False, "a copy with no revision is not on the revision the settle read"
-    assert await w.p.copy_document_relationships("twin", "missing", fence=CopyFence(REV, REV)) is False
+    await refused("twin", "bare-vs-rev", REV, REV)  # a copy with no revision is not on the revision the settle read
+    with pytest.raises(CopyFenceError):
+        await w.p.copy_document_relationships("twin", "missing", fence=CopyFence(REV, REV))
     assert await _topics_of(w, "ok-copy") == [topic] and await _topics_of(w, "bare-copy") == [other]
     for refused in ("moved", "twin-moved", "bare-vs-rev"):
         assert await _topics_of(w, f"{refused}-copy") == [], f"{refused}: nothing written"
@@ -921,3 +927,117 @@ async def test_a_legacy_copy_whose_twin_or_own_revision_moves_while_it_settles_g
     if who == "twin":
         copy = await w.get("copy")
         assert copy["extractionStatus"] == "NOT_STARTED" and copy[MARKER["classify"]] is True
+
+
+# ---- a re-index waits for the copy's commit; precedence among final siblings -----------------------------------------------------------
+
+
+class _Tx:
+    """The copy's transaction, with a hook after it has read both records (the statement the fence reads them with)."""
+
+    def __init__(self, tx: Any, after_fence: Any) -> None:
+        self._tx, self._after = tx, after_fence
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
+
+    async def fetch(self, sql: str, *args: Any) -> Any:
+        rows = await self._tx.fetch(sql, *args)
+        if "_fence */" in sql:
+            await self._after()
+        return rows
+
+
+async def _copy_with_a_reindex_waiting(w: World, monkeypatch: pytest.MonkeyPatch, who: str, copy: Any) -> list[bool]:
+    real_q = w.p._q
+    blocked: list[bool] = []
+    go = asyncio.Event()
+
+    async def move() -> bool:  # created outside the copy's unit of work, released from inside it
+        await go.wait()
+        return await w.p.update_node(who, "records", {"contentRev": "rev-2"})
+
+    mover = asyncio.create_task(move())
+
+    async def after_fence() -> None:
+        go.set()
+        await asyncio.sleep(1.5)
+        blocked.append(not mover.done())
+
+    async def q(fn: Any, transaction: Any, **kw: Any) -> Any:
+        return await real_q(lambda tx: fn(_Tx(tx, after_fence)), transaction, **kw)
+
+    monkeypatch.setattr(w.p, "_q", q)
+    await copy()
+    monkeypatch.undo()
+    assert await mover
+    return blocked
+
+
+@pytest.mark.parametrize("who", ["twin", "copy"])
+async def test_a_reindex_during_the_relationship_copy_waits_for_its_commit(w: World, monkeypatch: pytest.MonkeyPatch, who: str) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    topic = await _give_topic(w, "twin")
+    await w.owed("copy")
+
+    async def copy() -> None:
+        assert await w.p.copy_document_relationships("twin", "copy", fence=CopyFence(REV, REV)) is True
+
+    assert await _copy_with_a_reindex_waiting(w, monkeypatch, who, copy) == [True], "the re-index did not wait for the copy's commit (no FOR SHARE)"
+    assert await _topics_of(w, "copy") == [topic]
+    assert (await w.get(who))["contentRev"] == "rev-2"
+
+
+async def test_a_reindex_during_the_mention_copy_waits_for_its_commit(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.owed("copy")
+
+    async def copy() -> None:
+        await w.p.copy_named_entity_mentions("twin", "copy", fence=CopyFence(REV, REV))
+
+    assert await _copy_with_a_reindex_waiting(w, monkeypatch, "twin", copy) == [True], "the re-index did not wait for the mention copy's commit (no FOR SHARE)"
+
+
+async def test_a_skipped_sibling_outranks_a_failed_one_whatever_the_key_order(w: World) -> None:
+    base = {"indexingStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV}
+    await w.record("a-skipped", **base, extractionStatus="SKIPPED", reason="password_protected")
+    await w.record("b-failed", **base, extractionStatus="FAILED", reason="parse_error")
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("SKIPPED", "password_protected")
+
+
+async def test_a_sibling_finalised_for_want_of_a_source_does_not_hide_a_failed_one(w: World) -> None:
+    base = {"indexingStatus": "COMPLETED", "virtualRecordId": VRID, "contentRev": REV}
+    await w.record("a-nosrc", **base, extractionStatus="SKIPPED", reason="no_enrichment_source")
+    await w.record("b-failed", **base, extractionStatus="FAILED", reason="parse_error")
+    await w.owed("copy", due=int(time.time() * 1000) - 10)
+    await _Rig(w).sweep_pass()
+    copy = await w.get("copy")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", "parse_error")
+
+
+async def test_the_entities_legacy_settle_is_fenced_too(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The twin moves to another revision after the entities settle chose it: the copy gets none of its mentions and stays owed."""
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="COMPLETED", virtualRecordId=VRID, contentRev=REV)
+    await w.p.create_named_entities_if_absent([{"id": "ent", "orgId": w.org, "kind": "org", "name": "Acme", "normKey": "acme", "aliases": ["Acme"],
+                                                "normalizedAliases": ["acme"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": "twin", "to_collection": "namedEntities", "to_id": "ent", "orgId": w.org,
+                                   "mentionCount": 1}], "mentionsEntity")
+    await w.owed("copy", stages=("entities",), due=int(time.time() * 1000) - 10)
+    real = w.p.get_document
+    moved: list[int] = []
+
+    async def racing(key: str, collection: str, *args: Any, **kwargs: Any) -> Any:
+        found = await real(key, collection, *args, **kwargs)
+        if key == "twin" and collection == "records" and not moved:
+            moved.append(1)
+            assert await w.p.update_node("twin", "records", {"contentRev": "rev-moved"})
+        return found
+
+    monkeypatch.setattr(w.p, "get_document", racing)
+    await _Rig(w).sweep_pass()
+    assert moved
+    assert await w.p.get_named_entities_for_record("copy") == [], "none of the twin's mentions were written"
+    assert (await w.get("copy"))[MARKER["entities"]] is True

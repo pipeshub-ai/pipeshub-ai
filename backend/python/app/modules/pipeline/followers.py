@@ -38,6 +38,7 @@ from app.modules.pipeline.coordinator import (
     FollowerRedrive,
     Representative,
 )
+from app.modules.pipeline.leases import RecordLeases, RevisionSuperseded
 from app.modules.pipeline.models import (
     FollowerJob,
     ForeignStatus,
@@ -52,7 +53,7 @@ from app.modules.pipeline.stages.classify import (
     resolution_is_absent,
 )
 from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
-from app.services.graph_db.copy_fence import CopyFence
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
@@ -80,6 +81,7 @@ SWEEP_PAGE = 500
 
 #: Why a copy of a revision with no source was finalised without its enrichment.
 NO_ENRICHMENT_SOURCE = "no_enrichment_source"
+_LEGACY_LEASE_WAIT_S = 5.0
 #: Extraction statuses of a twin whose enrichment has not ended.
 _IN_FLIGHT_EXTRACTION = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value})
 def _parked_while_connector_off(document: Mapping[str, Any]) -> bool:
@@ -224,8 +226,10 @@ class FollowerEnrichment:
         stage_registered: Callable[[str], bool] = lambda _stage: True,
         clock_ms: Callable[[], int] = _now_ms,
         sync_entities: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
+        record_leases: RecordLeases | None = None,
     ) -> None:
         super().__init__()
+        self._record_leases = record_leases
         self._graph = graph
         self._states = states
         self._io_for = io_for
@@ -294,6 +298,29 @@ class FollowerEnrichment:
             return SettleResult.SKIPPED_NOOP
         if row.get("indexingStatus") != ProgressStatus.COMPLETED.value:
             return await self._orphan(copy_id, rev)
+        if self._record_leases is None:
+            return await self._settle_legacy_held(row, stage, copy_id, rev)
+
+        async def still_current() -> bool:
+            current = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            return (
+                current is not None
+                and current.get("indexingStatus") == ProgressStatus.COMPLETED.value
+                and str(current.get("contentRev") or "") == rev
+                and bool(current.get(marker))
+            )
+
+        # Two settles of one copy (the attach's inline settle and the sweep's) must not interleave their copy and their marker write: the
+        # copy's record lease serialises them, with the copy still on the revision and still owing.
+        try:
+            async with self._record_leases.hold(
+                copy_id, owner=f"legacy:{stage}", wait_s=_LEGACY_LEASE_WAIT_S, still_current=still_current
+            ):
+                return await self._settle_legacy_held(row, stage, copy_id, rev)
+        except RevisionSuperseded:
+            return SettleResult.SKIPPED_NOOP
+
+    async def _settle_legacy_held(self, row: Mapping[str, Any], stage: str, copy_id: str, rev: str) -> SettleResult:
         twin, pending, final = await self._legacy_twin(row, copy_id, rev)
         if twin is None and pending is not None:
             # A live sibling of this revision that has not finished: indexed with its enrichment to come (between its indexed write
@@ -507,6 +534,15 @@ class FollowerEnrichment:
             return await self.settle(row, stage, revision)
         except PrecisionFlip:
             raise
+        except CopyFenceError:
+            # Not a failure: the copy or its source moved to another revision while the copy was being made. Nothing was written; the copy is
+            # read again against the records as they are then.
+            self.counters["copy_fenced"] += 1
+            copy_id = str(row.get("id") or row.get("_key") or "")
+            self._logger.info("followers.copy_fenced copy=%s stage=%s", copy_id, stage)
+            rev = str(row.get("contentRev") or "")
+            _ = await self._graph.set_owed_due_time(copy_id, rev, stage, self._clock_ms() + DUPLICATE_RECONCILE_GRACE_MS)
+            return SettleResult.SKIPPED_NOOP
         except Exception as exc:
             self.counters["settle_failed"] += 1
             copy_id = str(row.get("id") or row.get("_key") or "")

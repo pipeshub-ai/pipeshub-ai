@@ -17,7 +17,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -405,32 +405,91 @@ async def test_the_mention_copy_runs_only_while_both_records_hold_the_revision_i
         assert await provider.get_named_entities_for_record(refused) == [], "nothing was written for a record the fence refused"
 
 
-async def test_a_mention_copy_whose_source_moves_while_it_writes_takes_its_mentions_back(graph, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The copy's statement carries the fence, and both records are read again after it: a source that moved on during the write gets
-    the copy's new mention edges and value rows removed, and the copy raises (it stays owed)."""
-    from app.modules.named_entities import graph_ops
-
-    provider, org_id, _ = graph
+async def _fenced_pair(provider: IGraphDBProvider, org_id: str, *entities: ResolvedEntity) -> tuple[str, str]:
     source, target = await _records(provider, org_id, 2)
-    writer = _writer(provider)
-    await writer.write(org_id, source, [_org(org_id, "Acme"), _quarter(org_id)])
+    await _writer(provider).write(org_id, source, list(entities) or [_org(org_id, "Acme")])
     for key in (source, target):
         assert await provider.update_node(key, RECORDS, {"contentRev": "r1"})
+    return source, target
+
+
+async def test_a_mention_copy_that_loses_a_race_leaves_what_the_winner_wrote(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neo4j: the copy's transaction holds both records' locks, so a re-index of the source waits for its commit. ArangoDB: copy B is
+    between its read and its write when copy A copies to the end and the source moves on; B creates nothing, finds the move and takes back
+    only what it created, so A's mentions stay."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, backend = graph
+    source, target = await _fenced_pair(provider, org_id)
+    fence = CopyFence(target_rev="r1", source_rev="r1")
     real = graph_ops.NamedEntityGraph._execute
-    moved: list[int] = []
+    once: list[int] = []
+    waiting: list[asyncio.Task[Any]] = []
 
-    async def racing(self: object, statement: str, binds: dict, transaction: str | None = None) -> object:
-        rows = await real(self, statement, binds, transaction)
-        if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_FENCED_CYPHER) and not moved:
-            moved.append(1)
-            assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
-        return rows
+    async def hooked(self: Any, statement: str, binds: dict, transaction: str | None = None) -> Any:  # noqa: ANN401
+        if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_CYPHER) and not once:
+            once.append(1)
+            if backend == "neo4j":
+                waiting.append(asyncio.create_task(provider.update_node(source, RECORDS, {"contentRev": "r2"})))
+                await asyncio.sleep(1.5)
+                assert not waiting[0].done(), "a re-index of the source waits for the commit of the copy that holds its lock"
+            else:
+                assert await provider.copy_named_entity_mentions(source, target, fence=fence) >= 1, "copy A wins"
+                assert await provider.update_node(source, RECORDS, {"contentRev": "r2"}), "and the source is indexed again"
+        return await real(self, statement, binds, transaction)
 
-    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", racing)
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", hooked)
+    if backend == "neo4j":
+        assert await provider.copy_named_entity_mentions(source, target, fence=fence) >= 1
+        assert await waiting[0]
+    else:
+        with pytest.raises(CopyFenceError):
+            await provider.copy_named_entity_mentions(source, target, fence=fence)
+    assert once
+    assert [row["name"] for row in await provider.get_named_entities_for_record(target)] == ["Acme"]
+
+
+async def test_the_arango_mention_copy_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the value rows the source moves: the mention edges and the value rows this copy created go, an earlier value row of the
+    target stays, and a mention the target's own next revision rewrote since is not the copy's to take back."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, backend = graph
+    if backend != "arango":
+        return  # the Neo4j copy holds locks instead: see the test above
+    source, target = await _fenced_pair(provider, org_id, _org(org_id, "Acme"), _quarter(org_id))
+    fence = CopyFence(target_rev="r1", source_rev="r1")
+    gnode = provider._named_entity_graph()
+    real_values = graph_ops.NamedEntityGraph._copy_values
+
+    async def move_after_values(self: Any, rows: Any, target_key: str, copied: int, transaction: str | None = None) -> int:  # noqa: ANN401
+        total = await real_values(self, rows, target_key, copied, transaction)
+        assert await provider.update_node(source, RECORDS, {"contentRev": "r2"})
+        return total
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_copy_values", move_after_values)
     with pytest.raises(CopyFenceError):
-        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
-    assert moved
-    assert await provider.get_named_entities_for_record(target) == [], "what the copy wrote for the old revision was taken back"
+        await provider.copy_named_entity_mentions(source, target, fence=fence)
+    monkeypatch.undo()
+    assert await provider.get_named_entities_for_record(target) == [], "the edges the copy created are taken back"
+    assert await gnode._execute(graph_ops.RECORD_VALUES_AQL, {"recordId": target}) == [], "and so are the value rows"
+
+    # the target's own next revision rewrites the mention after the copy wrote it
+    assert await provider.update_node(source, RECORDS, {"contentRev": "r1"})
+    real_check = graph_ops.NamedEntityGraph._fence_holds
+    calls: list[int] = []
+
+    async def rewrite_then_move(self: Any, source_key: str, target_key: str, fence_: CopyFence) -> bool:  # noqa: ANN401
+        calls.append(1)
+        if len(calls) == 2:  # after the edges, before the value rows
+            await _writer(provider).write(org_id, target, [_org(org_id, "Acme")])
+            assert await provider.update_node(target, RECORDS, {"contentRev": "r2"})
+        return await real_check(self, source_key, target_key, fence_)
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_fence_holds", rewrite_then_move)
+    with pytest.raises(CopyFenceError):
+        await provider.copy_named_entity_mentions(source, target, fence=fence)
+    assert [row["name"] for row in await provider.get_named_entities_for_record(target)] == ["Acme"], "the rewritten mention stays"
 
 
 async def test_copy_then_clear_then_orphan_cleanup(graph) -> None:

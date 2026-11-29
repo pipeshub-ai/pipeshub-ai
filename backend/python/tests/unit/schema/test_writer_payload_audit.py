@@ -700,6 +700,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships',
+    # _lock_and_check_revisions: sets a record's id to the value it already holds, only to take the record's write lock for the fenced edge copy's
+    # transaction before the revisions are read; no caller payload, nothing changes
+    '_lock_and_check_revisions',
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
