@@ -104,3 +104,21 @@ async def test_a_hold_revives_a_spent_budget_only_for_its_episode_or_its_window(
     state = await store.get(KEY)
     assert state is not None and (state.charged, state.sends, state.epochs, state.final) == (3, 3, 0, True)
     assert await store.new_epoch(KEY, "hold-1", max_epochs=1, record="rec-a") is ResetResult.RESET
+
+
+async def test_a_verdict_reached_on_a_replaced_budget_finalizes_nothing(fleet) -> None:
+    """The interleaving: worker A reads the content's budget and reaches a verdict on it; a user's forced reindex deletes the
+    hash; another copy's first write creates a fresh one; only then does A finalize. A's verdict is about the old budget, so the
+    fresh one stays unspent. (Before: ``_FINALIZE`` checked only that a hash existed.)"""
+    store = PauseStore()
+    first = await store.apply(KEY, attempt=1, sends=3, charged=3, trials=0, since_ms=1, ledger_at_since=0, run="a@1", fence="a")
+    assert first is not None and first.gen
+    await store.reset(KEY, attempt=1, run_prefix="a@")  # the reindex
+    fresh = await store.apply(KEY, attempt=1, sends=1, charged=0, trials=0, since_ms=2, ledger_at_since=0, run="b@1", fence="b")
+    assert fresh is not None and fresh.gen != first.gen, "a hash created again is a new generation"
+    await store.finalize(KEY, "", "a", 2, gen=first.gen)  # worker A, late
+    state = await store.get(KEY)
+    assert state is not None and not state.final and state.sends == 1, "A's verdict did not land on the fresh budget"
+    await store.finalize(KEY, "", "b", 2, gen=fresh.gen)
+    state = await store.get(KEY)
+    assert state is not None and state.final, "a verdict on the current generation does"

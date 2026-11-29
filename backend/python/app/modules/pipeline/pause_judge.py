@@ -196,12 +196,12 @@ class PauseJudge:
         except PauseStoreUnavailable:
             self._logger.warning("could not release the reservation of %s; it goes stale on its own", job.state_key)
 
-    async def finalize(self, job: StageJob, scope: str = "", *, attempt: int) -> None:
+    async def finalize(self, job: StageJob, scope: str = "", *, attempt: int, gen: str | None = None) -> None:
         """The revision ends FAILED by its budget (``scope``: its key, to record the hold in force; a later refusal passes none and
         only refreshes the horizon): the budget is kept for the spent horizon (``SPENT_TTL_SECONDS``, sliding), so an
         automatic re-dispatch after the ordinary TTL still finds it spent. Never raises: a failed write leaves the ordinary TTL."""
         try:
-            await self._store.finalize(job.budget_key, await self._hold_episode(scope), job.state_key, attempt)
+            await self._store.finalize(job.budget_key, await self._hold_episode(scope), job.state_key, attempt, gen)
         except PauseStoreUnavailable as exc:
             self._logger.warning("could not keep the spent pause budget of %s (%s); it keeps the ordinary TTL", job.state_key, exc)
 

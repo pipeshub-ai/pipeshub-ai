@@ -400,7 +400,7 @@ class StageJobHandler:
             refusal = None if job.force else await self._pause.spent(job, prior)
             if refusal is not None:
                 # The attempt it would claim: a reset that fenced the state's older runs must not fence this refusal.
-                await self._pause.finalize(job, attempt=state.attempt + 1)
+                await self._pause.finalize(job, attempt=state.attempt + 1, gen=prior.gen if prior is not None else None)
         except PauseStoreUnavailable as exc:
             if job.force:
                 return None, None
@@ -508,7 +508,7 @@ class StageJobHandler:
             if judgement is not None and judgement.decision.verdict.is_fail:
                 # The budget is spent: a poison document, a lone job at the send cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
-                await self._pause.finalize(job, judgement.scope, attempt=attempt)
+                await self._pause.finalize(job, judgement.scope, attempt=attempt, gen=judgement.decision.state.gen)
                 await self._fail(job, stage, reason, attempt=attempt)
                 return
             verdict = judgement.decision.verdict if judgement is not None else None

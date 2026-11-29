@@ -131,6 +131,8 @@ class PauseState:
     due_ms: int = 0
     # The revision ended FAILED by this budget: spent until a user's reindex (or a provider hold's redrive) starts it over.
     final: bool = False
+    # Which incarnation of the budget this is (it changes when the hash is deleted and created again).
+    gen: str = ""
 
 
 class Verdict(str, Enum):

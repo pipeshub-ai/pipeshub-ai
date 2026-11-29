@@ -1758,3 +1758,19 @@ async def test_a_run_reserves_only_once_the_stored_due_time_has_passed(fleet: Fl
     assert 4.9 <= early.value.wait_s <= 5.0
     h.clock.advance(5_001)
     assert await h.judge.reserve(job, attempt=1, stale_ms=60_000) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_reached_before_a_forced_reset_does_not_finalize_the_fresh_budget(fleet: FleetRedis) -> None:
+    """Worker-level interleaving: a copy reads the spent budget in its pre-run check, the user's forced reindex deletes it, a
+    sibling copy's first write creates a fresh one, and the first worker's finalize arrives last."""
+    h, job = _BudgetHarness(fleet), _job()
+    await h.judge.judge(job, _charged_pause(chargeable=False, requests=3), attempt=1)
+    seen = await h.judge.prior(job)  # what the pre-run check read
+    assert seen is not None and seen.gen
+    await h.store.reset(job.budget_key, attempt=1, run_prefix=f"{job.state_key}@")
+    sibling = _job(virtual_record_id="vr-sibling", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    await h.judge.judge(sibling, _charged_pause(chargeable=False, requests=1), attempt=1)  # creates the fresh budget
+    await h.judge.finalize(job, attempt=5, gen=seen.gen)
+    fresh = await h.pause_state(job)
+    assert fresh is not None and fresh.sends == 1 and not fresh.final

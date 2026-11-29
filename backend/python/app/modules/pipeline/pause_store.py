@@ -42,6 +42,10 @@ _CREATE = """
 local function create(key, since, ledger, scope)
   redis.call('HSET', key, 'since_ms', since, 'ledger_at_since', ledger, 'scope', scope,
     'charged', 0, 'sends', 0, 'trials', 0, 'attempt', 0, 'epochs', 0, 'due_ms', 0)
+  -- The hash's generation: a budget deleted and created again (a forced reset, then another copy's first write) is a new one,
+  -- and a verdict reached on the old one (``_FINALIZE``) must not land on it.
+  local t = redis.call('TIME')
+  redis.call('HSET', key, 'gen', t[1] .. '.' .. t[2] .. '.' .. redis.call('HINCRBY', key, 'gen_seq', 1))
 end
 """
 
@@ -175,7 +179,7 @@ return 1
 """
 
 # KEYS: hash, fence  ARGV: ttl, hold episode, the state key of the record that spent it, the run's attempt (a run a forced
-# reset has fenced off finalizes nothing). The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
+# reset has fenced off finalizes nothing), the generation of the hash the verdict was reached on ('*': any). The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
 # budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
 # (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset, a completion or a skip deletes the hash.
 # Returns 0 with no budget.
@@ -183,6 +187,9 @@ _FINALIZE = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
 local fence = redis.call('HGET', KEYS[2], ARGV[3])
 if fence and tonumber(ARGV[4]) <= tonumber(fence) then return 0 end
+-- The verdict was reached on one generation of the hash; if it has been replaced since (deleted and created again), it is
+-- not this budget's.
+if ARGV[5] ~= '*' and (redis.call('HGET', KEYS[1], 'gen') or '') ~= ARGV[5] then return 0 end
 -- The episode is recorded once, when the budget is first spent; a later refusal only refreshes the TTL.
 if redis.call('HGET', KEYS[1], 'final') ~= '1' then redis.call('HSET', KEYS[1], 'final', '1', 'final_episode', ARGV[2], 'final_state', ARGV[3]) end
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
@@ -273,6 +280,7 @@ class PauseStore:
                 epochs=int(fields.get("epochs", 0)),
                 due_ms=int(fields.get("due_ms", 0)),
                 final=fields.get("final") == "1",
+                gen=fields.get("gen", ""),
             )
         except (KeyError, ValueError):
             # A hash that is not ours: treat it as unreadable rather than as a fresh budget.
@@ -367,11 +375,14 @@ class PauseStore:
         """Give a parked job a recovery epoch, once per hold ``episode`` (``_NEW_EPOCH``)."""
         return ResetResult(int(await self._eval(_NEW_EPOCH, [self._key(state_key)], episode, max_epochs, PAUSE_TTL_SECONDS, record)))
 
-    async def finalize(self, state_key: str, episode: str = "", spender: str = "", attempt: int = 1 << 62) -> None:
+    async def finalize(
+        self, state_key: str, episode: str = "", spender: str = "", attempt: int = 1 << 62, gen: str | None = None
+    ) -> None:
         """Keep a spent budget for ``SPENT_TTL_SECONDS`` from now (``_FINALIZE``). ``episode`` is the provider hold in force
         when it was spent ('' when the key was not held): only that hold's redrive may revive it."""
         await self._eval(
-            _FINALIZE, [self._key(state_key), self._fence_key(state_key)], SPENT_TTL_SECONDS, episode, spender, attempt
+            _FINALIZE, [self._key(state_key), self._fence_key(state_key)], SPENT_TTL_SECONDS, episode, spender, attempt,
+            "*" if gen is None else gen,
         )
 
     async def set_due(self, state_key: str, due_ms: int) -> None:
