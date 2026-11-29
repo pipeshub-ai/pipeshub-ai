@@ -177,6 +177,9 @@ async def test_a_cancel_while_the_response_or_session_closes_releases_the_stream
 
     serve.add("/big", body_handler(300 * 1024))
     base = await serve.up()
+    opened: list[sp.SpoolHandle] = []
+    real_open = spool.open_handle
+    monkeypatch.setattr(spool, "open_handle", lambda size: opened.append(real_open(size)) or opened[-1])
     for cls in (aiohttp.ClientResponse, aiohttp.ClientSession):
         real = cls.__aexit__
 
@@ -184,10 +187,13 @@ async def test_a_cancel_while_the_response_or_session_closes_releases_the_stream
             await real(self, *args)
             raise asyncio.CancelledError
 
-        monkeypatch.setattr(cls, "__aexit__", exit_then_cancel)
-        with pytest.raises(asyncio.CancelledError):
-            await make_api_call(f"{base}/big", "t", spool_body=True)
-        monkeypatch.undo()
+        before = len(opened)
+        # A context per case: undo() would also drop the spool fixture's patches (its 64 KiB threshold among them).
+        with monkeypatch.context() as patched:
+            patched.setattr(cls, "__aexit__", exit_then_cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await make_api_call(f"{base}/big", "t", spool_body=True)
+        assert len(opened) == before + 1, cls       # the body did go to a spool file in this case
         assert spool_files(spool) == [] and spool.reserved_bytes == 0
 
 
