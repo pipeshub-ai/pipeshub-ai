@@ -253,6 +253,7 @@ class GitSync:
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
+        self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
         self._names: dict[int | str, str] = {}  # repository id -> the name it was found renamed to
         self._owed_migrated = False
@@ -359,6 +360,8 @@ class GitSync:
     def _settle_listing(self, key: RepoKey, entries: int) -> None:
         """Observes the held listing fetch of ``key`` with the entries it really had (0: not known, so no per-entry rate)."""
         fetch = self._held_listing.pop(key, None)
+        if entries > 0 and self._size_kb.get(key):
+            self.rates.observe("paths_per_kb", entries / self._size_kb[key])
         if fetch is not None:
             self._observe(dataclasses.replace(fetch, units=max(0, entries)))
 
@@ -404,16 +407,22 @@ class GitSync:
         return first_byte_limit_s(self.rates, 0) + data_deadline_s(self.rates, CODE_FILE_MAX_SIZE_BYTES, "run_bps")
 
     def _units(self, key: RepoKey) -> int:
-        """The size of a listing's work before it is fetched: the paths the last listing of this repository had, else the
-        largest of the repositories this account has listed or the prior, whichever is more (a repository seen for the first
-        time is not known to be small: after only small ones it is priced as a large one, so the first listing of a very large
-        repository is not killed at a limit derived from small ones; the per-entry rates are real counts, so the price stays in
-        minutes, not hours, for a dead host)."""
-        return self._last_paths.get(key) or max(_TERMINAL_UNKNOWN_TOTAL, int(self.rates.estimate("paths_total", 0.0, 1.0)))
+        """The size of a listing's work before it is fetched: the paths the last listing of this repository had; else, from the
+        repository's own size (the API's, in KB) and the entries per KB this account's listed repositories had (their median);
+        else the largest of the repositories this account has listed or the prior, whichever is more (a repository not listed
+        before is not known to be small, so its first listing is not killed at a limit that only a small one fits)."""
+        known = self._last_paths.get(key)
+        if known:
+            return known
+        size = self._size_kb.get(key)
+        if size and "paths_per_kb" in self.rates.to_dict():
+            return max(1, int(size * self.rates.estimate("paths_per_kb", 0.0, 0.5)))
+        return max(_TERMINAL_UNKNOWN_TOTAL, int(self.rates.estimate("paths_total", 0.0, 1.0)))
 
     def _listing_limits(self, key: RepoKey) -> Limits:
         units = self._units(key)
-        expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.99)
+        # the median per entry: a one-entry listing is mostly fixed overhead and must not price a large one
+        expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.5)
         return fetch_limits(
             self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0),
             kill_bps=self._retry_bps.get("listing"),
@@ -477,6 +486,9 @@ class GitSync:
 
     def _listing(self, repo: GhObject) -> ListingRepo:
         key = self.key_of(repo.id)
+        size = getattr(repo, "size", None)
+        if isinstance(size, (int, float)) and not isinstance(size, bool) and size > 0:
+            self._size_kb[key] = float(size)
         runner = GitFetchRunner(
             self.git_bin, self._remote(repo).url, lambda: self._remote(repo).token, self.cache_root / ".git-home",
             on_spawn=self._spawn_hook, ca_file=self.ca_file,

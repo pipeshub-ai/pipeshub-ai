@@ -294,3 +294,47 @@ async def test_a_killed_run_reports_the_bytes_it_had_received(tmp_path) -> None:
     )
     assert result.stall == "deadline" and result.progress_bytes >= 5_000
 
+
+
+async def _daemon_pid(pidfile: Path) -> int:
+    while not (pidfile.is_file() and pidfile.read_text().strip()):  # noqa: ASYNC110 - a file written by another process
+        await asyncio.sleep(0.02)
+    return int(pidfile.read_text())
+
+
+def _reap(pid: int) -> None:
+    import contextlib
+    import os
+    import signal
+
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)  # the one process this test started: by pid, never by name
+
+
+@pytest.mark.parametrize("tail", ["exit 0", "sleep 60"])
+async def test_a_daemon_holding_the_pipes_does_not_hold_run_git_and_the_transport_is_closed(tmp_path, monkeypatch, tail: str) -> None:
+    """O-70: a daemon outside the process tree (its own session, parent gone) keeps the command's pipes open. On Python 3.12
+    ``process.wait()`` waits for the pipes, so the run would last as long as the daemon (60 s here). After the command has
+    exited, ``run_git`` waits a grace derived from its limits, closes the transport and returns; for a command that is killed
+    at its limit the same."""
+    pidfile = tmp_path / "daemon.pid"
+    processes: list[asyncio.subprocess.Process] = []
+    original = asyncio.create_subprocess_exec
+
+    async def recording(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await original(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(git_spawn.asyncio, "create_subprocess_exec", recording)
+    script = f"(setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' &); {tail}"
+    limits = {"first_byte_s": 0.5, "progress_of": lambda: 0} if tail != "exit 0" else {"deadline_s": 0.5}
+    try:
+        # the daemon lives 60 s: a run_git that waits for its pipes is still running at 20 s
+        result = await asyncio.wait_for(
+            run_git(["-c", script], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, **limits), 20  # type: ignore[arg-type]
+        )
+        assert result.stalled == (tail != "exit 0")
+        assert processes[0]._transport.is_closing(), "run_git left the transport to its destructor"  # type: ignore[attr-defined]
+    finally:
+        _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))

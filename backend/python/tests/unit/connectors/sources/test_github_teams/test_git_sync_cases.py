@@ -507,3 +507,18 @@ async def test_a_redirect_then_a_stall_then_success_is_one_sync_not_a_fallback(r
     assert len(seen) == 3 and seen[1] is seen[2], "the stall retry must run under the new name"
     outcomes[:] = [git_sync._Stalled(), git_sync._Stalled()]
     assert await repos.git._with_retries(once, rig.source.repo()) is None, "one stall retry only: then the REST path"
+
+
+async def test_a_one_entry_listing_does_not_price_the_deadline_of_a_huge_first_listing(rig: SyncRig) -> None:
+    """Live: Hello-World's one entry cost 1,678 B (fixed overhead); priced at the p99 per entry, Chromium's first listing got a
+    deadline of days. The expected bytes use the median per entry."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    g = repos.git
+    for entries, received in ((1, 1_678), (287, 14_035), (153, 8_798)):
+        g._hold_listing(KEY0, FetchObservation("listing", received, 0, 0.5, 0.2))
+        g._settle_listing(KEY0, entries)
+    g._size_kb[KEY0] = 69_102_618.0
+    g.rates.observe("paths_per_kb", 0.02)
+    assert g._listing_limits(KEY0).deadline_s < 3600, g._listing_limits(KEY0)

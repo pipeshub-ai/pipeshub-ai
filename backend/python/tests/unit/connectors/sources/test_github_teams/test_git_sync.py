@@ -823,3 +823,31 @@ async def test_a_chunk_killed_at_its_deadline_prices_its_own_retry_and_is_not_le
     await repos._full_sync(rig.repo(), rig.head())
     assert len(deadlines) >= 2 and deadlines[1] > deadlines[0], f"the retry was not given the time the kill's rate needs: {deadlines}"
     assert "run_bps" not in repos.git.rates.to_dict(), "a kill reached the account's history"
+
+
+async def test_a_repository_listed_for_the_first_time_is_priced_from_its_own_size(rig: Rig) -> None:
+    """The API reports a repository's size: with the entries per KB of the repositories this account has listed, a very large
+    repository is priced as large without a constant, a small one as small."""
+    repos, _ = rig.repos()
+    g = repos.git
+    small, huge = g.key_of(98), g.key_of(99)
+    g._size_kb[small], g._size_kb[huge] = 100.0, 30_000_000.0
+    for ratio in (0.02, 0.02, 0.5):
+        g.rates.observe("paths_per_kb", ratio)
+    assert g._units(small) == 2 and g._units(huge) == 600_000
+    g._last_paths[huge] = 103_723
+    assert g._units(huge) == 103_723, "the last listing's count outranks the estimate"
+    g._size_kb.clear()
+    assert g._units(small) >= 100_000, "no size known: the largest seen or the prior"
+
+
+async def test_a_listing_settled_with_its_entries_teaches_entries_per_kb(rig: Rig) -> None:
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(7)
+    g._size_kb[key] = 14_000.0
+    g._hold_listing(key, FetchObservation("listing", 14_035, 0, 0.5, 0.2))
+    g._settle_listing(key, 287)
+    assert g.rates.to_dict()["paths_per_kb"] == [pytest.approx(287 / 14_000.0)]

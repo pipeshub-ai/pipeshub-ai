@@ -310,11 +310,26 @@ async def run_git(
     # While no byte has come, the store is looked at often enough to stamp the first byte close to when it arrives (a fraction
     # of the limit, not the runner's tick): the stamp is what the first-byte history is learned from.
     quick = min(tick_s, max(0.01, min(0.05, (first_byte_s or tick_s) / 20)))  # sampling resolution: 50 ms at most
+    # After the command has exited, how long its pipes may stay open (a daemon outside the process tree can hold them): the
+    # time the fetch is allowed for its first byte, or for the whole run when that is the only limit.
+    grace = min((limit for limit in (first_byte_s, deadline_s) if limit), default=5.0)
+    exited_at: float | None = None
+    straggler = False
     try:
         while True:
             done, _ = await asyncio.wait({waiter}, timeout=tick_s if first or progress_of is None else quick)
             if done:
                 break
+            if process.returncode is not None:  # exited, but something still holds its pipes
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at >= grace:
+                    straggler = True
+                    with contextlib.suppress(Exception):
+                        process._transport.close()  # type: ignore[attr-defined]
+                    await asyncio.wait({waiter}, timeout=grace)
+                    waiter.cancel()  # the process is reaped (it has a return code): nothing is left to wait for
+                    break
+                continue
             if stop is not None and stop():
                 stopped = True
             else:
@@ -329,7 +344,13 @@ async def run_git(
                 peak = max(peak, group_rss_anon(process.pid))
             if stopped or stalled:
                 kill_group(process.pid)
-                await waiter
+                await asyncio.wait({waiter}, timeout=grace)
+                if not waiter.done():  # a daemon outside the tree holds the pipes: close the transport and go on
+                    straggler = True
+                    with contextlib.suppress(Exception):
+                        process._transport.close()  # type: ignore[attr-defined]
+                    await asyncio.wait({waiter}, timeout=grace)
+                    waiter.cancel()
                 break
     except BaseException:
         kill_group(process.pid)
@@ -340,7 +361,7 @@ async def run_git(
             await asyncio.shield(waiter)
         feeding.cancel()
     # A straggler outside the session that still holds the pipes must not hold us.
-    done, _ = await asyncio.wait({out, tail}, timeout=5 if (stopped or stalled) else None)
+    done, _ = await asyncio.wait({out, tail}, timeout=grace if (stopped or stalled or straggler) else None)
     data = out.result() if out in done else b""
     text = tail.result().text() if tail in done else ""
     for task in (out, tail):
