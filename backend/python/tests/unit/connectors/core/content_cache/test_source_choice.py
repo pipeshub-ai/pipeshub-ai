@@ -17,6 +17,7 @@ from app.connectors.core.base.content_cache.git_spawn import FetchObservation
 from app.connectors.core.base.content_cache.rss_ledger import FittedRss, RssModel
 from app.connectors.core.base.content_cache.source_choice import (
     BOOTSTRAP_GIT,
+    SLACK,
     AccountWindow,
     AmortisedOutstanding,
     DeltaRates,
@@ -35,6 +36,7 @@ from app.connectors.core.base.content_cache.source_choice import (
     fetch_limits,
     first_byte_limit_s,
     git_rates,
+    kill_sample_bps,
     ledger_key,
     observe_fetch,
     use_size_walk,
@@ -683,7 +685,7 @@ def _bare_sync() -> object:
     sync = GitSync.__new__(GitSync)
     sync.rates = ObservedRates()
     sync.rss = FittedRss(BootstrapRss())
-    sync._stall_factor = {}
+    sync._stall_factor, sync._kill_bps, sync._retry_bps, sync._held_listing = {}, {}, {}, {}
     sync.rates = _seen()  # a healthy account: first bytes under half a second for small repositories
     sync._last_paths = {}
     return sync
@@ -838,26 +840,47 @@ def test_the_data_deadline_grows_with_each_kill_but_never_past_the_slowest_hones
 
 def test_a_slow_honest_link_is_learned_from_the_fetch_that_was_killed_at_its_deadline() -> None:
     """R5-2: 20 MB over 120 kB/s needs about 170 s. With no history the first deadline is the prior's (about 65 s); the kill had
-    received real bytes at a real rate, so the retry's deadline is the bytes over that rate and the link completes. The prior is
-    a prior, not a minimum link speed."""
+    received real bytes at a real rate, so the retry's deadline (``kill_bps``) is the bytes over that rate and the link
+    completes. The prior is a prior, not a minimum link speed."""
     rates = ObservedRates()
     expected = 20e6
     first_limits = fetch_limits(rates, units=1, expected_bytes=expected, key="run_bps")
     assert first_limits.deadline_s < 170, "the premise: the prior alone would kill this honest link"
     received = int(120e3 * first_limits.deadline_s)
-    observe_fetch(rates, chunk_fetch(
+    killed = chunk_fetch(
         kind="chunk", killed=True, bytes_received=received, elapsed_s=first_limits.deadline_s, first_progress_s=0.5,
         expected_bytes=expected,
-    ))
-    retry = fetch_limits(rates, units=1, expected_bytes=expected, key="run_bps", factor=2)
+    )
+    sample = kill_sample_bps(killed)
+    assert sample is not None
+    retry = fetch_limits(rates, units=1, expected_bytes=expected, key="run_bps", factor=2, kill_bps=sample)
     assert retry.deadline_s >= expected / 120e3, retry
 
 
-def test_a_host_that_drips_cannot_buy_time_with_a_kill_sample() -> None:
-    """The sample is accepted only for a fetch that had a quarter of what it was expected to bring: a drip never gets there,
-    so the retry's deadline stays at what the priors allow, however slowly it sent."""
+def test_a_kill_is_never_a_sample_of_the_accounts_history() -> None:
+    """R6-1: the rate a killed fetch showed lengthens only its own retry (``kill_bps``). ``observe_fetch`` of a kill changes
+    nothing, so a host that sends a quarter of the bytes and holds cannot teach the history a rate."""
     rates = ObservedRates()
-    observe_fetch(rates, chunk_fetch(kind="chunk", killed=True, bytes_received=500, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6))
-    assert "run_bps" not in rates.to_dict()
-    capped = fetch_limits(rates, units=1, expected_bytes=20e6, key="run_bps", factor=2**20)
+    observe_fetch(rates, chunk_fetch(kind="chunk", killed=True, bytes_received=5_000_000, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6))
+    observe_fetch(rates, chunk_fetch(kind="listing", killed=True, bytes_received=5_000_000, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6))
+    assert rates.to_dict() == {}
+
+
+def test_a_host_that_drips_cannot_buy_time_with_a_kill_sample() -> None:
+    """The sample exists only for a fetch that had a quarter of what it was expected to bring: a drip never gets there, so the
+    retry's deadline stays at what the priors allow, however slowly it sent."""
+    drip = chunk_fetch(kind="chunk", killed=True, bytes_received=500, elapsed_s=60.0, first_progress_s=0.5, expected_bytes=20e6)
+    assert kill_sample_bps(drip) is None
+    capped = fetch_limits(ObservedRates(), units=1, expected_bytes=20e6, key="run_bps", factor=2**20, kill_bps=kill_sample_bps(drip))
     assert capped.deadline_s <= 2 * (20e6 / 1e6 + 12.5) + capped.first_byte_s + 1e-9
+
+
+def test_a_per_unit_rate_is_the_real_count_not_an_estimate_so_one_small_repository_does_not_price_a_large_one() -> None:
+    """R6-2: after a 1-entry and a 287-entry listing, a 100,000-entry repository is priced from the per-entry wait those
+    really showed (the second's 0.14 s beyond the fastest over its 287 entries), not from a per-entry wait that divided its
+    whole first-byte time by an estimate of 1."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.06, elapsed_s=0.5, units=1, bytes_received=300))
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.2, elapsed_s=0.5, units=287, bytes_received=14_035))
+    first = fetch_limits(rates, units=100_000, expected_bytes=100_000 * 50.0, key="listing_bps").first_byte_s
+    assert first <= SLACK * (0.2 + 100_000 * (0.14 / 287) * 1.0001), first

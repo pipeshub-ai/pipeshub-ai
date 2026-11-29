@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import logging
 import math
@@ -76,6 +77,7 @@ from app.connectors.core.base.content_cache.source_choice import (
     fetch_limits,
     first_byte_limit_s,
     git_rates,
+    kill_sample_bps,
     observe_fetch,
     use_size_walk,
     wait_or_defer,
@@ -248,6 +250,9 @@ class GitSync:
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
         self._deferrals: dict[RepoKey, int] = {}
+        self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
+        self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
+        self._held_listing: dict[RepoKey, FetchObservation] = {}
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
         self._names: dict[int | str, str] = {}  # repository id -> the name it was found renamed to
         self._owed_migrated = False
@@ -343,10 +348,32 @@ class GitSync:
         if kv is not None and self._learned_for is not None:
             await learned.save(kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss)
 
-    def _observe(self, fetch: FetchObservation) -> None:
-        observe_fetch(self.rates, fetch)
+    def _hold_listing(self, key: RepoKey, fetch: FetchObservation) -> None:
+        """A listing's per-entry quantities are divided by the entries it really had, which are known only once it has been
+        read: a finished listing is held until ``_settle_listing`` gives the count; a kill is observed at once."""
         if fetch.killed:
-            return  # a kill is a rate sample only: it is not a finished fetch, so nothing eases back and nothing else is learned
+            self._observe(fetch)
+        else:
+            self._held_listing[key] = fetch
+
+    def _settle_listing(self, key: RepoKey, entries: int) -> None:
+        """Observes the held listing fetch of ``key`` with the entries it really had (0: not known, so no per-entry rate)."""
+        fetch = self._held_listing.pop(key, None)
+        if fetch is not None:
+            self._observe(dataclasses.replace(fetch, units=max(0, entries)))
+
+    def _observe(self, fetch: FetchObservation) -> None:
+        if fetch.killed:
+            # A kill is not a finished fetch: nothing eases back and nothing is learned into the history. If it was a slow link
+            # (not a dead host) its rate lengthens the retry of this same fetch, and only that one: a retry that is killed too
+            # gets nothing, so the lengthening cannot compound across attempts.
+            sample = kill_sample_bps(fetch)
+            if sample is not None and fetch.kind not in self._retry_bps:
+                self._kill_bps[fetch.kind] = sample
+            return
+        self._kill_bps.pop(fetch.kind, None)
+        self._retry_bps.pop(fetch.kind, None)  # a fetch finished: what it showed is in the history now
+        observe_fetch(self.rates, fetch)
         self._relearn_after_success(fetch.kind)
         if fetch.kind == "listing" and fetch.units > 0 and fetch.bytes_received > 0:
             self.rates.observe("listing_bytes_per_unit", fetch.bytes_received / fetch.units)
@@ -386,14 +413,16 @@ class GitSync:
         units = self._units(key)
         expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.99)
         return fetch_limits(
-            self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0)
+            self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0),
+            kill_bps=self._retry_bps.get("listing"),
         )
 
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
         blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
         expected = blob_bytes * git_rates(self.rates).want_factor
         return fetch_limits(
-            self.rates, units=len(plan.shas), expected_bytes=expected, key="run_bps", factor=self._stall_factor.get("chunk", 1.0)
+            self.rates, units=len(plan.shas), expected_bytes=expected, key="run_bps", factor=self._stall_factor.get("chunk", 1.0),
+            kill_bps=self._retry_bps.get("chunk"),
         )
 
     def _learn_from_stall(self, kind: str) -> None:
@@ -404,6 +433,12 @@ class GitSync:
         A kill is not fed to the rates (only fetches that finished are evidence of how long a host takes), so one stalled chunk
         cannot stretch the listing's limit, and the other way."""
         self._stall_factor[kind] = min(2.0 * self._stall_factor.get(kind, 1.0), _MAX_STALL_FACTOR)
+        # the rate this fetch showed when it was killed is held for its retry only (none when the kill had no sample)
+        sample = self._kill_bps.pop(kind, None)
+        if sample is None:
+            self._retry_bps.pop(kind, None)
+        else:
+            self._retry_bps[kind] = sample
 
     def _relearn_after_success(self, kind: str) -> None:
         """A fetch of ``kind`` finished: its observed times are now in the rates, so the stall factor eases back."""
@@ -444,7 +479,7 @@ class GitSync:
             self.git_bin, self._remote(repo).url, lambda: self._remote(repo).token, self.cache_root / ".git-home",
             on_spawn=self._spawn_hook, ca_file=self.ca_file,
             # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
-            fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), units=self._units(key), observer=self._observe,
+            fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), observer=lambda fetch: self._hold_listing(key, fetch),
         )
         return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
 
@@ -625,6 +660,7 @@ class GitSync:
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders
             self.rates.observe("paths_total", counts.kept + counts.folders)
+            self._settle_listing(key, counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
             logger.info(
                 "github.git_sync.listed folders=%d kept=%d excluded=%d gitlinks=%d",
@@ -985,6 +1021,7 @@ class GitSync:
             if self._measure(sample=True).disk_bytes <= 0:
                 return None
             listing = await listing_repo.refresh(key, to_sha, stop=run)
+            self._settle_listing(key, 0)  # a delta brings the changed trees only: no per-entry rate comes from it
             if not await asyncio.to_thread(listing_repo.has_commit_tree, listing.version_dir, from_sha):
                 return None  # the checkpoint's commit is not in this listing: Compare / tree diff decide
             mapped_at = time.monotonic()

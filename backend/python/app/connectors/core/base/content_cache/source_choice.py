@@ -240,6 +240,8 @@ def git_rates(observed: ObservedRates, prior: GitRates = BOOTSTRAP_GIT) -> GitRa
 PRIOR_FIRST_BYTE_S = 12.5
 PRIOR_LOW_THROUGHPUT_BPS = 1e6
 LOW_QUANTILE = 0.1
+# the per-unit first-byte wait is read at a high quantile, not the maximum: one noisy sample cannot price every later repository
+PER_UNIT_QUANTILE = 0.9
 SLACK = 2.0  # a host a little slower than anything observed is alive: the limit is twice the worst expectation
 
 
@@ -249,14 +251,29 @@ def first_byte_limit_s(observed: ObservedRates, units: int) -> float:
     the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
     # the worst first byte seen (not a percentile of a few samples: a loaded host shows up as an outlier, not as a tail)
     base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 1.0)
-    per_unit = observed.estimate("first_byte_per_unit_s", 0.0, 1.0)
+    per_unit = observed.estimate("first_byte_per_unit_s", 0.0, PER_UNIT_QUANTILE)
     return SLACK * (base + max(units, 0) * per_unit)
 
 
-def data_deadline_s(observed: ObservedRates, expected_bytes: float, key: str) -> float:
+def kill_sample_bps(fetch: FetchObservation) -> float | None:
+    """The rate a fetch killed at its deadline showed, when it is a slow link and not a dead host: it had received at least
+    a quarter (SLACK squared) of what it was expected to bring. A kill is never a sample of the account's history: this
+    rate may lengthen only the retry of that same fetch (``fetch_limits(kill_bps=...)``), and a fetch that then finishes is
+    what teaches the history."""
+    if not fetch.killed or fetch.expected_bytes <= 0 or fetch.elapsed_s <= 0:
+        return None
+    if fetch.bytes_received * SLACK * SLACK < fetch.expected_bytes:
+        return None
+    return fetch.bytes_received / fetch.elapsed_s
+
+
+def data_deadline_s(observed: ObservedRates, expected_bytes: float, key: str, kill_bps: float | None = None) -> float:
     """How long the data phase (the pack, and the silent connectivity check after it) may take: the expected bytes over a
-    low percentile of the whole-run rate this account has shown for ``key``, the prior until one has been seen."""
+    low percentile of the whole-run rate this account has shown for ``key``, the prior until one has been seen. ``kill_bps``
+    is the rate this same fetch showed when it was killed: the retry is allowed the time it needs at that rate."""
     rate = observed.estimate(key, PRIOR_LOW_THROUGHPUT_BPS, LOW_QUANTILE)
+    if kill_bps is not None and _finite_pos(kill_bps):
+        rate = min(rate, kill_bps)
     # plus the fixed work after the first byte (index-pack's resolve, the connectivity check): the account's p99 of it
     after = observed.estimate("after_first_byte_s", PRIOR_FIRST_BYTE_S, 0.99)
     return SLACK * (max(expected_bytes, 0.0) / rate + after) if _finite_pos(rate) else INF
@@ -271,7 +288,7 @@ class Limits(NamedTuple):
 
 
 def fetch_limits(
-    observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0
+    observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None
 ) -> Limits:
     """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
     data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
@@ -281,7 +298,7 @@ def fetch_limits(
     lets a slow honest link finish. With the first-byte wait, the data deadline bounds what a hostile host can cost."""
     f = max(factor, 1.0)
     base = first_byte_limit_s(observed, units)
-    data = data_deadline_s(observed, expected_bytes, key)
+    data = data_deadline_s(observed, expected_bytes, key, kill_bps)
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
     grown = min(data * f, max(data, worst))
     first = min(base * f, max(2.0 * base, grown))
@@ -300,13 +317,7 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
     account's fastest), the whole-run rate, and for a want-mode chunk the bytes per second once flowing and the received
     bytes over the blob bytes wanted."""
     if fetch.killed:
-        # A fetch killed at its deadline did receive bytes at a real rate. If it had a quarter of what it was expected to bring
-        # (SLACK squared: a slow link, not a dead host) the rate is a sample, and the retry's deadline is the bytes over it;
-        # a host that drips cannot buy time this way, it never gets that far. At most about SLACK**2 times the deadline is
-        # then spent on it, whatever the host does.
-        if fetch.expected_bytes > 0 and fetch.elapsed_s > 0 and fetch.bytes_received * SLACK * SLACK >= fetch.expected_bytes:
-            observed.observe("run_bps" if fetch.kind == "chunk" else "listing_bps", fetch.bytes_received / fetch.elapsed_s)
-        return
+        return  # a kill is not a finished fetch: ``kill_sample_bps`` is its only use, and only for its own retry
     if fetch.first_progress_s is not None:
         fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)

@@ -135,15 +135,15 @@ class GitFetchRunner:
         on_spawn: Callable[[Path, int], None] | None = None,
         tick_s: float = STOP_TICK_S,
         limits: Callable[[], tuple[float | None, float | None]] | None = None,
-        units: int = 0,
         observer: Callable[[FetchObservation], None] | None = None,
     ) -> None:
         """``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
         ``source_choice.fetch_limits``) are numbers or callables read when the fetch starts: both come from measurements of
-        the moment. ``units`` is the size of the work (tree entries) the first-byte wait scales with."""
+        the moment. The observation it emits carries no ``units``: the entry count of a listing is known only after it has been
+        read (``GitSync`` settles it then), never estimated before."""
         self.git_bin, self.remote_url, self.token, self.home = git_bin, remote_url, token, home
         self.ca_file, self.threads, self.fsize_bytes = ca_file, threads, fsize_bytes
-        self.on_spawn, self.tick_s, self.limits, self.units = on_spawn, tick_s, limits, units
+        self.on_spawn, self.tick_s, self.limits = on_spawn, tick_s, limits
         self.observer = observer
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
@@ -199,7 +199,7 @@ class GitFetchRunner:
             if run.stall == "deadline" and self.observer is not None:
                 self.observer(
                     FetchObservation.of(
-                        "listing", run, received=run.progress_bytes, units=self.units, killed=True,
+                        "listing", run, received=run.progress_bytes, killed=True,
                         expected_bytes=float(limits_seen[2]) if len(limits_seen) > 2 else 0.0,
                     )
                 )
@@ -211,7 +211,7 @@ class GitFetchRunner:
             # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
             return FetchResult(received, filter_ignored=True)
         if self.observer is not None:
-            self.observer(FetchObservation.of("listing", run, received=received, units=self.units))
+            self.observer(FetchObservation.of("listing", run, received=received))
         return FetchResult(received)
 
 

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.connectors.core.base.content_cache import layout, size_budget
+from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import RepoKey
 from app.connectors.sources.github_teams import git_sync
 from app.connectors.sources.github_teams.git_source import map_diff
@@ -401,6 +402,73 @@ async def test_a_finished_fetch_eases_a_raised_limit_back_through_the_observer(r
     assert repos.git._stall_factor["listing"] == 4.0, "a chunk's success eased the listing's limit"
     repos.git._observe(FetchObservation("listing", 10, 0, 1.0, 0.1, units=10))
     assert repos.git._stall_factor["listing"] == 2.0
+
+
+KEY0 = RepoKey("org1", "conn1", "1")
+_SHA = "ab" * 20
+_PLAN = ChunkPlan(0, (_SHA,), 4_000_000, 0, False, 0, ((_SHA, 4_000_000),), 0)
+
+
+def _kill(g: object, kind: str, share: float) -> object:
+    """One attempt by a host that delivers ``share`` of the expected bytes and then holds the fetch to its deadline, reported as
+    the runner reports it and followed by the stall learning ``_with_retries`` does. Returns the limits that attempt had."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    limits = g._listing_limits(KEY0) if kind == "listing" else g._chunk_limits(_PLAN)  # type: ignore[attr-defined]
+    g._observe(  # type: ignore[attr-defined]
+        FetchObservation(kind, int(limits.expected_bytes * share) + 1, 0, limits.deadline_s, 0.05, killed=True, expected_bytes=limits.expected_bytes)
+    )
+    g._learn_from_stall(kind)  # type: ignore[attr-defined]
+    return limits
+
+
+async def test_a_quarter_drip_host_lengthens_only_the_retry_of_its_own_fetch_across_eight_syncs(rig: SyncRig) -> None:
+    """R6-1: a host that sends 30 % of the expected bytes and holds makes each kill look like a slow link. That rate lengthens
+    the retry of that fetch once; it is never learned into the history, so the next sync's first attempt has the limit the
+    priors give, and a retry that is killed too teaches nothing. Eight syncs: no growth from one attempt to the next."""
+    repos, _ = rig.repos()
+    g = repos.git
+    g._last_paths[KEY0] = 5_000
+    for kind in ("listing", "chunk"):
+        firsts, retries = [], []
+        for _sync in range(8):
+            firsts.append(_kill(g, kind, 0.3).deadline_s)
+            retries.append(_kill(g, kind, 0.3).deadline_s)
+            assert g._kill_bps.get(kind) is None and g._retry_bps.get(kind) is None, "the second kill left a rate behind"
+        assert retries[0] > firsts[0], "the premise: the retry of a slow link is given the time it needs"
+        assert max(firsts[1:]) <= max(firsts[0], 2.0 * firsts[1]), f"{kind} first attempts grew: {firsts}"
+        # a retry is priced at the rate its own kill showed (at least a quarter of the bytes): about SLACK**2 x 2 of the first deadline
+        assert max(retries) <= 20 * max(firsts) and retries[-1] == retries[-2], f"{kind} retries compounded: {retries}"
+        assert not {"run_bps", "listing_bps"} & set(g.rates.to_dict()), "a kill reached the history"
+
+
+async def test_a_listing_is_observed_with_the_entries_it_really_had(rig: SyncRig) -> None:
+    """R6-2: per-entry quantities divide by the count read after the fetch, not by the estimate it was priced with. After a
+    one-entry listing and a 287-entry one, a very large repository's first-byte wait is priced from what those showed."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+    from app.connectors.core.base.content_cache.source_choice import SLACK
+
+    repos, _ = rig.repos()
+    g = repos.git
+    g._hold_listing(KEY0, FetchObservation("listing", 300, 0, 0.5, 0.06))
+    assert "listing_bytes_per_unit" not in g.rates.to_dict(), "observed before the entries were counted"
+    g._settle_listing(KEY0, 1)
+    g._hold_listing(KEY0, FetchObservation("listing", 14_035, 0, 0.5, 0.2))
+    g._settle_listing(KEY0, 287)
+    assert g.rates.to_dict()["listing_bytes_per_unit"] == pytest.approx([300.0, 14_035 / 287])
+    g._last_paths[KEY0] = 103_723
+    assert g._listing_limits(KEY0).first_byte_s <= SLACK * (0.2 + 103_723 * (0.14 / 287) * 1.0001)
+
+
+async def test_a_delta_listing_teaches_no_per_entry_rate(rig: SyncRig) -> None:
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    repos, _ = rig.repos()
+    g = repos.git
+    g._hold_listing(KEY0, FetchObservation("listing", 300, 0, 0.5, 0.06))
+    g._settle_listing(KEY0, 0)
+    assert "listing_bytes_per_unit" not in g.rates.to_dict() and "first_byte_per_unit_s" not in g.rates.to_dict()
+    assert "connect_s" in g.rates.to_dict()
 
 
 async def test_a_redirect_then_a_stall_then_success_is_one_sync_not_a_fallback(rig: SyncRig) -> None:

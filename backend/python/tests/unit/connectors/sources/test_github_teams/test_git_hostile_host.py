@@ -11,8 +11,10 @@ import base64
 import os
 import shutil
 import ssl
+import struct
 import subprocess
 import time
+import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -407,6 +409,7 @@ class ChattyHost(GitHttpHost):
     per tenth of a second, or a real pack header followed by one byte of an endless deflate stream every tenth of a second."""
 
     mode = "flip"
+    chunks = 2
 
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.read()
@@ -423,6 +426,20 @@ class ChattyHost(GitHttpHost):
             # a pack of one blob that claims 1 TiB, then a stored deflate block that is dripped for ever
             header = b"PACK\x00\x00\x00\x02\x00\x00\x00\x01" + b"\xb0\xff\xff\xff\xff\xff\x7f" + b"\x78\x01\x00\xff\xff\x00\x00"
             await response.write(band(1, header))
+        if self.mode == "quarter":
+            # a pack header and ``chunks`` x 60 kB of stored deflate (the bytes on the wire are the bytes git writes), then nothing
+            size = 1 << 30
+            head = bytearray([(3 << 4) | (size & 0x0F) | 0x80])
+            size >>= 4
+            while size:
+                head.append((size & 0x7F) | (0x80 if size >> 7 else 0))
+                size >>= 7
+            z = zlib.compressobj(0)
+            await response.write(band(1, b"PACK" + struct.pack(">II", 2, 1) + bytes(head)))
+            for _ in range(self.chunks):
+                await response.write(band(1, z.compress(os.urandom(60000)) + z.flush(zlib.Z_SYNC_FLUSH)))
+            while True:  # noqa: ASYNC110 - holds the connection until the client closes it
+                await asyncio.sleep(0.1)
         n = 0
         while True:
             n += 1
@@ -509,3 +526,51 @@ async def test_a_stall_limit_shorter_than_the_tick_is_honoured_not_rounded_up_to
     (tmp_path / "repo").mkdir()
     await runner(tmp_path / "repo", "a" * 40, stop=Never())
     assert seen["first"] == 0.3 and seen["tick"] is not None and seen["tick"] <= 0.3 / 4 + 1e-9, seen
+
+
+_QUARTER_EXPECTED = 400_000.0  # the host sends about 120 kB: over a quarter (SLACK squared) of this
+
+
+async def test_a_listing_killed_at_its_deadline_reports_the_kill_with_what_it_received(chatty: tuple[ChattyHost, str, str], tmp_path: Path) -> None:
+    """R6-4 (A5): a listing the host holds after a quarter of its bytes is reported to the observer as a kill, with the bytes
+    it had and the bytes it was expected to bring: that is what lets the retry be given the time a slow link needs."""
+    host, ca, head = chatty
+    host.mode = "quarter"
+    (tmp_path / "home").mkdir()
+    seen: list[git_spawn.FetchObservation] = []
+    runner = GitFetchRunner(
+        "/usr/bin/git", f"https://localhost:{host.port}/acme/widgets.git", lambda: None, tmp_path / "home", ca_file=ca, tick_s=0.05,
+        limits=lambda: (30.0, 3.0, _QUARTER_EXPECTED), observer=seen.append,
+    )
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home")
+    with pytest.raises(ListingError) as err:
+        await asyncio.wait_for(repo.refresh(KEY, head, stop=Never()), 60)
+    assert err.value.failure.detail == "deadline", err.value.failure
+    killed = [o for o in seen if o.killed]
+    assert len(killed) == 1 and killed[0].kind == "listing", seen
+    assert killed[0].bytes_received * 4 >= _QUARTER_EXPECTED and killed[0].expected_bytes == _QUARTER_EXPECTED
+    assert not [o for o in seen if not o.killed], "a killed fetch was also reported as finished"
+
+
+async def test_a_chunk_killed_at_its_deadline_reports_the_kill_with_what_it_received(chatty: tuple[ChattyHost, str, str], tmp_path: Path) -> None:
+    """R6-4 (A6): the same for a content chunk."""
+    host, ca, _head = chatty
+    host.mode = "quarter"
+    seen: list[git_spawn.FetchObservation] = []
+
+    async def remote(_key: RepoKey) -> GitRemote:
+        return GitRemote(f"https://localhost:{host.port}/acme/widgets.git", None)
+
+    cache = ContentCache(
+        tmp_path / "cache", remote, ca_file=ca, tick_s=0.05, observer=seen.append, liveness=lambda _plan: (30.0, 3.0, _QUARTER_EXPECTED)
+    )
+    sha = "ab" * 20
+    plan = ChunkPlan(0, (sha,), 4_000_000, 0, False, 0, ((sha, 4_000_000),), 0)
+    try:
+        result = await asyncio.wait_for(cache.fetch_chunk(KEY, plan, stop=Never(), budget=BUDGET), 60)
+    finally:
+        await cache.close()
+    assert result.failure is not None and result.failure.detail == "deadline", result.failure
+    killed = [o for o in seen if o.killed]
+    assert len(killed) == 1 and killed[0].kind == "chunk", seen
+    assert killed[0].bytes_received * 4 >= _QUARTER_EXPECTED and killed[0].expected_bytes == _QUARTER_EXPECTED
