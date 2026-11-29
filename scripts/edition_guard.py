@@ -124,9 +124,9 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
         if keyword.arg in bound:
             bound[keyword.arg] = keyword.value
     name, package = bound["name"], bound["package"]
-    if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
-        return []
-    module = name.value
+    module = _literal_name(name)
+    if module is None:
+        return _built_name_targets(name)
     if not module.startswith("."):
         return [_python_module_path(module)]
     dots = len(module) - len(module.lstrip("."))
@@ -137,6 +137,48 @@ def _import_module_targets(path: str, node: ast.Call) -> list[str]:
         parts = package.value.split(".")
         return [_python_module_path(".".join([*parts[: len(parts) - (dots - 1)], *rest]))]
     return [posixpath.join(PYTHON_ROOT, "app", "ee")]
+
+
+def _literal_name(node: ast.expr | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _leading_text(node: ast.expr | None) -> str:
+    """The constant text a built-up name starts with: ``"app.ee." + x`` and ``f"app.ee.{x}"`` give ``app.ee.``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _leading_text(node.left)
+        right = _literal_name(node.right)
+        return left + right if right is not None and _literal_name(node.left) is not None else left
+    if isinstance(node, ast.JoinedStr):
+        text = ""
+        for part in node.values:
+            if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+                break
+            text += part.value
+        return text
+    return ""
+
+
+def _built_name_targets(name: ast.expr | None) -> list[str]:
+    """A module name built at run time: closed when its constant start names an ee package (``"app.ee." + x``).
+    shortcut: a name with no constant start (a variable) cannot be judged here and passes; reviewers catch those."""
+    lead = _leading_text(name)
+    return [_python_module_path(lead.rstrip("."))] if lead == "app.ee" or lead.startswith("app.ee.") else []
+
+
+def _dunder_import_targets(node: ast.Call) -> list[str]:
+    """``__import__(name, globals, locals, fromlist, level)``: absolute unless ``level`` is set; a relative or built
+    name against an unknown package is read as closed."""
+    name = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+    level = node.args[4] if len(node.args) > 4 else next((k.value for k in node.keywords if k.arg == "level"), None)
+    module = _literal_name(name)
+    if module is None:
+        return _built_name_targets(name)
+    if level is not None and not (isinstance(level, ast.Constant) and level.value == 0):
+        return [posixpath.join(PYTHON_ROOT, "app", "ee")]
+    return [_python_module_path(module)]
 
 
 def _python_import_targets(path: str, node: ast.AST) -> list[str]:
@@ -152,7 +194,11 @@ def _python_import_targets(path: str, node: ast.AST) -> list[str]:
     if isinstance(node, ast.Call):
         func = node.func
         called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
-        return _import_module_targets(path, node) if called == "import_module" else []
+        if called == "import_module":
+            return _import_module_targets(path, node)
+        if called == "__import__":
+            return _dunder_import_targets(node)
+        return []
     return []
 
 
@@ -210,8 +256,10 @@ def _open_script_import(path: str, text: str) -> bool:
 
 
 # A script import over the whole file: the specifier may sit on a later line, and ``require (`` may have a space.
+_GAP = r"""(?:\s|/\*.*?\*/|//[^\n]*\n)*"""  # whitespace and comments
 _SCRIPT_ANY_IMPORT = re.compile(
-    r"""(?:\bfrom\s+|^[ \t]*import\s+|\b(?:require|import)\s*\(\s*)["']((?:@/|\.{1,2}/)[^"']*)["']""", re.M
+    rf"""(?:\bfrom{_GAP}|^[ \t]*import{_GAP}|\b(?:require|import){_GAP}\({_GAP})(["'`])((?:@/|\.{{1,2}}/)[^"'`$]*)\1""",
+    re.M | re.S,
 )
 
 
@@ -222,13 +270,13 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         return None
     spans = []
     for match in _SCRIPT_ANY_IMPORT.finditer(source):
-        spec = match.group(1)
+        spec = match.group(2)
         if spec.startswith("@/"):
             closed = spec.startswith("@/ee/")
         else:
             closed = _closed_ee_target(posixpath.normpath(posixpath.join(posixpath.dirname(path), spec)))
         if closed:
-            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, match.end(1)) + 1))
+            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, match.end(2)) + 1))
     return spans
 
 PYTHON_SOURCES = (".py", ".pyi")

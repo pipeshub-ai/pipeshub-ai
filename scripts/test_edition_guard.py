@@ -225,6 +225,12 @@ class PythonImportsAreParsed(unittest.TestCase):
             (self.BRIDGE, ("import importlib", "m = importlib.import_module(\"..harness\", package=\"app.ee.permission_sync\")")),
             # A relative name against a package the guard cannot read is read as closed.
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".models\", pkg)")),
+            # __import__, and names built from a constant start.
+            ("backend/python/app/x.py", ("mod = __import__(\"app.ee.harness\")",)),
+            ("backend/python/app/x.py", ("import importlib", "mod = importlib.__import__(\"app.ee.harness\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.\" + \"harness\")")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{name}\")")),
+            ("backend/python/app/x.py", ("mod = __import__(\"models\", globals(), None, [], 1)",)),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(self._errors(path, *lines)), 1, lines)
@@ -247,6 +253,10 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("import importlib", "m = importlib.import_module(\".zoom\", package=\"app.ee.permission_sync\")"),
             ("import importlib", "m = importlib.import_module(name=\".zoom\", package=\"app.ee.permission_sync\")"),
             ("import importlib", "m = importlib.import_module(\".zoom\", __package__)"),
+            ("import importlib", "m = importlib.import_module(\"app.ee.permission_sync.\" + name)"),
+            ("mod = __import__(\"app.ee.permission_sync.zoom\")",),
+            # A name with no constant start cannot be judged here.
+            ("import importlib", "m = importlib.import_module(name)"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(self._errors(self.BRIDGE, *lines), [])
@@ -274,6 +284,9 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const lazy = await import(", "  '../billing/secret'", ");")),
             (self.BRIDGE, ("import {", "  secret,", "} from", "  '../billing/secret';")),
             ("backend/nodejs/apps/src/x.ts", ("const m = require(", "  '@/ee/billing'", ");")),
+            (self.BRIDGE, ("const m = import(", "  `../billing/secret`", ");")),
+            (self.BRIDGE, ("const m = import(", "  /* webpackChunkName: \"billing\" */", "  '../billing/secret'", ");")),
+            (self.BRIDGE, ("const m = require(", "  // the billing module", "  '../billing/secret'", ");")),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
@@ -283,6 +296,7 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("const m = require(", "  './license-codec'", ");"),
             ("import {", "  checkLicense,", "} from", "  './license-codec';"),
             ("const m = require ('../../../modules/auth/x');",),
+            ("const m = import(", "  /* webpackChunkName: \"codec\" */", "  `./license-codec`", ");"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
