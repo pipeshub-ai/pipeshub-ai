@@ -114,8 +114,8 @@ async def copy_kv(
     summary |= {"skipped_expired": len(keys) - len(live), "conflicts": conflicts}
     if conflicts and not overwrite:  # refuse before any write
         return summary
-    touched = [*live, *(k for k in gone if existing[k] is not None), *only_in_postgres]
-    if not_writable := [k for k in touched if not await dst.may_write(k)]:  # a refusal halfway would leave a partial copy
+    # every scanned key, gone ones too: a service may write one again during the copy, and the verify pass then writes it
+    if not_writable := [k for k in [*keys, *only_in_postgres] if not await dst.may_write(k)]:  # a refusal halfway: a partial copy
         return summary | {"not_writable": not_writable}
     removed = 0
     for k in [*gone, *only_in_postgres]:  # only reached with --overwrite: Redis no longer has the key

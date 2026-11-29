@@ -213,6 +213,30 @@ async def test_a_key_the_login_may_not_write_refuses_the_run_before_any_write(re
     assert dst.rows == {}
 
 
+async def test_a_scanned_key_gone_at_the_first_read_is_checked_too(redis) -> None:
+    src = _src(redis)
+    listed = await src.get_all_keys()
+
+    async def with_a_gone_key() -> list[str]:
+        return [*listed, "/services/back"]  # listed by the scan, absent at the first read
+
+    class WrittenAgainOutsideTheLoginsPrefixes(FakePg):
+        async def may_write(self, key) -> bool:
+            return key != "/services/back"
+
+        async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
+            await redis.set("pipeshub:kv:/services/back", b"enc-back")  # a service writes it again mid-copy
+            if not await self.may_write(key):
+                raise ConnectionError("Failed to create key: new row violates row-level security policy")
+            return await super().create_key(key, value, overwrite, ttl)
+
+    src.get_all_keys = with_a_gone_key
+    dst = WrittenAgainOutsideTheLoginsPrefixes()
+    out = await copy_kv(src, dst)
+    assert out["not_writable"] == ["/services/back"]
+    assert dst.rows == {}
+
+
 class OrgRecordingPg(FakePg):
     """Records the org bound for each call, by key."""
 
