@@ -612,6 +612,45 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    const markerCount = async (): Promise<number> => (await w.mongo.client.db(DB).listCollections({ name: 'docstore_migrate_marker' }).toArray()).length;
+
+    it('a rollback that leaves the move\'s job open for a carrier keeps the follower\'s markers until the retry ends it', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-markers-kept', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        const r = await rollback(w.rt, quiet);
+        expect(r, r.message).to.include({ ok: true, mode: 'no_pg_writes' });
+        expect(r.message).to.contain('run `rollback` again');
+        expect(await markerCount(), 'the job is open: its markers stay').to.equal(1);
+        ok = true;
+        expect((await run(['rollback'])).out).to.include({ ok: true, mode: 'released' });
+        expect((await JobState.latest(w.rt))?.status).to.equal('done');
+        expect(await markerCount(), 'they go with the job').to.equal(0);
+      });
+    });
+
+    it('a retry whose finish commits but loses its answer reads the job back, and the markers still go', async () => {
+      let ok = false;
+      const calls: string[] = [];
+      await withCarriers([holding('qa-finish-lost', () => ok, calls)], async () => {
+        expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+        expect((await cut()).out.ok).to.equal(true);
+        expect((await rollback(w.rt, quiet)).message).to.contain('run `rollback` again');
+        ok = true;
+        const finish = JobState.prototype.finish;
+        JobState.prototype.finish = async function (this: JobState, status) {
+          await finish.call(this, status);
+          throw new Error('injected: the answer was lost');
+        };
+        const again = await rollback(w.rt, quiet).finally(() => (JobState.prototype.finish = finish));
+        expect(again, again.message).to.include({ ok: true, mode: 'released' });
+        expect((await JobState.latest(w.rt))?.status).to.equal('done');
+        expect(await markerCount(), 'the job ended: its markers go').to.equal(0);
+      });
+    });
+
     it('an online rollback names as pending exactly what its job keeps, when the shrunk list cannot be saved', async () => {
       const calls: string[] = [];
       await withCarriers([holding('qa-a', () => true, calls), holding('qa-b', () => false, calls)], async () => {

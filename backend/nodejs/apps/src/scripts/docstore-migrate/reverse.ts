@@ -35,7 +35,7 @@ import { JobState, releaseHeld } from './state';
 import { VerifyReport, verifyAll } from './verify';
 import { carriersFor, releaseCarried, restoreCarried } from './carry/run';
 import { carryMongo, carryPg } from './carry/steps';
-import { clearMarkers } from './follow';
+import { MARKER_COLLECTION, clearMarkers } from './follow';
 import type { Carrier } from './carry/types';
 import { refusedIds } from './refusals';
 
@@ -443,9 +443,26 @@ export async function handOver(
   return { kind: 'done', note: await restoreAppWrites(rt) };
 }
 
-/** A job a release ends after a hand-over: done, and the follower's markers go with it (the sentence says what is left if they cannot). */
+/**
+ * Ends a job after a hand-over: done, and the follower's markers go with it, and only then (the sentence says what is left if they
+ * cannot). The only place that removes them after a hand-over. A finish whose answer is lost is read back: ended, the markers still go;
+ * still running, it throws (a rollback run again ends it); unreadable, it throws saying the markers may need dropping by hand.
+ */
 async function endJob(rt: MigrationRuntime, js: JobState): Promise<string> {
-  await js.finish('done');
+  try {
+    await js.finish('done');
+  } catch (e) {
+    const now = await JobState.latest(rt).then(
+      (j) => (j?.id === js.id ? j.status : undefined),
+      () => null,
+    );
+    if (now === null)
+      throw new Error(
+        `${errText(e)}; whether it ended could not be read back: if \`status\` shows it done, drop the ${MARKER_COLLECTION} collection by hand`,
+        { cause: e },
+      );
+    if (now !== 'done') throw e;
+  }
   return clearMarkers(rt);
 }
 
@@ -674,13 +691,15 @@ export async function endMove(
     phase: 'rolled_back',
   });
   let saved = false;
+  let markers = '';
   try {
     if (hookOn(o.failAt, 'finalize-checkpoint'))
       throw new Error('injected failure after the store row');
     js.progress.phase = 'rolled_back';
     await js.checkpoint();
     saved = true;
-    if (!open) await js.finish('done');
+    // the markers go with the job: one left open for its carriers keeps them until a rollback run again ends it
+    if (!open) markers = await endJob(rt, js);
   } catch (e) {
     return {
       note: released,
@@ -694,7 +713,7 @@ export async function endMove(
       }),
     };
   }
-  return { note: released + (await clearMarkers(rt)) };
+  return { note: released + markers };
 }
 
 /**
