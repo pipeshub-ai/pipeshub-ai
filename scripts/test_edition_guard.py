@@ -243,6 +243,10 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.%s\" % \"harness\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.{}\".format(\"harness\"))")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join([\"app\", \"ee\", \"harness\"]))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.{name}\".format(name=\"harness\"))")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\"app.ee.%(m)s\" % {\"m\": \"harness\"})")),
+            ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(*[\"app.ee.harness\"])")),
+            (self.BRIDGE, ("import importlib", "m = importlib.import_module(\"..{n}\".format(n=\"harness\"), \"app.ee.permission_sync\")")),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(self._errors(path, *lines)), 1, lines)
@@ -303,6 +307,10 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const m = require(( '../billing/secret' ));",)),
             (self.BRIDGE, ("const m = import(`../billing/${'secret'}`);",)),
             ("backend/nodejs/apps/src/x.ts", ("const m = require('./' + 'ee/modules/billing/secret');",)),
+            (self.BRIDGE, ("const m = require('\\u002e\\u002e/billing/secret');",)),
+            (self.BRIDGE, ("const m = require('\\x2e\\x2e/billing/secret');",)),
+            (self.BRIDGE, ("const m = require('\\u{2e}\\u{2e}/billing/secret');",)),
+            (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(''));",)),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
@@ -596,3 +604,18 @@ class EnterpriseHeader(unittest.TestCase):
 
     def test_shared_files_need_no_header(self) -> None:
         self.assertEqual(edition_guard.check(["backend/python/app/x.py"], diff("backend/python/app/x.py", "x = 1")).errors, [])
+
+    def test_a_format_error_does_not_stop_the_scan(self) -> None:
+        path = "backend/python/app/x.py"
+        lines = ("import importlib", "a = importlib.import_module(\"app.ee.{}\".format())", "from app.ee.harness import edition")
+        self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1)
+
+    def test_a_diff_that_only_deletes_the_header_fails(self) -> None:
+        changed = f"+++ b/{self.ROOT_FILE}\n@@ -1 +0,0 @@\n-{HEADER}\n"
+        (error,) = edition_guard.check([], changed, read=lambda _p: "x = 1\n").errors
+        self.assertIn("Enterprise License header", error)
+
+    def test_a_shared_file_cannot_claim_the_header(self) -> None:
+        path = "backend/python/app/edition.py"
+        (error,) = edition_guard.check([], diff(path, HEADER, "x = 1")).errors
+        self.assertIn("belongs only to files in the ee/ directories", error)
