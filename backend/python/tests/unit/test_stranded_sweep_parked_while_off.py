@@ -234,8 +234,18 @@ async def test_parked_records_are_read_only_per_connector_that_is_on() -> None:
         "connectorId": ON,
         "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
         "reason": CONNECTOR_OFF,
-        "orgId": "org-1",
-    }]
+    }], "the org is not a filter: it would sit in the keyset's ORDER BY and every page would sort the connector's matches"
+
+
+@pytest.mark.asyncio
+async def test_a_parked_row_of_another_org_is_not_sent() -> None:
+    graph, producer = FakeGraph(), Producer()
+    graph.records["mine"] = _parked("mine", connector_id=ON)
+    graph.records["theirs"] = {**_parked("theirs", connector_id=ON), "orgId": "org-2"}
+
+    await _sweep(graph, producer)
+
+    assert producer.sent == ["mine"]
 
 
 @pytest.mark.asyncio
