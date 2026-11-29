@@ -12,7 +12,6 @@ import {
   ChatSessionMessage,
   NOT_REMOVED,
 } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
-import { NotFoundError } from '../../errors';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import type {
@@ -142,21 +141,20 @@ const entryDtoOf = (e: StoredConsentEntry): AnswerConsentEntryDto => ({
 /**
  * Takes the next change stamp from the chat's `rev`, before the row is written, as the row writer's `reserveChangeRevs`
  * does (in the same transaction, when there is one). This module cannot import the row writer: it imports this
- * repository.
+ * repository. Only a chat of the answer's own org is stamped. For another org's chat id, as for one that names no chat,
+ * nothing is stamped and the caller is told so (`null`): its write then changes nothing and says so, so the two answer
+ * alike.
  */
 const reserveChangeRev = async (
-  sessionId: string,
+  row: AnswerRowRef,
   tx?: Tx,
-): Promise<number> => {
+): Promise<number | null> => {
   const chat = await ChatSession.findOneAndUpdate(
-    { _id: oid(sessionId) },
+    { _id: oid(row.sessionId), orgId: oid(row.orgId) },
     { $inc: { rev: 1 } },
     { returnDocument: 'after', projection: { rev: 1 }, session: sessionOf(tx) },
   ).lean<{ rev: number }>();
-  if (!chat) {
-    throw new NotFoundError('Chat session not found');
-  }
-  return chat.rev;
+  return chat ? chat.rev : null;
 };
 
 export async function addShareRequest(
@@ -168,7 +166,8 @@ export async function addShareRequest(
 ): Promise<boolean> {
   const by = oid(request.by);
   const theirs = { by, ver: request.ver };
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return false;
   const result = await ChatSessionMessage.updateOne(
     {
       ...rowFilter(row),
@@ -199,7 +198,8 @@ export async function closeShareRequests(
   asks: OpenAsks & { state: ClosedShareRequestState },
   tx?: Tx,
 ): Promise<string[]> {
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return [];
   const before = await ChatSessionMessage.findOneAndUpdate(
     { ...rowFilter(row), shareRequests: { $elemMatch: openAsk(asks) } },
     { $set: { 'shareRequests.$[ask].state': asks.state, changeRev } },
@@ -253,7 +253,8 @@ export async function setAnswerConsent(
   };
   // A share with everyone covers everyone: whom an earlier share named goes.
   const unset = consentTo ? undefined : { consentTo: 1 };
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return null;
   const options = {
     returnDocument: 'before' as const,
     session: sessionOf(tx),
@@ -293,7 +294,8 @@ export async function changeAnswerConsent(
     : expected.scope === 'people'
       ? { $pull: { consentTo: { userId: { $in: ids } } } }
       : { $addToSet: { 'consent.except': { $each: ids } } };
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return false;
   const result = await ChatSessionMessage.updateOne(
     { ...rowFilter(row), ...atVersion(change.labelVer), ...shareIs(expected) },
     { ...update, $set: { changeRev } },
@@ -307,7 +309,8 @@ export async function clearAnswerConsent(
   onlyBy: string | undefined,
   tx?: Tx,
 ): Promise<EndedAnswerShare | null> {
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return null;
   const before = await ChatSessionMessage.findOneAndUpdate(
     {
       ...rowFilter(row),
@@ -344,7 +347,8 @@ export async function clearArchivedConsents(
   const filter = { ...rowFilter(row), labelHistory: { $elemMatch: shared } };
   // Nothing archived is shared, as on every answer never shared at an earlier version: no stamp is taken for nothing.
   if ((await ChatSessionMessage.countDocuments(filter)) === 0) return [];
-  const changeRev = await reserveChangeRev(row.sessionId, tx);
+  const changeRev = await reserveChangeRev(row, tx);
+  if (changeRev === null) return [];
   const before = await ChatSessionMessage.findOneAndUpdate(
     filter,
     {
