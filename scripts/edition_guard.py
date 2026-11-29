@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import fnmatch
+import math
 import posixpath
 import re
 import subprocess
@@ -179,12 +181,12 @@ def _spread_keywords(keywords: Sequence[ast.keyword]) -> list[tuple[str | None, 
 
 # Limit, on purpose: the guard reads names built from constants, and nothing else. In Python that is the class the
 # whitelist below admits: str, bytes, int, bool and None constants (ints up to _FOLD_LIMIT); + - * % // (not **);
-# unary operators; tuples, lists, sets and dicts; starred spreads; subscripts and slices; f-strings; ``chr``/``ord``
-# of a bounded int; and the pure str/bytes methods in _PURE_METHODS.
-# A name with no run-time part (no variable, no call but a method of a constant or ``chr``/``ord``, no attribute but
-# a method) that this whitelist cannot fold (outside it, refused for safety, or too large) fails as unjudgeable: such a
-# name must be a plain string literal. Only a name with a run-time part is left unread: the guard checks its constant
-# start, and review catches the rest.
+# unary operators; tuples, lists, sets and dicts; starred spreads; subscripts and slices (``slice(...)`` written out
+# included); f-strings; ``chr``/``ord`` of a bounded int; and the pure str/bytes methods in _PURE_METHODS.
+# A run-time part is a reference to a variable: a name that is not a language builtin, nor bound inside the name by a
+# lambda, a comprehension or ``:=``. A name with no run-time part that this whitelist cannot fold (another builtin, a
+# lambda, ``:=``, something refused for safety or too large) fails as unjudgeable: such a name must be a plain string
+# literal. Only a name with a run-time part is left unread: the guard checks its constant start, and review the rest.
 UNJUDGEABLE = "<an import name built only from constants>"
 UNJUDGEABLE_ERROR = "an import name built only from constants must be a plain string literal"
 _FOLD_LIMIT = 4096
@@ -323,6 +325,12 @@ def _fold(node: ast.expr) -> object:
     elif isinstance(node, ast.Subscript):
         target = hole(node.value)
         index = node.slice
+        if (  # ``slice(a, b, c)`` written out is the slice ``a:b:c``
+            isinstance(index, ast.Call) and isinstance(index.func, ast.Name) and index.func.id == "slice"
+            and 1 <= len(index.args) <= 3 and not index.keywords and not any(isinstance(a, ast.Starred) for a in index.args)
+        ):
+            bounds = [None if isinstance(a, ast.Constant) and a.value is None else a for a in index.args]
+            index = ast.Slice(*(bounds if len(bounds) > 1 else [None, bounds[0]]))
         if isinstance(index, ast.Slice):
             parts = (index.lower, index.upper, index.step)
             index = ast.Slice(*(None if p is None else hole(p) for p in parts))
@@ -372,28 +380,27 @@ def _literal_name(node: ast.expr | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
-_CONSTANT_PARTS = (
-    ast.Constant, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Tuple, ast.List, ast.Set, ast.Dict,
-    ast.Starred, ast.Subscript, ast.Slice, ast.JoinedStr, ast.FormattedValue, ast.keyword, ast.operator, ast.unaryop,
-    ast.boolop, ast.cmpop, ast.expr_context,
-)
+# Language builtins (``str``, ``bytes``, ``slice``, ``chr``, ...): a reference to one is not a run-time value.
+_PYTHON_BUILTINS = frozenset(name for name in dir(builtins) if not name.startswith("_"))
 
 
 def _constant_only(node: ast.expr | None) -> bool:
-    """Whether ``node`` has no run-time part: no variable, no call but a method of a constant or ``chr``/``ord``, and
-    no attribute but a method. Such a name can be judged without running anything, so one the fold cannot read fails."""
+    """Whether ``node`` has no run-time part: no reference to a variable. A builtin, a name a lambda, comprehension
+    or ``:=`` inside it binds, attributes and calls of those, and every literal and operator are not run-time values.
+    Such a name can be judged without running anything, so one the fold cannot read fails."""
     if node is None:
         return False
-    called: set[int] = set()
-    for part in ast.walk(node):  # breadth first: a call comes before its callee
-        if isinstance(part, ast.Call):
-            if not (isinstance(part.func, ast.Attribute) or isinstance(part.func, ast.Name) and part.func.id in _PURE_BUILTINS):
-                return False
-            called.add(id(part.func))
-        elif isinstance(part, (ast.Attribute, ast.Name)):
-            if id(part) not in called:
-                return False
-        elif not isinstance(part, _CONSTANT_PARTS):
+    bound: set[str] = set()
+    for part in ast.walk(node):
+        if isinstance(part, (ast.NamedExpr, ast.comprehension)):
+            bound |= {n.id for n in ast.walk(part.target) if isinstance(n, ast.Name)}
+        elif isinstance(part, ast.Lambda):
+            given = part.args
+            bound |= {a.arg for a in (*given.posonlyargs, *given.args, *given.kwonlyargs, given.vararg, given.kwarg) if a}
+    for part in ast.walk(node):
+        if isinstance(part, ast.Name) and part.id not in bound and part.id not in _PYTHON_BUILTINS:
+            return False
+        if isinstance(part, (ast.Await, ast.Yield, ast.YieldFrom)):
             return False
     return True
 
@@ -541,14 +548,17 @@ def _open_script_import(path: str, text: str) -> bool:
 
 # Limit, on purpose, for scripts: a specifier is read when it is a constant of this subset, and nothing else. String
 # and array literals; template literals whose substitutions are in the subset; ``String.raw`` with no substitutions;
-# integers (repeat counts, indexes and slice bounds, up to _FOLD_LIMIT); ``+``; ``...`` of a constant array or string
+# integers (repeat counts, indexes and slice bounds, up to _FOLD_LIMIT); ``+``, and ``-``, ``*``, ``%`` and an exact
+# ``/`` of integers; ``...`` of a constant array or string
 # inside an array or a call; an index of a constant array or string; and the methods ``concat``, ``join`` (also tagged
 # with a plain template), ``slice`` on arrays and strings, and ``repeat``, ``substring``, ``replace``/``replaceAll``
 # with string arguments, ``toLowerCase``, ``toUpperCase`` and ``trim`` on strings. Any layout, brackets, comments and
 # escapes. Numbers may be written in hex, octal, binary or with a zero fraction; only integral values are read.
-# A ``require(...)``/``import(...)`` argument with no run-time part (only literals, operators and method calls on them)
-# that this subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. Only a specifier
-# with a run-time part (a variable, another API or builtin) is left to review.
+# A run-time part is a reference to a variable: a name that is not a property or method, an object key, a literal word
+# (``true``, ``null``, ...) or one of the standard globals in _SCRIPT_GLOBALS. A ``require(...)``/``import(...)``
+# argument with no run-time part (literals, regular expressions, operators, globals and method calls on them) that this
+# subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. An argument with no literal
+# at all (``require()`` in prose) is not judged. Only a specifier with a run-time part is left to review.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
 _SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
 
@@ -777,13 +787,34 @@ def _script_term(source: str, i: int) -> tuple[object, int]:
     return value, i
 
 
-def _script_expr(source: str, i: int) -> tuple[object, int]:
-    """Terms joined by ``+``: integers add, anything else concatenates as strings."""
+def _script_product(source: str, i: int) -> tuple[object, int]:
+    """Terms joined by ``*``, ``/`` and ``%``: integers only, and a division only when it is exact."""
     value, i = _script_term(source, i)
-    while i < len(source) and source[i] == "+" and not source.startswith("++", i):
+    while i < len(source) and source[i] in "*/%" and not source.startswith(("**", "*=", "/=", "%="), i):
+        op = source[i]
         right, i = _script_term(source, i + 1)
-        both = isinstance(value, int) and isinstance(right, int)
-        value = _js_bounded(value + right if both else _js_string(value) + _js_string(right))
+        if not (type(value) is int and type(right) is int) or (op != "*" and right == 0):
+            raise _NotConstant
+        if op == "/" and value % right:
+            raise _NotConstant
+        # JavaScript's % keeps the dividend's sign; an exact / is the integer quotient.
+        value = _js_bounded(value * right if op == "*" else value // right if op == "/" else int(math.fmod(value, right)))
+    return value, i
+
+
+def _script_expr(source: str, i: int) -> tuple[object, int]:
+    """Products joined by ``+`` and ``-``: integers add and subtract, anything else concatenates as strings."""
+    value, i = _script_product(source, i)
+    while i < len(source) and source[i] in "+-" and not source.startswith(("++", "--", "+=", "-="), i):
+        op = source[i]
+        right, i = _script_product(source, i + 1)
+        both = type(value) is int and type(right) is int
+        if op == "-":
+            if not both:
+                raise _NotConstant
+            value = _js_bounded(value - right)
+        else:
+            value = _js_bounded(value + right if both else _js_string(value) + _js_string(right))
     return value, i
 
 
@@ -805,26 +836,33 @@ def _script_constant(source: str, i: int) -> tuple[str, int] | None:
 
 
 _SCRIPT_LITERAL_WORDS = frozenset({"true", "false", "null", "undefined", "NaN", "Infinity"})
+# Standard globals: a reference to one is not a run-time value.
+_SCRIPT_GLOBALS = frozenset({
+    "String", "Number", "Array", "Object", "JSON", "Math", "decodeURIComponent", "encodeURIComponent", "decodeURI",
+    "encodeURI", "escape", "unescape", "atob", "btoa", "Buffer", "RegExp",
+})
 _SCRIPT_CLOSERS = {"(": ")", "[": "]", "{": "}"}
+_SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[A-Za-z]*")
 
 
 def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     """Whether the argument at ``source[i:]`` (just inside an import call's parenthesis, up to its first top-level
-    comma or the closing parenthesis) uses a run-time value: a name that is not a method or property after ``.``,
-    ``String.raw`` or a literal word, and where the argument ends. Anything it cannot read to the end, and an argument
-    with no literal in it (``require()``, ``import(...)`` in prose, a method named ``import()``), counts as run-time,
-    so it is never failed."""
+    comma or the closing parenthesis) uses a run-time value, and where the argument ends. A run-time value is a
+    reference to a variable: a name that is not a property or method after ``.``, an object key, a literal word or
+    one of ``_SCRIPT_GLOBALS``. Anything it cannot read to the end, and an argument with no literal in it
+    (``require()``, ``import(...)`` in prose, a method named ``import()``), counts as run-time, so it is never failed."""
     closers: list[str] = []  # brackets and template substitutions still open; "`" resumes a template at its "}"
     in_template = False
     after_dot = False
-    literal = False  # a string, template, number or array: something constant to judge
+    after_value = False  # the last token ends a value, so a "/" divides rather than starting a regular expression
+    literal = False  # a string, template, number, array or regular expression: something constant to judge
     while i < len(source):
         char = source[i]
         if in_template:
             if char == "\\":
                 i += 2
             elif char == "`":
-                in_template, i = False, i + 1
+                in_template, i, after_value = False, i + 1, True
             elif source.startswith("${", i):
                 closers.append("`")
                 in_template, i = False, i + 2
@@ -834,40 +872,46 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
         if char.isspace() or source.startswith(("//", "/*"), i):
             i = _gap(source, i) if _gap(source, i) > i else i + 1
             continue
+        value = False
         if char in "'\"":
             i += 1
             while i < len(source) and source[i] != char and source[i] != "\n":
                 i += 2 if source[i] == "\\" else 1
-            i, after_dot, literal = i + 1, False, True
+            i, literal, value = i + 1, True, True
         elif char == "`":
-            in_template, i, after_dot, literal = True, i + 1, False, True
+            in_template, i, literal = True, i + 1, True
+        elif char == "/" and not after_value:
+            regex = _SCRIPT_REGEX.match(source, i)
+            if regex is None:
+                return True, i
+            i, literal, value = regex.end(), True, True
         elif char in _SCRIPT_CLOSERS:
             closers.append(_SCRIPT_CLOSERS[char])
-            i, after_dot, literal = i + 1, False, literal or char == "["
+            i, literal = i + 1, literal or char == "["
         elif char in ")]}":
             if not closers:  # the call's own parenthesis: the argument ended without a run-time part, if it had any
                 return not literal, i
             if closers.pop() == "`":
                 in_template = True
-            i, after_dot = i + 1, False
+            i, value = i + 1, True
         elif char in ",;" and not closers:
             return not literal, i
         elif source.startswith("...", i):
-            i, after_dot = i + 3, False
+            i += 3
         elif char == ".":
-            i, after_dot = i + 1, True
+            i, after_dot, after_value = i + 1, True, False
+            continue
         elif (word := _SCRIPT_NAME.match(source, i)) is not None:
-            raw = word.group() == "String" and _STRING_RAW.match(source, i)
-            if not (after_dot or raw or word.group() in _SCRIPT_LITERAL_WORDS):
+            name, end = word.group(), word.end()
+            key = closers[-1:] == ["}"] and source.startswith(":", _gap(source, end))
+            if not (after_dot or key or name in _SCRIPT_LITERAL_WORDS or name in _SCRIPT_GLOBALS):
                 return True, i
-            plain = bool(raw) or not after_dot and word.group() in _SCRIPT_LITERAL_WORDS
-            i, after_dot, literal = (raw.end() - 1 if raw else word.end()), False, literal or plain
+            i, literal, value = end, literal or (not after_dot and name in _SCRIPT_LITERAL_WORDS), True
         elif char.isdigit():
-            i, after_dot, literal = _SCRIPT_NUMBER_TOKEN.match(source, i).end(), False, True
-        elif char == "/" :
-            return True, i  # a regular expression or a division: not read here
+            i, literal, value = _SCRIPT_NUMBER_TOKEN.match(source, i).end(), True, True
         else:
-            i, after_dot = i + 1, False
+            i += 1
+        after_dot, after_value = False, value
     return True, i
 
 
