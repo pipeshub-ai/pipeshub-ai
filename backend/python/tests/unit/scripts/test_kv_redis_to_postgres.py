@@ -275,3 +275,20 @@ async def test_by_default_no_entry_is_copied_for_an_org(redis) -> None:
     dst = OrgRecordingPg()
     await copy_kv(_src(redis), dst)
     assert set().union(*dst.orgs.values()) == {None}
+
+
+async def test_the_keys_only_postgres_holds_come_from_the_editions_listing(redis, monkeypatch) -> None:
+    dst = FakePg({"/services/removed": b"stale", "scope/services/stale": b"stale"})
+    assert await edition.kv_list_keys(dst, "/") == ["/services/removed"]  # the default: the store's own listing
+    out = await copy_kv(_src(redis), dst, overwrite=True)
+    assert "scope/services/stale" in dst.rows and out["different_after"] == 0  # not listed, so not compared
+
+    async def listing(store, directory) -> list[str]:  # a build that lists keys per scope
+        return [*await store.list_keys_in_directory(directory), *await store.list_keys_in_directory("scope/")]
+
+    monkeypatch.setattr(edition, "kv_list_keys", listing)
+    dst.rows["/services/removed"] = b"stale"
+    out = await copy_kv(_src(redis), dst)
+    assert out["conflicts"] == ["/services/removed", "scope/services/stale"]
+    out = await copy_kv(_src(redis), dst, overwrite=True)
+    assert "scope/services/stale" not in dst.rows and out["different_after"] == 0
