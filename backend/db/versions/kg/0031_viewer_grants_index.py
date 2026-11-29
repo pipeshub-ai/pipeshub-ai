@@ -1,4 +1,5 @@
-"""kg: an index of kg.scope_members by principal, then connector, so a viewer's grants in the connectors they may see are read from the index alone"""
+"""kg: an index of kg.scope_members by principal, then connector, so a viewer's grants in the connectors they may see are read from the index alone, and the statistics
+that let the planner choose it"""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 
@@ -6,7 +7,7 @@ revision = "kg_0031"
 down_revision = "kg_0030"
 branch_labels = None
 depends_on = None
-older_code_compatible = "adds an index only; an index changes no answer"
+older_code_compatible = "adds an index and a statistics object only; neither changes an answer"
 
 # kg.viewer_grants (kh_listing.VIEWER_GRANTS) reads each principal of the viewer's closure, keeps the gated connectors' grants and tests gtype. By the primary key
 # (org, principal, node, gtype) it read every grant of the principal in every connector and fetched each heap row for its app_sk. Here the gated connectors are
@@ -14,14 +15,20 @@ older_code_compatible = "adds an index only; an index changes no answer"
 ONLINE_INDEXES = [
     {"table": "kg.scope_members", "name": "scope_members_viewer", "cols": "org_id, principal_sk, app_sk, node_sk, gtype", "where": "gtype <> '@uar'"},
 ]
+# A principal and a connector each belong to one organisation. Taken as independent, org_id = $1 AND principal_sk = x is estimated at about one row on a database of
+# many organisations, so the primary key's range of a principal looks as cheap as the index above and wins (its heap fetches look free), or the connector's range
+# (scope_members_by_app) does. The dependencies let the planner see a principal's real share of rows. ANALYZE fills them: kg_stats.TABLES lists the table.
+STATISTICS = "CREATE STATISTICS IF NOT EXISTS kg.scope_members_keys (dependencies) ON org_id, principal_sk, app_sk FROM kg.scope_members"
 
 
 def upgrade():
     # db.migrate builds ONLINE_INDEXES before this transaction without blocking writers; here they are found valid (a new install builds them, empty)
     for ix in ONLINE_INDEXES:
         ensure_partitioned_index(op.get_bind(), **ix, blocking=True)
+    op.execute(STATISTICS)
 
 
 def downgrade():
+    op.execute("DROP STATISTICS IF EXISTS kg.scope_members_keys")
     for ix in ONLINE_INDEXES:
         op.execute(f"DROP INDEX IF EXISTS kg.{ix['name']}")

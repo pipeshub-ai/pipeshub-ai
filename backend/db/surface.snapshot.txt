@@ -5399,6 +5399,7 @@ schemaacl retrieval pipeshub_query USAGE grantable=false
 schemaacl retrieval pipeshub_restore USAGE grantable=false
 schemaacl retrieval pipeshub_vetted_retrieval USAGE grantable=false
 settings admins= extensions=plpgsql,vector,pg_trgm,pg_textsearch,btree_gin,pg_search,pg_stat_statements services=pipeshub_node,pipeshub_connectors,pipeshub_indexing,pipeshub_query,pipeshub_kv
+statistics kg.scope_members_keys on kg.scope_members owner=pipeshub_owner def=e858b7a2317fad46c9c2d296b66ae384
 sysfuncs@17 count=3330 md5=4ffc20628a8498ed9cac0aa6b3560b9e
 sysfuncs@17 count=3331 md5=787de60ec3a94cbcff93270564d6660f
 sysfuncs@18 count=3413 md5=e1d09e84fd442d7baa0c82daf2e7df8a

@@ -346,7 +346,8 @@ async def test_the_grant_blocks_a_browse_reads_grow_by_a_fraction_of_a_block_per
 
 async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg_db, monkeypatch) -> None:
     """u1 holds 1,000 grants in app3, a connector u1 is not gated into. The kg grant read seeks each principal's grants in the gated connectors only (an index condition on
-    principal_sk and app_sk): by the primary key it read every grant of the principal and each one's heap row for its connector, by connector every grant of the connector."""
+    principal_sk and app_sk): by the primary key it read every grant of the principal and each one's heap row for its connector, by connector every grant of the connector.
+    The database holds many organisations (the other tests'): the statistics of kg_0031 keep the planner from taking a principal for a row or two there."""
     from tests.support import plan_gate
     real = uow.Tx.fetch
     plans: list[Any] = []
@@ -369,5 +370,7 @@ async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg
         page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=gate["grantee_ids"], gated_app_ids=gate["gated_app_ids"], granted_ids=None,
                                                            user_key="u1", limit=50, flatten=False, start_id="app1", start_type="app")
     assert [r["id"] for r in page["rows"]] == ["L1"] and plans
+    scans = plan_gate.scans(plans[0], "scope_members")
     unkeyed = plan_gate.unkeyed(plans[0], "scope_members", r"principal_sk = .*app_sk = ")
-    assert not unkeyed, unkeyed
+    assert scans and not unkeyed, unkeyed
+    assert not [s.get("Filter") for s in scans if "app_sk = ANY" in s.get("Filter", "")]      # no grant of another connector read, then dropped
