@@ -263,7 +263,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": "true with --enable-engines, false with --disable-engines (with PIPESHUB_ENGINES); otherwise not written, so the default holds"
+        "installSh": "with PIPESHUB_ENGINES, only when engines are asked for (the wizard's yes, PIPESHUB_ENGINES=on, --enable-engines) or turned off: false until they are ready, true once the images are built and the sandbox broker is healthy (after the launch, or at once when the move to the broker already saw it healthy); stays false if the sandbox is not the broker, the images fail or the broker never gets healthy; false with --disable-engines, or when the wizard says no or cannot run them on an install that ran them; an install that never asks for engines writes nothing (the default, false)"
       },
       "parser": "env_flag"
     },
