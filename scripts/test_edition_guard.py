@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 import tempfile
@@ -260,6 +261,25 @@ class PythonImportsAreParsed(unittest.TestCase):
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join(*[[\"app\", \"ee\", \"harness\"]]))")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(\".\".join([*[\"app\", \"ee\"], \"harness\"]))")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module((\"app.\" * 1) + \"ee.\" + name)")),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("%s" % (*["app.ee.harness"],))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.%s" % (*["harness"],))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module((2 - 1) * "app.ee." + "harness")')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee." * (1 * 1) + "harness")')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module(("app." * (0 + 1)) + "ee.harness")')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.xarness".replace("x", "h"))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module(" app.ee.harness ".strip())')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("APP.EE.HARNESS".lower())')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.harness".upper().lower())')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module(b"app.ee.harness".decode())')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module(["app.ee.harness"][0])')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("x.app.ee.harness"[2:])')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.harness.py".removesuffix(".py"))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("App.Ee.Harness".casefold())')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app/ee/harness".split("/")[0] + ".ee.harness")')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module(".".join("app ee harness".split()))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.harness".encode().decode("utf-8"))')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.%s" % {"n": "harness"}["n"])')),
+            ("backend/python/app/x.py", ("import importlib", 'm = importlib.import_module("app.ee.harness"[-14:])')),
             # f-string format specs and conversions of constants.
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"{'app.ee.harness':s}\")")),
             ("backend/python/app/x.py", ("import importlib", "m = importlib.import_module(f\"app.ee.{'harness'!s:>{7}}\")")),
@@ -276,6 +296,44 @@ class PythonImportsAreParsed(unittest.TestCase):
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(len(self._errors(path, *lines)), 1, lines)
+
+    def test_the_whitelist_refuses_what_is_not_a_constant_operation(self) -> None:
+        """A name, any other call, an attribute, ``**``, a comprehension and a float are refused before anything is
+        evaluated: ``eval`` is never reached."""
+
+        class Evaluated(BaseException):  # not an Exception, so the fold cannot swallow it
+            pass
+
+        for source in ("name", "open(\"app.ee.harness\").read()", "getattr(\"a\", \"upper\")()",
+                       "\"app.ee.harness\".__class__", "2 ** 3", "\"app.ee.harness\" if flag else \"x\"",
+                       "[x for x in \"ab\"]", "\"app\".format(**options)", "(lambda: \"app.ee.harness\")()",
+                       "__import__(\"os\").system(\"true\")", "\"app.ee.harness\".__add__(\"\")", "1.5"):
+            with self.subTest(source=source):
+                node = ast.parse(source, mode="eval").body
+                with mock.patch.object(edition_guard, "eval", create=True, side_effect=Evaluated):
+                    self.assertIsNone(edition_guard._literal_name(node))
+
+    def test_the_whitelist_refuses_values_too_large_to_name_a_module(self) -> None:
+        for source in ("\"a\" * 4096 * 4096", "\"%999999999s\" % \"a\"", "\"{:>999999999}\".format(\"a\")",
+                       "f\"{'a':>999999999}\"", "\"{0.__class__}\".format(\"a\")", "\"{:{}}\".format(\"a\", \"99999999\")",
+                       "\"x\".join([\"a\" * 4096] * 4096)", "\"ab\".replace(\"\", \"c\" * 4096)",
+                       "f\"{['a' * 4096] * 4096}\"", "\"x\".encode(\"rot13\")", "\"a\".center(5000)", "4096 * 4096"):
+            with self.subTest(source=source):
+                self.assertIsNone(edition_guard._literal_name(ast.parse(source, mode="eval").body))
+
+    def test_the_whitelist_evaluates_with_no_builtins(self) -> None:
+        calls = []
+        real = eval
+
+        def spy(code, scope, names):
+            calls.append(scope)
+            return real(code, scope, names)
+
+        with mock.patch.object(edition_guard, "eval", create=True, side_effect=spy):
+            node = ast.parse("\"app.ee.%s\" % \"harness\".upper().lower()", mode="eval").body
+            self.assertEqual(edition_guard._literal_name(node), "app.ee.harness")
+        self.assertTrue(calls)
+        self.assertTrue(all(scope == {"__builtins__": {}} for scope in calls))
 
     def test_a_relative_import_module_against_this_package_passes_in_shared_code(self) -> None:
         lines = ("import importlib", "m = importlib.import_module(\".models\", __package__)")
@@ -355,6 +413,27 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             (self.BRIDGE, ("const m = require('\\56\\56/billing/secret');",)),
             (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join('',));",)),
             (self.BRIDGE, ("const m = require(['../', 'billing/secret'].join(",  "  '', // no separator", "));")),
+            # The documented subset (see the limit comment above _SCRIPT_IMPORT_KEYWORD).
+            (self.BRIDGE, ("require([].concat(...['../', 'billing/secret']).join(''));",)),
+            (self.BRIDGE, ("require('..'.concat(...['/billing/secret']));",)),
+            (self.BRIDGE, ("require('..'.concat(...'/billing/secret'));",)),
+            (self.BRIDGE, ("require(''.concat(['../billing/secret']));",)),
+            (self.BRIDGE, ("require('..'.repeat(1).concat('/billing/secret'));",)),
+            (self.BRIDGE, ("require(['../billing/secret'][0]);",)),
+            (self.BRIDGE, ("require(['../', 'billing/secret'].join``);",)),
+            (self.BRIDGE, ('require(String.raw`../billing/secret`);',)),
+            (self.BRIDGE, ("require(`../billing/${['secret'][0]}`);",)),
+            (self.BRIDGE, ("require('x../billing/secret'.slice(1));",)),
+            (self.BRIDGE, ("require(['x', '../', 'billing/secret'].slice(1).join(''));",)),
+            (self.BRIDGE, ("require('x../billing/secret'.substring(1));",)),
+            (self.BRIDGE, ("require('./x/billing/secret'.replace('./x/', '../'));",)),
+            (self.BRIDGE, ("require('xx/billing/secret'.replaceAll('x', '.'));",)),
+            (self.BRIDGE, ("require('..'.toLowerCase() + '/billing/secret');",)),
+            (self.BRIDGE, ("require('..'.toUpperCase().toLowerCase() + '/billing/secret');",)),
+            (self.BRIDGE, ("require('  ../billing/secret  '.trim());",)),
+            (self.BRIDGE, ("require(`../${'billing/secret'.toUpperCase().toLowerCase()}`);",)),
+            (self.BRIDGE, ("require('..'[0] + './billing/secret');",)),
+            (self.BRIDGE, ("require(('..'.repeat(2).slice(0, 2)) + '/billing/secret', { paths: [here] });",)),
             # Spreads inside an array, and .concat of constants on strings and arrays.
             (self.BRIDGE, ("const m = require([...['../', 'billing/secret']].join(''));",)),
             (self.BRIDGE, ("const m = require(['../', ...['billing/secret']].join(''));",)),
@@ -381,6 +460,13 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("const m = require('./'.concat('license-codec'));",),
             ("const m = require([...['./license-', 'codec']].join(''));",),
             ("const m = require('./license-codec', { paths: [here] });",),
+            ("const m = require('./LICENSE-CODEC'.toLowerCase());",),
+            ("const m = require(`./${['license-codec'][0]}`);",),
+            # Outside the subset: a run-time value or another API is left to review.
+            ("const m = require('../billing/'.concat(name));",),
+            ("const m = require(path.join('..', 'billing', 'secret'));",),
+            ("const m = require('a'.repeat(5000));",),
+            ("import { x } from './license-codec'", "[1, 2].forEach(run);"),
         ):
             with self.subTest(lines=lines):
                 self.assertEqual(edition_guard.check([], diff(self.BRIDGE, *lines)).errors, [], lines)
