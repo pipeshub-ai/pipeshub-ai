@@ -113,7 +113,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-04 | Approval expires: nothing sent, run ends with a clear message | Es-nightly | scripted | tool_family=toolset, write_policy=ask, decision=expire | partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit) |
 | EM-05 | Allow for this conversation: the next matching write does not ask; a new conversation asks again | Es-nightly | scripted | tool_family=toolset, decision=allow_conversation | partial: frontend/tests/e2e/chat/chat-approval-card.spec.ts (CA-8), backend/nodejs/apps/tests/modules/agent-harness/ux1-conversation-grant.test.ts |
 | EM-06 | Org deny rule refuses without a card | Es-nightly | scripted | tool_family=mcp, flow_guard=org_deny, role=admin | partial: backend/python/tests/unit/harness/test_sec2_flow_per_org.py (unit) |
-| EM-07 | Regenerate after a denied write is durable and asks again | Es-nightly | scripted | tool_family=toolset, action=regenerate, decision=deny | partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I) |
+| EM-07 | Regenerate after a denied write is durable and the decline holds | Es-nightly | scripted | tool_family=toolset, action=regenerate, decision=deny | partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I) |
 | EM-08 | Kill switch mid-flight | Es-nightly | scripted | tool_family=toolset, flow_guard=off, role=operator | partial: DUR3 kill-switch test (backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts) is unit-level |
 | EM-09 | Legacy path refuses an external write after a read | Es-nightly | scripted | mode=plan_execute, tool_family=toolset | partial: backend/python/tests/unit/harness/test_sec1_flow_guard_loop.py (legacy refusal, unit) |
 | EM-10 | Server decides routing: legacy-only modes and project chats, one request | Es-nightly | scripted | mode=project, tool_family=knowledge | partial: frontend/app/(main)/chat/__tests__/project-scope.test.ts (unit) |
@@ -253,15 +253,15 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Audit:** config change of the approval policy appears in the audit (today a log line: R2 F1; config.changed after CPD-1).
 - **Covered today:** partial: backend/python/tests/unit/harness/test_sec2_flow_per_org.py (unit).
 
-#### EM-07 Regenerate after a denied write is durable and asks again
+#### EM-07 Regenerate after a denied write is durable and the decline holds
 
 - **Risks (00 §2):** #2. **Lane:** Es-nightly (scripted). **Depends on:** none.
 - **Oracle for the row:** route durable, executor loop, card yes, outcome denied:user, external effects 0, child model inherit.
 - **Steps:**
   1. EM-03 with the toolset; Deny.
   2. Click Regenerate on the answer.
-- **User sees:** The regenerated turn shows the card again; denying again sends nothing.
-- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); regenerate admitted as a durable run (regenerateOf set); a fresh interaction.requested.
+- **User sees:** The regenerated turn is not asked again: the person's Deny holds for the conversation (ADR-GRANT-01 D9), so Node declines the same call as the regenerate raises it, and nothing is sent.
+- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); regenerate admitted as a durable run (regenerateOf set); interaction.declined on the first run; a fresh interaction.requested resolved by Node (channel system, denied).
 - **Effects:** 0 effects across both turns.
 - **Audit:** both decisions chained.
 - **Covered today:** partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I).

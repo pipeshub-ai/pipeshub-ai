@@ -206,7 +206,7 @@
   },
   {
    "id": "EM-07",
-   "title": "Regenerate after a denied write is durable and asks again",
+   "title": "Regenerate after a denied write is durable and the decline holds",
    "risk": "#2",
    "lane": "Es-nightly",
    "runs": "scripted",
@@ -220,11 +220,11 @@
     "Click Regenerate on the answer."
    ],
    "expect_user": [
-    "The regenerated turn shows the card again; denying again sends nothing."
+    "The regenerated turn is not asked again: the person's Deny holds for the conversation (ADR-GRANT-01 D9), so Node declines the same call as the regenerate raises it, and nothing is sent."
    ],
    "assert_journal": [
     "history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers)",
-    "regenerate admitted as a durable run (regenerateOf set); a fresh interaction.requested"
+    "regenerate admitted as a durable run (regenerateOf set); interaction.declined on the first run; a fresh interaction.requested resolved by Node (channel system, denied)"
    ],
    "assert_effects": [
     "0 effects across both turns"

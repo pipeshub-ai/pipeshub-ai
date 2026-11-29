@@ -124,9 +124,11 @@ class Driver:
             return self._scheduled(script)
         if self.plan.turn.action != "regenerate":
             return self._interactive(script)
-        # The first turn's held call is denied (04 EM-07), so it ends with an answer to regenerate; the row's own
+        # The first turn's held call is allowed once, so it ends with an answer to regenerate and leaves no decision
+        # that answers the regenerated turn's card: a person's Deny holds for the conversation, and Node declines the
+        # same call as the regenerate raises it (ADR-GRANT-01 D9), while Allow once grants nothing. The row's own
         # decision is the regenerated turn's.
-        first = self._interactive(script, decision="deny")
+        first = self._interactive(script, decision="allow_once")
         message = self._last_answer_id(first)
         self._reset_fakes()
         return self._regenerate(first, message)
