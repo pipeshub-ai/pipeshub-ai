@@ -70,11 +70,21 @@ def infrastructure(request: pytest.FixtureRequest):
 
 
 @pytest.fixture(scope="session")
-def fault_stack(broker: str, infrastructure: None, artifacts: Path):
+def broker_session(broker: str, infrastructure: None) -> str:
+    """One broker's session, begun with nothing another broker's session left in Redis (hints, streams, live frames).
+
+    Every Node of the session depends on it, so the flush comes before any of them provisions its KV documents:
+    flushed when the crash catalog's Node started, it wiped the worker credential of a degraded rig started earlier
+    in the session, and every later rig scenario's worker failed its claims (WorkerCredentialUnavailable)."""
+    stack.compose("exec", "-T", "redis", "redis-cli", "FLUSHALL")
+    return broker
+
+
+@pytest.fixture(scope="session")
+def fault_stack(broker_session: str, artifacts: Path):
+    broker = broker_session
     out = artifacts / broker
     out.mkdir(parents=True, exist_ok=True)
-    # Nothing another broker's session left in Redis (hints, streams, live frames) leaks into this one.
-    stack.compose("exec", "-T", "redis", "redis-cli", "FLUSHALL")
     env = stack.stack_env(broker, f"harness_fault_{broker}_{int(time.time())}")
     node_log = out / "node.log"
     node = stack.node_process(env, node_log)

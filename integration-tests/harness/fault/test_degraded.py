@@ -40,7 +40,8 @@ RECOVERS_WITHIN_S = 30
 
 
 @pytest.fixture(scope="session")
-def rig(broker: str, infrastructure: None, artifacts: Path) -> Iterator[Rig]:
+def rig(broker_session: str, artifacts: Path) -> Iterator[Rig]:
+    broker = broker_session
     out = artifacts / broker / "degraded"
     out.mkdir(parents=True, exist_ok=True)
     started = start_rig(broker, out)
