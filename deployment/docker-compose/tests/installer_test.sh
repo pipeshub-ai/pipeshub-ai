@@ -1525,8 +1525,9 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
     case "$*" in
       *" config --images qdrant"*) echo "${PINNED:-qdrant/qdrant:v1.20.2}" ;;
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
-      "ps -q --filter name="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
-      "ps -q --filter label="*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
+      "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
+      *"service=qdrant"*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
+      *"service=pipeshub-ai"*) [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
       *" stop pipeshub-ai qdrant"*) [[ -z "${STOP_FAILS:-}" ]]; return ;;
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
@@ -1550,7 +1551,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
-  run() { : >"$OPENED"; : >"$ORDER"; : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
+  run() { : >"$OPENED"; : >"$ORDER"; ${KEEP_ENV:-false} || : >"$ENV_FILE"; [[ -n "${2:-}" ]] && echo "QDRANT_STORAGE_VERSION=$2" >"$ENV_FILE"
           [[ -z "${OVERRIDE:-}" ]] || echo "PIPESHUB_QDRANT_STORAGE_VERSION=$OVERRIDE" >>"$ENV_FILE"
           if [[ -n "$1" ]]; then echo "$1" >"$RECORD"; else rm -f "$RECORD"; fi
           local finished="${3-$1}"
@@ -1639,11 +1640,24 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(STOP_FAILS=1; run 1.17.1 "")"
   check "a failed compose stop stops the install" "$out" "DIE Could not stop PipesHub and Qdrant"
   out="$(QDRANT_RUNNING=1; run 1.17.1 "")"
-  check "and so does a Qdrant still running after it" "$out" "DIE This project's Qdrant is still running"
+  check "and so does a Qdrant still running after it" "$out" "DIE Containers still running on qa_qdrant_storage"
   check_exact "before the volume is copied or opened" "$(grep -c '^open' "$ORDER" || true)" "0"
+  out="$(APP_RUNNING=1; run 1.17.1 "")"
+  check "and so does the app" "$out" "DIE Containers still running on qa_qdrant_storage"
 
   out="$(run "" "")"
-  check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,4p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|write .pipeshub-qdrant-opened 1.15.5|open 1.15.5|"
+  check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,3p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|open 1.15.5|"
+
+  # A walk that stops on its counts, its pre-walk copy restored (the copy holds what the volume held before the first
+  # step: the record written above and nothing else), and install.sh run again.
+  out="$(COUNTS_20="docs 1968"; run "" "")"
+  check "a walk that stops on its counts" "$out" "DIE Stopped before starting PipesHub"
+  check_exact "has not moved .env ahead of the volume" "$(grep -c '^QDRANT_STORAGE_VERSION=' "$ENV_FILE" || true)" "0"
+  out="$(KEEP_ENV=true; run 1.15.5 "" none)"
+  check_exact "the restored copy is walked again from its own record" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
+  echo "QDRANT_STORAGE_VERSION=1.20.2" >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run 1.15.5 "" none)"
+  check_exact "even when .env names the pinned release" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(OVERRIDE=1.18.3; run "" "")"
   check_exact "an unmarked volume walks from the release PIPESHUB_QDRANT_STORAGE_VERSION names" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
@@ -1659,7 +1673,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(run 1.17.1 "")"
   check_exact "a leftover probe is stopped before the volume is copied or opened" "$(head -1 "$ORDER")" "stop"
   out="$(PROBE_RUNNING=1; run 1.17.1 "")"
-  check "and one that will not stop stops the install" "$out" "DIE qa-qdrant-upgrade, left by an earlier run"
+  check "and a container still on the volume after it stops the install" "$out" "DIE Containers still running on qa_qdrant_storage"
   check_exact "before any step" "$(grep -c '^open' "$ORDER" || true)" "0"
 
   out="$(FAIL_REMOVE=1; run "" "")"

@@ -3190,20 +3190,24 @@ upgrade_qdrant_storage() {
   info "Stopping the app and Qdrant while the storage is upgraded..."
   "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
     || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-      --filter "label=com.docker.compose.service=qdrant" 2>/dev/null)" ]] \
-    || die "This project's Qdrant is still running after docker compose stop; stop it and run install.sh again. Nothing was changed."
-  # An interrupted run can leave its own probe running on the volume, which Compose does not manage; the copy below
-  # must be of a volume nothing has open.
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
+  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
+  # no running container of any project that mounts the volume.
   stop_qdrant_probe
-  [[ -z "$(docker ps -q --filter "name=^$(qdrant_probe_name)$" 2>/dev/null)" ]] \
-    || die "$(qdrant_probe_name), left by an earlier run, still has ${volume} open; stop it (docker rm -f $(qdrant_probe_name)) and run install.sh again."
+  local holders
+  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=qdrant"
+                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=pipeshub-ai"
+                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
+  [[ -z "${holders// /}" ]] \
+    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
 
-  # An unmarked volume gets its release (what this walk starts from) before it is copied, so the copy says what it
-  # holds: restored after a failed walk, it is not taken for the release .env has moved on to by then.
+  # An unmarked volume gets the release this walk starts from before it is copied, so the copy says what it holds and,
+  # restored, its own record wins over .env. Not as a finished open: that release may be a guess (1.15.5), so the walk
+  # opens it again first, here and after a restore.
   if [[ "$from_src" != "the volume's record" ]]; then
     qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
-      && qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$from" \
       || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
   fi
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
@@ -3230,7 +3234,7 @@ upgrade_qdrant_storage() {
       die "The copy of ${volume} failed; nothing was changed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
     fi
     success "Qdrant volume copied to ${backup}"
-    info "To restore it: stop Qdrant, empty ${volume}, untar the copy into it (it records ${from} itself)."
+    info "To restore it: stop Qdrant, empty ${volume}, untar the copy into it (it records ${from} itself), and run install.sh again."
   fi
 
   run_qdrant_step "$volume" "$from" \
@@ -3263,7 +3267,6 @@ upgrade_qdrant_storage() {
     fi
     after="$(qdrant_probe_counts)"
     stop_qdrant_probe
-    persist_env_var QDRANT_STORAGE_VERSION "$step"
     if [[ "$after" == "$before" ]]; then
       success "Qdrant storage opened by ${step}: $(printf '%s\n' "$after" | grep -c . || true) collections, point counts unchanged."
       continue
@@ -3281,6 +3284,9 @@ upgrade_qdrant_storage() {
   # Before PipesHub writes again: a record left behind would compare the next run's counts with these old ones.
   qdrant_volume_remove "$volume" "$image" "$QDRANT_BASELINE" \
     || die "Could not clear the upgrade's count record on ${volume} (the counts matched); run install.sh again to finish."
+  # Only now, with the pinned release's counts confirmed: .env must never be ahead of the volume (a copy restored after
+  # a failed walk carries its own, older, record).
+  persist_env_var QDRANT_STORAGE_VERSION "$target"
   [[ -z "$differed" ]] || success "Qdrant ${target} counts the same points as ${from}; ${differed% } differed only on the way."
 }
 
