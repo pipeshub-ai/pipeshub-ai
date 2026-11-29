@@ -3,7 +3,13 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
-import { Router, Response, NextFunction, Request } from 'express';
+import {
+  Router,
+  Response,
+  NextFunction,
+  Request,
+  RequestHandler,
+} from 'express';
 import { Container } from 'inversify';
 
 import { passport } from '../utils/passport.adapter';
@@ -672,7 +678,7 @@ export function createSamlConfigRouter(container: Container): Router {
  * settings routes. The edition boot calls it; nothing else knows SAML exists.
  */
 export function mountSaml(
-  app: { use: (path: string, router: Router) => unknown },
+  app: { use: (path: string, handler: RequestHandler) => unknown },
   container: Container,
 ): void {
   if (!container.isBound('SamlController')) {
@@ -691,12 +697,31 @@ export function mountSaml(
   if (!container.isBound('SamlDesktopHandoffService')) {
     container
       .bind<SamlDesktopHandoffService>('SamlDesktopHandoffService')
-      .toConstantValue(
-        new SamlDesktopHandoffService(container.get('RedisService')),
-      );
+      .toDynamicValue(
+        () => new SamlDesktopHandoffService(container.get('RedisService')),
+      )
+      .inSingletonScope();
   }
-  app.use('/api/v1/saml', createSamlRouter(container));
-  app.use('/api/v1/configurationManager', createSamlConfigRouter(container));
+  // Built on the first request, so mounting needs nothing from the container yet.
+  const lazy = (build: () => Router): RequestHandler => {
+    let router: Router | undefined;
+    return (req, res, next) => {
+      try {
+        router ??= build();
+        router(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    };
+  };
+  app.use(
+    '/api/v1/saml',
+    lazy(() => createSamlRouter(container)),
+  );
+  app.use(
+    '/api/v1/configurationManager',
+    lazy(() => createSamlConfigRouter(container)),
+  );
 }
 
 /** Loads the IdP settings saved before this start; a failure is logged, never thrown. */
@@ -707,8 +732,11 @@ export async function loadSamlStrategies(container: Container): Promise<void> {
       .get<SamlController>('SamlController')
       .updateSamlStrategiesWithCallback();
   } catch (error) {
-    container.get<Logger>('Logger').warn('Failed to load SAML strategies', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    Logger.getInstance({ service: 'SAML' }).warn(
+      'Failed to load SAML strategies',
+      {
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
   }
 }
