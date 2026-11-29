@@ -61,6 +61,12 @@ class LocalRepoConnector(FolderConnector):
 
     MAX_LINKS = 8  # a generation shares the inodes of the files it has in common with the next one and with the staging area (all server-made)
 
+    async def _load_config(self) -> None:
+        await super()._load_config()
+        # The pushed tree is what git lists, its .gitignore already applied by the client. Applying the mirror's own .gitignore again would prune a
+        # tracked file that a pattern still matches (git keeps tracking it), a file the push accepted and counted.
+        self.use_gitignore = False
+
     async def run_sync(self) -> None:
         """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root."""
         self._pinned: tuple[Path, Any] | None = None
@@ -100,7 +106,9 @@ class LocalRepoConnector(FolderConnector):
 
     def _root_identity(self) -> str:
         # The repository, not the generation: every commit is a new generation, and a changed identity would re-index every file.
-        return self._repo_dir
+        # The selection version is part of it: a change to what becomes a record (code_rule.SELECTION_VERSION) resets the manifest once, so rows
+        # cached as "left out" or with the old mime are decided again; without it a file the new rule keeps would stay out of an existing repository.
+        return f"{self._repo_dir}#selection{code_rule.SELECTION_VERSION}"
 
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """The shared rule (``code_rule.decide``) on the file as the sync reads it; a refusal is remembered with its reason."""

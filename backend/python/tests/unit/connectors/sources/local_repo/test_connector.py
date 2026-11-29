@@ -129,10 +129,11 @@ async def test_a_deleted_file_loses_its_record_and_a_rename_leaves_nothing_under
     assert "old/name.py" in env.graph.deleted and "old" in env.graph.deleted
 
 
-async def test_a_gitignore_that_was_pushed_is_honoured_at_index_time(env):
+async def test_a_gitignore_that_was_pushed_does_not_leave_out_what_the_client_sent(env):
+    # The client sends what git tracks (git keeps tracking a file a pattern matches), and the push and the commit counted it: the sync gives it a record too.
     push(env.repo, **{".gitignore": "secrets/\n*.local\n", "secrets/key.py": "K = 1\n", "a.local": "x\n", "app.py": "a = 1\n"})
     await env.c.run_sync()
-    assert sorted(env.graph.records) == [".gitignore", "app.py"]
+    assert sorted(env.graph.records) == [".gitignore", "a.local", "app.py", "secrets", "secrets/key.py"]
 
 
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
@@ -548,3 +549,38 @@ async def test_a_bundle_committed_under_dist_or_build_is_left_out_as_generated_a
     for rel in ("dist/index.js", "build/bundle.js", "lib/main.js"):
         assert type(recs.get(rel)).__name__ != "CodeFileRecord", rel
     assert type(recs["dist/tool.js"]).__name__ == "CodeFileRecord"
+
+
+async def test_a_tracked_file_that_the_mirrors_own_gitignore_matches_still_gets_a_record(env):
+    # The client applied .gitignore before it pushed: a file it sent is one git tracks, whatever a pattern says (git keeps tracking it).
+    push(env.repo, **{".gitignore": "build/\n*.tmp\n", "build/tool.py": "def f():\n    return 1\n", "keep.tmp": "x = 1\n", "app.py": "A = 1\n"})
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert type(recs.get("build/tool.py")).__name__ == "CodeFileRecord"
+    assert "keep.tmp" in recs
+
+
+async def test_a_repository_synced_under_an_older_selection_rule_is_decided_again_instead_of_keeping_its_cached_rows(env):
+    import json
+
+    push(env.repo, **{"bin/run.py": "def run():\n    return 1\n", "page.xml": "<a/>\n"})
+    await env.c.run_sync()
+    # Make the state an older rule left: both rows cached as "left out" (empty hash), no records, and the root as that version recorded it.
+    doc = env.c.record_sync_point.doc
+    rows = [[r[0], r[1], r[2], ""] for r in json.loads(doc["files"])]
+    doc["files"] = json.dumps(rows)
+    doc["root"] = env.c._repo_dir
+    env.graph.records.pop("bin/run.py", None)
+    env.graph.records.pop("page.xml", None)
+    await env.c.run_sync()
+    assert type(env.graph.records.get("bin/run.py")).__name__ == "CodeFileRecord"
+    assert "page.xml" in env.graph.records
+
+
+async def test_an_unchanged_repository_is_not_read_again_by_the_next_sync(env):
+    push(env.repo, **{"app.py": "A = 1\n"})
+    await env.c.run_sync()
+    root_before = env.c.record_sync_point.doc["root"]
+    with patch.object(env.c, "_inspect", side_effect=AssertionError("re-read an unchanged file")):
+        await env.c.run_sync()
+    assert env.c.record_sync_point.doc["root"] == root_before
