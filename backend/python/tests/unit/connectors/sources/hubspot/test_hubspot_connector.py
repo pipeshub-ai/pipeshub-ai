@@ -1,4 +1,4 @@
-"""HubSpot connector against a fake HubSpot data source: what a sync writes, and who may read it."""
+"""HubSpot personal connector against a fake HubSpot data source: what a sync writes, and for whom."""
 
 import json
 from datetime import datetime, timezone
@@ -132,11 +132,16 @@ class FakeHubSpot:
 
     def _search_objects(self, object_type: str, filter_groups: list, sorts: list, properties: list,
                         limit: int, after: str | None) -> HubSpotResponse:
-        condition = filter_groups[0]["filters"][0]
-        since = datetime.fromtimestamp(int(condition["value"]) / 1000, tz=timezone.utc)
-        # Like HubSpot: an object without the filtered property never matches.
+        def matches(props: dict, condition: dict) -> bool:
+            # Like HubSpot: an object without the filtered property never matches.
+            value = props.get(condition["propertyName"])
+            if condition["operator"] == "GTE":
+                since = datetime.fromtimestamp(int(condition["value"]) / 1000, tz=timezone.utc)
+                return bool(value) and datetime.fromisoformat(value) >= since
+            assert condition["operator"] == "IN"
+            return bool(set(str(value or "").split(";")) & set(condition["values"]))
         items = [o for o in self.objects[object_type]
-                 if (stamp := o["properties"].get(condition["propertyName"])) and datetime.fromisoformat(stamp) >= since]
+                 if any(all(matches(o["properties"], c) for c in group["filters"]) for group in filter_groups)]
         return self._page("search_objects", items, limit, after)
 
     def _batch_read_associations(self, from_type: str, to_type: str, ids: list[str]) -> HubSpotResponse:
@@ -185,14 +190,23 @@ def hubspot() -> FakeHubSpot:
     return FakeHubSpot()
 
 
-def _connector(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch, *, access: dict[str, list[str]] | None = None,
-               auth_type: str = "API_TOKEN") -> HubSpotConnector:
+def _connector(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch, *, creator: str | None = "admin@acme.com",
+               auth_type: str = "API_TOKEN", stored: set[str] | None = None) -> HubSpotConnector:
+    """``creator`` is the PipesHub email of whoever set the connector up; ``stored`` the records already synced."""
     processor = MagicMock()
     processor.org_id = "org-1"
-    for name in ("on_new_app_users", "on_new_user_groups", "on_new_record_groups", "on_new_records",
-                 "delete_record_by_external_id", "reindex_existing_records"):
+    for name in ("on_new_record_groups", "on_new_records", "delete_record_by_external_id", "reindex_existing_records"):
         setattr(processor, name, AsyncMock(return_value=None))
-    connector = HubSpotConnector(MagicMock(), processor, MagicMock(), AsyncMock(), CONNECTOR_ID, "team", "user-1")
+    stored = stored if stored is not None else set()
+    processor.get_record_by_external_id = AsyncMock(
+        side_effect=lambda connector_id, external_id, raise_on_error=False: MagicMock() if external_id in stored else None)
+    connector = HubSpotConnector(MagicMock(), processor, MagicMock(), AsyncMock(), CONNECTOR_ID, "personal", "user-1")
+
+    async def load_creator_email(raise_on_error: bool = False) -> None:
+        connector.creator_email = creator
+    connector._load_creator_email = AsyncMock(side_effect=load_creator_email)
+    connector.ensure_creator_user_app_relation = AsyncMock()
+    connector.withdraw_app_users_except_creator = AsyncMock()
 
     async def rebuild() -> None:
         connector._client = HubSpotClient.build_with_token("pat-secret", auth_type=auth_type, refresh_token="refresh-secret")
@@ -205,7 +219,6 @@ def _connector(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch, *, access:
     connector.notify = AsyncMock()
     filters = MagicMock()
     filters.is_enabled = MagicMock(side_effect=lambda key, default=True: default)
-    filters.get_value = MagicMock(side_effect=lambda key, default=None: (access or {}).get(key, default))
     monkeypatch.setattr(connector_module, "load_connector_filters", AsyncMock(return_value=(filters, None)))
     return connector
 
@@ -215,63 +228,151 @@ def _written(connector: HubSpotConnector) -> dict[str, tuple]:
     for call in connector.data_entities_processor.on_new_records.await_args_list:
         assert call.kwargs == {"replace_permissions": True}
         for record, permissions in call.args[0]:
-            out[record.external_record_id] = (record, sorted(p.external_id for p in permissions))
+            # Personal: no grants of its own, it inherits up to the App only the creator passes.
+            assert permissions == [] and record.inherit_permissions
+            out[record.external_record_id] = (record, permissions)
     return out
 
 
-def _groups(connector: HubSpotConnector) -> dict[str, list[str]]:
-    [call] = connector.data_entities_processor.on_new_user_groups.await_args_list
-    return {group.source_user_group_id: sorted(u.email for u in members) for group, members in call.args[0]}
+def _deleted(connector: HubSpotConnector) -> list[str]:
+    return [c.args[1] for c in connector.data_entities_processor.delete_record_by_external_id.await_args_list]
 
 
-async def test_first_sync_writes_users_groups_and_records(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_super_admin_gets_every_record_and_file(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
     connector = _connector(hubspot, monkeypatch)
 
     await connector.run_sync()
 
-    [users_call] = connector.data_entities_processor.on_new_app_users.await_args_list
-    assert sorted(u.email for u in users_call.args[0]) == ["admin@acme.com", "rep@acme.com", "teammate@acme.com"]
-    groups = _groups(connector)
-    assert {k: v for k, v in groups.items() if not k.startswith(("owner_", "all_")) or k == "all_users"} == {
-        "super_admins": ["admin@acme.com"],
-        "all_users": ["admin@acme.com", "rep@acme.com", "teammate@acme.com"],
-        "user_1": ["admin@acme.com"],
-        "user_2": ["rep@acme.com"],
-        "user_3": ["teammate@acme.com"],
-        "user_9": [],  # deactivated: rewritten empty so its grants lead nowhere
-        "team_t1": ["rep@acme.com", "teammate@acme.com"],
-    }
-    # Nobody was given "All" or "Team" access, so everyone counts as "Owned".
-    assert all(groups[f"all_{t}"] == [] for t in ("deals", "tickets", "tasks", "meetings"))
-    assert groups["owner_2_deals"] == ["rep@acme.com"]
-    assert groups["owner_9_tickets"] == []  # a deactivated owner's records stay readable to Super Admins only
-
+    connector.ensure_creator_user_app_relation.assert_awaited_once()
+    connector.withdraw_app_users_except_creator.assert_awaited_once()
+    connector.data_entities_processor.on_new_app_users.assert_not_called()
+    connector.data_entities_processor.on_new_user_groups.assert_not_called()
     written = _written(connector)
     assert set(written) == {"0-3:11", "0-3:12", "0-5:21", "file:7"}
-    deal, deal_grants = written["0-3:11"]
+    deal = written["0-3:11"][0]
     assert isinstance(deal, DealRecord) and deal.record_type == RecordType.DEAL
     assert (deal.record_name, deal.amount, deal.owner_id) == ("Fleet rollout", 48000.0, "2")
     assert deal.weburl == "https://app-eu1.hubspot.com/contacts/248/record/0-3/11"
-    assert deal.mime_type == MimeTypes.BLOCKS.value and deal.version == 0 and not deal.inherit_permissions
-    assert deal_grants == ["all_deals", "owner_2_deals", "super_admins"]
-    assert written["0-3:12"][1] == ["all_deals", "super_admins"]  # unassigned: no owner group
+    assert deal.mime_type == MimeTypes.BLOCKS.value and deal.version == 0
 
-    ticket, ticket_grants = written["0-5:21"]
+    ticket = written["0-5:21"][0]
     assert isinstance(ticket, TicketRecord) and ticket.record_type == RecordType.TICKET
-    assert ticket_grants == ["all_tickets", "owner_2_tickets", "super_admins", "user_3"]  # user 3: shared with
     assert (ticket.source_status, ticket.assignee_email) == ("New", "rep@acme.com")
     assert [r.external_record_id for r in ticket.related_external_records] == ["0-3:11"]
 
-    file_record, file_grants = written["file:7"]
+    file_record = written["file:7"][0]
     assert isinstance(file_record, FileRecord) and file_record.record_name == "spec.pdf"
-    assert file_record.mime_type == MimeTypes.PDF.value and file_grants == ["super_admins"]
+    assert file_record.mime_type == MimeTypes.PDF.value
 
     [groups_call] = connector.data_entities_processor.on_new_record_groups.await_args_list
     assert sorted(g.external_group_id for g, _ in groups_call.args[0]) == [
         "calls", "companies", "contacts", "deals", "emails", "files", "meetings", "notes", "products", "tasks", "tickets"]
-    # Everyone may browse a folder; records do not inherit from it.
-    assert all(sorted(p.external_id for p in grants) == ["all_users", "super_admins"] for _, grants in groups_call.args[0])
+    assert all(grants == [] and g.inherit_permissions for g, grants in groups_call.args[0])
+    assert connector.records_sync_point.store["identity"] == {
+        "user_id": "1", "owner_id": "102", "team_ids": [], "super_admin": True}
     assert connector.full_sync_coverage().complete
+
+
+def _shared_deals(hubspot: FakeHubSpot) -> None:
+    hubspot.objects["deals"] += [
+        _obj("13", dealname="Shared with rep", hubspot_owner_id="102", hs_shared_user_ids="3;2"),
+        _obj("14", dealname="Shared with West", hubspot_owner_id="102", hs_shared_team_ids="t9;t1"),
+        _obj("15", dealname="Admin's own", hubspot_owner_id="102"),
+    ]
+    hubspot.objects["products"] = [_obj("701", name="Tracker")]
+
+
+async def test_a_user_gets_what_they_own_or_is_shared_with_them_or_their_team(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _shared_deals(hubspot)
+    connector = _connector(hubspot, monkeypatch, creator="REP@acme.com")
+
+    await connector.run_sync()
+
+    # Owned (11), shared with the rep (13), shared with team West (14); not unassigned (12) or the admin's (15).
+    # Products have no owner, so everyone gets them; files are for Super Admins only.
+    assert set(_written(connector)) == {"0-3:11", "0-3:13", "0-3:14", "0-5:21", "0-7:701"}
+    [search] = [c for c in hubspot.calls if c[0] == "search_objects" and c[1] == ("deals",)]
+    assert [group["filters"][1] for group in search[2]["filter_groups"]] == [
+        {"propertyName": "hs_shared_user_ids", "operator": "IN", "values": ["2"]},
+        {"propertyName": "hubspot_owner_id", "operator": "IN", "values": ["101"]},
+        {"propertyName": "hs_shared_team_ids", "operator": "IN", "values": ["t1"]},
+    ]
+    assert not [c for c in hubspot.calls if c[0] == "search_files"]
+    assert _deleted(connector) == []
+
+
+async def test_a_record_that_stops_being_theirs_is_dropped(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"0-3:11"})
+    await connector.run_sync()
+    since = connector.records_sync_point.store["deals"]["lastModifiedMs"]
+    connector.data_entities_processor.on_new_records.reset_mock()
+    later = datetime.fromtimestamp(since / 1000 + 60, tz=timezone.utc)
+    hubspot.objects["deals"] = [_obj("11", updated=later, dealname="Fleet rollout", hubspot_owner_id="102"),
+                                _obj("16", updated=later, dealname="Not stored, not theirs", hubspot_owner_id="102")]
+
+    await connector.run_sync()
+
+    assert "0-3:11" not in _written(connector)
+    assert _deleted(connector) == ["0-3:11"]  # 16 was never stored, so there is nothing to delete
+
+
+async def test_a_team_change_rereads_everything_and_drops_what_is_no_longer_theirs(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Leaving a team changes no record, so the sync notices it from who it last read for.
+    _shared_deals(hubspot)
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com", stored={"0-3:11", "0-3:13", "0-3:14"})
+    await connector.run_sync()
+    hubspot.teams = []
+    connector.data_entities_processor.on_new_records.reset_mock()
+    hubspot.calls.clear()
+
+    await connector.run_sync()
+
+    assert [c for c in hubspot.calls if c[0] == "list_objects" and c[1] == ("deals",) and not c[2].get("archived")]
+    assert {k for k in _written(connector) if k.startswith("0-3:")} == {"0-3:11", "0-3:13"}
+    assert _deleted(connector) == ["0-3:14"]
+    assert connector.records_sync_point.store["identity"]["team_ids"] == []
+
+
+async def test_a_super_admin_demoted_loses_the_files(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, stored={"file:7", "0-3:12"})
+    await connector.run_sync()
+    hubspot.users[0]["super_admin"] = False
+
+    await connector.run_sync()
+
+    assert sorted(_deleted(connector)) == ["0-3:12", "file:7"]
+
+
+async def test_streaming_refuses_what_is_no_longer_theirs(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="rep@acme.com")
+    await connector.run_sync()
+    deal = _written(connector)["0-3:11"][0]
+    hubspot.objects["deals"][0]["properties"]["hubspot_owner_id"] = "102"
+    file_record = MagicMock(record_type=RecordType.FILE, external_record_id="file:7")
+
+    for record in (deal, file_record):
+        with pytest.raises(HTTPException) as raised:
+            await connector.stream_record(record)
+        assert raised.value.status_code == 403
+
+
+async def test_no_hubspot_user_with_the_creators_email_stops_the_sync(
+    hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _connector(hubspot, monkeypatch, creator="stranger@acme.com")
+
+    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email stranger@acme.com"):
+        await connector.run_sync()
+    with pytest.raises(ConnectorInitError, match="No active HubSpot user has the email stranger@acme.com"):
+        await connector.test_connection_and_access()
+
+    connector.notify.assert_awaited_once()
+    connector.data_entities_processor.on_new_records.assert_not_awaited()
+    connector.ensure_creator_user_app_relation.assert_not_awaited()
 
 
 async def test_activities_people_and_products_become_records(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,15 +392,14 @@ async def test_activities_people_and_products_become_records(hubspot: FakeHubSpo
     hubspot.links[("notes", "deals")] = {"31": ["11"]}
     hubspot.links[("deals", "line_items")] = {"11": ["801"]}
     hubspot.details["line_items"] = {"801": {"name": "Tracker", "quantity": "40", "price": "99", "amount": "3960"}}
-    connector = _connector(hubspot, monkeypatch, access={"notes_view_all": ["user:3"]})
+    connector = _connector(hubspot, monkeypatch)
 
     await connector.run_sync()
 
     written = _written(connector)
-    note, note_grants = written["0-46:31"]
+    note = written["0-46:31"][0]
     assert isinstance(note, CommentRecord) and note.record_type == RecordType.COMMENT
     assert note.record_name == "Asked for a **pilot** in Q3." and note.author_source_id == "2"
-    assert note_grants == ["all_notes", "owner_2_notes", "super_admins"]
     assert [r.external_record_id for r in note.related_external_records] == ["0-3:11"]
     call, _ = written["0-48:32"]
     assert isinstance(call, MeetingRecord) and (call.record_name, call.duration_minutes) == ("Discovery call", 2)
@@ -307,73 +407,16 @@ async def test_activities_people_and_products_become_records(hubspot: FakeHubSpo
     email, _ = written["0-49:33"]
     assert isinstance(email, MailRecord) and email.record_type == RecordType.MAIL
     assert email.to_emails == ["maya@northwind.example", "ops@northwind.example"]
-    contact, contact_grants = written["0-1:601"]
+    contact = written["0-1:601"][0]
     assert isinstance(contact, WebpageRecord) and contact.record_name == "Maya Chen"
-    assert contact_grants == ["all_contacts", "owner_2_contacts", "super_admins"]
-    assert isinstance(written["0-2:501"][0], WebpageRecord) and written["0-2:501"][1] == ["all_companies", "super_admins"]
+    assert isinstance(written["0-2:501"][0], WebpageRecord)
     assert written["0-2:502"][0].record_name == "bluepeak.example"
-    product, product_grants = written["0-7:701"]
+    product = written["0-7:701"][0]
     assert isinstance(product, ProductRecord) and (product.sku, product.list_price) == ("TRK-1", 99.0)
-    assert product_grants == ["all_users", "super_admins"]  # no owner: every HubSpot user picks products
-    groups = _groups(connector)
-    assert groups["all_notes"] == ["teammate@acme.com"] and "all_products" not in groups
 
     body = json.loads(b"".join([c async for c in (await connector.stream_record(written["0-3:11"][0])).body_iterator]))
     assert "## Line items" in body["block_groups"][0]["data"]
     assert "- Tracker (qty 40, unit price 99, total 3960)" in body["block_groups"][0]["data"]
-
-
-async def test_view_access_follows_the_admins_role_and_user_lists(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
-    connector = _connector(hubspot, monkeypatch, access={
-        "deals_view_all": ["role:r1"],  # rep's role
-        "deals_view_team": ["user:3", "user:1"],
-        "tickets_view_team": ["user:3"],
-    })
-
-    await connector.run_sync()
-
-    groups = _groups(connector)
-    assert groups["all_deals"] == ["rep@acme.com"]
-    # The teammate shares team t1 with the rep, so reads the rep's deals and tickets;
-    # the admin has "Team" access but no team, so reads only their own.
-    assert groups["owner_2_deals"] == ["rep@acme.com", "teammate@acme.com"]
-    assert groups["owner_1_deals"] == ["admin@acme.com"]
-    assert groups["owner_2_tickets"] == ["rep@acme.com", "teammate@acme.com"]
-    assert groups["all_tickets"] == [] and groups["owner_2_tasks"] == ["rep@acme.com"]
-    # Records grant the same groups whoever is in them; only memberships carry the setting.
-    assert _written(connector)["0-3:11"][1] == ["all_deals", "owner_2_deals", "super_admins"]
-
-
-async def test_all_wins_over_team(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
-    connector = _connector(hubspot, monkeypatch, access={"deals_view_all": ["user:3"], "deals_view_team": ["user:3"]})
-
-    await connector.run_sync()
-
-    groups = _groups(connector)
-    assert groups["all_deals"] == ["teammate@acme.com"]
-    assert groups["owner_2_deals"] == ["rep@acme.com"]
-
-
-async def test_access_options_list_users_when_the_account_has_no_roles(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
-    connector = _connector(hubspot, monkeypatch)
-
-    response = await connector.get_filter_options("deals_view_all", limit=2)
-
-    assert [(o.id, o.label) for o in response.options] == [("user:1", "User: Admin@Acme.com"), ("user:2", "User: rep@acme.com")]
-    assert response.has_more
-
-
-async def test_access_options_list_roles_first_and_search(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
-    hubspot.roles = [{"id": "r1", "name": "Sales rep"}]
-    connector = _connector(hubspot, monkeypatch)
-
-    everything = await connector.get_filter_options("tickets_view_team")
-    found = await connector.get_filter_options("tickets_view_team", search="sales")
-
-    assert [o.id for o in everything.options] == ["role:r1", "user:1", "user:2", "user:3"]
-    assert [o.label for o in found.options] == ["Role: Sales rep"] and not found.has_more
-    with pytest.raises(ValueError, match="no dynamic filter"):
-        await connector.get_filter_options("team_access")
 
 
 async def test_lists_every_page(hubspot: FakeHubSpot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,10 +479,8 @@ async def test_incremental_sync_reads_changes_and_deletes_archived(hubspot: Fake
     searches = [c for c in hubspot.calls if c[0] == "search_objects" and c[1] == ("deals",)]
     assert searches and searches[0][2]["filter_groups"][0]["filters"][0]["value"] == str(since)
     assert not [c for c in hubspot.calls if c[0] == "list_objects" and c[1] == ("deals",) and not c[2].get("archived")]
-    deal, grants = _written(connector)["0-3:11"]
-    assert deal.record_name == "Fleet rollout v2" and grants == ["all_deals", "owner_1_deals", "super_admins"]
-    deleted = [c.args[1] for c in connector.data_entities_processor.delete_record_by_external_id.await_args_list]
-    assert deleted == ["0-3:12"]  # archived before the last run: already handled then
+    assert _written(connector)["0-3:11"][0].record_name == "Fleet rollout v2"
+    assert _deleted(connector) == ["0-3:12"]  # archived before the last run: already handled then
 
 
 async def test_incremental_sync_finds_contacts_by_their_own_modified_property(
