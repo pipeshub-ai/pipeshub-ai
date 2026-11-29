@@ -173,12 +173,13 @@ def _dist(q: Query, alias: str) -> str:
 
 
 def exact_sql(q: Query) -> str:
-    """Exact distance over every candidate. ``+ 0`` keeps the planner off the vector index; the tie-break is ``point_sk``."""
+    """Exact distance over every candidate. ``+ 0`` keeps the planner off the vector index; equal distances are ordered by ``point_id``,
+    which every copy of the corpus shares (``point_sk`` follows the order the points were written in)."""
     return f"""/* pipeshub:pgvector.dense_exact */
         WITH {_SCOPE_TYPES}
         SELECT p.point_sk, p.point_id FROM retrieval.points p
          WHERE {_BASE}{q.scope.candidates()} AND {q.alive()}
-         ORDER BY ({_dist(q, 'p')}) + 0, p.point_sk LIMIT $10"""
+         ORDER BY ({_dist(q, 'p')}) + 0, p.point_id LIMIT $10"""
 
 
 def index_sql(q: Query) -> str:
@@ -191,7 +192,7 @@ def index_sql(q: Query) -> str:
            WHERE {_BASE}{q.scope.probe()} AND {_ALIVE_ROW}
            ORDER BY p.bq::bit({d}) OPERATOR(ext.<~>) ext.binary_quantize($4::ext.halfvec)::bit({d}) LIMIT $11) x
         CROSS JOIN LATERAL (SELECT {_dist(q, 'x')} AS d) z
-        ORDER BY z.d, x.point_sk LIMIT $10"""
+        ORDER BY z.d, x.point_id LIMIT $10"""
 
 
 def bounded_sql(q: Query, *, narrow: bool) -> str:
@@ -204,7 +205,7 @@ def bounded_sql(q: Query, *, narrow: bool) -> str:
         SELECT x.point_sk, x.point_id FROM (
           SELECT p.point_sk, p.point_id, p.embedding FROM retrieval.points p
            WHERE {_BASE}{where} AND {_ALIVE_ANTI} ORDER BY p.point_sk DESC LIMIT $11) x
-        ORDER BY ({_dist(q, 'x')}) + 0, x.point_sk LIMIT $10"""
+        ORDER BY ({_dist(q, 'x')}) + 0, x.point_id LIMIT $10"""
 
 
 def count_sql(q: Query) -> str:
