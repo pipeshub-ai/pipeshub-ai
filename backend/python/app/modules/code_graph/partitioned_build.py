@@ -75,7 +75,8 @@ async def _in_thread(fn, *args):  # noqa: ANN001,ANN202
 
 
 def _work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
-    return [(b, f) for b, row in index.rows.items() if row.record_id in records for f in row.pending_edges]
+    """The unit's own facts, read through its records' blocks (not by walking every row of the repo)."""
+    return [(b, f) for r in sorted(records) for b in index.blocks_by_record.get(r, ()) for f in index.rows[b].pending_edges]
 
 
 def _mentions(value: object, paths: set[str], blocks: set[str]) -> bool:
@@ -212,7 +213,7 @@ async def build_partitioned_edges(
         b = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs,
                         store=scratch if not shared else None, shared=tuple(shared) or None)
         if not shared:
-            shared.extend((b.imports, b._by_record_name))
+            shared.extend((b.imports, b._by_record_name, b.re_exports))
             repo_globals.apply(b.imports)
         return b
 
@@ -220,6 +221,8 @@ async def build_partitioned_edges(
 
     async def facts_for(records: set[str]) -> dict[str, object]:
         """Load the records' full facts into the index; returns the rows to put back afterwards."""
+        index.blocks_by_record.prefetch(records)
+        index.rows.prefetch([b for r in records for b in index.blocks_by_record.get(r, ())])
         keep = {b: index.rows[b] for r in records for b in index.blocks_by_record.get(r, ())}
         unreadable.update(await eb._load_facts(
             facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
@@ -258,7 +261,8 @@ async def build_partitioned_edges(
     probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=scratch)
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
     repo_globals.apply(probe.imports)
-    shared.extend((probe.imports, probe._by_record_name))
+    probe._collect_re_exports()
+    shared.extend((probe.imports, probe._by_record_name, probe.re_exports))
 
     if touched_record_ids is not None and selection is None:
         # Taken once, from the previous build's edges, before any write; kept durably so a retry can take the union.

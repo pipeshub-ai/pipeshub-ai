@@ -560,7 +560,9 @@ class _Builder:
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
         self._py_reach: dict[str, tuple[set[str], set[str]]] = {}
-        self.re_exports: dict[str, set[str]] = {}
+        # Barrel hops of the whole repo: a partitioned build reads every row once for them (``shared[2]``), not per unit.
+        self.re_exports: dict[str, set[str]] = shared[2] if shared is not None and len(shared) > 2 else {}
+        self._re_exports_ready = shared is not None and len(shared) > 2
         # `shared` = (ImportResolution, by-record-name table) built once for the repo by a partitioned build; the
         # per-unit builders reuse them instead of re-deriving repo-sized tables from every row.
         self.imports = shared[0] if shared is not None else ImportResolution(
@@ -728,7 +730,8 @@ class _Builder:
         Sourced from the imports block that holds the statement, not from the
         file record -- the innermost block containing a reference owns it.
         """
-        self._collect_re_exports()
+        if not self._re_exports_ready:
+            self._collect_re_exports()
         self.imports.learn_go_modules(
             fact.get("toName") or "" for block_id, fact in work
             if fact.get("relation") == RecordRelations.IMPORTS_FROM.value
@@ -1140,9 +1143,7 @@ class _Builder:
         incremental run that re-resolves a subclass re-derives its overrides in
         the same pass.
         """
-        methods_by_owner: dict[str, list[tuple[str, str]]] = {}
-        for (owner, method_name), block_id in self.index.method_index.items():
-            methods_by_owner.setdefault(owner, []).append((method_name, block_id))
+        methods_by_owner = self.index.methods_by_owner
         # `Task IHandler.Handle(..)` beside `Task Handle(T e)`: the explicit one implements IHandler.Handle,
         # so the type's own same-named member does not.
         # An explicit impl names its interface with its arity (`IHandler`0` beside an `IHandler<T>` base).
@@ -1165,7 +1166,7 @@ class _Builder:
             child = from_key.rpartition("/")[2]
             # The base chain read here is the child's dependency, as in `resolve_rest`.
             self.resolving = self.index.record_by_block.get(child)
-            for method_name, block_id in methods_by_owner.get(child, ()):
+            for method_name, block_id in methods_by_owner.of(child):
                 # Start at the base, not the child: the child's own method
                 # would otherwise match and the edge would be a self-loop.
                 base_method = self._resolve_self_method(base, method_name, prefer_body=False)
@@ -2886,8 +2887,8 @@ class _Builder:
         The last safety net: a resolver bug can only make the graph smaller,
         never wrong.
         """
-        live_blocks = set(self.index.rows)
-        live_records = set(self.index.blocks_by_record)
+        live_blocks = self.index.rows              # membership only: a repo-sized set per unit would be repo-sized memory
+        live_records = self.index.blocks_by_record
         return [
             (key, meta) for key, meta in self.edges.items()
             if self._endpoint_live(key[0], live_blocks, live_records)

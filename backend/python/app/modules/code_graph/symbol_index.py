@@ -120,6 +120,25 @@ class BlockRow:
         )
 
 
+class MethodsByOwner:
+    """owner block -> [(method name, block key)], in memory or (``spilled``) as one store row per method."""
+
+    def __init__(self, table: Any = None) -> None:
+        self._table = table
+        self._plain: dict[str, list[tuple[str, str]]] = {}
+
+    def add(self, owner: str, name: str, key: str) -> None:
+        if self._table is not None:
+            self._table.append(owner, f"{name}\x1f{key}")
+        else:
+            self._plain.setdefault(owner, []).append((name, key))
+
+    def of(self, owner: str) -> list[tuple[str, str]]:
+        if self._table is None:
+            return self._plain.get(owner, [])
+        return [tuple(item.split("\x1f", 1)) for item in self._table.get(owner, ())]  # type: ignore[misc]
+
+
 @dataclass
 class SymbolIndex:
     """Every lookup the resolution ladder performs."""
@@ -134,6 +153,9 @@ class SymbolIndex:
     # (parent_block_id, method_name) -> block key. Derived from parentBlockId +
     # kind rather than re-reading the METHOD edges, which saves a query.
     method_index: dict[tuple[str, str], str] = field(default_factory=dict)
+    # owner block -> its methods (name, block key): what OVERRIDES linking reads for the owners a unit resolves, so it
+    # never walks every method of the repo.
+    methods_by_owner: MethodsByOwner = field(default_factory=MethodsByOwner)
     # Explicit interface implementations (block key -> the interface's name), kept out of method_index.
     explicit_impls: dict[str, str] = field(default_factory=dict)
     blocks_by_record: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
@@ -165,6 +187,7 @@ class SymbolIndex:
         index.blocks_by_record = store.multi(.1)
         index.by_name = store.multi(.12)
         index.method_index = store.dict(.06)
+        index.methods_by_owner = MethodsByOwner(store.multi(.04))
         index.explicit_impls = store.dict(.01)
         index.declared_types = store.multi(.01)
         index.defined_types = store.set(.04)
@@ -220,6 +243,7 @@ class SymbolIndex:
                     self.explicit_impls[row.key] = explicit
                 else:
                     self.method_index[(row.parent_block_id, row.name)] = row.key
+                    self.methods_by_owner.add(row.parent_block_id, row.name, row.key)
         if row.kind in CALLABLE_KINDS:
             self.callable_blocks.add(row.key)
         elif row.kind in TYPE_KINDS:
