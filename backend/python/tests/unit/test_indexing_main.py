@@ -2671,6 +2671,12 @@ def _sweep_graph(pages, active_ids):
         side_effect=lambda key, collection, **_kwargs: {"isActive": key in active_ids}
     )
     graph.update_node = AsyncMock()
+    # The claim is a compare-and-set on the row the scan read; tests that look at the claim look at ``update_node`` (its fields).
+
+    async def _claim(key, collection, updates, expected, *_a, **_k):
+        return await graph.update_node(key, collection, updates)
+
+    graph.update_node_fields_if_match = AsyncMock(side_effect=_claim)
     return graph
 
 

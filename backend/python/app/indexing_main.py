@@ -1978,6 +1978,10 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+# The fields of a waiting record a republish claim is made against: the status the scan read it in and its back-off state.
+_CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount")
+
+
 async def _republish_stranded_records(
     *,
     graph_provider: IGraphDBProvider,
@@ -2177,14 +2181,28 @@ async def _republish_stranded_records(
             # Deliberately not updatedAtTimestamp: that field means
             # "when the record last changed" and connectors write it, so
             # a recovery sweep must not move it.
-            claimed = await graph_provider.update_node(
-                record_key, CollectionNames.RECORDS.value, claim
-            )
-            if not claimed:
+            # The claim holds only while the row still has the status and the
+            # back-off fields the scan read (compare-and-set): a second sweeper,
+            # or a job that re-queues records, that claimed or moved the row
+            # since then wins, and this one sends nothing. A claim that only
+            # wrote the fields would let both of them send.
+            snapshot = {name: record.get(name) for name in _CLAIM_SNAPSHOT_FIELDS}
+            try:
+                claimed = await graph_provider.update_node_fields_if_match(
+                    record_key, CollectionNames.RECORDS.value, claim, snapshot
+                )
+            except Exception as claim_exc:
                 logger.error(
                     "Could not record a republish claim for stranded "
                     "record %s; skipping it this tick rather than risk "
-                    "re-sending it every tick",
+                    "re-sending it every tick: %s",
+                    record_key,
+                    claim_exc,
+                )
+                return False
+            if not claimed:
+                logger.info(
+                    "Stranded record %s changed since the scan read it (claimed by another sweep, or moved); not sent by this one",
                     record_key,
                 )
                 return False

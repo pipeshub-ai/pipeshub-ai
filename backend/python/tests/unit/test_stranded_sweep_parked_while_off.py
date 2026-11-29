@@ -74,6 +74,13 @@ class FakeGraph:
         self.records[key].update(updates)
         return True
 
+    async def update_node_fields_if_match(self, key, collection, updates, expected, transaction=None, **_kwargs) -> bool:
+        doc = self.records.get(key)
+        if doc is None or not all(doc.get(f) == v for f, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
     async def update_nodes_fields_if_match(self, collection, rows, transaction=None) -> list[str]:
         applied = []
         for key, updates, expected in rows:
