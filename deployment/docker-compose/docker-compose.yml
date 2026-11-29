@@ -1709,6 +1709,8 @@ services:
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
       - NEO4J_dbms_cypher_min__replan__interval=${NEO4J_MIN_REPLAN_INTERVAL:-30m}
       - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-1G}
+      # Transaction logs are read only to recover after a crash: two preallocated 256 MiB files, not the image's default of days of them.
+      - NEO4J_db_tx__log_rotation_retention__policy=${NEO4J_TX_LOG_RETENTION:-2 files}
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
