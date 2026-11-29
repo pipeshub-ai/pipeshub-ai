@@ -3795,18 +3795,47 @@ qdrant_command_runs_qdrant() { # args: command
   [[ ! "$1" =~ \"(--stacktrace|--version|-V|--help|-h)\" ]]
 }
 
-# Whether a container that started Qdrant shows it served: running with no restarts, or stopped cleanly after it ran
-# (exit 0, or 143 from SIGTERM). A crash (a newer image refusing older storage), a restart loop or a kill during start-up
-# says nothing about which release opened the volume. Args: "<status> <exit code> <restart count> <restarting>".
+# Whether a container that started Qdrant has finished opening its storage: it is running and its /readyz answers 200,
+# which Qdrant gives only once every collection has loaded. Nothing else proves it: a container still starting is
+# running too, and one stopped (exit 0 or 143 from SIGTERM), crashed (a newer image refusing older storage) or caught in
+# a restart loop may never have got that far. Args: container id, "<status> <exit code> <restart count> <restarting>".
 qdrant_container_served() {
   local status code restarts restarting
-  read -r status code restarts restarting <<<"$1"
-  [[ "$restarting" != true ]] || return 1
-  case "$status" in
-    running) [[ "$restarts" == 0 ]] ;;
-    exited) [[ "$code" == 0 || "$code" == 143 ]] ;;
-    *) return 1 ;;
-  esac
+  read -r status code restarts restarting <<<"$2"
+  [[ "$status" == running && "$restarting" != true ]] || return 1
+  # Recovery mode answers /readyz on dummy shards without opening the collections. The image's entrypoint enters it on
+  # its own after a kill during start-up when QDRANT_ALLOW_RECOVERY_MODE is true, so either setting voids the evidence.
+  ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null \
+    | grep -qE '^(QDRANT__STORAGE__RECOVERY_MODE=.+|QDRANT_ALLOW_RECOVERY_MODE=true)$' || return 1
+  # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
+  # no API key.
+  docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
+    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep -q ' 200'
+}
+
+# One upgrade of a project's Qdrant volume at a time. Docker refuses a second container with the same name, so creating
+# this one is atomic across installer runs; it never runs, it only holds the name, and carries a token so a run only
+# ever removes its own.
+qdrant_lock_name() { printf '%s-qdrant-upgrade-lock' "$PROJECT_NAME"; }
+QDRANT_LOCK_TOKEN=""
+acquire_qdrant_lock() { # args: image
+  local token since
+  token="$$-$(date +%s)-$(hostname 2>/dev/null)"
+  if docker create --name "$(qdrant_lock_name)" --label "com.pipeshub.qdrant-upgrade-lock=${token}" \
+      --network none --entrypoint true "$1" >/dev/null 2>&1; then
+    QDRANT_LOCK_TOKEN="$token"
+    return 0
+  fi
+  since="$(docker inspect -f '{{.Created}}' "$(qdrant_lock_name)" 2>/dev/null)" \
+    || die "Could not run ${1} to lock this project's Qdrant upgrade. On an air-gapped host, docker load it first. Nothing was changed."
+  die "Another install.sh run is upgrading this project's Qdrant volume (lock $(qdrant_lock_name), created ${since}). Wait for it to finish. If no installer is running, remove the lock (docker rm $(qdrant_lock_name)) and run install.sh again. Nothing was changed."
+}
+release_qdrant_lock() {
+  [[ -n "$QDRANT_LOCK_TOKEN" ]] || return 0
+  if [[ "$(docker inspect -f '{{index .Config.Labels "com.pipeshub.qdrant-upgrade-lock"}}' "$(qdrant_lock_name)" 2>/dev/null)" == "$QDRANT_LOCK_TOKEN" ]]; then
+    docker rm -f "$(qdrant_lock_name)" >/dev/null 2>&1 || true
+  fi
+  QDRANT_LOCK_TOKEN=""
 }
 
 # A file of the volume, read, written (atomically) or removed in a throwaway container of the Qdrant image. A read
@@ -3925,7 +3954,16 @@ run_qdrant_step() { # args: volume version [image]
 # (1.18.3 counted fewer points than 1.17.1 and 1.19.2 on the same storage) and the next release reports them
 # again, so a step's difference is shown and the walk goes on; a difference that is still there under the pinned
 # release stops the install.
+# The walk below under this project's Qdrant upgrade lock, held until the installer exits, after it has started Qdrant:
+# released at the walk's end, another run could pass its checks before this one's Compose starts Qdrant on the volume.
+# A die, a failure set -e ends the installer on, and a normal exit all release it through the trap (the installer's only
+# EXIT trap). Called plainly, not in an || list, which would turn set -e off inside it.
 upgrade_qdrant_storage() {
+  trap release_qdrant_lock EXIT
+  upgrade_qdrant_storage_locked
+}
+
+upgrade_qdrant_storage_locked() {
   local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src state command
   local unproven image_ran marker_read marker_now opened_now
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
@@ -3937,6 +3975,7 @@ upgrade_qdrant_storage() {
   [[ -n "$target_minor" ]] || return 0
   QDRANT_TARGET_VERSION="$target"
   volume_exists "$volume" || return 0
+  acquire_qdrant_lock "$image"
 
   from="$(qdrant_volume_release "$volume" "$image" "$QDRANT_MARKER")" \
     && opened="$(qdrant_volume_release "$volume" "$image" "$QDRANT_OPENED")" \
@@ -3957,7 +3996,7 @@ upgrade_qdrant_storage() {
     if [[ -n "$state" ]] && qdrant_command_runs_qdrant "$command"; then
       image_ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
       # Never started (created): no evidence either way, as with no container.
-      if qdrant_container_served "$state"; then ran="$image_ran"; elif [[ "${state%% *}" != created ]]; then unproven="$image_ran"; fi
+      if qdrant_container_served "$id" "$state"; then ran="$image_ran"; elif [[ "${state%% *}" != created ]]; then unproven="$image_ran"; fi
     fi
   fi
   # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
