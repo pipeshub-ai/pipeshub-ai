@@ -9,6 +9,7 @@ from psycopg import errors as pg
 from db.lib import vetted
 
 from .rls_fixture import ORG_A, ORG_B
+from .test_vetted import KG
 from .test_vetted_pins import (  # noqa: F401  (pdb is the module fixture)
     FNS,
     conn,
@@ -16,7 +17,8 @@ from .test_vetted_pins import (  # noqa: F401  (pdb is the module fixture)
     unit,
 )
 
-WRITERS = sorted(f.qualified for f in FNS.values() if f.schema == "kg")
+# the shipped writers: the kg module's own manifest, not FNS (which also holds what the build's extra locations register)
+WRITERS = sorted(f.qualified for f in vetted.load(KG) if f.schema == "kg")
 R = ([11], [3], ["rec"], [3], [None], [None], [None], [None], [None], [None], ["name"], ["name"], [None], [None], [None], [None], [None], [None], [False], [False], [False])
 CALLS = {   # name -> (arguments of one call, the table, a count query for one org)
     "kg.w_nodes_upsert": (([3], ["needle"]), "kg.node_keys"),
