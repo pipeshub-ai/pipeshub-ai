@@ -34,7 +34,7 @@ const READ_COMMANDS = [
   '+quit',
   '+reset',
 ];
-type Command = readonly [string, ...string[]];
+export type Command = readonly [string, ...string[]];
 
 // The proxy's durable state (bindings, grants, stops, the TLS authority): written with a compare-and-set script.
 const EGRESS_STATE_COMMANDS = ['+set', '+del', '+eval', '+evalsha'];
@@ -77,7 +77,7 @@ export function componentAclCommand(
   key: string,
   namespace: string,
   kvPrefix: string,
-): string[] {
+): Command {
   const { username, password } = componentRedisLogin(component, key);
   return [
     'ACL',
@@ -164,7 +164,7 @@ export class RedisComponentLogins implements ComponentStoreLogins {
       key,
       this.provider.keyNamespace,
       this.kvPrefix,
-    ) as Command;
+    );
     const { username } = componentRedisLogin(component, key);
     try {
       const results = await this.transaction([
