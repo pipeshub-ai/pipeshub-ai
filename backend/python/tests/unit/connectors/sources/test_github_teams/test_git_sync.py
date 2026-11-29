@@ -791,6 +791,16 @@ async def test_a_repository_listed_for_the_first_time_is_priced_as_the_largest_t
     assert repos.git._units(repos.git.key_of(99)) == 100_000
 
 
+async def test_a_repository_listed_for_the_first_time_is_not_priced_as_small_because_the_account_has_only_small_ones(rig: Rig) -> None:
+    """R6-2: after only a 1-entry and a 287-entry repository, a repository this process has not listed is priced at the prior
+    (large), not at 287: its first listing is not killed at a limit that only a small repository fits."""
+    repos, _ = rig.repos()
+    for total in (1.0, 287.0):
+        repos.git.rates.observe("paths_total", total)
+    assert repos.git._units(repos.git.key_of(99)) >= 100_000  # git_sync._TERMINAL_UNKNOWN_TOTAL
+    assert repos.git._units(repos.git.key_of(99)) == repos.git._units(repos.git.key_of(100))
+
+
 async def test_a_chunk_killed_at_its_deadline_prices_its_own_retry_and_is_not_learned(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     """R5-2 / R6-1: the killed fetch's bytes over its run are a real rate. It lengthens the retry of that chunk (the second
     fetch is given the time the rate needs) and is not a sample of the account's history (nothing else is learned from a

@@ -405,9 +405,11 @@ class GitSync:
 
     def _units(self, key: RepoKey) -> int:
         """The size of a listing's work before it is fetched: the paths the last listing of this repository had, else the
-        largest of the repositories this account has listed (a repository seen for the first time is priced as the biggest the
-        account has, not the middle one), else the prior."""
-        return self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL, 1.0))
+        largest of the repositories this account has listed or the prior, whichever is more (a repository seen for the first
+        time is not known to be small: after only small ones it is priced as a large one, so the first listing of a very large
+        repository is not killed at a limit derived from small ones; the per-entry rates are real counts, so the price stays in
+        minutes, not hours, for a dead host)."""
+        return self._last_paths.get(key) or max(_TERMINAL_UNKNOWN_TOTAL, int(self.rates.estimate("paths_total", 0.0, 1.0)))
 
     def _listing_limits(self, key: RepoKey) -> Limits:
         units = self._units(key)
