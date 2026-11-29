@@ -2,10 +2,11 @@ PipesHub Enterprise License
 
 Copyright (c) 2026 PipesHub Inc.
 
-1. What this covers. This licence covers the files in any folder named "ee" in
-this repository (the "Enterprise Code"). The rest of the repository is licensed
-under the Apache License 2.0; see LICENSE at the root. Third-party components
-keep the licences their owners chose.
+1. What this covers. This licence covers each file whose header says it is
+licensed under the PipesHub Enterprise License, and this LICENSE file (the
+"Enterprise Code"). Every other file is covered by the licence in the LICENSE
+file at the root of the repository; NOTICE explains which is which.
+Third-party components keep the licences their owners chose.
 
 2. Free use. Without paying, you may read, copy, run and modify the Enterprise
 Code for:
