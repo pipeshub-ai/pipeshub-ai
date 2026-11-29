@@ -43,6 +43,11 @@ without the sandbox broker, an install whose app would restart with the harness 
 second run changes nothing.
 `./install.sh --disable-engines` turns them off again and keeps gVisor and the images. The Helm chart does not set
 `HARNESS_ENGINE_RUNS`.
+While live workers run none (the switch is off, or the sandbox broker
+could not be reached when the worker started), the coding-engine pickers grey every engine with `ENGINE_RUNS_OFF`:
+admins read the switch to set, everyone else to ask their admin. `ENGINE_SANDBOX_MISSING` is only for a broker that
+reports no engine sandbox on the deployment (Helm today). Pinned by
+`backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
 ### Switches
 
