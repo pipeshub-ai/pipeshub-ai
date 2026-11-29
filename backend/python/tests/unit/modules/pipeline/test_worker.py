@@ -609,13 +609,13 @@ from app.services.llm_gateway.fleet_redis import FleetRedis  # noqa: E402
 
 
 @pytest.mark.asyncio
-async def test_a_poison_job_fails_after_six_charged_sends(fleet: FleetRedis) -> None:
+async def test_a_poison_job_fails_after_three_charged_sends(fleet: FleetRedis) -> None:
     """Healthy traffic keeps the key's success rate high, so each failed send is charged to the document: at the
-    6th the job is FAILED with the reason, and its headline says so. (The main-line worker pauses for ever.)"""
+    3rd the job is FAILED with the reason, and its headline says so. (The main-line worker pauses for ever.)"""
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job)
     h.stage.result = _charged_pause()
-    for attempt in range(1, 6):
+    for attempt in range(1, 3):
         with pytest.raises(StagePaused):
             await h.deliver(job)
         state = await h.pause_state(job)
@@ -623,24 +623,70 @@ async def test_a_poison_job_fails_after_six_charged_sends(fleet: FleetRedis) -> 
         assert h.state(job).status is ProgressStatus.PAUSED
     with pytest.raises(StageFailed) as failed:
         await h.deliver(job)
-    assert "Reindex failed" in str(failed.value) and "6 times" in str(failed.value)
+    assert "Reindex failed" in str(failed.value) and "3 times" in str(failed.value)
     assert h.state(job).status is ProgressStatus.FAILED
     assert h.state(job).reason is not None and "Reindex failed" in h.state(job).reason
     assert h.headlines.writes[-1][2] is ProgressStatus.FAILED
-    assert h.stage.runs == 6
+    assert h.stage.runs == 3
 
 
 @pytest.mark.asyncio
-async def test_a_job_is_failed_at_twenty_sends_when_none_is_charged(fleet: FleetRedis) -> None:
+async def test_by_default_three_uncharged_sends_end_the_job_failed_with_a_reason(fleet: FleetRedis) -> None:
+    """Strict rule: no park, no second budget. Three provider-side failed sends and the job is FAILED with its reason; an
+    automatic re-dispatch sends nothing."""
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job)
     h.stage.result = _charged_pause(chargeable=False)
-    for _ in range(19):
+    for _ in range(2):
         with pytest.raises(StagePaused):
             await h.deliver(job)
     with pytest.raises(StageFailed) as failed:
         await h.deliver(job)
-    assert "20 times" in str(failed.value)
+    assert "3 times" in str(failed.value) and "Reindex failed" in str(failed.value)
+    assert h.state(job).status is ProgressStatus.FAILED and (h.state(job).reason or "").strip()
+    assert h.stage.runs == 3
+    h.states.states[job.state_key] = h.state(job).model_copy(update={"status": ProgressStatus.QUEUED})
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    assert h.stage.runs == 3, "an automatic re-dispatch makes no send"
+
+
+@pytest.mark.asyncio
+async def test_a_429_absorbed_before_the_wire_is_not_a_send(fleet: FleetRedis) -> None:
+    """A refusal that put no request on the wire (a 429 absorbed before it reached the model) leaves the job's sends alone,
+    however often it comes back."""
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _charged_pause(sent=False, chargeable=False, requests=0, reason="rate limited (429), nothing sent")
+    for _ in range(10):
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    state = await h.pause_state(job)
+    assert state is not None and (state.sends, state.charged) == (0, 0) and h.stage.runs == 10
+
+
+@pytest.mark.asyncio
+async def test_with_the_opt_in_epoch_a_job_whose_sends_were_not_charged_is_parked_then_failed(
+    fleet: FleetRedis,
+) -> None:
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
+    h.seed(job)
+    h.stage.result = _charged_pause(chargeable=False)
+    for _ in range(2):
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    with pytest.raises(StagePaused) as third:
+        await h.deliver(job)
+    assert 300.0 <= third.value.delay_s <= 450.0, "a parked job looks at its key again in about 5 minutes"
+    parked = h.state(job)
+    assert parked.status is ProgressStatus.PAUSED and (parked.reason or "").startswith("Parked:")
+    for _ in range(2):
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    with pytest.raises(StageFailed) as failed:
+        await h.deliver(job)
+    assert "3 times" in str(failed.value) and "Reindex failed" in str(failed.value)
+    assert h.stage.runs == 6, "the epoch's 3 and no more"
 
 
 @pytest.mark.asyncio
@@ -689,18 +735,18 @@ async def test_an_automatic_redispatch_does_not_reset_the_pause_budget(fleet: Fl
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job)
     h.stage.result = _charged_pause()
-    for _ in range(5):
+    for _ in range(2):
         with pytest.raises(StagePaused):
             await h.deliver(job)
     with pytest.raises(StageFailed):
         await h.deliver(job)
-    assert h.stage.runs == 6
+    assert h.stage.runs == 3
 
     # the sweeper or a connector re-sync dispatches it again: claimed QUEUED, not forced
     h.states.states[job.state_key] = h.state(job).model_copy(update={"status": ProgressStatus.QUEUED})
     with pytest.raises(StageFailed) as failed:
         await h.deliver(job)
-    assert h.stage.runs == 6, "the stage must not run again: an automatic re-dispatch makes 0 sends"
+    assert h.stage.runs == 3, "the stage must not run again: an automatic re-dispatch makes 0 sends"
     assert "Reindex failed" in str(failed.value)
 
     # a user's forced redrive: its claim deletes the budget, and the stage runs
@@ -710,7 +756,7 @@ async def test_an_automatic_redispatch_does_not_reset_the_pause_budget(fleet: Fl
     assert await h.coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is not None
     assert await h.pause_state(job) is None
     await h.deliver(forced)
-    assert h.stage.runs == 7 and h.state(job).status is ProgressStatus.COMPLETED
+    assert h.stage.runs == 4 and h.state(job).status is ProgressStatus.COMPLETED
 
 
 @pytest.mark.asyncio
@@ -758,7 +804,7 @@ async def test_completion_and_skip_delete_the_budget_and_failure_keeps_it(fleet:
     ]:
         h, job = _BudgetHarness(fleet), _job(virtual_record_id=f"vr-{result.outcome.value}")
         h.seed(job)
-        await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=2, sends=3))
+        await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=1, sends=2))
         h.stage.result = result
         with contextlib.suppress(StageFailed):
             await h.deliver(job)
@@ -769,7 +815,7 @@ async def test_completion_and_skip_delete_the_budget_and_failure_keeps_it(fleet:
 async def test_an_unchanged_completion_deletes_the_budget(fleet: FleetRedis) -> None:
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=2, sends=3))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=2, sends=3))
     await h.deliver(job)
     assert h.stage.runs == 0 and await h.pause_state(job) is None
 
@@ -872,7 +918,7 @@ async def test_concurrent_pauses_of_one_job_lose_no_send(fleet: FleetRedis) -> N
     """Two deliveries of one job judge their pauses at the same time: every send is counted (each is added in Redis, not
     read, changed and written back)."""
     h, job = _BudgetHarness(fleet), _job()
-    judge = PauseJudge(h.store, clock_ms=h.clock, limits=PauseLimits(absolute_sends=1000, charged_sends=1000))
+    judge = PauseJudge(h.store, clock_ms=h.clock, limits=PauseLimits(sends=1000))
     pause = _charged_pause(chargeable=False, requests=1)
     await asyncio.gather(*(judge.judge(job, pause, attempt=i) for i in range(1, 41)))
     state = await h.pause_state(job)
@@ -885,19 +931,19 @@ async def test_a_finished_run_leaves_the_budget_a_later_attempt_wrote(fleet: Fle
     must not hand run 2 a fresh allowance."""
     h, job = _BudgetHarness(fleet), _job()
     await h.judge.judge(job, _charged_pause(chargeable=False, requests=3), attempt=2)
-    await h.judge.clear(job.state_key, attempt=1)
+    await h.judge.clear(job, attempt=1)
     kept = await h.pause_state(job)
     assert kept is not None and kept.sends == 3
-    await h.judge.clear(job.state_key, attempt=2)
+    await h.judge.clear(job, attempt=2)
     assert await h.pause_state(job) is None
 
 
 @pytest.mark.asyncio
 async def test_a_known_cap_holds_when_the_hold_ledger_cannot_be_read(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
-    """20 sends are known from the budget; the ledger (needed only for the wall) is down. The job is failed, not run."""
+    """3 sends (and no epoch left) are known from the budget; the ledger (needed only for the wall) is down. The job is failed, not run."""
     h, job = _BudgetHarness(fleet), _job()
     h.seed(job, ProgressStatus.PAUSED)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), sends=20, scope=f"{_PK}:{_CLS}"))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=3, epochs=1, scope=f"{_PK}:{_CLS}"))
 
     async def down(self, *scopes):  # noqa: ANN202
         raise FleetBreakerUnavailable("ledger down")
@@ -914,33 +960,33 @@ async def test_a_hold_redrive_is_owed_until_the_job_settles_and_its_reset_succee
 ) -> None:
     """The hold names a capped job that is still running: it is owed, not dropped. Once it has settled FAILED, the
     leader's pass redrives it, but only after its charge count was reset; a reset that fails leaves it owed."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
     h.seed(job, ProgressStatus.IN_PROGRESS)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key])
 
     assert await h.handler.retry_hold_redrives() == 0
     assert await h.store.pending_redrives() == {scope: [(job.state_key, "")]}, "still running: owed"
 
     h.states.put(h.state(job).model_copy(update={"status": ProgressStatus.FAILED}))
-    real_release = PauseStore.release_charged
+    real_release = PauseStore.new_epoch
     calls = {"n": 0}
 
-    async def flaky(self, key, episode=""):  # noqa: ANN202
+    async def flaky(self, key, episode="", **kwargs):  # noqa: ANN202
         calls["n"] += 1
         if calls["n"] == 1:
             raise PauseStoreUnavailable("redis blinked")
-        return await real_release(self, key, episode)
+        return await real_release(self, key, episode, **kwargs)
 
-    monkeypatch.setattr(PauseStore, "release_charged", flaky)
+    monkeypatch.setattr(PauseStore, "new_epoch", flaky)
     assert await h.handler.retry_hold_redrives() == 0
     assert h.state(job).status is ProgressStatus.FAILED, "no redrive with the old charge count"
     assert await h.store.pending_redrives() == {scope: [(job.state_key, "")]}
 
     assert await h.handler.retry_hold_redrives() == 1
     after = await h.pause_state(job)
-    assert after is not None and (after.charged, after.sends) == (0, 6)
+    assert after is not None and (after.charged, after.sends, after.epochs) == (0, 0, 1)
     assert h.state(job).status is not ProgressStatus.FAILED
     assert await h.store.pending_redrives() == {}
 
@@ -949,26 +995,26 @@ async def test_a_hold_redrive_is_owed_until_the_job_settles_and_its_reset_succee
 async def test_a_hold_whose_own_reset_fails_owes_every_job_and_the_job_is_not_failed_on_wake(
     fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The third capped job opens the hold, and its own charge-count reset fails right after. Every capped job is still
+    """(Opt-in recovery epoch.) The third capped job opens the hold, and its own charge-count reset fails right after. Every capped job is still
     owed (the breaker's script recorded them with the hold), and the job's next wake resets it instead of failing it at
     the charged cap while the key is on hold."""
-    h = _BudgetHarness(fleet)
+    h = _BudgetHarness(fleet, recovery_epochs=1)
     jobs = [_job(virtual_record_id=f"vr-{i}") for i in range(3)]
-    h.stage.result = _charged_pause(charged=6)
+    h.stage.result = _charged_pause(charged=3, requests=3)
     for job in jobs[:2]:
         h.seed(job)
         with pytest.raises(StageFailed):
             await h.deliver(job)
     third = jobs[2]
     h.seed(third)
-    real_release = PauseStore.release_charged
+    real_release = PauseStore.new_epoch
 
-    async def down_for_the_third(self, key, episode=""):  # noqa: ANN202
-        if key == third.state_key:
+    async def down_for_the_third(self, key, episode="", **kwargs):  # noqa: ANN202
+        if key == third.budget_key:
             raise PauseStoreUnavailable("redis blinked")
-        return await real_release(self, key, episode)
+        return await real_release(self, key, episode, **kwargs)
 
-    monkeypatch.setattr(PauseStore, "release_charged", down_for_the_third)
+    monkeypatch.setattr(PauseStore, "new_epoch", down_for_the_third)
     with pytest.raises(StagePaused):
         await h.deliver(third)
     monkeypatch.undo()
@@ -1013,18 +1059,22 @@ def _with_stage(h: _BudgetHarness, stage: ClassifyStage) -> None:
 @pytest.mark.asyncio
 async def test_the_sends_of_a_run_that_retries_are_committed(fleet: FleetRedis) -> None:
     """A run that sent and then asked to retry (the save found the record busy) still spent them: the next run gets
-    only what is left, so retries cannot take the job past the absolute cap."""
+    only what is left, so retries cannot take the job past the send cap."""
     h, job = _BudgetHarness(fleet), _job()
-    stage = _SpendingStage(3, StageResult(outcome=StageOutcome.RETRY, reason="record busy"))
+    stage = _SpendingStage(1, StageResult(outcome=StageOutcome.RETRY, reason="record busy"))
     _with_stage(h, stage)
     h.seed(job)
     with pytest.raises(StageRetry):
         await h.deliver(job)
     state = await h.pause_state(job)
-    assert state is not None and state.sends == 3
+    assert state is not None and state.sends == 1 and state.due_ms > h.clock(), "its next send waits the backoff too"
     with pytest.raises(StageRetry):
         await h.deliver(job)
-    assert stage.allowances == [20, 17]
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    assert stage.allowances == [1, 1, 1]
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 3
 
 
 @pytest.mark.asyncio
@@ -1033,28 +1083,29 @@ async def test_twin_runs_share_one_allowance(fleet: FleetRedis) -> None:
     holds it all; a run that died is counted as having spent its share once its reservation goes stale."""
     h, job = _BudgetHarness(fleet), _job()
     stale_ms = 10_000
-    assert await h.judge.reserve(job, attempt=1, stale_ms=stale_ms) == 20
-    assert await h.judge.reserve(job, attempt=2, stale_ms=stale_ms) == 0, "the first run holds the whole allowance"
+    assert await h.judge.reserve(job, attempt=1, stale_ms=stale_ms) == 1, "a run may make one failed send"
+    assert await h.judge.reserve(job, attempt=2, stale_ms=stale_ms) == 1, "a twin gets one of the 2 that are left"
+    assert await h.judge.reserve(job, attempt=3, stale_ms=stale_ms) == 1
+    assert await h.judge.reserve(job, attempt=4, stale_ms=stale_ms) == 0, "3 runs hold all 3 sends"
     from app.services.llm_gateway.gateway import JobTrace
 
     trace = JobTrace()
-    trace.meter.failed = 4
+    trace.meter.failed = 1
     await h.judge.commit(job, attempt=1, trace=trace)
-    assert await h.judge.reserve(job, attempt=3, stale_ms=stale_ms) == 16
     h.clock.advance(stale_ms + 1)
-    assert await h.judge.reserve(job, attempt=4, stale_ms=stale_ms) == 0, "run 3 died holding 16: they count as spent"
+    assert await h.judge.reserve(job, attempt=5, stale_ms=stale_ms) == 0, "runs 2 and 3 died holding 1 each: spent"
     state = await h.pause_state(job)
-    assert state is not None and state.sends == 20
+    assert state is not None and state.sends == 3
 
 
 @pytest.mark.asyncio
 async def test_owed_redrives_are_found_from_the_owed_sets_when_the_index_lost_them(fleet: FleetRedis) -> None:
     """A hold made its capped jobs owed (in the breaker's script), but noting the scope in the index failed after: the
     leader's first pass finds the owed set by scanning and redrives the FAILED job, which would not wake by itself."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
     h.seed(job, ProgressStatus.FAILED)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await fleet.client().hset(fleet.key(f"sg:{{p:{scope}}}:owed"), job.state_key, "ep-1")
     assert await h.store.pending_redrives() == {}, "the index does not know the scope"
     assert await h.handler.retry_hold_redrives() == 1
@@ -1081,14 +1132,14 @@ async def test_an_owed_scope_noted_again_is_not_removed_by_a_pass_that_saw_it_em
 async def test_a_repeated_redrive_pass_does_not_clear_the_charges_of_the_run_it_started(fleet: FleetRedis) -> None:
     """A pass reset the job's charges and redrove it, but marking it done failed. The new run charges 2 and pauses. The
     next pass finds the job still owed: the reset already happened for this hold episode, so the 2 charges stay."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
     h.seed(job, ProgressStatus.FAILED)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key], episode="ep-1")
-    assert await h.store.release_charged(job.state_key, "ep-1")
+    assert await h.store.new_epoch(job.budget_key, "ep-1", max_epochs=1)
     await h.store.apply(
-        job.state_key, attempt=5, sends=2, charged=2, trials=0, since_ms=h.clock(), ledger_at_since=0, scope=scope
+        job.budget_key, attempt=5, sends=2, charged=2, trials=0, since_ms=h.clock(), ledger_at_since=0, scope=scope
     )
     h.states.put(h.state(job).model_copy(update={"status": ProgressStatus.PAUSED}))
     assert await h.handler.retry_hold_redrives() == 1, "nothing more is owed"
@@ -1098,10 +1149,10 @@ async def test_a_repeated_redrive_pass_does_not_clear_the_charges_of_the_run_it_
 
 @pytest.mark.asyncio
 async def test_a_pause_whose_verdict_could_not_be_written_keeps_the_run_s_share(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
-    """At 19 sends a run makes its last failed send, and Redis fails before the verdict is written. Its reservation
+    """At 2 sends a run makes its last failed send, and Redis fails before the verdict is written. Its reservation
     stays, so the next delivery gets no send until the store answers; it never gets back a send that was spent."""
     h, job = _BudgetHarness(fleet), _job()
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), sends=19))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=2))
     assert await h.judge.reserve(job, attempt=1, stale_ms=60_000) == 1
 
     async def down(self, *args, **kwargs):  # noqa: ANN202
@@ -1133,12 +1184,12 @@ async def test_a_budget_a_commit_creates_starts_at_the_keys_ledger_now(fleet: Fl
 async def test_a_wake_after_this_episodes_reset_judges_the_new_runs_charges(fleet: FleetRedis) -> None:
     """The job was reset and redriven for this hold episode; its new run then reached the charged cap on its own. Still
     owed (marking it done failed), its next wake fails it at that cap instead of zeroing the count again."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key], episode="ep-1")
-    await h.store.release_charged(job.state_key, "ep-1")
-    await h.store.apply(job.state_key, attempt=3, sends=6, charged=6, trials=0, since_ms=h.clock(), ledger_at_since=0, scope=scope)
+    await h.store.new_epoch(job.budget_key, "ep-1", max_epochs=1)
+    await h.store.apply(job.budget_key, attempt=3, sends=6, charged=6, trials=0, since_ms=h.clock(), ledger_at_since=0, scope=scope)
     refusal = await h.judge.spent(job, await h.pause_state(job))
     assert refusal is not None and refusal[0] is Verdict.FAIL_CHARGED
 
@@ -1147,10 +1198,10 @@ async def test_a_wake_after_this_episodes_reset_judges_the_new_runs_charges(flee
 async def test_an_owed_redrive_whose_publish_failed_is_sent_by_the_next_pass(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
     """The pass reset the job's charges for this episode, then the redrive's publish was refused and the job went back
     to FAILED. The job is still owed, so the next pass redrives it, although this episode's reset was already done."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
     h.seed(job, ProgressStatus.FAILED)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key], episode="ep-1")
     real_redrive = h.coordinator.redrive
     calls = {"n": 0}
@@ -1173,12 +1224,12 @@ async def test_an_owed_redrive_whose_publish_failed_is_sent_by_the_next_pass(fle
 async def test_a_wake_that_raced_the_reset_judges_the_budget_as_stored_now(fleet: FleetRedis) -> None:
     """The wake read charged=6, then the leader reset this episode before the wake's own reset: the wake gets ALREADY
     and must judge the stored budget (0 charges), not its stale snapshot, so the job runs."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key], episode="ep-1")
     stale = await h.pause_state(job)
-    await h.store.release_charged(job.state_key, "ep-1")  # the leader, between the wake's read and its reset
+    await h.store.new_epoch(job.budget_key, "ep-1", max_epochs=1)  # the leader, between the wake's read and its reset
     assert await h.judge.spent(job, stale) is None
 
 
@@ -1187,16 +1238,16 @@ async def test_a_job_that_reached_the_charged_cap_without_pausing_counts_toward_
     """A run that does not pause (an SDK retry's failed request, then a clean answer or a crash) commits charged sends. When
     they reach the cap, the next delivery counts the job as capped on its key like a PAUSED outcome does: the third distinct
     job holds the key and is redriven with a fresh count, not failed."""
-    h, job = _BudgetHarness(fleet), _job()
+    h, job = _BudgetHarness(fleet, recovery_epochs=1), _job()
     scope = f"{_PK}:{_CLS}"
     breaker = FleetBreaker(fleet)
     for i in range(2):
         await breaker.register_capped(_PK, _CLS, f"o-{i}", label="ChatX:m@host", reason="charged_cap")
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
 
     assert await h.judge.spent(job, await h.pause_state(job)) is None
     state = await h.pause_state(job)
-    assert state is not None and state.charged == 0 and state.sends == 6
+    assert state is not None and state.charged == 0 and state.sends == 0 and state.epochs == 1
     assert await breaker.hold(_PK, _CLS) is not None, "the key is held"
 
 
@@ -1204,7 +1255,7 @@ async def test_a_job_that_reached_the_charged_cap_without_pausing_counts_toward_
 async def test_a_lone_job_at_the_charged_cap_without_pausing_still_fails(fleet: FleetRedis) -> None:
     h, job = _BudgetHarness(fleet), _job()
     scope = f"{_PK}:{_CLS}"
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     refusal = await h.judge.spent(job, await h.pause_state(job))
     assert refusal is not None and refusal[0] is Verdict.FAIL_CHARGED
     assert await FleetBreaker(fleet).hold(_PK, _CLS) is None
@@ -1217,7 +1268,7 @@ async def test_a_failing_reconcile_scan_does_not_stop_the_owed_redrives(fleet: F
     h, job = _BudgetHarness(fleet), _job()
     scope = f"{_PK}:{_CLS}"
     h.seed(job, ProgressStatus.FAILED)
-    await h.store.put(job.state_key, PauseState(since_ms=h.clock(), charged=6, sends=6, scope=scope))
+    await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), charged=3, sends=3, scope=scope))
     await h.store.add_redrives(scope, [job.state_key], episode="ep-1")
 
     async def down(self):  # noqa: ANN202
@@ -1527,3 +1578,127 @@ class TestStageOutcomeOnEndLine:
         await h.handler.on_message_abandoned(message, reason="terminal error", attempts=1)
         assert timeline.facts.get("stage_outcome") == ("failed" if ran else None)
         timing.end_record(timeline, token, outcome="failed", logger=logging.getLogger("t.consumer"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "", "   \n"], ids=["none", "empty", "blank"])
+async def test_a_failed_stage_always_records_a_reason(fleet: FleetRedis, reason: str | None) -> None:
+    """a stage that fails with no reason (an exception with no message, a blank string) left the record FAILED with
+    nothing to read."""
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason=reason)
+    with pytest.raises(StageFailed) as failed:
+        await h.deliver(job)
+    assert str(failed.value).strip()
+    assert (h.state(job).reason or "").strip() and h.state(job).status is ProgressStatus.FAILED
+    assert (h.headlines.writes[-1][3] or "").strip() if len(h.headlines.writes[-1]) > 3 else True
+
+
+@pytest.mark.asyncio
+async def test_a_redelivery_before_the_due_time_waits_and_sends_nothing(fleet: FleetRedis) -> None:
+    """The backoff is stored: a redelivery, a restart or a sweep that gets the job early waits the remainder, claims nothing
+    and sends nothing; at the due time it runs."""
+    from app.modules.pipeline.worker import StageInBackoff
+
+    h, job = _BudgetHarness(fleet), _job()
+    h.seed(job)
+    h.stage.result = _charged_pause()
+    with pytest.raises(StageInBackoff) as first:
+        await h.deliver(job)
+    state = await h.pause_state(job)
+    assert state is not None and state.due_ms > h.clock() and first.value.pauses_consumer is False
+    attempt = h.state(job).attempt
+    for _ in range(3):
+        h.clock.advance(1000)
+        with pytest.raises(StageInBackoff) as early:
+            await h.deliver(job, early=True)
+        assert early.value.delay_s > 0
+    assert h.stage.runs == 1 and h.state(job).attempt == attempt, "nothing was claimed or sent"
+    h.clock.advance(state.due_ms - h.clock() + 1)
+    with pytest.raises(StagePaused):
+        await h.deliver(job, early=True)
+    assert h.stage.runs == 2
+
+
+@pytest.mark.asyncio
+async def test_a_hang_cut_off_by_the_stages_own_deadline_is_a_send(fleet: FleetRedis) -> None:
+    """a request our own sibling cancels is not a send, but one the stage's deadline cuts off while it never answers is
+    (else a hang would loop for ever without ever being counted)."""
+    from app.services.llm_gateway import wire
+    from app.services.llm_gateway.gateway import LLMGateway
+
+    class Hanging(ClassifyStage):
+        budget_s = 0.2
+
+        async def run(self, job: StageJob, io: StageIO) -> StageResult:
+            async def make() -> None:
+                wire.note_request_sent()
+                await asyncio.sleep(60)
+
+            await LLMGateway(2).call(make, provider="Chat:m@host")
+            return StageResult(outcome=StageOutcome.COMPLETED)
+
+    h, job = _BudgetHarness(fleet), _job()
+    _with_stage(h, Hanging())
+    h.seed(job)
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    state = await h.pause_state(job)
+    assert state is not None and state.sends == 1
+
+
+def _shared(vrid: str, **overrides: object) -> StageJob:
+    return _job(virtual_record_id=vrid, text_digest="same-text", blocks_digest="same-blocks", **overrides)
+
+
+def test_the_budget_key_is_the_content_not_the_record() -> None:
+    """identical content under another virtual record id (an update that mints a new one, the N:1 split, a replaced
+    copy, an MD5 duplicate) is the same budget; another org, stage, stage version or content is not."""
+    base = _shared("vr-1")
+    assert _shared("vr-2").budget_key == base.budget_key
+    assert _shared("vr-3", rev="rev-b").budget_key == base.budget_key
+    assert _shared("vr-1", org_id="org-2").budget_key != base.budget_key
+    assert _shared("vr-1", stage_version=2).budget_key != base.budget_key
+    assert _job(virtual_record_id="vr-1", text_digest="other", blocks_digest="same-blocks").budget_key != base.budget_key
+    assert _job(virtual_record_id="vr-1", text_digest="same-text", blocks_digest="other").budget_key != base.budget_key
+    assert len(base.budget_key) == 65 and base.budget_key.startswith("b")
+    assert base.state_key != _shared("vr-2").state_key, "the stage states stay per record"
+
+
+@pytest.mark.asyncio
+async def test_a_poison_document_gets_three_sends_in_all_across_fresh_virtual_record_ids(fleet: FleetRedis) -> None:
+    """nine deliveries, each under a fresh virtual record id (and the same content), put exactly 3 requests on the
+    wire in all; the rest end FAILED with the reason, sending nothing. (Before: 9 deliveries made 9 sends.)"""
+    h = _BudgetHarness(fleet)
+    h.stage.result = _charged_pause(chargeable=False)
+    outcomes = []
+    for i in range(9):
+        job = _shared(f"vr-fresh-{i}")
+        h.seed(job)
+        try:
+            await h.deliver(job)
+        except StagePaused:
+            outcomes.append("paused")
+        except StageFailed as failed:
+            assert str(failed).strip()
+            outcomes.append("failed")
+    assert h.stage.runs == 3, outcomes
+    assert outcomes[3:] == ["failed"] * 6
+
+
+@pytest.mark.asyncio
+async def test_identical_content_in_another_org_or_changed_content_has_its_own_budget(fleet: FleetRedis) -> None:
+    h = _BudgetHarness(fleet)
+    h.stage.result = _charged_pause(chargeable=False)
+    for i in range(3):
+        job = _shared(f"vr-{i}")
+        h.seed(job)
+        with contextlib.suppress(StagePaused, StageFailed):
+            await h.deliver(job)
+    assert h.stage.runs == 3
+    for other in (_shared("vr-x", org_id="org-2"), _job(virtual_record_id="vr-y", text_digest="changed", blocks_digest="same-blocks")):
+        h.seed(other)
+        with pytest.raises(StagePaused):
+            await h.deliver(other)
+    assert h.stage.runs == 5

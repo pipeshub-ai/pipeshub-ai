@@ -175,6 +175,16 @@ class StageJob(BaseModel):
         return stage_state_key(self.virtual_record_id, self.rev, self.stage)
 
     @property
+    def budget_key(self) -> str:
+        """What the send budget is kept under: the content the stage reads, not the record that carries it. A record's
+        virtual id is minted afresh on some updates, reindexes and replacements, and identical copies of a file are
+        records of their own; each would otherwise start a fresh 3 sends. The digests cover every block the parser
+        produced (128-bit each, hashed whole with the org and stage), so only identical content shares a budget, and
+        never across orgs."""
+        material = "\x1f".join((self.org_id, self.stage, str(self.stage_version), self.text_digest, self.blocks_digest))
+        return "b" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @property
     def view(self) -> "RecordView":
         return RecordView(
             org_id=self.org_id,
@@ -272,6 +282,8 @@ class StageResult(BaseModel):
     size_class: str | None = None
     # The provider's readable key (class, model and endpoint host; never a credential), for reasons and notices.
     provider_label: str | None = None
+    # How long the run's last failed request took (seconds): a provider slow to fail is given a longer backoff.
+    latency_s: float | None = Field(default=None, ge=0)
 
     @classmethod
     def paused_for(

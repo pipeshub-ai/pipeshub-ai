@@ -1,6 +1,6 @@
 """The pause budget's state of each stage job, in Redis (``messaging:pause:{<vrid>:<rev>:<stage>}``).
 
-A hash of ``since_ms``, ``charged``, ``sends``, ``trials`` and ``ledger_at_since`` (see
+A hash of ``since_ms``, ``charged``, ``sends``, ``trials``, ``epochs``, ``due_ms`` and ``ledger_at_since`` (see
 ``pause_budget``). It is not a field of the record or of the stage state (the record node stays closed),
 it expires 8 days after its last write (longer than the 24 h wall), and only a forced redrive or a
 COMPLETED / SKIPPED settle deletes it: an automatic re-dispatch keeps it, so a revision whose budget is
@@ -28,6 +28,10 @@ from app.services.llm_gateway.fleet_breaker import OWED_TTL_SECONDS, owed_key_na
 from app.services.llm_gateway.fleet_redis import FleetRedis, get_fleet_redis
 
 PAUSE_TTL_SECONDS = 8 * 24 * 3600
+# How long a spent budget (a revision that ended FAILED by it) is kept after it was last refused a run. Sliding: every refused
+# re-dispatch refreshes it, so content that is still being re-dispatched stays spent, and content nobody has touched for this
+# long is forgotten (bounded memory; a re-dispatch after it gets a fresh 3, like a lost Redis).
+SPENT_TTL_SECONDS = 90 * 24 * 3600
 REDIS_OP_TIMEOUT_S = 2.0
 
 # Every script here touches one job's keys only: the budget hash and its runs' reservations share the ``{<state key>}``
@@ -37,18 +41,20 @@ REDIS_OP_TIMEOUT_S = 2.0
 _CREATE = """
 local function create(key, since, ledger, scope)
   redis.call('HSET', key, 'since_ms', since, 'ledger_at_since', ledger, 'scope', scope,
-    'charged', 0, 'sends', 0, 'trials', 0, 'attempt', 0)
+    'charged', 0, 'sends', 0, 'trials', 0, 'attempt', 0, 'epochs', 0, 'due_ms', 0)
 end
 """
 
-# KEYS: budget, runs  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create
+# KEYS: budget, runs  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run
+# (``attempt`` orders the writers of a budget; ``run`` is the id of the reservation to release: unique per run, so runs of
+# two records that share a budget never share a field.)
 # Commits one run's counts and releases its reservation. A missing budget starts at ``since_ms`` / ``ledger_at_since``
 # when ``create`` is '1' (a PAUSED outcome, whose wall starts now) or the run spent anything. A scope learned after the
 # first pause adds that key's ledger now to ``ledger_at_since`` (hold time before it was known is not subtracted).
 # Returns the budget after the update, or an empty reply when there is none.
 _COMMIT = _CREATE + """
 local key, runs = KEYS[1], KEYS[2]
-redis.call('HDEL', runs, ARGV[1])
+redis.call('HDEL', runs, ARGV[11])
 local spent = tonumber(ARGV[2]) + tonumber(ARGV[3]) + tonumber(ARGV[4])
 if redis.call('EXISTS', key) == 0 then
   if ARGV[10] ~= '1' and spent == 0 then return {} end
@@ -65,13 +71,13 @@ redis.call('HINCRBY', key, 'charged', tonumber(ARGV[3]))
 redis.call('HINCRBY', key, 'trials', tonumber(ARGV[4]))
 local attempt = tonumber(redis.call('HGET', key, 'attempt') or '0') or 0
 if tonumber(ARGV[1]) > attempt then redis.call('HSET', key, 'attempt', ARGV[1]) end
-redis.call('EXPIRE', key, tonumber(ARGV[9]))
+if redis.call('HGET', key, 'final') ~= '1' then redis.call('EXPIRE', key, tonumber(ARGV[9])) end
 return redis.call('HGETALL', key)
 """
 
-# KEYS: budget, runs  ARGV: attempt, absolute cap, now_ms, stale_ms, ttl
-# Reserves for run ``attempt`` what the absolute cap has left after the committed sends and the other live runs'
-# reservations, and returns it. A reservation older than ``stale_ms`` belongs to a run that died: it is committed as
+# KEYS: budget, runs  ARGV: run id, send cap, now_ms, stale_ms, ttl, per-run cap
+# Reserves for run ``attempt`` what the send cap has left after the committed sends and the other live runs'
+# reservations, at most the per-run cap, and returns it. A reservation older than ``stale_ms`` belongs to a run that died: it is committed as
 # fully spent, so a crashed run cannot hand its share to a twin.
 _RESERVE = _CREATE + """
 local key, runs = KEYS[1], KEYS[2]
@@ -85,7 +91,7 @@ for i = 1, #entries, 2 do
   if now - at > stale then
     if redis.call('EXISTS', key) == 0 then create(key, now, 0, '') end
     redis.call('HINCRBY', key, 'sends', granted)
-    redis.call('EXPIRE', key, tonumber(ARGV[5]))
+    if redis.call('HGET', key, 'final') ~= '1' then redis.call('EXPIRE', key, tonumber(ARGV[5])) end
     redis.call('HDEL', runs, field)
   elseif field ~= attempt then
     held = held + granted
@@ -94,29 +100,33 @@ end
 local sends = tonumber(redis.call('HGET', key, 'sends') or '0') or 0
 local grant = cap - sends - held
 if grant < 0 then grant = 0 end
+if grant > tonumber(ARGV[6]) then grant = tonumber(ARGV[6]) end
 redis.call('HSET', runs, attempt, grant .. ':' .. now)
 redis.call('EXPIRE', runs, tonumber(ARGV[5]))
 return grant
 """
 
-# KEYS: budget, runs  ARGV: attempt. Deletes the budget unless an attempt after ``attempt`` has written it, and releases
+# KEYS: budget, runs  ARGV: attempt, run id. Deletes the budget unless an attempt after ``attempt`` has written it, and releases
 # the run's reservation either way (a live twin's reservation stays).
 _CLEAR = """
-redis.call('HDEL', KEYS[2], ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[2])
 local written = tonumber(redis.call('HGET', KEYS[1], 'attempt') or '0') or 0
 if written > tonumber(ARGV[1]) then return 0 end
 return redis.call('DEL', KEYS[1])
 """
 
-# KEYS: budget, runs  ARGV: attempt. A forced redrive's fresh start: deletes the budget and the reservations of the runs
+# KEYS: budget, runs  ARGV: attempt, the state's run-id prefix (``<state key>@``). A forced redrive's fresh start: deletes the budget and the reservations of the state's runs
 # up to ``attempt`` (the state's attempt when it was claimed; a claim needs no live run, so those runs are over). A run
 # claimed after it, with a higher attempt, keeps its reservation and keeps counting against the cap.
 _RESET = """
 local limit = tonumber(ARGV[1])
+local prefix = ARGV[2]
 local entries = redis.call('HKEYS', KEYS[2])
 for _, field in ipairs(entries) do
-  local run = tonumber(field)
-  if run == nil or run <= limit then redis.call('HDEL', KEYS[2], field) end
+  if string.sub(field, 1, #prefix) == prefix then
+    local run = tonumber(string.sub(field, #prefix + 1))
+    if run == nil or run <= limit then redis.call('HDEL', KEYS[2], field) end
+  end
 end
 return redis.call('DEL', KEYS[1])
 """
@@ -128,25 +138,58 @@ if score and tonumber(score) == tonumber(ARGV[2]) then return redis.call('ZREM',
 return 0
 """
 
-# KEYS: hash  ARGV: episode. A fresh charge count for a job a hold redrives, once per hold episode: a retry of the same
-# reset (its redrive went out but marking it done failed) finds the episode recorded and leaves the charges a new run
-# has made since. Its sends and trials stay. Returns 0 with no budget, 2 when this episode's reset was already done.
-_RELEASE_CHARGED = """
+# KEYS: hash  ARGV: episode, max epochs, ttl. A recovery epoch for a job a hold redrives or a provider parked: a fresh count of
+# charged sends, sends and trials, once per hold episode (a retry of the same reset, its redrive gone out but marking it done
+# failed, finds the episode recorded and leaves what a new run has counted since). Returns 0 with no budget, 2 when this
+# episode's reset was already done, 3 when the job has used its epochs or the budget is spent (``final``: nothing is reset;
+# a spent budget is started over by a user's reindex, never by a configuration change; a provider hold's redrive, which
+# names an episode, does revive it: the key was the problem, and its ordinary TTL comes back).
+_NEW_EPOCH = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local final = redis.call('HGET', KEYS[1], 'final') == '1'
+-- A spent budget is revived only by a provider hold's redrive (a hold episode): the key was the problem, not the document.
+if final and ARGV[1] == '' then return 3 end
 if ARGV[1] ~= '' and redis.call('HGET', KEYS[1], 'reset_episode') == ARGV[1] then return 2 end
-redis.call('HSET', KEYS[1], 'charged', 0)
+local epochs = tonumber(redis.call('HGET', KEYS[1], 'epochs') or '0') or 0
+if epochs >= tonumber(ARGV[2]) then return 3 end
+redis.call('HSET', KEYS[1], 'charged', 0, 'sends', 0, 'trials', 0, 'epochs', epochs + 1, 'due_ms', 0)
+if final then
+  redis.call('HDEL', KEYS[1], 'final')
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+end
 if ARGV[1] ~= '' then redis.call('HSET', KEYS[1], 'reset_episode', ARGV[1]) end
+return 1
+"""
+
+# KEYS: hash  ARGV: ttl. The revision ended FAILED by its budget: the verdict must outlive the ordinary 8-day TTL (an expired
+# budget would give an automatic re-dispatch a fresh 3), for ``ttl`` after the last refusal. ``final`` stops later writes
+# (a commit, a stale-run reclaim) from putting the short TTL back; a forced reset, a completion or a skip deletes the hash.
+# Returns 0 with no budget.
+_FINALIZE = """
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], 'final', '1')
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+return 1
+"""
+
+# KEYS: hash  ARGV: due_ms. Records the earliest time of the next send; it only moves later, and only on an existing budget.
+_SET_DUE = """
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local due = tonumber(redis.call('HGET', KEYS[1], 'due_ms') or '0') or 0
+if tonumber(ARGV[1]) > due then redis.call('HSET', KEYS[1], 'due_ms', ARGV[1]) end
 return 1
 """
 
 
 class ResetResult(IntEnum):
-    """What a charge reset did (``_RELEASE_CHARGED``)."""
+    """What a charge reset did (``_NEW_EPOCH``)."""
 
     NO_BUDGET = 0
     RESET = 1
     # This hold episode's reset was done before: the stored charges are a later run's and stay.
     ALREADY = 2
+    # The job has used its recovery epochs: its counts stand.
+    NO_EPOCH_LEFT = 3
 
 
 class PauseStoreUnavailable(Exception):
@@ -202,6 +245,9 @@ class PauseStore:
                 trials=int(fields.get("trials", 0)),
                 ledger_at_since=int(fields.get("ledger_at_since", 0)),
                 scope=fields.get("scope", ""),
+                epochs=int(fields.get("epochs", 0)),
+                due_ms=int(fields.get("due_ms", 0)),
+                final=fields.get("final") == "1",
             )
         except (KeyError, ValueError):
             # A hash that is not ours: treat it as unreadable rather than as a fresh budget.
@@ -214,11 +260,13 @@ class PauseStore:
     def _runs_key(self, state_key: str) -> str:
         return self._handle().key(f"messaging:pause:{{{state_key}}}:runs")
 
-    async def reserve(self, state_key: str, *, attempt: int, absolute: int, now_ms: int, stale_ms: int) -> int:
-        """Reserve for run ``attempt`` the failed sends the absolute cap has left (``_RESERVE``); returns them."""
+    async def reserve(
+        self, state_key: str, *, attempt: int, cap: int, now_ms: int, stale_ms: int, per_run: int, run: str | None = None
+    ) -> int:
+        """Reserve for run ``attempt`` the failed sends the cap has left, at most ``per_run`` (``_RESERVE``); returns them."""
         return int(await self._eval(
-            _RESERVE, [self._key(state_key), self._runs_key(state_key)], attempt, absolute, now_ms, stale_ms,
-            PAUSE_TTL_SECONDS,
+            _RESERVE, [self._key(state_key), self._runs_key(state_key)], run or str(attempt), cap, now_ms, stale_ms,
+            PAUSE_TTL_SECONDS, per_run,
         ))
 
     async def apply(
@@ -234,6 +282,7 @@ class PauseStore:
         scope: str = "",
         scope_ledger: int = 0,
         create: bool = True,
+        run: str | None = None,
     ) -> PauseState | None:
         """Commit one run's counts atomically and release its reservation (``_COMMIT``). With ``create`` (a PAUSED
         outcome) a missing budget starts at ``since_ms``; otherwise one is created only when the run spent anything.
@@ -241,7 +290,7 @@ class PauseStore:
         key = self._key(state_key)
         raw = await self._eval(
             _COMMIT, [key, self._runs_key(state_key)], attempt, sends, charged, trials, since_ms, ledger_at_since, scope,
-            scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0",
+            scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0", run or str(attempt),
         )
         state = self._state(raw, key)
         if state is None and create:
@@ -259,6 +308,8 @@ class PauseStore:
             "trials": state.trials,
             "ledger_at_since": state.ledger_at_since,
             "scope": state.scope,
+            "epochs": state.epochs,
+            "due_ms": state.due_ms,
         }
 
         async def write() -> None:
@@ -267,18 +318,25 @@ class PauseStore:
 
         await self._do(write())
 
-    async def reset(self, state_key: str, *, attempt: int) -> None:
+    async def reset(self, state_key: str, *, attempt: int, run_prefix: str = "") -> None:
         """A forced redrive's fresh start (``_RESET``): the budget and the reservations of the runs up to ``attempt``."""
-        await self._eval(_RESET, [self._key(state_key), self._runs_key(state_key)], attempt)
+        await self._eval(_RESET, [self._key(state_key), self._runs_key(state_key)], attempt, run_prefix)
 
-    async def clear(self, state_key: str, *, attempt: int) -> bool:
+    async def clear(self, state_key: str, *, attempt: int, run: str | None = None) -> bool:
         """Delete the budget of a run that settled as ``attempt``, unless a later attempt has written it since."""
-        return bool(await self._eval(_CLEAR, [self._key(state_key), self._runs_key(state_key)], attempt))
+        return bool(await self._eval(_CLEAR, [self._key(state_key), self._runs_key(state_key)], attempt, run or str(attempt)))
 
-    async def release_charged(self, state_key: str, episode: str = "") -> ResetResult:
-        """Give a job a hold redrives a fresh charge count, once per hold ``episode`` (``_RELEASE_CHARGED``); its sends
-        and trials stay."""
-        return ResetResult(int(await self._eval(_RELEASE_CHARGED, [self._key(state_key)], episode)))
+    async def new_epoch(self, state_key: str, episode: str = "", *, max_epochs: int = 0) -> ResetResult:
+        """Give a parked job a recovery epoch, once per hold ``episode`` (``_NEW_EPOCH``)."""
+        return ResetResult(int(await self._eval(_NEW_EPOCH, [self._key(state_key)], episode, max_epochs, PAUSE_TTL_SECONDS)))
+
+    async def finalize(self, state_key: str) -> None:
+        """Keep a spent budget for ``SPENT_TTL_SECONDS`` from now (``_FINALIZE``)."""
+        await self._eval(_FINALIZE, [self._key(state_key)], SPENT_TTL_SECONDS)
+
+    async def set_due(self, state_key: str, due_ms: int) -> None:
+        """No send of this job before ``due_ms`` (``_SET_DUE``)."""
+        await self._eval(_SET_DUE, [self._key(state_key)], due_ms)
 
     # ---- the redrives a hold owes ------------------------------------------------------------------
     # The owed set of a key scope is written by the breaker's script that opens the hold (``owed_key_name``), atomically
