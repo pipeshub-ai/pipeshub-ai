@@ -414,12 +414,15 @@ async def test_edges_linked_to_a_merged_node_are_found_and_swept(backend) -> Non
     assert await consolidator.stray_nodes(TOPICS, org) == []
 
 
-@pytest.mark.neo4j_only  # the race is between two Cypher writers; ArangoDB moves an edge with one UPDATE
+# Exercises Neo4j's record lock. ArangoDB's separate dedupe and repoint
+# statements have their own concurrency window.
+@pytest.mark.neo4j_only
 async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(backend) -> None:
     """Classification links a record to the winner in a transaction still open
     when a merge moves that record's edge from the loser to the same winner.
     The move waits for the record, then sees the committed edge and keeps it."""
     provider, db, run = backend
+    assert isinstance(db, _Neo4j)
     org = f"org-{run}"
     win, lose, rec = f"win-{run}", f"lose-{run}", f"r1-{run}"
     await db.topic(win, "Bug bash", org, created=1)
@@ -427,16 +430,37 @@ async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(back
     await db.link(rec, org, lose)
 
     classify = await provider.begin_transaction([], [EDGES], explicit=True)
+    move: asyncio.Task[int] | None = None
     try:
         await provider.batch_create_edges(
             [{"_from": f"{CollectionNames.RECORDS.value}/{rec}", "_to": f"{TOPICS}/{win}", "createdAtTimestamp": 2}],
             EDGES, transaction=classify,
         )
         move = asyncio.create_task(provider.move_taxonomy_edges(TOPICS, lose, win, org, set_merged_from=lose))
-        await asyncio.sleep(2)  # the move is now past its read or waiting on the record
+        # Wait for the write query for this test's source edge to block while
+        # classification still holds its locks.
+        async with asyncio.timeout(5):
+            while not await db.q(
+                "SHOW TRANSACTIONS YIELD parameters, status "
+                "WHERE parameters.from_key = $source AND parameters.ids IS NOT NULL "
+                "AND status STARTS WITH 'Blocked' RETURN status",
+                source=lose,
+            ):
+                if move.done():
+                    await move
+                    pytest.fail("The move completed before blocking on classification")
+                await asyncio.sleep(0.05)
         await provider.commit_transaction(classify)
     except BaseException:
-        await provider.rollback_transaction(classify)
+        if move is not None:
+            move.cancel()
+        try:
+            await provider.rollback_transaction(classify)
+        except Exception:
+            logger.exception("Failed to roll back classification")
+        finally:
+            if move is not None:
+                await asyncio.gather(move, return_exceptions=True)
         raise
     await move
 
