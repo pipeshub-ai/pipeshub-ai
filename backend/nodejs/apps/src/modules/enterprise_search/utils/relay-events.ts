@@ -21,7 +21,8 @@ const FIELDS: Record<string, readonly string[]> = {
   RUN_STARTED: [],
   // Only a nested run's end is forwarded; the root run's carries the answer, which Node saves and sends itself.
   RUN_FINISHED: [],
-  RUN_ERROR: ['message', 'code'],
+  // `details` says what the asker's client can offer to fix the failure (Connect for each missing tool), as main sent it.
+  RUN_ERROR: ['message', 'code', 'details'],
   STEP_STARTED: ['stepName'],
   STEP_FINISHED: ['stepName'],
   TEXT_MESSAGE_START: ['messageId', 'role'],
@@ -203,6 +204,10 @@ export class StreamRelay {
         return this.stateDelta(frame);
       case 'status':
         return statusFrame(frame);
+      case 'RUN_ERROR':
+        if ('details' in frame)
+          frame.details = withoutNestedLabels(frame.details, 0);
+        return frameOf(eventType, frame);
       case 'TEXT_MESSAGE_CONTENT':
       case 'REASONING_MESSAGE_CONTENT':
         return this.textDelta(eventType, frame);

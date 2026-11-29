@@ -84,6 +84,21 @@ describe('stream relay: what reaches the browser', () => {
     })
   })
 
+  it("forwards a run error's details, as main did, so the asker's chat offers Connect for each missing tool", () => {
+    const relay = new StreamRelay()
+    const details = {
+      items: [{ kind: 'toolset', name: 'Team Jira', state: 'not_configured' }],
+      servers: [{ name: 'Team Jira', provenance: LABEL }],
+    }
+    const frame = { type: 'RUN_ERROR', runId: RUN, message: 'This agent requires the following actions to be set up', code: 'toolset_config_missing' }
+    const out = relayed(relay, 'RUN_ERROR', { ...frame, details, provenance: LABEL })
+    expect(out).to.deep.equal({
+      ...frame,
+      details: { items: details.items, servers: [{ name: 'Team Jira' }] },
+    })
+    expect(relayed(relay, 'RUN_ERROR', frame)).to.deep.equal(frame)
+  })
+
   it("forwards how a settled card's call was answered, and why an approved one didn't run", () => {
     const relay = new StreamRelay()
     const start = { type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'mcp_jira_create_issue', runId: RUN }
