@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
     has_generator_header,
+    in_tracked_output_dir,
     is_generated_content,
     is_ignored_path,
     is_sensitive_path,
@@ -59,7 +60,8 @@ def decide(rel: str, head: Callable[[], bytes | None]) -> tuple[bool, FileRole, 
     ok, role = should_index_code_file(rel, name, tracked=True)  # a pushed repository is what git lists
     if ok:
         # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
-        if _generated(head, header_only=True):
+        # Under dist/, build/ and the like a minified body is output too (it would end "not supported", uncounted); elsewhere a long line is source.
+        if _generated(head, header_only=not in_tracked_output_dir(rel)):
             return False, role, "generated"
         return True, role, None
     if is_sensitive_path(rel):
