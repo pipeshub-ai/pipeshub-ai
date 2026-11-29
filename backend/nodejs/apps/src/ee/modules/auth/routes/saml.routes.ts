@@ -202,6 +202,24 @@ const exchangeValidationSchema = z.object({
   headers: z.object({}),
 });
 
+/**
+ * The `InResponseTo` on the SAML Response element, read from the posted XML.
+ * node-saml puts it on the profile only when a signature covers it; an IdP
+ * that signs only the assertion and confirms no request there leaves it off.
+ */
+export function responseInResponseTo(
+  samlResponse: unknown,
+): string | undefined {
+  if (typeof samlResponse !== 'string' || samlResponse === '') return undefined;
+  const xml = Buffer.from(samlResponse, 'base64').toString('utf8');
+  const match =
+    /<(?:[A-Za-z_][\w.-]*:)?Response\b[^>]*?\sInResponseTo\s*=\s*("([^"]*)"|'([^']*)')/.exec(
+      xml,
+    );
+  const value = match?.[2] ?? match?.[3];
+  return value ? value : undefined;
+}
+
 export function createSamlRouter(container: Container) {
   const router = Router();
 
@@ -342,7 +360,12 @@ export function createSamlRouter(container: Container) {
         // A response that answers a request sent from here (node-saml checked its
         // InResponseTo) is held to what was saved for that request: its session,
         // client and PKCE challenge. RelayState cannot take any of them away.
-        const requestId = samlProfile.inResponseTo;
+        // The signed assertion's confirmation, else the request the unsigned Response
+        // names: node-saml checked that one is a request sent from here, so using it
+        // can only hold the response to its saved PKCE challenge, never drop it.
+        const requestId =
+          samlProfile.inResponseTo ??
+          responseInResponseTo(req.body?.SAMLResponse);
         let started: SamlStartedRequest | null = null;
         if (typeof requestId === 'string' && requestId !== '') {
           started = await samlController().takeStartedRequest(requestId);

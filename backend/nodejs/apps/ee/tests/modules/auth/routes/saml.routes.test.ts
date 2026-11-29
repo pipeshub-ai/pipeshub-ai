@@ -348,13 +348,16 @@ function samlResponse(
     acs: string;
     audience: string;
     inResponseTo?: string;
+    /** Name the request on the unsigned Response only, not in the signed assertion. */
+    onResponseOnly?: boolean;
   },
 ): string {
   const now = new Date();
   const later = new Date(now.getTime() + 4 * 60_000);
-  const irt = options.inResponseTo
+  const responseIrt = options.inResponseTo
     ? ` InResponseTo="${options.inResponseTo}"`
     : '';
+  const irt = options.onResponseOnly ? '' : responseIrt;
   const assertion =
     `<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a${randomBytes(8).toString('hex')}" Version="2.0" IssueInstant="${now.toISOString()}">` +
     `<saml:Issuer>https://idp.test</saml:Issuer><saml:Subject><saml:NameID>${options.email}</saml:NameID>` +
@@ -379,7 +382,7 @@ function samlResponse(
     location: { reference: "//*[local-name(.)='Issuer']", action: 'after' },
   });
   const xml =
-    `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_r${randomBytes(6).toString('hex')}" Version="2.0" IssueInstant="${now.toISOString()}" Destination="${options.acs}"${irt}>` +
+    `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_r${randomBytes(6).toString('hex')}" Version="2.0" IssueInstant="${now.toISOString()}" Destination="${options.acs}"${responseIrt}>` +
     `<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>${sig.getSignedXml()}</samlp:Response>`;
   return Buffer.from(xml).toString('base64');
 }
@@ -614,6 +617,27 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       orgId: ORG_A,
       userId: '64c0000000000000000000a1',
     });
+  });
+
+  it('keeps the PKCE challenge when only the unsigned Response names the request and RelayState names no client', async () => {
+    const requestId = await startWebSignIn();
+    const back = await post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+        inResponseTo: requestId,
+        onResponseOnly: true,
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+    const code = back.searchParams.get('code') ?? '';
+    expect(code).to.match(/^[0-9a-f]{64}$/);
+    expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
+    await handoff.redeem(code).then(
+      () => expect.fail('redeemed without the verifier'),
+      (err: unknown) => expect(err).to.be.instanceOf(UnauthorizedError),
+    );
   });
 
   it('refuses a response to a request this server never sent', async () => {
