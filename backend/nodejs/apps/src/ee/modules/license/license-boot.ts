@@ -446,7 +446,7 @@ export function createLicenseRouter(
     startTrial(licenseStore, metricsConfig, body),
   );
   adminPost('/trial/verify', async (body) =>
-    install(await verifyTrial(body), 'trial'),
+    install(await verifyTrial(licenseStore, body), 'trial'),
   );
   adminPost('/quote', (body) => quote(licenseStore, body));
   adminPost('/checkout', (body) =>
@@ -457,7 +457,7 @@ export function createLicenseRouter(
     // `claim`, not `status`: the install result's `status` is the licence view.
     if (claimed.status === 'pending') return { claim: 'pending' };
     const result = await install(claimed.key, 'purchase');
-    await forgetCheckout(licenseStore);
+    await forgetCheckout(licenseStore, claimed.claimToken);
     return { claim: 'issued', ...result };
   });
   return router;

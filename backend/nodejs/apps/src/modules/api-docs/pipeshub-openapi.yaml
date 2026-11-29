@@ -30245,7 +30245,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     LicenseProcurementUnreachable:
-      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable. A key can still be got on its website and installed with `POST /license`."
+      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable (a price that is not well formed, or a checkout address that is not https on `checkout.stripe.com`). A key can still be got on its website and installed with `POST /license`."
       content:
         application/json:
           schema:
@@ -42264,6 +42264,12 @@ paths:
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "`reasonCode` `install_licensed`: a key was installed since the code was sent, so the trial is not, and the procurement site is not asked."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/LicenseProcurementRateLimited'
         '502':
@@ -42343,7 +42349,9 @@ paths:
       summary: Start buying a licence
       description: |
         Opens a Stripe checkout on the procurement site for one year. The claim token it answers with is kept in
-        this install's configuration store, never sent to the browser; the browser gets only `checkoutUrl`.
+        this install's configuration store (the last five, so starting another purchase never loses one already
+        paid), never sent to the browser; the browser gets only `checkoutUrl`, an https address on
+        `checkout.stripe.com`.
         Stripe returns to `/workspace/license?checkout=done&session_id=…` (or `?checkout=cancelled`).
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).

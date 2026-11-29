@@ -132,7 +132,11 @@ export function BuyFlow() {
   const errorText = useErrorText();
   const [open, setOpen] = useState(false);
   const [seats, setSeats] = useState('');
-  const [quote, setQuote] = useState<Quote | null>(null);
+  // The price with the user count it was asked for: what checkout buys.
+  const [priced, setPriced] = useState<{ seats: number; quote: Quote } | null>(null);
+  // Bumped on every edit of the user count, so a price asked for before the edit is dropped.
+  const edits = useRef(0);
+  const quote = priced?.quote ?? null;
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,14 +159,18 @@ export function BuyFlow() {
 
   const getQuote = () =>
     run(async () => {
-      setQuote(await LicenseApi.quote(count));
+      const asked = edits.current;
+      const answer = await LicenseApi.quote(count);
+      // The field moved while the price was on its way: that price is for another count.
+      if (edits.current === asked) setPriced({ seats: count, quote: answer });
       setBusy(false);
     });
 
   // Busy stays on while the browser leaves for Stripe.
   const pay = () =>
     run(async () => {
-      const { checkoutUrl } = await LicenseApi.checkout(email.trim(), count);
+      if (!priced) return;
+      const { checkoutUrl } = await LicenseApi.checkout(email.trim(), priced.seats);
       window.location.assign(checkoutUrl);
     });
 
@@ -186,8 +194,9 @@ export function BuyFlow() {
                 placeholder={t('workspace.license.procurement.seatsLabel')}
                 value={seats}
                 onChange={(e) => {
+                  edits.current += 1;
                   setSeats(e.target.value);
-                  setQuote(null);
+                  setPriced(null);
                 }}
               />
               <Button onClick={() => void getQuote()} disabled={!validSeats || busy} loading={busy && !quote}>
@@ -238,7 +247,8 @@ export function BuyFlow() {
 
 /**
  * The return from Stripe: `?checkout=done&session_id=…` claims the key, `?checkout=cancelled` says nothing was charged.
- * The query is cleared once read, so a reload does not claim again.
+ * The query stays until the key is installed, so a reload or Check again can claim again after a pending answer or a
+ * failure; it is cleared then, so a reload does not claim twice.
  */
 export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
   const { t } = useTranslation();
@@ -256,6 +266,7 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
         setState('pending');
         return;
       }
+      window.history.replaceState(null, '', window.location.pathname);
       setState('none');
       onInstalled(answer, t('workspace.license.procurement.purchaseInstalled'));
     } catch (failure) {
@@ -271,17 +282,32 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
     const query = new URLSearchParams(window.location.search);
     const checkout = query.get('checkout');
     if (!checkout) return;
-    window.history.replaceState(null, '', window.location.pathname);
     const id = query.get('session_id') ?? '';
-    if (checkout === 'cancelled') setState('cancelled');
-    else if (checkout === 'done' && id) {
+    if (checkout === 'cancelled') {
+      window.history.replaceState(null, '', window.location.pathname);
+      setState('cancelled');
+    } else if (checkout === 'done' && id) {
       setSessionId(id);
       void claim(id);
     }
   }, []);
 
   if (state === 'none') return null;
-  if (state === 'failed') return <ErrorCallout text={error} />;
+  const checkAgain = (
+    <Flex>
+      <Button size="1" variant="soft" onClick={() => void claim(sessionId)}>
+        {t('workspace.license.procurement.checkAgain')}
+      </Button>
+    </Flex>
+  );
+  if (state === 'failed') {
+    return (
+      <Flex direction="column" gap="2">
+        <ErrorCallout text={error} />
+        {checkAgain}
+      </Flex>
+    );
+  }
   return (
     <Callout.Root color={state === 'cancelled' ? 'gray' : 'blue'} role="status">
       <Callout.Text>
@@ -289,13 +315,7 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
         {state === 'cancelled' && t('workspace.license.procurement.cancelled')}
         {state === 'pending' && t('workspace.license.procurement.pending')}
       </Callout.Text>
-      {state === 'pending' && (
-        <Flex>
-          <Button size="1" variant="soft" onClick={() => void claim(sessionId)}>
-            {t('workspace.license.procurement.checkAgain')}
-          </Button>
-        </Flex>
-      )}
+      {state === 'pending' && checkAgain}
     </Callout.Root>
   );
 }

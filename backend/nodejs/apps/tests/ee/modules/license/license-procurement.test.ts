@@ -72,7 +72,9 @@ const fakeKv = (value: () => string | null, down: () => boolean) => ({
 });
 
 /** What the fake procurement site answers next, per path; the default is a 500. */
-type Reply = { status: number; body: unknown };
+type Reply =
+  | { status: number; body: unknown }
+  | ((body: Record<string, unknown>) => { status: number; body: unknown });
 
 // Four parameters, or Express does not treat it as the error handler.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -185,7 +187,11 @@ describe('licence: trial and purchase through the procurement site', () => {
     site.post(/^\/api\/install\/v1\/.+/, (req, res) => {
       const path = req.path.replace('/api/install/v1/', '');
       calls.push({ path, body: req.body as Record<string, unknown> });
-      const reply = replies[path] ?? { status: 500, body: {} };
+      const entry = replies[path] ?? { status: 500, body: {} };
+      const reply =
+        typeof entry === 'function'
+          ? entry(req.body as Record<string, unknown>)
+          : entry;
       res.status(reply.status).json(reply.body);
     });
     procurement = site.listen(0);
@@ -453,6 +459,46 @@ describe('licence: trial and purchase through the procurement site', () => {
       });
     }
 
+    it('refuses the code, without calling the site, when a key was installed after the code was sent', async () => {
+      replies['trial/start'] = {
+        status: 200,
+        body: { requestId: 'req_1', expiresAt: 'x' },
+      };
+      expect(
+        (await route('trial/start', { email: 'admin@example.com' })).status,
+      ).to.equal(200);
+      // A purchase (or a paste) lands while the code form is still open.
+      const paid = signed({
+        licenseId: 'lic_paid',
+        type: 'pro',
+        seats: 25,
+        url: ADDRESS,
+      });
+      expect(
+        (await serve((url) => post(url, { license: paid }))).status,
+      ).to.equal(200);
+      replies['trial/verify'] = {
+        status: 200,
+        body: {
+          licenseKey: signed({ licenseId: 'lic_trial' }),
+          expiresAt: 'x',
+        },
+      };
+      const answer = await route('trial/verify', {
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('install_licensed');
+      expect(calls.map((c) => c.path)).to.deep.equal(['trial/start']);
+      const status = (await serve(async (url) =>
+        (await fetch(url)).json(),
+      )) as {
+        license: { licenseId: string; type: string };
+      };
+      expect(status.license).to.include({ licenseId: 'lic_paid', type: 'pro' });
+    });
+
     it('refuses a code that is not six digits without calling the site', async () => {
       for (const code of ['12345', '1234567', 'abcdef', 123456]) {
         const answer = await route('trial/verify', {
@@ -506,6 +552,28 @@ describe('licence: trial and purchase through the procurement site', () => {
       expect(calls[1]?.body.graceEndsAt).to.be.a('string');
     });
 
+    for (const [name, change] of [
+      ['no currency', { currency: undefined }],
+      ['an empty currency', { currency: '' }],
+      ['a total that is not a number', { totalCents: '350000' }],
+      ['a negative discount', { discountCents: -1 }],
+    ] as const) {
+      it(`answers 502 unreachable for a price with ${name}`, async () => {
+        replies.quote = { status: 200, body: { ...offer, ...change } };
+        const answer = await route('quote', { seats: 5 });
+        expect(answer.status).to.equal(502);
+        expect(answer.json.reasonCode).to.equal('unreachable');
+      });
+    }
+
+    it('passes on only the fields of the price', async () => {
+      replies.quote = {
+        status: 200,
+        body: { ...offer, launchOfferNote: null, extra: '<b>x</b>' },
+      };
+      expect((await route('quote', { seats: 5 })).json).to.deep.equal(offer);
+    });
+
     it('refuses seats that are not a positive whole number', async () => {
       for (const seats of [0, -1, 1.5, '10', 100_001]) {
         expect((await route('quote', { seats })).status).to.equal(400);
@@ -519,7 +587,7 @@ describe('licence: trial and purchase through the procurement site', () => {
       replies.checkout = {
         status: 200,
         body: {
-          checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_test_1',
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_1',
           claimToken: CLAIM_TOKEN,
         },
       };
@@ -530,7 +598,7 @@ describe('licence: trial and purchase through the procurement site', () => {
       const answer = await startCheckout();
       expect(answer.status).to.equal(200);
       expect(answer.json).to.deep.equal({
-        checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_test_1',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_1',
       });
       expect(answer.text).to.not.include(CLAIM_TOKEN);
       expect(calls[0]?.body).to.include({
@@ -540,9 +608,15 @@ describe('licence: trial and purchase through the procurement site', () => {
         returnUrl: `${ADDRESS}/workspace/license`,
       });
       expect(calls[0]?.body.installId).to.match(UUID);
-      const kept = (await store.read(CHECKOUT_KEY)) as Record<string, string>;
-      expect(kept.claimToken).to.equal(CLAIM_TOKEN);
-      expect(Date.parse(kept.startedAt)).to.be.closeTo(Date.now(), 60_000);
+      const kept = (await store.read(CHECKOUT_KEY)) as {
+        checkouts: { claimToken: string; startedAt: string }[];
+      };
+      expect(kept.checkouts).to.have.length(1);
+      expect(kept.checkouts[0]?.claimToken).to.equal(CLAIM_TOKEN);
+      expect(Date.parse(kept.checkouts[0]!.startedAt)).to.be.closeTo(
+        Date.now(),
+        60_000,
+      );
     });
 
     it('passes on a 409 for a second purchase and a 422 for a loopback address', async () => {
@@ -561,17 +635,61 @@ describe('licence: trial and purchase through the procurement site', () => {
       expect(await store.read(CHECKOUT_KEY)).to.equal(null);
     });
 
-    it('refuses a checkout address that is not https', async () => {
+    for (const checkoutUrl of [
+      'https://checkout.stripe.com@evil.example/c/pay/cs_test_1',
+      'https://user:pass@checkout.stripe.com/c/pay/cs_test_1',
+      'https://evil.example/c/pay/cs_test_1',
+      'https://checkout.stripe.com.evil.example/c/pay/cs_test_1',
+      'http://checkout.stripe.com/c/pay/cs_test_1',
+      'javascript:alert(1)',
+    ]) {
+      it(`refuses to send the browser to ${checkoutUrl}, and keeps no claim token`, async () => {
+        replies.checkout = {
+          status: 200,
+          body: { checkoutUrl, claimToken: CLAIM_TOKEN },
+        };
+        const answer = await route('checkout', {
+          email: 'buyer@example.com',
+          seats: 25,
+        });
+        expect(answer.status).to.equal(502);
+        expect(answer.json.reasonCode).to.equal('unreachable');
+        expect(answer.text).to.not.include('evil');
+        expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+      });
+    }
+
+    it('keeps an earlier checkout claimable when another is started', async () => {
+      await startCheckout();
       replies.checkout = {
         status: 200,
-        body: { checkoutUrl: 'javascript:alert(1)', claimToken: CLAIM_TOKEN },
+        body: {
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_2',
+          claimToken: 'second_claim_token',
+        },
       };
-      const answer = await route('checkout', {
-        email: 'buyer@example.com',
-        seats: 25,
-      });
-      expect(answer.status).to.equal(502);
-      expect(await store.read(CHECKOUT_KEY)).to.equal(null);
+      await route('checkout', { email: 'buyer@example.com', seats: 30 });
+      // The first checkout was the one paid: the site knows only its token for this session.
+      replies.claim = (body) =>
+        body.claimToken === CLAIM_TOKEN
+          ? {
+              status: 200,
+              body: {
+                status: 'issued',
+                licenseKey: signed({ type: 'pro', seats: 25, url: ADDRESS }),
+              },
+            }
+          : { status: 404, body: { reason: 'not_found', message: 'No.' } };
+      const answer = await route('checkout/claim', { sessionId: 'cs_test_1' });
+      expect(answer.json).to.include({ claim: 'issued', installed: true });
+      expect(calls.filter((c) => c.path === 'claim')).to.have.length(2);
+      // Only the claimed one is forgotten.
+      const kept = (await store.read(CHECKOUT_KEY)) as {
+        checkouts: { claimToken: string }[];
+      };
+      expect(kept.checkouts.map((c) => c.claimToken)).to.deep.equal([
+        'second_claim_token',
+      ]);
     });
 
     it('answers pending while Stripe has not confirmed payment, and keeps the checkout', async () => {

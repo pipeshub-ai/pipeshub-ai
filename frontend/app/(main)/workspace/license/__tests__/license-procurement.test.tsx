@@ -228,6 +228,31 @@ describe('License page: buying', () => {
     expect(api.checkout).toHaveBeenCalledWith('buyer@example.com', 5);
   });
 
+  it('drops a price that arrives after the user count was changed, and buys the count that was priced', async () => {
+    const price = (seats: number) => ({
+      seats, chargedSeats: seats, unlimited: false, listCents: seats * 100000, discountCents: 0,
+      totalCents: seats * 100000, currency: 'usd', launchOffer: false,
+    });
+    let answerFirst: (value: unknown) => void = () => undefined;
+    api.quote.mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)));
+    api.checkout.mockRejectedValue(refusal(undefined, 'stop here'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '50');
+    click('See price');
+    type('Number of users', '20');
+    answerFirst(price(50));
+    await waitFor(() => expect(api.quote).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText(/Total for one year/)).toBeNull();
+    api.quote.mockResolvedValueOnce(price(20));
+    click('See price');
+    expect(await screen.findByText('Total for one year: $20,000.00')).toBeTruthy();
+    type('Email for the receipt and the key', 'buyer@example.com');
+    click('Continue to payment');
+    await waitFor(() => expect(api.checkout).toHaveBeenCalledWith('buyer@example.com', 20));
+  });
+
   it('does not ask for a price for a number that is not a whole positive count', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
@@ -276,6 +301,28 @@ describe('License page: the return from Stripe', () => {
     click('Check again');
     expect(await screen.findByText('Active')).toBeTruthy();
     expect(api.claim).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed claim keeps the return address and offers Check again, which installs the key', async () => {
+    arrive('?checkout=done&session_id=cs_test_1');
+    api.claim.mockRejectedValueOnce(refusal('unreachable'));
+    renderPage();
+    expect((await screen.findByRole('alert')).textContent).toMatch(/couldn't be reached/);
+    // A reload can still claim: the session id stays until the key is in.
+    expect(window.location.search).toBe('?checkout=done&session_id=cs_test_1');
+    api.claim.mockResolvedValueOnce({ claim: 'issued', ...installed('pro') });
+    click('Check again');
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(api.claim).toHaveBeenNthCalledWith(2, 'cs_test_1');
+    expect(window.location.search).toBe('');
+  });
+
+  it('a pending claim keeps the return address too', async () => {
+    arrive('?checkout=done&session_id=cs_test_1');
+    api.claim.mockResolvedValue({ claim: 'pending' });
+    renderPage();
+    await screen.findByText(/Waiting for payment/);
+    expect(window.location.search).toBe('?checkout=done&session_id=cs_test_1');
   });
 
   it('a cancelled payment says nothing was charged and claims nothing', async () => {

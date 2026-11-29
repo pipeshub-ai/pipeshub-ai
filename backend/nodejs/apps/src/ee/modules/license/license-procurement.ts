@@ -111,6 +111,13 @@ function installUrl(): string {
   return origin;
 }
 
+/** An answer from the site this install cannot use. */
+const unusable = (): BadGatewayError =>
+  new BadGatewayError(
+    'The license site gave an answer this installation cannot use. Try again in a few minutes.',
+    { reasonCode: UNREACHABLE },
+  );
+
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && value.length <= MAX_ID_LENGTH;
 
@@ -213,13 +220,8 @@ const keyOf = (answer: unknown): unknown => {
   }
 };
 
-/** Sends the verification code to the email. Refused once any key was installed here: a trial is for a new install. */
-export async function startTrial(
-  store: LicenseStore,
-  metricsConfig: MetricsConfigReader,
-  body: unknown,
-): Promise<{ requestId: unknown; expiresAt: unknown }> {
-  const { email: address } = parse(trialStartBody, body);
+/** A trial is for an install that never had a key: refused once any key file is stored. */
+async function refuseTrialOnceLicensed(store: LicenseStore): Promise<void> {
   const files = (await store.read(LICENSE_FILES_KEY)) as {
     licenses?: unknown;
   } | null;
@@ -229,6 +231,16 @@ export async function startTrial(
       { reasonCode: INSTALL_LICENSED },
     );
   }
+}
+
+/** Sends the verification code to the email. Refused once any key was installed here: a trial is for a new install. */
+export async function startTrial(
+  store: LicenseStore,
+  metricsConfig: MetricsConfigReader,
+  body: unknown,
+): Promise<{ requestId: unknown; expiresAt: unknown }> {
+  const { email: address } = parse(trialStartBody, body);
+  await refuseTrialOnceLicensed(store);
   const answer = (await call('trial/start', {
     email: address,
     installUrl: installUrl(),
@@ -237,21 +249,90 @@ export async function startTrial(
   return { requestId: answer.requestId, expiresAt: answer.expiresAt };
 }
 
-/** Checks the code; the answer's key is for the caller to install. */
-export async function verifyTrial(body: unknown): Promise<unknown> {
-  return keyOf(await call('trial/verify', parse(trialVerifyBody, body)));
+/**
+ * Checks the code; the answer's key is for the caller to install. Refused,
+ * before the site is asked, when a key arrived since the code was sent (a
+ * purchase or a paste): issued later, the trial would take over from it.
+ */
+export async function verifyTrial(
+  store: LicenseStore,
+  body: unknown,
+): Promise<unknown> {
+  const request = parse(trialVerifyBody, body);
+  await refuseTrialOnceLicensed(store);
+  return keyOf(await call('trial/verify', request));
 }
+
+const cents = z.number().int().min(0);
+/** The price as the page shows it; anything else from the site is refused, never rendered. */
+const quoteAnswer = z.object({
+  seats: z.number().int().min(1),
+  chargedSeats: z.number().int().min(1),
+  unlimited: z.boolean(),
+  listCents: cents,
+  discountCents: cents,
+  totalCents: cents,
+  currency: z.string().regex(/^[A-Za-z]{3}$/),
+  launchOffer: z.boolean(),
+});
+export type Quote = z.infer<typeof quoteAnswer>;
 
 export async function quote(
   store: LicenseStore,
   body: unknown,
-): Promise<unknown> {
+): Promise<Quote> {
   const { seats: count } = parse(quoteBody, body);
-  return call('quote', {
-    seats: count,
-    installUrl: installUrl(),
-    ...(await graceEndsAt(store)),
-  });
+  const answer = quoteAnswer.safeParse(
+    await call('quote', {
+      seats: count,
+      installUrl: installUrl(),
+      ...(await graceEndsAt(store)),
+    }),
+  );
+  if (!answer.success) throw unusable();
+  return answer.data;
+}
+
+/** Where Stripe Checkout runs; the admin enters a card there, so nowhere else is accepted. */
+export const STRIPE_CHECKOUT_HOST = 'checkout.stripe.com';
+
+/** An https address on Stripe Checkout, with no user name or password that could hide another host. */
+function isStripeCheckout(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' &&
+      url.username === '' &&
+      url.password === '' &&
+      url.hostname === STRIPE_CHECKOUT_HOST
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The checkouts started here and not yet claimed, newest first, so starting
+ * another purchase never loses one already paid.
+ * shortcut: only the last MAX_CHECKOUTS are kept; paying an older one leaves its key to the email.
+ */
+const MAX_CHECKOUTS = 5;
+interface StartedCheckout {
+  claimToken: string;
+  startedAt: string;
+}
+async function startedCheckouts(
+  store: LicenseStore,
+): Promise<StartedCheckout[]> {
+  const kept = (await store.read(CHECKOUT_KEY)) as {
+    checkouts?: unknown;
+  } | null;
+  return Array.isArray(kept?.checkouts)
+    ? (kept.checkouts as (Partial<StartedCheckout> | null)[]).filter(
+        (item): item is StartedCheckout => isId(item?.claimToken),
+      )
+    : [];
 }
 
 /** Starts a Stripe checkout; keeps the claim token here and gives the browser only the checkout address. */
@@ -271,28 +352,20 @@ export async function startCheckout(
     ...(await graceEndsAt(store)),
   })) as { checkoutUrl?: unknown; claimToken?: unknown };
   const { checkoutUrl, claimToken } = answer;
-  // The browser is sent there: only an https address, never a script or a page of our own choosing.
-  if (
-    typeof checkoutUrl !== 'string' ||
-    !checkoutUrl.startsWith('https://') ||
-    webOrigin(checkoutUrl) === null ||
-    !isId(claimToken)
-  ) {
-    throw new BadGatewayError(
-      'The license site gave an answer this installation cannot use. Try again in a few minutes.',
-      { reasonCode: UNREACHABLE },
-    );
-  }
-  // shortcut: only the latest checkout is kept, so paying an earlier one leaves its key to the email; keep a list if that bites.
+  // Checked before anything is kept: a refused answer leaves no claim token.
+  if (!isStripeCheckout(checkoutUrl) || !isId(claimToken)) throw unusable();
   await store.write(CHECKOUT_KEY, {
-    claimToken,
-    startedAt: new Date().toISOString(),
+    checkouts: [
+      { claimToken, startedAt: new Date().toISOString() },
+      ...(await startedCheckouts(store)),
+    ].slice(0, MAX_CHECKOUTS),
   });
   return { checkoutUrl };
 }
 
 export type ClaimAnswer =
-  { status: 'pending' } | { status: 'issued'; key: unknown };
+  | { status: 'pending' }
+  | { status: 'issued'; key: unknown; claimToken: string };
 
 /** Asks for the key of the checkout Stripe returned from; pending until Stripe confirms payment. */
 export async function claimCheckout(
@@ -300,29 +373,42 @@ export async function claimCheckout(
   body: unknown,
 ): Promise<ClaimAnswer> {
   const { sessionId } = parse(claimBody, body);
-  const started = (await store.read(CHECKOUT_KEY)) as {
-    claimToken?: unknown;
-  } | null;
-  if (!isId(started?.claimToken)) {
+  const started = await startedCheckouts(store);
+  if (started.length === 0) {
     throw new NotFoundError(
       'No purchase was started from this installation. If you paid, the key will arrive by email; paste it here.',
       { reasonCode: NO_CHECKOUT },
     );
   }
-  const answer = (await call('claim', {
-    sessionId,
-    claimToken: started.claimToken,
-  })) as { status?: unknown };
-  if (answer.status === 'pending') return { status: 'pending' };
-  if (answer.status !== 'issued') {
-    throw new BadGatewayError(
-      'The license site gave an answer this installation cannot use. Try again in a few minutes.',
-      { reasonCode: UNREACHABLE },
-    );
+  // Newest first; the site answers 404 for a token that is not this session's, so the next one is tried.
+  let notThisOne: unknown;
+  for (const { claimToken } of started) {
+    let answer: { status?: unknown };
+    try {
+      answer = (await call('claim', { sessionId, claimToken })) as {
+        status?: unknown;
+      };
+    } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 404) {
+        notThisOne = error;
+        continue;
+      }
+      throw error;
+    }
+    if (answer.status === 'pending') return { status: 'pending' };
+    if (answer.status !== 'issued') throw unusable();
+    return { status: 'issued', key: keyOf(answer), claimToken };
   }
-  return { status: 'issued', key: keyOf(answer) };
+  throw notThisOne;
 }
 
-/** Forgets the checkout once its key is installed, so the token is not kept longer than needed. */
-export const forgetCheckout = (store: LicenseStore): Promise<void> =>
-  store.write(CHECKOUT_KEY, null);
+/** Forgets a checkout once its key is installed, so its token is not kept longer than needed. */
+export async function forgetCheckout(
+  store: LicenseStore,
+  claimToken: string,
+): Promise<void> {
+  const checkouts = (await startedCheckouts(store)).filter(
+    (item) => item.claimToken !== claimToken,
+  );
+  await store.write(CHECKOUT_KEY, checkouts.length > 0 ? { checkouts } : null);
+}
