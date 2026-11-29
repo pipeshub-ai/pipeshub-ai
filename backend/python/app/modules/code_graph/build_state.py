@@ -115,6 +115,10 @@ class BuildState(NamedTuple):
     selection: tuple[str, ...] | None = None
     # Files a build could not process; they keep their edges and join every later selection until one builds.
     skipped: tuple[str, ...] = ()
+    # What the last full and the last incremental build cost: the crossover between them is derived from these.
+    full_duration_ms: int | None = None
+    incremental_duration_ms: int | None = None
+    incremental_records: int | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -249,7 +253,8 @@ _STATE_FIELDS = (
     "lastEdgeBuildAt", "edgeBuildPending", "edgeBuildRequestedAt", "edgeBuildRequestId",
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
-    "edgeBuildSelection", "edgeBuildSkipped",
+    "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
+    "edgeBuildIncRecords",
 )
 
 
@@ -277,6 +282,9 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _str_or_none(row.get("edgeBuildVersion")),
         _str_tuple(row.get("edgeBuildSelection")) if row.get("edgeBuildSelection") is not None else None,
         _str_tuple(row.get("edgeBuildSkipped")),
+        _ms_or_none(row.get("edgeBuildFullDurationMs")),
+        _ms_or_none(row.get("edgeBuildIncDurationMs")),
+        _ms_or_none(row.get("edgeBuildIncRecords")),
     )
 
 
@@ -409,6 +417,11 @@ class BuildStateStore:
                         out["edgeBuildFullRequestId"] = None
             if result is not None:
                 out["edgeBuildLastDurationMs"] = int(result.duration_s * 1000)
+                if full:
+                    out["edgeBuildFullDurationMs"] = int(result.duration_s * 1000)
+                elif result.files_reresolved:
+                    out["edgeBuildIncDurationMs"] = int(result.duration_s * 1000)
+                    out["edgeBuildIncRecords"] = result.files_reresolved
                 out["edgeBuildLastEdgesWritten"] = result.edges_written
                 out["edgeBuildLastEdgesRemoved"] = result.edges_removed
                 out["edgeBuildLastFilesReresolved"] = result.files_reresolved

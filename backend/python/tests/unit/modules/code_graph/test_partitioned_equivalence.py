@@ -79,19 +79,17 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
     graph = FakeGraphProvider()
     await project(graph, files)
 
-    class Source:
-        reads = 0
+    units: list[int] = []
 
+    class Source:
         def available(self):
-            Source.reads += 1
-            return (4096 << 20) if Source.reads < 4 else (130 << 20)    # a co-tenant takes the memory after a few units
+            return (4096 << 20) if len(units) < 2 else (130 << 20)    # a co-tenant takes the memory after two units
 
     async def nosleep(_):
         return None
 
     budget = BuildBudget(source=Source(), sleep=nosleep, floor_bytes=32 << 20)
     budget.admit(1 << 40)
-    units = []
     real = budget.files_for_next_unit
 
     async def spy(default=64):
@@ -104,3 +102,62 @@ async def test_a_budgeted_build_shrinks_its_units_when_a_cotenant_takes_memory(t
                                   batch_files=1, partition_files=1, budget=budget)
     assert edge_rows(graph) == want
     assert len(units) >= 3 and units[-1] < units[1], units   # smaller once the co-tenant took memory
+
+
+@pytest.mark.asyncio
+async def test_a_selection_past_the_measured_crossover_is_built_in_full(tmp_path) -> None:
+    import random
+    from app.modules.code_graph.build_cost import BuildCosts
+    from app.modules.code_graph.partitioned_build import build_partitioned_edges
+    from .conftest import FakeGraphProvider
+    from .partition_worlds import GROUP_ID, ORG_ID, edge_rows, project, whole_build
+
+    files = GENERATORS["py"](random.Random(7701))
+    want_graph = FakeGraphProvider()
+    await project(want_graph, files)
+    want = await whole_build(want_graph)
+    graph = FakeGraphProvider()
+    await project(graph, files)
+    persisted = []
+
+    async def persist(ids):
+        persisted.append(ids)
+
+    touched = set(list(graph.code_files)[:3])
+    costs = BuildCosts(full_ms=1000, incremental_ms=1000, incremental_records=100)     # crossover: 100 records... 
+    result = await build_partitioned_edges(
+        graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph, batch_files=2,
+        partition_files=2, touched_record_ids=touched, persist_selection=persist,
+        costs=BuildCosts(full_ms=10, incremental_ms=1000, incremental_records=100))   # crossover 1 record: 3 touched > 1
+    assert persisted == [["*"]], "past the crossover the build is full and says so"
+    assert edge_rows(graph) == want
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_facts_exceed_a_unit_is_skipped_and_keeps_its_edges() -> None:
+    import random
+    from app.modules.code_graph.build_budget import BuildBudget
+    from app.modules.code_graph.partitioned_build import build_partitioned_edges
+    from .conftest import FakeGraphProvider
+    from .partition_worlds import GROUP_ID, ORG_ID, edge_rows, project, whole_build
+
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS["py"](random.Random(7700)))
+    await whole_build(graph)
+    before = edge_rows(graph)
+
+    class Tiny:
+        def available(self):
+            return 6000          # bytes: only the smallest files' facts fit one unit
+
+    async def nosleep(_):
+        return None
+
+    budget = BuildBudget(source=Tiny(), share=1.0, floor_bytes=1, sleep=nosleep)
+    budget.admit(1 << 30)
+    result = await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID,
+                                           facts_source=graph, batch_files=1, partition_files=1, budget=budget)
+    assert result.skipped_files, "no file was big enough to skip: the world or the limit is wrong"
+    skipped_blocks = {f"blocks/{k}" for k, b in graph.blocks.items() if b["recordId"] in set(result.skipped_files)}
+    kept = {k for k in before if k[0] in skipped_blocks}
+    assert kept and kept <= set(edge_rows(graph)), "a skipped file lost the edges it had"

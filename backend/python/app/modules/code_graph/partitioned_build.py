@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.modules.code_graph import edge_builder as eb
+from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.repo_globals import RepoGlobals, take_repo_globals
 from app.modules.code_graph.symbol_index import SymbolIndex
 from app.modules.code_graph.symbol_store import live_size
@@ -94,7 +95,7 @@ async def build_partitioned_edges(
     prior_selection: set[str] | None = None,
     prior_skipped: set[str] = frozenset(),
     persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
-    max_persisted_selection: int = 50_000,
+    costs: BuildCosts | None = None,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
 ) -> EdgeBuildResult:
@@ -165,6 +166,14 @@ async def build_partitioned_edges(
             facts_source, index, org_id, {r for r in records if r in index.blocks_by_record}, eb.EdgeBuildResult(), log))
         return keep
 
+    async def oversized(records: set[str]) -> set[str]:
+        """Files whose facts alone exceed what one unit may hold: they keep their edges and are reported, the rest builds."""
+        if budget is None:
+            return set()
+        limit = await budget.unit_bytes()
+        return {r for r in records if sum(live_size(index.rows[b].pending_edges)
+                                          for b in index.blocks_by_record.get(r, ())) > limit}
+
     def restore(keep: dict[str, object]) -> None:
         for block_id, row in keep.items():
             index.rows[block_id] = row
@@ -189,9 +198,8 @@ async def build_partitioned_edges(
     if not full:
         chosen |= (set(prior_selection or ()) | set(prior_skipped))
     if persist_selection is not None:
-        too_big = len(chosen) > max_persisted_selection
-        if too_big:
-            chosen, full = set(order), True       # a selection this size is rebuilt in full rather than kept
+        if not full and costs is not None and prefer_full(len(chosen), costs):
+            chosen, full = set(order), True       # past the measured crossover a full build is cheaper than this one
         await persist_selection(["*"] if full else sorted(chosen))
     result.files_touched = len(touched_record_ids or ())
     result.files_reresolved = len(chosen)
@@ -213,6 +221,10 @@ async def build_partitioned_edges(
         batch = set(order[start:start + size])
         start += size
         keep = await facts_for(batch)
+        too_big = await oversized(batch)
+        if too_big:
+            skipped |= too_big
+            batch -= too_big
         observe(batch)
         unit = scratch_factory() if scratch_factory else None
         b = await asyncio.to_thread(unit_builder, unit)
@@ -234,7 +246,7 @@ async def build_partitioned_edges(
             and len(unknown) > eb._MAX_MISSING_FACTS_SHARE * len(with_blocks):
         raise eb.EdgeBuildAbortedError(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
-    chosen -= unknown
+    chosen -= unknown | skipped
     result.facts_missing = len(unknown)
     now = int(time.time() * 1000)
     start = 0
@@ -245,6 +257,10 @@ async def build_partitioned_edges(
         if not part:
             continue
         keep = await facts_for(part)
+        too_big = await oversized(part)
+        if too_big:
+            skipped |= too_big
+            part -= too_big
         observe(part)
         unit = scratch_factory() if scratch_factory else None
         b = await asyncio.to_thread(unit_builder, unit)
@@ -273,6 +289,7 @@ async def build_partitioned_edges(
         if unit:
             unit.close()
 
+    chosen -= skipped          # a file skipped by a late unit keeps its old edges too
     if build_id is not None:                                      # phase 5
         await fence()
         result.edges_removed = await _delete_stale(
