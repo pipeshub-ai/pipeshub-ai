@@ -69,7 +69,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
-              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI PG_MONITOR_PASSWORD; do
+              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI PG_MONITOR_PASSWORD PIPESHUB_PG_METRICS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -109,6 +109,10 @@ COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 _saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)}"
+# The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
+# own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
+PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_saved_env_val PIPESHUB_PG_METRICS)}"
+case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
 
 # Every compose call reads docker-compose.yml plus the files listed in
 # PIPESHUB_COMPOSE_OVERRIDES (colon-separated; relative paths start here). Every later
@@ -220,6 +224,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_HARDENED      true | false  (the security profile, saved in .env; a fresh install is hardened,
                          an upgrade from a release without it keeps that release's behaviour until
                          PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
+  PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
+                         runs, ports on 127.0.0.1 by default; off is saved in .env)
 EOF
 }
 
@@ -603,13 +609,20 @@ optional_env_line() {
 
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
+# postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
   local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
-  for o in postgres postgres-migrate postgres-metrics; do
-    if [[ ",${have}," == *",${o},"* || ( "$o" != postgres-metrics && "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ) ]]; then
+  for o in postgres postgres-migrate; do
+    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
     fi
   done
+  [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
+  if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
+    echo postgres-metrics
+  fi
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -2398,6 +2411,8 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
 # above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
 [[ -n "$(get_existing_val PG_MONITOR_PASSWORD "")" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
+# Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
+[[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
@@ -2622,6 +2637,21 @@ if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "Repairing to '${_EXPECTED_PROFILES:-(none)}' so the required containers start."
   COMPOSE_PROFILES="$_EXPECTED_PROFILES"
   persist_env_var "COMPOSE_PROFILES" "$COMPOSE_PROFILES"
+fi
+
+# The exporters are on by default now, so a host port another program (or a second copy of PipesHub) holds must not stop the start:
+# move to the next free one and save it. A port saved in .env, or held by this project, is kept.
+if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_ENV_ONLY; then
+  for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
+    _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
+    [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
+    _ep_max=$(( _ep_port + 20 ))
+    while port_in_use "$_ep_port" 2>/dev/null && ! port_owned_by_project "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
+    if (( _ep_port != ${_ep#*:} )); then
+      warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
+      persist_env_var "$_ep_name" "$_ep_port"
+    fi
+  done
 fi
 
 # The migration job is built from backend/db/Dockerfile, which only a repository checkout has (a curl-installed directory does not).

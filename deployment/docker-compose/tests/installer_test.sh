@@ -551,12 +551,19 @@ echo "== In-tree installer: the opt-in postgres profiles =="
 check "keeps postgres in COMPOSE_PROFILES" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
 check_exact "does not invent postgres" "$(AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
 check_exact "does not match a longer profile name" "$(COMPOSE_PROFILES=postgres-extra AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
-check_exact "keeps exactly the two opt-in profiles and nothing else" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
+check_exact "keeps exactly the two opt-in profiles, plus metrics" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
 # the exact check does fail on a wrongly appended profile (the substring check did not)
 [[ "graph-neo4j,sandbox,postgres" != "graph-neo4j,sandbox" ]] && pass "an appended postgres is caught by the exact comparison" || fail "an appended postgres is caught by the exact comparison"
 check "uninstall also covers the postgres profiles" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" 'sandbox,postgres,postgres-migrate,postgres-metrics"'
 check_exact "keeps the metrics profile when it is set" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
-check_exact "the document-store override does not add the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
+# Monitoring is on by default wherever PostgreSQL runs; PIPESHUB_PG_METRICS=off is the opt-out.
+check_exact "the document-store override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
+check_exact "the PostgreSQL-only override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres-metrics"
+check_exact "the postgres profile adds the metrics profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "no PostgreSQL, no metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.secret-key-file.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check_exact "PIPESHUB_PG_METRICS=off drops a saved metrics profile" "$(PG_METRICS_CHOICE=off COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres"
+check_exact "PIPESHUB_PG_METRICS=off with an override" "$(PG_METRICS_CHOICE=off PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check "the sudo re-exec keeps PIPESHUB_PG_METRICS" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "PIPESHUB_PG_METRICS"
 check "uninstall asks before deleting the PostgreSQL volume" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" "Also delete the PostgreSQL data volume?"
 # The .env the wizard writes carries one random password per login; an existing value is kept across --reconfigure.
 wizard="$(awk '/PostgreSQL profile \(opt-in\): kept across/{g=1} g{print} g&&/^  done/{exit}' "$INNER_INSTALLER")"
@@ -603,6 +610,57 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\n' >"$work/.env"
   (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
+)
+
+# A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
+(
+  work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n'
+  profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
+  for mode in "" --reconfigure; do
+    printf "$base" >"$work/.env"
+    (cd "$work" && bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1) && pass "a PostgreSQL install exits 0 ${mode:-on reuse}" || fail "a PostgreSQL install exits 0 ${mode:-on reuse}"
+    check "a PostgreSQL install turns the exporters on ${mode:-on reuse}" "$(profiles)" ",postgres-metrics,"
+    check_exact "a monitoring password goes with them ${mode:-on reuse}" "$(grep -cE '^PG_MONITOR_PASSWORD=.+' "$work/.env")" "1"
+    (cd "$work" && PIPESHUB_PG_METRICS=off bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "PIPESHUB_PG_METRICS=off turns them off ${mode:-on reuse}" || fail "PIPESHUB_PG_METRICS=off turns them off ${mode:-on reuse}"
+    check_exact "off is saved once ${mode:-on reuse}" "$(grep -c '^PIPESHUB_PG_METRICS=off$' "$work/.env")" "1"
+    (cd "$work" && bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "the next run keeps them off ${mode:-on reuse}" || fail "the next run keeps them off ${mode:-on reuse}"
+    (cd "$work" && PIPESHUB_PG_METRICS=on bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check "PIPESHUB_PG_METRICS=on turns them back on ${mode:-on reuse}" "$(profiles)" ",postgres-metrics,"
+  done
+  # What Compose starts from that .env: both exporters, published on this machine only.
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    rendered="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --format json 2>&1)"
+    check_exact "the pooler restarts with the server, so it reads a new metrics login" "$(printf '%s' "$rendered" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["pgbouncer"]["depends_on"]["postgres"].get("restart"))' 2>&1)" "True"
+    check_exact "Compose starts both exporters, bound to 127.0.0.1" "$(printf '%s' "$rendered" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(" ".join(n+"="+p["host_ip"] for n in ("postgres-exporter","pgbouncer-exporter") for p in s[n]["ports"]))' 2>&1)" "postgres-exporter=127.0.0.1 pgbouncer-exporter=127.0.0.1"
+  else
+    pass "Compose starts both exporters, bound to 127.0.0.1 (skipped: no docker compose here)"
+  fi
+  status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
+  [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
+  check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
+)
+
+# The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
+port_block="$(awk '/^if \[\[ ",\$\{COMPOSE_PROFILES:-\}," == \*",postgres-metrics,"\* \]\]/{g=1} g{print} g&&/^fi$/{exit}' "$INNER_INSTALLER")"
+check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127"
+(
+  ENV_FILE="$TMP_ROOT/env_ports"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT
+  port_in_use() { [[ "$1" == 9187 || "$1" == 9188 ]]; }; port_owned_by_project() { [[ "$1" == 9188 ]]; }
+  eval "$port_block"
+  check_exact "a taken exporter port moves to the next one free or ours" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9188"
+  check_exact "a free exporter port writes nothing" "$(grep -c '^PGBOUNCER_EXPORTER_PORT=' "$ENV_FILE")" "0"
+  port_in_use() { true; }; port_owned_by_project() { false; }
+  printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
+  check_exact "a saved exporter port is kept" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9300"
+  : >"$ENV_FILE"; COMPOSE_PROFILES=postgres; eval "$port_block"
+  check_exact "no exporter ports without the metrics profile" "$(cat "$ENV_FILE")" ""
 )
 
 # docker-compose.postgres-only.yml as the override: the installer writes every PostgreSQL password, the project renders with no other
