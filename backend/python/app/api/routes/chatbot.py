@@ -147,6 +147,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
+from app.utils.error_class import mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -315,9 +316,9 @@ async def _read_body(request: Request, max_bytes: int) -> bytes:
         raise too_large
     body = bytearray()
     async for chunk in request.stream():
-        body += chunk
-        if len(body) > max_bytes:
+        if len(chunk) > max_bytes - len(body):
             raise too_large
+        body += chunk
     return bytes(body)
 
 
@@ -775,9 +776,25 @@ async def upload_chat_attachments(
     # A person is waiting: every parse below, however deep in a parser, runs on
     # the chat attachment pool, never behind background indexing.
     with interactive_parsing():
-        return await _until_disconnected(
-            request, _upload_chat_attachments(request, payload, graph_provider, config_service),
-        )
+        try:
+            return await _until_disconnected(
+                request, _upload_chat_attachments(request, payload, graph_provider, config_service),
+            )
+        except HTTPException as exc:
+            # Its detail names the person's file: the answer may, the request's log line (http.request.end) may not.
+            mark_error(exc, hide_text=True)
+            raise
+
+
+async def _settled(task: asyncio.Task[Any]) -> None:
+    """Return once *task* is done, however many times the caller is cancelled meanwhile, without ever cancelling it.
+
+    For cleanup that needs a write's outcome: awaiting the task itself would pass a second cancel (a shutdown after
+    a disconnect) on to the write. The caller is already handling a cancel and re-raises it afterwards.
+    """
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task})
 
 
 # How often an upload checks that its caller is still there.
@@ -935,8 +952,9 @@ async def _upload_chat_attachments(
                 storage_doc_id, _ = await asyncio.shield(saving)
             except asyncio.CancelledError:
                 # Cancelled mid-write (the caller left): wait for the write so the purge below can name it.
+                await _settled(saving)
                 with contextlib.suppress(Exception):
-                    saved_id, _ = await saving
+                    saved_id, _ = saving.result()
                     stored.append((saved_id or "", virtual_record_id))
                 raise
             stored.append((storage_doc_id or "", virtual_record_id))
@@ -1110,8 +1128,7 @@ async def _upload_chat_attachments(
             except asyncio.CancelledError:
                 # A statement the store already received commits whether or not anyone waits: the undo below must
                 # follow it, or it deletes nothing and the write lands afterwards.
-                with contextlib.suppress(Exception):
-                    await writing
+                await _settled(writing)
                 raise
 
             sink_orchestrator = SinkOrchestrator(
