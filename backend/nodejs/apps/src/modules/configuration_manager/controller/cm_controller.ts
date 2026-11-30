@@ -3075,7 +3075,8 @@ const throwUnlessHealthy = (
     }
     // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
     // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
-    if (details !== null && typeof details === 'object') {
+    const rawDetails: unknown = (response?.data as { details?: unknown } | undefined)?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
       if (status === 502) throw new BadGatewayError(reason(), metadata);
       if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
       if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
