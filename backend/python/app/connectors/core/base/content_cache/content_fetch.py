@@ -348,7 +348,8 @@ class ContentCache:
             received += (pack_dir / f"{base}.pack").stat().st_size
             wanted_here = set(wanted)
             manifest = {s: list((members or {}).get(s, ())) for s in shas if s in wanted_here}
-            _write_json(content / f"{base}{MEMBERS_SUFFIX}", {"version": 1, "members": manifest})
+            manifest_path = content / f"{base}{MEMBERS_SUFFIX}"
+            _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
             for suffix in _PACK_PARTS:
                 part = pack_dir / f"{base}{suffix}"
                 if part.exists():
@@ -640,6 +641,23 @@ def _p99(values: list[int]) -> int:
         return 0
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(len(ordered) * 0.99))]
+
+
+def merged_members(path: Path, fresh: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
+    """The manifest of a pack that may already be in ``content.git`` (the same objects make the same pack): the record ids that were
+    outstanding for it stay, the new ones are added. Replacing them would let an eviction pass treat the pack as unused while
+    a record that still has to read it has not finished."""
+    merged: dict[str, list[str]] = {sha: list(ids) for sha, ids in fresh.items()}
+    try:
+        old = json.loads(path.read_text("utf-8"))["members"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return merged
+    if isinstance(old, dict):
+        for sha, ids in old.items():
+            if isinstance(sha, str) and isinstance(ids, list):
+                known = merged.setdefault(sha, [])
+                known.extend(i for i in ids if isinstance(i, str) and i not in known)
+    return merged
 
 
 def _write_json(path: Path, data: object) -> None:

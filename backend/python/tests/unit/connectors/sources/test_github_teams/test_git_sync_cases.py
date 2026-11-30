@@ -124,7 +124,9 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
             return ticket
 
         repos.git.ledger.admit = watched_admit  # type: ignore[method-assign]
-        results = await asyncio.gather(*(repos._full_sync(s.repo(), s.head()) for s in rig.sources.values()))
+        async with asyncio.TaskGroup() as group:  # one failing sync cancels and joins the others before the rig is closed
+            tasks = [group.create_task(repos._full_sync(s.repo(), s.head())) for s in rig.sources.values()]
+        results = [t.result() for t in tasks]
         assert results == [True] * 8
         assert not rig.rest.await_count
         for n, src in rig.sources.items():
@@ -451,7 +453,8 @@ async def test_a_quarter_drip_host_lengthens_only_the_retry_of_its_own_fetch_acr
             retries.append(_kill(g, kind, 0.3).deadline_s)
             assert g._kill_bps.get(kind) is None and g._retry_bps.get(kind) is None, "the second kill left a rate behind"
         assert retries[0] > firsts[0], "the premise: the retry of a slow link is given the time it needs"
-        assert max(firsts[1:]) <= max(firsts[0], 2.0 * firsts[1]), f"{kind} first attempts grew: {firsts}"
+        # the first attempts plateau (the shared stall factor is bounded) at no more than one doubling of the control (the first)
+        assert len(set(firsts[1:])) == 1 and firsts[1] <= 2.0 * firsts[0], f"{kind} first attempts grew: {firsts}"
         # a retry is priced at the rate its own kill showed (at least a quarter of the bytes): about SLACK**2 x 2 of the first deadline
         assert max(retries) <= 20 * max(firsts) and retries[-1] == retries[-2], f"{kind} retries compounded: {retries}"
         assert not {"run_bps", "listing_bps"} & set(g.rates.to_dict()), "a kill reached the history"
@@ -518,10 +521,15 @@ async def test_a_redirect_then_a_stall_then_success_is_one_sync_not_a_fallback(r
         return SimpleNamespace(id=1, full_name="acme/renamed")
 
     repos.git._note_rename = renamed  # type: ignore[method-assign]
-    assert await repos.git._with_retries(once, rig.source.repo()) is True
-    assert len(seen) == 3 and seen[1] is seen[2], "the stall retry must run under the new name"
+    original = rig.source.repo()
+    assert await repos.git._with_retries(once, original) is True
+    assert len(seen) == 3 and seen[0] is original and seen[1] is not original and seen[2] is seen[1], "the stall retry must run under the new name"
+    outcomes[:] = [git_sync._Stalled(), git_sync._Redirected(), True]
+    seen.clear()
+    assert await repos.git._with_retries(once, original) is True, "a stall then a redirect: the rename retry is still owed"
+    assert seen[0] is original and seen[1] is original and seen[2] is not original, "the rename retry runs under the new name"
     outcomes[:] = [git_sync._Stalled(), git_sync._Stalled()]
-    assert await repos.git._with_retries(once, rig.source.repo()) is None, "one stall retry only: then the REST path"
+    assert await repos.git._with_retries(once, original) is None, "one stall retry only: then the REST path"
 
 
 async def test_a_one_entry_listing_does_not_price_the_deadline_of_a_huge_first_listing(rig: SyncRig) -> None:
@@ -592,6 +600,10 @@ async def test_a_marked_repository_is_not_fetched_and_a_listed_one_clears_its_ma
     assert await g.full_sync(rig.source.repo(), rig.source.head()) is None
     assert await g.full_sync(rig.source.repo(), rig.source.head()) is None
     assert not calls and g._dead[key][0] == 0
+    # after the skip window git is tried again, and a listing that completes clears the mark
+    monkeypatch.undo()
+    assert await g.full_sync(rig.source.repo(), rig.source.head()) is True
+    assert key not in g._dead, "a successful listing left the dead mark in place"
 
 
 async def test_the_retry_rate_of_a_kill_is_spent_when_the_retry_ends_killed_too(rig: SyncRig) -> None:
@@ -955,3 +967,50 @@ async def test_the_prune_passes_already_trashed_ids_and_checks_stop_before_each_
     assert len(calls) == 1, "a delete was submitted after the stop"
     assert calls[0][1] == {"r0"}, "the trashed record was not passed as already trashed"
     index.close()
+
+
+async def test_the_delta_stops_reading_the_diff_once_a_full_walk_is_cheaper(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review thread: a branch replacement is not read to its end and held in memory before the cutoff is applied: the diff is
+    mapped in batches and reading stops at the batch where ``choose_delta`` says full sync."""
+    from app.connectors.core.base.content_cache.source_choice import DeltaRates
+    from app.connectors.sources.github_teams.git_source import DiffEntry
+
+    repos, _ = rig.repos()
+    g = repos.git
+    monkeypatch.setattr(git_sync, "DELTA_BATCH", 10)
+    read = {"n": 0}
+
+    async def diff() -> AsyncIterator[DiffEntry]:
+        for i in range(100_000):
+            read["n"] += 1
+            yield DiffEntry(b"A", 0, 0o100644, "0" * 40, f"{i:040x}", b"f%d" % i)
+
+    g._delta_rates = lambda: DeltaRates(delta_per_path_s=1.0, full_listing_s=5.0, full_per_path_s=0.0)  # type: ignore[method-assign]
+    assert await g._stream_delta(diff(), total=1000) is None
+    assert read["n"] <= 20, f"{read['n']} entries were read after a full walk was already cheaper"
+    g._delta_rates = lambda: DeltaRates(delta_per_path_s=0.001, full_listing_s=5.0, full_per_path_s=1.0)  # type: ignore[method-assign]
+    got = await g._stream_delta(diff_n(25), total=1000)
+    assert got is not None and len(got[1]) == 25, "a small delta is mapped whole"
+
+
+async def diff_n(n: int) -> AsyncIterator[object]:
+    from app.connectors.sources.github_teams.git_source import DiffEntry
+
+    for i in range(n):
+        yield DiffEntry(b"A", 0, 0o100644, "0" * 40, f"{i:040x}", b"f%d" % i)
+
+
+async def test_a_stop_on_the_incremental_git_path_is_its_own_outcome_and_compare_is_not_used(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review thread: ``None`` from the git delta is the license to use Compare; a stop must not read as that. The delta answers
+    ``STOPPED``, the incremental sync returns False (the checkpoint stays) and neither Compare nor any write follows."""
+    from app.connectors.sources.github_teams import git_source
+
+    repos, _ = rig.repos()
+
+    async def stopped(self: object, key: object, sha: str, *, stop: object) -> None:
+        raise git_sync.FetchStopped(git_sync.StopReason.EVENT)
+
+    monkeypatch.setattr(git_source.ListingRepo, "refresh", stopped)
+    assert await repos.git.delta(rig.source.repo(), "a" * 40, rig.source.head()) is git_sync.STOPPED
+    assert await repos._incremental_sync(rig.source.repo(), "a" * 40, rig.source.head()) is False
+    assert not rig.rest.await_count, "Compare (REST) was used after a stop"

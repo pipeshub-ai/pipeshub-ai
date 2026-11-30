@@ -303,10 +303,20 @@ async def test_packs_of_earlier_chunks_are_evicted_by_their_manifests_once_their
     key = repos.git.key_of(42)
     packs = repos.git.content.pack_members(key)
     assert packs and all(p.record_ids for p in packs)
+    evicted: list[str] = []
+    real_evict = repos.git.content.evict_packs
+
+    async def recording(k: object, names: object) -> None:
+        evicted.extend(names)  # type: ignore[arg-type]
+        await real_evict(k, names)  # type: ignore[arg-type]
+
+    repos.git.content.evict_packs = recording  # type: ignore[method-assign]
     assert await repos._full_sync(rig.repo(), rig.head()) is True  # statuses are NOT_STARTED: kept
-    assert len(repos.git.content.pack_members(key)) >= len(packs) - 0
+    assert not set(evicted) & {p.pack for p in packs}, "a pack with a pending record was evicted"
+    assert {p.pack for p in packs} <= {p.pack for p in repos.git.content.pack_members(key)}, "an original pack did not survive"
     rig.proc.complete_all()
     assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert {p.pack for p in packs} <= set(evicted), "the packs were not evicted once their records were terminal"
     assert repos.git.content.pack_members(key) == []
 
 
@@ -329,11 +339,17 @@ async def test_trees_api_mode_prunes_a_percent_name_like_any_other_and_never_cre
 async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
     repos, _ = rig.repos()
     task = asyncio.ensure_future(repos._full_sync(rig.repo(), rig.head()))
-    while not rig.host.paths:  # noqa: ASYNC110  (polls another process's state; there is no event to await)
-        await asyncio.sleep(0.01)
-    repos.git.registry.request_stop("org1", "conn1")
-    assert await task is False
-    assert not [k for k, _ in rig.proc.log if k.startswith("/42/blob/")] or len(rig.proc.log) < N_FILES
+    try:
+        for _ in range(3000):  # bounded: the sync must still be running when its first request reaches the host
+            if rig.host.paths or task.done():
+                break
+            await asyncio.sleep(0.01)
+        assert rig.host.paths and not task.done(), "the sync ended before it reached the host: the stop proves nothing"
+        repos.git.registry.request_stop("org1", "conn1")
+        assert await asyncio.wait_for(task, 120) is False
+    finally:
+        task.cancel()
+    assert not [k for k, _ in rig.proc.log if k.startswith("/42/blob/")], "a record was written after the stop"
 
 
 
@@ -375,7 +391,9 @@ async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
     git("rm", "-rq", ".", cwd=rig.seed)
     git("commit", "-q", "--allow-empty", "-m", "empty", cwd=rig.seed)
     rig.push()
-    await repos._full_sync(rig.repo(), rig.head())
+    # a complete listing of an empty tree is still never trusted to prune everything (the prune is refused, the sync reports it
+    # done, the stored records stay): an incomplete listing is a different case, the truncated-listing tests
+    assert await repos._full_sync(rig.repo(), rig.head()) is True, "the empty commit was not listed"
     assert not rig.proc.deleted, "an empty listing pruned the stored records"
     assert len(blobs(rig.proc)) == N_FILES
 

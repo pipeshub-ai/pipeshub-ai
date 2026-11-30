@@ -321,6 +321,14 @@ class ListingRepo:
         if run.returncode:
             found = re.search(r": (\w+): ", git_cli.without_remote_lines(run.stderr))
             raise ListingError(git_cli.GitFailure("fsck", found[1] if found else None))
+        # fsck skips the children of a promisor object, so a tree missing below one is not found by it: every tree the head names
+        # is walked here (blobs are filtered out of the walk; a gap is an error, never a lazy fetch)
+        walk = await run_git(
+            [*read_config(work), "--git-dir", str(work), "rev-list", "--objects", "--filter=blob:none", "--missing=error", SYNCED_REF],
+            env={**git_cli.git_env(self.home, reads=True), "GIT_NO_LAZY_FETCH": "1"}, fsize_bytes=None, git_bin=self.git_bin,
+        )
+        if walk.returncode:
+            raise ListingError(git_cli.GitFailure("fsck", "missing_tree"))
 
     def _publish_pointer(self, key: RepoKey, token: str, version: Path, seen_at: float, started_on: str | None) -> None:
         """B-1: the pointer is read again just before it is replaced. If another run replaced it while this one
@@ -499,16 +507,25 @@ async def off_loop(items: Iterator[_T], *, kill: Callable[[], None] | None = Non
     """Iterates a blocking iterator (a pipe read plus parsing) with every ``next`` in a worker thread, so the event
     loop keeps running however long the stream is. On cancel or an early close, ``kill`` ends the command so the worker
     returns at once."""
+    worker: asyncio.Future[object] | None = None
     try:
         while True:
-            item = await asyncio.to_thread(next, items, _DONE)
+            worker = asyncio.ensure_future(asyncio.to_thread(next, items, _DONE))
+            item = await asyncio.shield(worker)  # a cancel of this task does not cancel the thread: ``worker`` is waited for below
+            worker = None
             if item is _DONE:
                 return
             yield item  # type: ignore[misc]
     finally:
         if kill is not None:
             kill()
-        with contextlib.suppress(ValueError, RuntimeError):  # ValueError: a worker is still inside it
+        if worker is not None:
+            # the thread may be inside ``next`` (inserting into the index, reading the pipe): the kill makes it return, and the
+            # iterator is closed, and the index behind it released by the caller, only after it has
+            await asyncio.wait({worker})
+            if not worker.cancelled():
+                worker.exception()  # retrieved: a failure of the abandoned read is not an unhandled one
+        with contextlib.suppress(ValueError, RuntimeError):
             close = getattr(items, "close", None)
             if close is not None:
                 await asyncio.to_thread(close)

@@ -180,11 +180,9 @@ _SETS_SAFE_DIRECTORY = re.compile(r"""safe\.directory\s*=|["']safe\.directory["'
 
 # The GitHub connector's git mode reads the repositories of its own cache (a volume restored or shared between replicas can hold
 # ones another uid owns), so its spawn chain names exactly that repository in ``safe.directory``: never ``*``, never a mirror
-# or a handed-over copy (tests/unit/connectors/core/content_cache/test_git_safe_directory.py). These two files are that chain.
-_CONNECTOR_CACHE_SAFE_DIRECTORY = (
-    "backend/python/app/connectors/core/base/content_cache/git_spawn.py",
-    "backend/python/app/connectors/core/base/content_cache/probe.py",
-)
+# or a handed-over copy. ``git_spawn.safe_directory`` is the one place that writes it, and it refuses anything but one absolute
+# path; tests/unit/connectors/core/content_cache/test_git_safe_directory.py asserts both that and that nothing else spells it.
+_CONNECTOR_CACHE_SAFE_DIRECTORY = ("backend/python/app/connectors/core/base/content_cache/git_spawn.py",)
 
 
 def test_phgit6_no_mirror_or_hand_off_carries_a_safe_directory(tmp_path: Path) -> None:

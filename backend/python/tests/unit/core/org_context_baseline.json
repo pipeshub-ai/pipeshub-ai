@@ -45,6 +45,7 @@
   "app/connectors/sources/box/connector.py": 1,
   "app/connectors/sources/dropbox/connector.py": 1,
   "app/connectors/sources/dropbox_individual/connector.py": 1,
+  "app/connectors/sources/github_teams/git_source.py": 1,
   "app/connectors/sources/github_teams/git_sync.py": 1,
   "app/connectors/sources/github_teams/timestamps.py": 1,
   "app/connectors/sources/gitlab/repos.py": 3,

@@ -66,3 +66,26 @@ def test_the_exception_of_one_repository_does_not_cover_another(tmp_path: Path, 
     subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True, env={"PATH": os.environ["PATH"]})
     done = run_in(other, [*git_spawn.read_config(repo), "cat-file", "-t", EMPTY_TREE], other_owner=True)
     assert done.returncode != 0 and "dubious ownership" in done.stderr
+
+
+def test_safe_directory_names_exactly_one_absolute_repository_never_a_pattern(tmp_path: Path) -> None:
+    """The exception to the harness rule (no product code opens ``safe.directory``) is scoped: the pair is the repository path
+    itself, absolute, and a wildcard or a relative or multi-line value is refused."""
+    assert git_spawn.safe_directory(tmp_path / "r.git") == ("safe.directory", str(tmp_path / "r.git"))
+    for bad in ("*", "/cache/*/r.git", "/cache/r.git\n/other", "relative/r.git", " /cache/r.git"):
+        with pytest.raises(ValueError):
+            git_spawn.safe_directory(type(tmp_path)(bad))
+
+
+def test_only_the_scoped_helper_spells_safe_directory_in_the_connector_cache() -> None:
+    """Every ``safe.directory`` the content cache and the GitHub connector write goes through ``git_spawn.safe_directory``: no
+    other file in them (or in ``harness_core.repos``) holds the literal."""
+    import re
+    from pathlib import Path as P
+
+    root = P(git_spawn.__file__).parents[3]
+    files = [*P(git_spawn.__file__).parent.glob("*.py"), *(root / "sources" / "github_teams").glob("*.py")]
+    spelled = sorted({f.name for f in files if re.search(r"safe\.directory\s*[=\"']|[\"']safe\.directory", f.read_text())})
+    assert spelled == ["git_spawn.py"], spelled
+    wildcard = [f.name for f in files if re.search(r"safe\.directory[^\n]*\*", f.read_text())]
+    assert not wildcard, wildcard

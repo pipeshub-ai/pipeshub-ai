@@ -120,10 +120,11 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
     from app.connectors.core.base.content_cache.size_budget import ChunkPlan
+    from app.connectors.sources.github_teams.git_source import DiffEntry
     from app.connectors.sources.github_teams.repos import ReposSync
     from app.models.entities import Record
     from app.sources.external.github.github_async import GhObject
@@ -136,6 +137,7 @@ MAX_BYTES_ENV: Final = "PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"
 WATCH_TICK_S: Final = 1.0
 PENDING: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
 PRUNE_BATCH: Final = 2000
+DELTA_BATCH: Final = 2000  # diff entries mapped at a time (a granularity of the work, not a limit on it)
 # One heartbeat watcher for the whole process: a dir of another host is dead only after its counter stood still for
 # several recorded ticks, so the first sighting must outlive one sweep (a watcher per sweep never reached the second).
 _HEARTBEATS = HeartbeatWatcher()
@@ -149,6 +151,13 @@ _PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 b
 _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
 class _Stalled:
     """A listing fetch was killed for silence; the limit has been raised: the same sync tries git once more."""
+
+
+class _GitStopped:
+    """The sync was told to stop while the incremental git path ran: neither the Compare path nor any write may follow."""
+
+
+STOPPED: Final = _GitStopped()
 
 
 class _Redirected:
@@ -1140,7 +1149,7 @@ class GitSync:
 
     async def delta(
         self, repo: GhObject, from_sha: str, to_sha: str
-    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | None:
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | _GitStopped | None:
         """``(deletes, adds, modifies)`` from a shallow tree-only fetch of ``to_sha`` and ``git diff-tree`` against the
         previously synced commit. ``None``: git cannot give it (or a full sync is cheaper); the Compare path runs.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
@@ -1169,18 +1178,18 @@ class GitSync:
                 return None  # the checkpoint's commit is not in this listing: Compare / tree diff decide
             mapped_at = time.monotonic()
             diff = off_loop(listing_repo.diff_tree(listing, from_sha), kill=listing_repo.kill_streams)
+            total = self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL))
             async with contextlib.aclosing(diff):
-                deletes, adds, modifies = map_diff([entry async for entry in diff])
+                mapped = await self._stream_delta(diff, total)
+            if mapped is None:
+                return None
+            deletes, adds, modifies = mapped
             changed = len(deletes) + len(adds) + len(modifies)
             if changed:
                 self.rates.observe("delta_per_path_s", (time.monotonic() - mapped_at) / changed)
-            total = self._last_paths.get(key) or int(self.rates.estimate("paths_total", _TERMINAL_UNKNOWN_TOTAL))
-            if choose_delta(changed, total, self._delta_rates()) == "full_sync":
-                logger.info("github.git_sync.delta_too_large changed=%d total=%d", changed, total)
-                return None
             return deletes, adds, modifies
         except FetchStopped:
-            return None
+            return STOPPED  # not None: None is the license to use Compare
         except ListingError as err:
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
@@ -1195,9 +1204,39 @@ class GitSync:
         finally:
             self._finish(run)
 
+    async def _stream_delta(
+        self, diff: AsyncIterator[DiffEntry], total: int
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]] | None:
+        """Maps the diff as it streams, in batches, and stops reading the moment the changes already seen make a full walk the
+        cheaper source (``choose_delta``): a branch replacement is neither held in memory nor mapped on the loop in one piece."""
+        deletes: dict[str, str] = {}
+        adds: dict[str, str] = {}
+        modifies: dict[str, str] = {}
+        batch: list[DiffEntry] = []
+
+        def fold() -> bool:
+            d, a, m = map_diff(batch)
+            deletes.update(d)
+            adds.update(a)
+            modifies.update(m)
+            batch.clear()
+            changed = len(deletes) + len(adds) + len(modifies)
+            if choose_delta(changed, total, self._delta_rates()) == "full_sync":
+                logger.info("github.git_sync.delta_too_large changed>=%d total=%d", changed, total)
+                return True
+            return False
+
+        async for entry in diff:
+            batch.append(entry)
+            if len(batch) >= DELTA_BATCH and fold():
+                return None
+        if batch and fold():
+            return None
+        return deletes, adds, modifies
+
     async def delta_content(
         self, repo: GhObject, path_to_sha: dict[str, str], head_sha: str
-    ) -> dict[str, int] | None:
+    ) -> dict[str, int] | _GitStopped | None:
         """Fetches the changed blobs as blob wants (when D2 says git is cheaper) and returns ``{path: size}`` of those now
         in ``content.git``. ``None``: REST reads them at index time."""
         if not path_to_sha or not await self.enabled():
@@ -1232,7 +1271,7 @@ class GitSync:
                             sizes[path] = size
             return sizes
         except FetchStopped:
-            return None
+            return STOPPED
         except Exception as exc:  # fail closed: REST reads the changed files at index time
             logger.warning("github.git_sync.delta_content_failed error_class=%s", type(exc).__name__, exc_info=True)
             return None

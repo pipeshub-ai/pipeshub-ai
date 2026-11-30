@@ -645,3 +645,19 @@ async def test_a_fetchs_own_git_group_is_attached_to_its_ledger_row(rig: Rig) ->
     ok = await rig.cache(ledger=ledger).fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
     assert ok.failure is None
     assert ledger.attached and all(t == "t1" and pid > 0 for t, pid in ledger.attached), ledger.attached
+
+
+def test_a_pack_fetched_again_keeps_the_record_ids_outstanding_for_it(tmp_path: Path) -> None:
+    """Review thread: the same pack for a second record must not replace the first record's id: an eviction pass would then treat
+    the pack as unused while rec-old still has to read it."""
+    import json
+
+    from app.connectors.core.base.content_cache.content_fetch import _write_json, merged_members
+
+    manifest = tmp_path / "pack-x.members.json"
+    _write_json(manifest, {"version": 1, "members": merged_members(manifest, {"a" * 40: ["rec-old"]})})
+    again = merged_members(manifest, {"a" * 40: ["rec-new"], "b" * 40: ["rec-b"]})
+    assert again == {"a" * 40: ["rec-new", "rec-old"], "b" * 40: ["rec-b"]}
+    manifest.write_text("not json")
+    assert merged_members(manifest, {"a" * 40: ["r"]}) == {"a" * 40: ["r"]}, "an unreadable manifest is replaced, not trusted"
+    assert json.loads(json.dumps(again))

@@ -5,7 +5,6 @@ import asyncio
 import os
 import subprocess
 import sys
-import time
 from typing import TYPE_CHECKING, Never
 
 import pytest
@@ -482,6 +481,35 @@ def test_the_real_fsck_rejects_a_copy_with_a_missing_tree_and_publishes_nothing(
     assert repo.current(KEY) is None
 
 
+def test_a_missing_tree_below_a_promisor_object_is_caught_at_validation_not_by_fsck(tmp_path: Path, source) -> None:
+    """Review thread: fsck skips the children of a promisor object, so a server that sends a promisor tree and omits one child
+    tree passes it. The fixture keeps the commit and every tree but one descendant, in one promisor pack (the production state),
+    and the refresh must fail at the tree walk (``missing_tree``), not at some earlier step."""
+    src, head = source
+
+    class Gapped(LocalRunner):
+        async def __call__(self, repo: Path, sha: str, *, stop: Stop) -> FetchResult:
+            result = await super().__call__(repo, sha, stop=stop)
+            git_dir = ["git", "--git-dir", str(repo)]
+            listed = subprocess.run([*git_dir, "rev-list", "--objects", "--no-object-names", sha], env=ENV, check=True, capture_output=True, text=True).stdout
+            target = subprocess.run([*git_dir, "rev-parse", f"{sha}:d/f"], env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+            keep = [line.split()[0] for line in listed.splitlines() if line.split()[0] != target]
+            for old in list((repo / "objects" / "pack").glob("*")):
+                old.chmod(0o644)
+            subprocess.run([*git_dir, "pack-objects", "-q", str(repo / "objects" / "pack" / "gapped")], env=ENV, check=True, input="\n".join(keep) + "\n", text=True, capture_output=True)
+            for old in (repo / "objects" / "pack").glob("pack-*"):
+                old.unlink()
+            for pack in (repo / "objects" / "pack").glob("gapped-*.pack"):
+                pack.with_suffix(".promisor").write_text("")
+            return result
+
+    repo = listing_repo(tmp_path, Gapped(src))
+    with pytest.raises(ListingError) as err:
+        run(repo.refresh(KEY, head, stop=Stop()))
+    assert err.value.failure.detail == "missing_tree", err.value.failure
+    assert repo.current(KEY) is None
+
+
 def test_the_real_fsck_passes_on_a_good_refresh_and_the_pointer_is_durable(tmp_path: Path, source, monkeypatch) -> None:
     src, head = source
     synced: list[int] = []
@@ -491,6 +519,30 @@ def test_the_real_fsck_passes_on_a_good_refresh_and_the_pointer_is_durable(tmp_p
     listing = run(repo.refresh(KEY, head, stop=Stop()))
     assert repo.current(KEY) == listing.version_dir
     assert synced, "the pointer's bytes are fsynced before the rename"
+
+
+def test_the_pointer_file_is_synced_before_it_replaces_the_old_one_and_its_directory_after(tmp_path: Path, monkeypatch) -> None:
+    """Review thread: record which descriptor is synced and when the pointer is replaced: the temporary file's bytes first, the
+    rename, then the directory."""
+    from pathlib import Path as P
+
+    src_repo = listing_repo(tmp_path, LocalRunner(tmp_path))
+    events: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        events.append("fsync:" + ("dir" if P(os.readlink(f"/proc/self/fd/{fd}")).is_dir() else "file"))
+        real_fsync(fd)
+
+    def replace(a: object, b: object) -> None:
+        events.append("replace")
+        real_replace(a, b)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    layout.listing_pointer(tmp_path / "cache", KEY).parent.mkdir(parents=True, exist_ok=True)
+    src_repo._swap_pointer(KEY, "v.abc")
+    assert events == ["fsync:file", "replace", "fsync:dir"], events
 
 
 def test_a_run_that_read_an_older_head_does_not_replace_the_pointer_of_a_newer_one(tmp_path: Path, source) -> None:
@@ -543,11 +595,12 @@ for start in range(0, n, 20000):
 """
 
 
-@pytest.mark.parametrize("n", [200_000, 1_000_000])
-async def test_the_listing_does_not_stall_the_event_loop(tmp_path: Path, n: int) -> None:
-    """A million-entry ``ls-tree`` is read, parsed and indexed while the loop keeps ticking: the longest gap between
-    two ticks stays far below the listing's own duration (a listing read on the loop froze it for all of it: 4.5 s at
-    1M). The ``git`` here prints ``n`` records, which is all the stream's cost depends on."""
+async def test_the_listing_does_not_stall_the_event_loop(tmp_path: Path) -> None:
+    """The listing is read, parsed and indexed in a worker thread: while that worker is held inside the index write, the event loop
+    still runs a task (that releases it). Read on the loop, the loop could never reach the release and the wait times out. No
+    minimum listing duration is needed: the worker is held at a controlled point."""
+    import threading
+
     fake = tmp_path / "fake-git"
     fake.write_text(FAKE_LS_TREE)
     fake.chmod(0o755)
@@ -556,34 +609,33 @@ async def test_the_listing_does_not_stall_the_event_loop(tmp_path: Path, n: int)
     repo = ListingRepo(tmp_path / "cache", None, git_bin=str(fake), home=tmp_path / "home")  # type: ignore[arg-type]
     (tmp_path / "scratch").mkdir(mode=0o700)
     index = RepoIndex(tmp_path / "scratch" / "i.sqlite")
-    gaps: list[float] = []
-    running = True
+    held = threading.Event()
+    released = threading.Event()
+    answered: list[bool] = []
+    real_add = index.add_kept
 
-    async def ticker() -> None:
-        last = time.monotonic()
-        while running:
-            await asyncio.sleep(0.02)
-            now = time.monotonic()
-            gaps.append(now - last)
-            last = now
+    def gated(entries: object) -> None:
+        if not held.is_set():
+            held.set()
+            answered.append(released.wait(30))  # the worker waits here for the loop's task
+        real_add(entries)  # type: ignore[arg-type]
 
-    task = asyncio.ensure_future(ticker())
-    await asyncio.sleep(0.1)
-    before = len(gaps)
-    started = time.monotonic()
+    index.add_kept = gated  # type: ignore[method-assign]
+
+    async def releaser() -> None:
+        while not held.is_set():  # noqa: ASYNC110 - waits for a thread
+            await asyncio.sleep(0.01)
+        released.set()  # runs only if the loop is free while the worker is inside the write
+
+    task = asyncio.ensure_future(releaser())
     counts = ListingCounts()
-    listing = gs.ListingResult(version, str(n), False, 0)  # ``ls-tree`` gets the head last: the fake reads the count there
+    listing = gs.ListingResult(version, "50000", False, 0)
     async for _batch in gs.stream_listing(repo, listing, index, lambda raw: True, counts):
         pass
-    time.monotonic() - started
-    ticks = len(gaps) - before
-    running = False
     await task
     index.close()
-    assert counts.kept == n
-    # Read on the loop, the loop does not tick at all while a listing runs: the ticker advances a few times at most (once
-    # between two batches the generator yields). Off the loop it advances throughout. A count, not a host-clock duration.
-    assert ticks >= 20, f"{ticks} ticks during a {n}-entry listing: the loop was blocked"
+    assert counts.kept == 50_000
+    assert answered == [True], "the event loop did not run while the listing worker was inside the index write"
 
 
 async def test_a_listing_that_writes_a_lot_to_stderr_cannot_block_on_the_pipe(tmp_path: Path) -> None:
@@ -645,3 +697,44 @@ def test_the_diff_tree_mapping_on_a_real_repository_covers_every_change_shape(tm
     assert set(deletes) == {"file_to_gl", "f2d", "d2f/inner"}
     assert set(adds) == {"gl_to_file", "f2d/child", "d2f"}
     assert set(modifies) == {"tolink", "tofile"}
+
+
+async def test_off_loop_waits_for_the_worker_inside_next_before_it_closes_the_stream() -> None:
+    """Review thread: cancelling the consumer while a worker is inside ``next`` must not close the stream (and let the caller
+    remove the index it writes into) until that worker has returned: the kill ends the command, then the worker is awaited."""
+    import threading
+
+    from app.connectors.sources.github_teams.git_source import off_loop
+
+    events: list[str] = []
+    release = threading.Event()
+    inside = threading.Event()
+
+    class Stream:
+        def __iter__(self) -> Stream:
+            return self
+
+        def __next__(self) -> int:
+            inside.set()
+            release.wait(10)
+            events.append("worker returned")
+            return 1
+
+        def close(self) -> None:
+            events.append("closed")
+
+    def kill() -> None:
+        events.append("killed")
+        release.set()
+
+    async def consume() -> None:
+        async for _ in off_loop(Stream(), kill=kill):
+            pass
+
+    task = asyncio.ensure_future(consume())
+    while not inside.is_set():  # noqa: ASYNC110 - waits for a thread
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert events == ["killed", "worker returned", "closed"], events

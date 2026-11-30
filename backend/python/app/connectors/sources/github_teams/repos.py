@@ -98,7 +98,7 @@ from .constants import (
     GIT_TREE_TRUNCATION_ENTRY_HINT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
-from .git_sync import GitSync
+from .git_sync import STOPPED, GitSync
 from .models import (
     GitHubLiterals,
     blob_external_id,
@@ -669,6 +669,8 @@ class ReposSync:
         # Git first: a shallow tree-only fetch of the new commit and ``git diff-tree`` against the synced one give the
         # exact delta (gitlinks, mode-only and type changes mapped) without Compare's caps. None: the Compare path.
         git_delta = await self.git.delta(repo, from_sha, to_sha)
+        if git_delta is STOPPED:
+            return False  # told to stop: not a license to use Compare, and nothing is written; the checkpoint stays
         renames: list[tuple[str, str, str]] = []
         if git_delta is not None:
             deletes, adds, modifies = git_delta
@@ -718,6 +720,8 @@ class ReposSync:
         if upserts:
             # Delta content as blob wants when D2 says git is cheaper; the sizes it measured go on the records.
             sizes = await self.git.delta_content(repo, upserts, to_sha) if git_delta is not None else None
+            if sizes is STOPPED:
+                return False  # stopped between the listing and the content: the upserts are not applied
             all_ok = await self._upsert_code_files(repo, upserts, to_sha, sizes=sizes) and all_ok
 
         removed_paths = list(deletes.keys()) + [old for old, _new, _sha in renames]

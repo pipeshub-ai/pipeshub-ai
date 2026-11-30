@@ -27,6 +27,7 @@ from app.connectors.core.base.content_cache.git_spawn import (
     FSIZE_BLOCK,
     read_config,
     run_git,
+    safe_directory,
     spawn_argv,
 )
 from harness_core.repos import git_cli
@@ -155,7 +156,7 @@ async def _no_lazy_fetch_ok(git_bin: str, *, read_env: Mapping[str, str] | None 
         probe_env = dict(read_env) if read_env is not None else env
         # Not through ``read_config``: that refuses a config naming a remote, which is exactly what is probed.
         argv = spawn_argv(
-            [*git_cli.config_args((("safe.directory", str(repo)),)), "--git-dir", str(repo), "cat-file", "-p", missing], git_bin=git_bin, fsize_bytes=0
+            [*git_cli.config_args((safe_directory(repo),)), "--git-dir", str(repo), "cat-file", "-p", missing], git_bin=git_bin, fsize_bytes=0
         )
         process = await asyncio.create_subprocess_exec(
             *argv, env=probe_env, stdin=asyncio.subprocess.DEVNULL,

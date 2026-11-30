@@ -111,7 +111,7 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
         ("pack.threads", str(threads)),
         ("fetch.unpackLimit", "1"),
         ("transfer.unpackLimit", "1"),
-        ("safe.directory", str(git_dir)),
+        safe_directory(git_dir),
     ]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
@@ -119,8 +119,18 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 
 
+def safe_directory(git_dir: Path) -> tuple[str, str]:
+    """The one ``safe.directory`` pair this package writes: exactly the cache repository being read (an absolute path of this
+    connector's own cache), never ``*`` and never a pattern. A cache volume restored or shared between replicas can hold
+    repositories another uid owns; git then refuses them unless the repository is named."""
+    text = str(git_dir)
+    if not git_dir.is_absolute() or "*" in text or "\n" in text or text.strip() != text:
+        raise ValueError("safe.directory names exactly one absolute repository path")
+    return ("safe.directory", text)
+
+
 def read_config(git_dir: Path) -> list[str]:
-    pairs = (*fetch_config_pairs(reads=True), ("safe.directory", str(git_dir)))
+    pairs = (*fetch_config_pairs(reads=True), safe_directory(git_dir))
     require_housekeeping_off(pairs)
     return config_args(pairs)
 
