@@ -48,7 +48,7 @@ from app.connectors.services.vector_cleanup_events import (
     log_cleanup_publish_failure,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
-from app.core.org_context import current_org_id
+from app.core.org_context import bound_org_id, current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
@@ -447,7 +447,8 @@ class KnowledgeBaseService:
         code = _provider_refusal_code(result)
         if code is not None and isinstance(result, dict) and result.get("reason"):
             return {"success": False, "code": code, "reason": result["reason"]}
-        self.logger.error("❌ Graph provider could not %s: %s", action, result)
+        # The provider's own text can carry driver detail: the log names the action and the code only.
+        self.logger.error("❌ Graph provider could not %s (code %s)", action, result.get("code") if isinstance(result, dict) else None)
         return {"success": False, "code": 500, "reason": action_failed(action)}
 
     async def _destination_folder_refusal(
@@ -518,7 +519,7 @@ class KnowledgeBaseService:
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
         """
-        user = await get_caller_user(self.graph_provider, user_id)
+        user = await get_caller_user(self.graph_provider, user_id, org_id=bound_org_id())
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -582,7 +583,7 @@ class KnowledgeBaseService:
         """Resolve Mongo userIds to graph user _keys for KB permission graph ops."""
         if not user_ids:
             return [], None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         try:
             mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -610,7 +611,7 @@ class KnowledgeBaseService:
         """Error dict unless every team exists in the requester's org."""
         if not team_ids:
             return None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
             CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"]
@@ -738,7 +739,7 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user = await get_caller_user(self.graph_provider, user_id)
+            user = await get_caller_user(self.graph_provider, user_id, org_id=org_id)
             if not user:
                 self.logger.warning(f"⚠️ User not found: {user_id}")
                 return {
@@ -754,7 +755,7 @@ class KnowledgeBaseService:
             created_by = user_id
             owner_key = requester_key
             if owner_user_id and owner_user_id != user_id:
-                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id)
+                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id, org_id=org_id)
                 if not owner:
                     self.logger.warning(f"⚠️ Owner not found in org {org_id}: {owner_user_id}")
                     return {
@@ -1028,7 +1029,7 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user = await get_caller_user(self.graph_provider, user_id)
+            user = await get_caller_user(self.graph_provider, user_id, org_id=org_id)
 
             if not user:
                 self.logger.warning(f"⚠️ User not found for user_id: {user_id}")
@@ -1857,7 +1858,7 @@ class KnowledgeBaseService:
                 "code": 404,
                 "reason": "Knowledge base context not found for record",
             }
-        user = await get_caller_user(self.graph_provider, user_id)
+        user = await get_caller_user(self.graph_provider, user_id, org_id=bound_org_id())
         if not user:
             return None, {
                 "success": False,
@@ -2878,7 +2879,7 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -3101,7 +3102,7 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(

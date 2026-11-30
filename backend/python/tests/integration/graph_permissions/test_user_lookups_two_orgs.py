@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.api.routes.chatbot import _org_user_keys, _resolve_user_keys
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import for_org
 from app.models.entities import USER_EMAIL_PLACEHOLDER
 from app.modules.retrieval.selection_scope import resolve_user_key
@@ -115,6 +117,11 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
     containers = await _answer(graph.get_accessible_containers(person, org))
     record_check = await _answer(graph.check_record_access_with_details(person, org, w["record"]))
     context = await _answer(graph.get_entity_access_context(person, org))
+    kb_service = KnowledgeBaseService(logging.getLogger(__name__), graph, None)
+    kb_access = await _answer(kb_service._resolve_user_and_kb_access(w["kb"], person))
+    created = await _answer(kb_service.create_knowledge_base(person, org, f"Made {w['kb']}"))
+    made_kb = (created or {}).get("id") if isinstance(created, dict) else None
+    made_role = await _answer(graph.get_user_kb_permission(made_kb, here)) if made_kb else created
     sharer = Actor(org_id=org, user_id=w["sharer"])
     return {
         # search and chat scopes, chat attachments
@@ -145,6 +152,9 @@ async def _resolved(w: dict) -> dict[str, tuple[object, object]]:
         "filter virtual record ids": (set(await _answer(graph.filter_accessible_virtual_record_ids([vrid], person, org))),
                                       {vrid}),
         "record check": (isinstance(record_check, dict), True),
+        # collections: the role behind delete, rename, share, move and restore, and who owns a new collection
+        "collection access": (kb_access[:2] if isinstance(kb_access, tuple) else kb_access, (here, "OWNER")),
+        "collection creation": (made_role, "OWNER"),
         # entity search and unindexed name matches: whose grants the context is built from
         "entity access context": ((context.get("user_key") if isinstance(context, dict) else context,
                                    w["app"] in {a["id"] for a in (context or {}).get("apps", [])} if isinstance(context, dict) else False),
@@ -175,3 +185,19 @@ async def test_every_lookup_takes_the_persons_node_in_the_request_org(
         provider.accessible_records_cache = kept
     wrong = {path: got for path, (got, want) in resolved.items() if got != want}
     assert wrong == {}
+
+
+async def test_a_verified_email_lands_on_the_persons_node_in_the_request_org(
+    provider, neo4j_settings, arango_settings,
+) -> None:
+    """The verified-email write sets the record's email and orgId and moves stub grants onto it: on the record of this
+    org, never on the person's record in the other org."""
+    world = await _world(provider, neo4j_settings, arango_settings)
+    graph, org = world["graph"], world["org"]
+    email = f"verified-{world['here']}@example.com"
+    with for_org(org, job="it"):
+        assert await graph.apply_verified_user_email(world["person"], org, email) is not None
+    here = await graph.get_document(world["here"], CollectionNames.USERS.value)
+    there = await graph.get_document(world["there"], CollectionNames.USERS.value)
+    assert (here["email"], here["orgId"]) == (email, org)
+    assert (there["email"], there["orgId"]) == (f"{world['there']}@example.com", world["other"])
