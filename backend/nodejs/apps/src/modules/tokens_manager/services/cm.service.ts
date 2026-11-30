@@ -874,20 +874,17 @@ export class ConfigService {
     return config;
   }
 
+  // A store or parse failure rejects: it is not "nothing written yet", and the health route reports it.
   public async readDeploymentConfig(): Promise<Record<string, string>> {
-    try {
-      const raw = await this.keyValueStoreService.get<string>(configPaths.deployment);
-      if (raw) {
-        let parsed = JSON.parse(raw);
-        if (typeof parsed === 'string') {
-          parsed = JSON.parse(parsed);
-        }
-        if (typeof parsed === 'object' && parsed !== null) {
-          return parsed;
-        }
+    const raw = await this.keyValueStoreService.get<string>(configPaths.deployment);
+    if (raw) {
+      let parsed = JSON.parse(raw);
+      if (typeof parsed === 'string') {
+        parsed = JSON.parse(parsed);
       }
-    } catch {
-      // fall through
+      if (typeof parsed === 'object' && parsed !== null) {
+        return parsed;
+      }
     }
     return {};
   }

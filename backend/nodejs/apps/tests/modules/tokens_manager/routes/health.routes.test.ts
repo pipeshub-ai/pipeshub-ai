@@ -552,6 +552,96 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.services.messageBroker).to.equal('unhealthy')
     })
 
+    it('marks the message broker unhealthy when its healthCheck answers false', async () => {
+      mockKafka.healthCheck.resolves(false)
+      sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+      const res = mockRes()
+
+      await findHandler('/', 'get')({}, res, sinon.stub())
+
+      const jsonArg = res.json.firstCall.args[0]
+      expect(jsonArg.status).to.equal('unhealthy')
+      expect(jsonArg.services.messageBroker).to.equal('unhealthy')
+    })
+
+    it('answers within 5s, Redis unhealthy, when every Redis call hangs', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const never = () => new Promise(() => undefined)
+        mockAppConfig.deployment.kvStoreType = 'redis'
+        mockAppConfig.deployment.messageBrokerType = 'redis'
+        mockConfigService.readDeploymentConfig = sinon.stub().callsFake(never)
+        mockRedis.get = sinon.stub().callsFake(never)
+        mockKafka.healthCheck = sinon.stub().callsFake(never)
+        mockKV.get = sinon.stub().callsFake(never)
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        expect(res.status.calledWith(200)).to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.redis).to.equal('unhealthy')
+        expect(jsonArg.services.messageBroker).to.equal('unhealthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('marks mongodb unhealthy when its healthCheck hangs', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        mockMongo.healthCheck = sinon.stub().returns(new Promise(() => undefined))
+        sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.mongodb).to.equal('unhealthy')
+        expect(jsonArg.services.redis).to.equal('healthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('answers within 5s when a slow deployment read is followed by a stalled graph probe', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      try {
+        mockAppConfig.deployment.kvStoreType = 'redis'
+        mockConfigService.readDeploymentConfig = sinon.stub().callsFake(
+          () => new Promise((resolve) => setTimeout(() => resolve({ ...mockAppConfig.deployment }), 1900)),
+        )
+        // Behaves as axios does: no answer, then a timeout error once `timeout` ms pass.
+        sinon.stub(require('axios'), 'get').callsFake((url: any, opts: any) =>
+          String(url).endsWith('/health/graph-db')
+            ? new Promise((_resolve, reject) =>
+                setTimeout(
+                  () => reject(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })),
+                  opts.timeout,
+                ))
+            : Promise.resolve({ status: 200 }))
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(jsonArg.services.graphDb).to.equal('unhealthy')
+        expect(jsonArg.services.vectorDb).to.equal('healthy')
+      } finally {
+        clock.restore()
+      }
+    })
+
     it('should mark mongodb as unhealthy when mongo healthCheck returns false', async () => {
       mockMongo.healthCheck.resolves(false)
       const handler = findHandler('/', 'get')
@@ -641,7 +731,7 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.services.KVStoreservice).to.be.undefined
     })
 
-    it('should fall back to appConfig for Node-owned fields and pending for Python-owned fields when readDeploymentConfig fails', async () => {
+    it('should fall back to appConfig for Node-owned fields, and report graph and vector unknown, when readDeploymentConfig fails', async () => {
       mockConfigService.readDeploymentConfig.rejects(new Error('etcd unavailable'))
 
       const handler = findHandler('/', 'get')
@@ -657,8 +747,32 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.deployment.kvStoreType).to.equal('etcd')
       expect(jsonArg.deployment.messageBrokerType).to.equal('kafka')
       expect(jsonArg.deployment.graphDbType).to.equal('pending')
-      expect(jsonArg.services.graphDb).to.equal('pending')
+      // A failed read is not "not written yet": the stores were never probed.
+      expect(jsonArg.services.graphDb).to.equal('unknown')
+      expect(jsonArg.services.vectorDb).to.equal('unknown')
+      expect(jsonArg.status).to.equal('unhealthy')
       expect(jsonArg.serviceNames.graphDb).to.equal('Neo4j')
+    })
+
+    it('reports graph and vector unknown, and unhealthy, when the deployment read never answers', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      try {
+        mockConfigService.readDeploymentConfig = sinon.stub().returns(new Promise(() => undefined))
+        const axiosGet = sinon.stub(require('axios'), 'get').resolves({ status: 200 })
+        const res = mockRes()
+
+        void findHandler('/', 'get')({}, res, sinon.stub())
+        await clock.tickAsync(5000)
+
+        expect(res.json.called, 'no answer within 5s').to.equal(true)
+        const jsonArg = res.json.firstCall.args[0]
+        expect(jsonArg.services.graphDb).to.equal('unknown')
+        expect(jsonArg.services.vectorDb).to.equal('unknown')
+        expect(jsonArg.status).to.equal('unhealthy')
+        expect(axiosGet.called).to.equal(false)
+      } finally {
+        clock.restore()
+      }
     })
 
     it('should show graphDb as pending when readDeploymentConfig returns empty object', async () => {
@@ -678,6 +792,8 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.deployment.messageBrokerType).to.equal('kafka')
       expect(jsonArg.deployment.graphDbType).to.equal('pending')
       expect(jsonArg.services.graphDb).to.equal('pending')
+      expect(jsonArg.services.vectorDb).to.equal('pending')
+      expect(jsonArg.status).to.equal('healthy')
       expect(jsonArg.serviceNames.graphDb).to.equal('Neo4j')
     })
 
@@ -898,7 +1014,8 @@ describe('tokens_manager/routes/health.routes', () => {
       )
       expect(graphDbCall).to.exist
       expect(graphDbCall!.args[0]).to.equal('http://localhost:8088/health/graph-db')
-      expect(graphDbCall!.args[1]).to.include({ timeout: 5000 })
+      // What is left of the route's 4.5s window, never above 5s.
+      expect(graphDbCall!.args[1].timeout).to.be.within(250, 4500)
 
       const jsonArg = res.json.firstCall.args[0]
       expect(jsonArg.services.graphDb).to.equal('healthy')
