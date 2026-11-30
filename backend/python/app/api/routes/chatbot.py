@@ -81,6 +81,7 @@ from app.modules.transformers.transformer import (
     IMAGE_DESCRIPTION_BUDGET_S,
     TransformContext,
 )
+from app.schedules.firing import scheduled_turn
 from app.services.artifact_registry.access import is_direct_share, reader_edge
 from app.services.artifact_registry.copies import (
     COPY_LIMIT,
@@ -146,7 +147,7 @@ from app.utils.llm import (
     build_chat_model,
 )
 from app.utils.streaming import create_sse_event
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -186,7 +187,7 @@ class ChatQuery(BaseModel):
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
     mode: str | None = "json"  # "json" for full metadata, "simple" for answer only
-    timezone: str | None = None  # IANA timezone id from the client (e.g., "America/New_York")
+    timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
     # Author-set instructions from the Project this conversation is linked
@@ -2122,6 +2123,8 @@ async def _stream_chat_via_agent_loop(
         "runId": query_info.runId,
         "is_service_account": bool(user.get("isServiceAccount")),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
+        "scheduleFiring": scheduled_turn(request.headers),
+        "nodeAuthorization": request.headers.get("authorization"),
     }
     user_info = {
         "userId": user_id,

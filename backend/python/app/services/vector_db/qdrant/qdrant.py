@@ -469,6 +469,23 @@ class QdrantService(IVectorDBService):
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_qdrant_search_error(error)
 
+    async def server_version(self) -> str | None:
+        """The version the server reports, or None when it cannot be read.
+
+        Best effort: a server that answers requests but not this one is still
+        usable, so a failure here never makes the store unhealthy.
+        """
+        client = self.client
+        if client is None:
+            return None
+        try:
+            version = (await client.info()).version
+        except Exception as e:
+            # Only the type: the client's error text can carry the host and port.
+            logger.debug("Qdrant server version unavailable (%s)", type(e).__name__)
+            return None
+        return str(version) if version else None
+
     async def health_check(self) -> VectorDBHealth:
         start = time.monotonic()
         if self.client is None:
@@ -479,16 +496,10 @@ class QdrantService(IVectorDBService):
         try:
             info = await self.client.get_collections()
             latency_ms = (time.monotonic() - start) * 1000
-            # Try to get server version
-            try:
-                version_info = await self.client.get_service_info()
-                version = getattr(version_info, "version", None)
-            except Exception:
-                version = None
             return VectorDBHealth(
                 status=HealthStatus.HEALTHY,
                 latency_ms=round(latency_ms, 2),
-                server_version=str(version) if version else None,
+                server_version=await self.server_version(),
                 message=f"{len(info.collections)} collection(s) visible",
             )
         except Exception as e:

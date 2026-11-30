@@ -22,10 +22,18 @@ vi.mock('@/config', async () => {
   };
 });
 
+// One attempt per refresh here; the retry cycle has its own tests in session-check-retry.test.ts.
+vi.mock('../refresh-retry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../refresh-retry')>()),
+  REFRESH_MAX_TOTAL_WAIT_MS: 0,
+}));
+
 const { useAuthStore } = await import('@/lib/store/auth-store');
 const { SESSION_HINT_KEY } = await import('@/lib/auth/session-credential');
 const { apiClient } = await import('../axios-instance');
-const { ErrorType, busyMessage } = await import('../api-error');
+const { ErrorType } = await import('../api-error');
+const { sessionUnavailableMessage } = await import('../session-notice');
+const { REFRESH_MAX_COOLDOWN_CYCLES } = await import('../refresh-retry');
 const { refreshAccessToken, refreshOrSignOut, isTokenExpired, decodeJwtPayload, REFRESH_TOKEN_ENDPOINT } = await import(
   '../token-refresh'
 );
@@ -172,8 +180,7 @@ describe('the shared refresh lock', () => {
     ['the account is locked', () => {}, jsonResponse(400, {}), 'refused'],
     ['the origin check refuses', () => {}, jsonResponse(403, {}), 'refused'],
     ['a 4xx above 429 comes back', () => {}, jsonResponse(431, {}), 'refused'],
-    // Our server never sends 408 on this route; reading it as a refusal is a deliberate choice.
-    ['a request timeout (408) comes back', () => {}, jsonResponse(408, {}), 'refused'],
+    ['a request timeout (408) comes back', () => {}, jsonResponse(408, {}), 'unreachable'],
     ['the reply has no token', () => {}, jsonResponse(200, {}), 'refused'],
     ['the network is down', () => {}, new TypeError('Failed to fetch'), 'unreachable'],
     ['the server fails', () => {}, jsonResponse(500, {}), 'unreachable'],
@@ -386,7 +393,7 @@ describe('a 401 from the server', () => {
     await expect(apiClient.get('/api/v1/users/me')).rejects.toMatchObject({
       type: ErrorType.SERVER_ERROR,
       statusCode: 503,
-      message: busyMessage(),
+      message: sessionUnavailableMessage(),
     });
 
     expect(sent).toHaveLength(1);
@@ -497,6 +504,72 @@ describe('a 401 from the server', () => {
   });
 });
 
+describe('a refresh that hands over another account', () => {
+  // Someone else signed in to this browser while the refresh was out: the cookie now names them.
+  const assign = vi.fn();
+  beforeEach(() => {
+    assign.mockReset();
+    vi.stubGlobal('location', { ...window.location, assign });
+  });
+
+  it('keeps the token out of the store, reloads the page and answers account-changed', async () => {
+    const mine = tokenFor('u1', 20);
+    useAuthStore.setState({ accessToken: mine });
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('u2') }));
+    expect(await refreshOrSignOut()).toBe('account-changed');
+    expect(useAuthStore.getState().accessToken).toBe(mine);
+    expect(assign).toHaveBeenCalledWith('/chat/');
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('does not send a request made as one account with the token of another', async () => {
+    const mine = tokenFor('u1', 20);
+    useAuthStore.setState({ accessToken: mine });
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('u2') }));
+    const sent = fakeServer({ status: 200 });
+    await expect(apiClient.get('/api/v1/users')).rejects.toMatchObject({ type: ErrorType.REQUEST_CANCELLED });
+    expect(sent).toHaveLength(0);
+    expect(useAuthStore.getState().accessToken).toBe(mine);
+    expect(assign).toHaveBeenCalledWith('/chat/');
+    expect(errorToasts()).toHaveLength(0);
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a 401 as another account, and the next request is not sent as them either', async () => {
+    const mine = tokenFor('u1');
+    useAuthStore.setState({ accessToken: mine });
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('u2') }));
+    const sent = fakeServer({ status: 401 }, { status: 200 });
+    await expect(apiClient.get('/api/v1/users')).rejects.toMatchObject({ type: ErrorType.REQUEST_CANCELLED });
+    expect(sent).toHaveLength(1);
+    expect(useAuthStore.getState().accessToken).toBe(mine);
+    expect(assign).toHaveBeenCalledWith('/chat/');
+    expect(errorToasts()).toHaveLength(0);
+  });
+
+  it('answers account-changed to a caller whose request was made as another account than the store holds now', async () => {
+    const now = tokenFor('u2', 20);
+    useAuthStore.setState({ accessToken: now });
+    const fresh = tokenFor('u2', 7200);
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: fresh }));
+    expect(await refreshOrSignOut(tokenFor('u1'))).toBe('account-changed');
+    // The store's own account did not change: its token is kept and nothing reloads.
+    expect(useAuthStore.getState().accessToken).toBe(fresh);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('still sends and replays for the same account', async () => {
+    useAuthStore.setState({ accessToken: tokenFor('u1') });
+    const fresh = tokenFor('u1', 7200);
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: fresh }));
+    const sent = fakeServer({ status: 401 }, { status: 200 });
+    await expect(apiClient.get('/api/v1/users')).resolves.toMatchObject({ status: 200 });
+    expect(sent).toHaveLength(2);
+    expect(bearer(sent[1])).toBe(`Bearer ${fresh}`);
+    expect(assign).not.toHaveBeenCalled();
+  });
+});
+
 describe('error toasts', () => {
   it("shows the server's own words with the reference an admin can look up", async () => {
     fakeServer({ status: 500, data: { error: { message: 'The export could not be created. Try again in a minute.', requestId: 'req-42' } } });
@@ -589,9 +662,53 @@ describe('the proactive refresh timer', () => {
     scheduler.scheduleFromToken(jwtExpiringIn(30));
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A bounded number of later tries, then it waits for activity (a request, the tab, the network).
     await vi.advanceTimersByTimeAsync(600_000);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1 + REFRESH_MAX_COOLDOWN_CYCLES);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1 + REFRESH_MAX_COOLDOWN_CYCLES);
     expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('tries at once when the tab comes back while it waits to try again', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    fetchMock.mockResolvedValueOnce(jsonResponse(503, {})).mockResolvedValueOnce(jsonResponse(503, {}));
+    // A 401 got no answer from its refresh; the token in the store is not due, so only the retry would refresh.
+    const sent = fakeServer({ status: 401 });
+    await expect(apiClient.get('/api/v1/users')).rejects.toMatchObject({ statusCode: 503 });
+    expect(sent).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    scheduler.initTokenRefreshScheduler();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('refreshes once when the tab comes back while the proactive timer is still pending', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    const token = jwtExpiringIn(600);
+    useAuthStore.setState({ accessToken: token });
+    scheduler.initTokenRefreshScheduler();
+    scheduler.scheduleFromToken(token);
+    // A 401 whose refresh got no answer: a retry is waiting, and the proactive timer (at 510 s) is still armed.
+    fetchMock.mockResolvedValueOnce(jsonResponse(503, {}));
+    fakeServer({ status: 401 });
+    await expect(apiClient.get('/api/v1/users')).rejects.toMatchObject({ statusCode: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValue(jsonResponse(200, { accessToken: jwtExpiringIn(3600) }));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Past the old timer's 510 s; the new token's timer is not due until 3510 s.
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('re-arms a very long-lived token instead of firing early', async () => {

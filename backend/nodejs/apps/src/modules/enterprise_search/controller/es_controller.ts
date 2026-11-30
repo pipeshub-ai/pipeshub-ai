@@ -26,7 +26,7 @@ import {
   RasterImageFormat,
   sharp,
 } from '../../../libs/utils/image.utils';
-import { Response, NextFunction } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import type { Readable } from 'stream';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { randomBytes } from 'crypto';
@@ -65,6 +65,11 @@ import {
   handleBackendError,
   SERVICE_UNAVAILABLE_MESSAGE,
 } from '../../../libs/errors/backend-error';
+import { withCause } from '../../../libs/errors/base.error';
+import {
+  markClientSafe,
+  serverFailureMessage,
+} from '../../../libs/errors/reader-friendly';
 import {
   AICommandOptions,
   AIServiceCommand,
@@ -124,6 +129,7 @@ import {
 import {
   historyForModel,
   newReadable,
+  messageActor,
   redactConversationFor,
   redactMessagesFor,
   redactSearchesFor,
@@ -134,6 +140,7 @@ import {
 import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
 import {
   attachUpstreamAbort,
+  DETACHED_RUN_MAX_MS,
   runGuarded,
   StreamedContentAccumulator,
 } from '../utils/stream-lifecycle';
@@ -157,6 +164,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { SharedCitationService } from '../../agent-harness/application/shared-citations';
 import { SharedArtifactService } from '../../agent-harness/application/shared-artifacts';
 import { messageArtifactIds } from '../../agent-harness/projection/artifact-access';
+import { messageSources } from '../../agent-harness/projection/citation-source';
 import type {
   ParticipantsChanged,
   SessionParticipantRecorder,
@@ -169,6 +177,14 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
+import {
+  scheduledConversationOrigin,
+  type ScheduledConversationOrigin,
+  scheduledTurnDetachMs,
+  scheduledTurnHeaders,
+  scheduledTurnOf,
+  scheduledTurnOrigin,
+} from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import {
   inDurableTransaction,
@@ -293,6 +309,27 @@ const saveAskUserQuestion = (
 };
 const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
 const convRepo = (): ConversationRepository => getConversationRepository();
+
+/** `origin` on a conversation a schedule's firing made (ADR-SCH-02 D3); nothing on any other. */
+const scheduleOriginField = (
+  metadata: Map<string, unknown> | Record<string, unknown> | undefined,
+): { origin?: ScheduledConversationOrigin } => {
+  const origin = scheduledConversationOrigin(metadata);
+  return origin === null ? {} : { origin };
+};
+
+/** A schedule's classic turn (ADR-SCH-02 D3): its conversation is named after the schedule and records which made it. */
+const scheduledSessionFields = (
+  req: Request,
+): Pick<NewSession, 'id' | 'title' | 'metadata'> => {
+  const mark = scheduledTurnOf(req);
+  if (mark === null) return {};
+  return {
+    id: mark.conversationId,
+    title: mark.title,
+    metadata: { origin: scheduledTurnOrigin(mark) },
+  };
+};
 const searches = (): SemanticSearchRepository => getSemanticSearchRepository();
 
 const CHAT_SCOPE: SessionScope = { kind: 'chat' };
@@ -326,6 +363,13 @@ export interface ViewerChecks {
   artifacts?: SharedArtifactService;
 }
 
+/** Whose read it is, and whether its citation check could be made. */
+interface ViewerRead {
+  orgId: string;
+  sessionId: string;
+  checkFailed: boolean;
+}
+
 /** A message a collaborator sent, or their run answered (SS2). */
 const sentByCollaborator = (message: unknown): boolean => {
   const sender = (message as { senderId?: unknown } | null)?.senderId;
@@ -352,7 +396,7 @@ async function withViewerChecks<
   response: T,
   req: AuthenticatedUserRequest,
   checks: ViewerChecks,
-  ids: { orgId: string; sessionId: string },
+  ids: ViewerRead,
 ): Promise<T> {
   const checked = await withAccessChecks(response, req, checks, ids);
   const viewer = String(req.user?.userId);
@@ -367,22 +411,13 @@ async function withViewerChecks<
   };
 }
 
-/** Whose turn a message is: its sender's, or the initiator's when it names none (as session forks decide). */
-const messageActor = (message: unknown, owner: string): string => {
-  // An ObjectId as Mongo stores it, or its hex string.
-  const sender = (
-    message as { senderId?: { toString(): string } | null } | null
-  )?.senderId;
-  return sender === undefined || sender === null ? owner : sender.toString();
-};
-
 async function withAccessChecks<
   T extends { messages: unknown[]; access: { isOwner: boolean } },
 >(
   response: T,
   req: AuthenticatedUserRequest,
   checks: ViewerChecks,
-  ids: { orgId: string; sessionId: string },
+  ids: ViewerRead,
 ): Promise<T> {
   if (response.access.isOwner) {
     const foreign = response.messages.filter(sentByCollaborator);
@@ -408,7 +443,7 @@ async function checkedForViewer(
   messages: unknown[],
   req: AuthenticatedUserRequest,
   checks: ViewerChecks,
-  ids: { orgId: string; sessionId: string },
+  ids: ViewerRead,
 ): Promise<unknown[]> {
   const viewer = {
     authorization: req.headers.authorization,
@@ -420,18 +455,19 @@ async function checkedForViewer(
     surface: 'conversation' as const,
   };
   const citations = checks.citations ?? unconfiguredCitations;
-  const [cited, withArtifacts] = await Promise.all([
+  const [access, withArtifacts] = await Promise.all([
     // Without a record-access port the citations are left to the conversation's record-access redaction
     // (redactMessagesFor), which asks for them itself: one access decision per citation, never two.
     citations.checksRecords()
-      ? citations.messagesFor(viewer, messages)
-      : Promise.resolve(messages),
+      ? citations.decide(viewer, messageSources(messages))
+      : null,
     (checks.artifacts ?? unconfiguredArtifacts).decide(
       viewer,
       messageArtifactIds(messages),
     ),
   ]);
-  return withArtifacts.messages(cited);
+  if (access?.unavailable === true) ids.checkFailed = true;
+  return withArtifacts.messages(access?.messages(messages) ?? messages);
 }
 
 /** A share change and who may read the conversation before and after it (SS1). */
@@ -650,6 +686,7 @@ const redactPageFor = async <M extends ViewerMessage>(
   ownerOf: (message: M) => string | undefined,
   // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
   citationsDecided = false,
+  checkFailed = false,
 ): Promise<M[]> => {
   const read = async (from: number, limit: number): Promise<M[]> =>
     (await getMessages(conversation._id, {
@@ -699,6 +736,7 @@ const redactPageFor = async <M extends ViewerMessage>(
     {
       leadUnknown,
       trailUnknown,
+      checkFailed,
       ...(citationsDecided && {
         citationsDecided: (m: M) => page.has(m),
       }),
@@ -1122,6 +1160,7 @@ export const streamChat =
         // Store model and mode information
         modelInfo: modelInfo,
         sessionType: 'chat',
+        ...scheduledSessionFields(req),
         ...(projectLink.projectId
           ? {
               projectId: projectLink.projectId,
@@ -1202,6 +1241,7 @@ export const streamChat =
           'Content-Type': 'application/json',
         },
         body: aiPayload,
+        scheduledTurnHeaders: scheduledTurnHeaders(req),
       };
 
       // Variables to collect complete response data
@@ -1214,28 +1254,44 @@ export const streamChat =
       let streamSettled = false;
       const contentAccumulator = new StreamedContentAccumulator();
 
-      const upstreamAbort = attachUpstreamAbort(res, () => {
-        if (streamSettled || !savedConversation) return;
-        if (completeData || upstreamAiErrorEventForwarded) {
-          runGuarded(finalizeRun);
-          return;
-        }
-        streamSettled = true;
-        void savePartialConversation(
-          savedConversation,
-          contentAccumulator.getText(),
-          null,
-          { parts: contentAccumulator.getParts() },
-        ).then(
-          () => run.end({ kind: 'abandoned' }),
-          (error: unknown) => run.end({ kind: 'failed', error }),
-        );
-      });
-      const stream = await run.open(() =>
-        startAIStream(aiCommandOptions, 'Chat Stream', upstreamAbort.signal),
+      const upstreamAbort = attachUpstreamAbort(
+        res,
+        () => {
+          if (streamSettled || !savedConversation) return;
+          if (completeData || upstreamAiErrorEventForwarded) {
+            runGuarded(finalizeRun);
+            return;
+          }
+          streamSettled = true;
+          void savePartialConversation(
+            savedConversation,
+            contentAccumulator.getText(),
+            null,
+            { parts: contentAccumulator.getParts() },
+          ).then(
+            () => {
+              run.end({ kind: 'abandoned' });
+            },
+            (error: unknown) => {
+              run.end({ kind: 'failed', error });
+            },
+          );
+        },
+        scheduledTurnDetachMs(req) ?? DETACHED_RUN_MAX_MS,
+        { detached: scheduledTurnDetachMs(req) !== null },
       );
+      // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
+      const stream = await run
+        .open(() =>
+          startAIStream(aiCommandOptions, 'Chat Stream', upstreamAbort.signal),
+        )
+        .catch((error: unknown) => {
+          upstreamAbort.dispose();
+          throw error;
+        });
 
       if (!stream) {
+        upstreamAbort.dispose();
         if (upstreamAbort.isAborted()) return;
         throw new Error('Failed to get stream from AI service');
       }
@@ -1715,8 +1771,12 @@ export const addMessageStream =
             parts: contentAccumulator.getParts(),
           },
         ).then(
-          () => run.end({ kind: 'abandoned' }),
-          (error: unknown) => run.end({ kind: 'failed', error }),
+          () => {
+            run.end({ kind: 'abandoned' });
+          },
+          (error: unknown) => {
+            run.end({ kind: 'failed', error });
+          },
         );
       });
       const stream = await run.open(() =>
@@ -2146,45 +2206,53 @@ interface ConversationPermissionSyncOptions {
   maxAttempts?: number;
 }
 
-// Best-effort: a failure is logged and never fails the share/unshare/view.
-const syncConversationRecordPermissions = async ({
+/** One call to the query service's record-permission route: resolves on any status, rejects on a transport failure. */
+const requestConversationRecordPermissions = async ({
   appConfig,
   records,
   method,
   grantorUserId,
   orgId,
   body,
-  requestId,
-  conversationId,
   timeoutMs = CONVERSATION_PERMISSION_SYNC_TIMEOUT_MS,
   maxAttempts,
-}: ConversationPermissionSyncOptions): Promise<void> => {
+}: ConversationPermissionSyncOptions): Promise<AIServiceResponse<unknown>> => {
+  const serviceToken = new AuthTokenService(
+    appConfig.jwtSecret,
+    appConfig.scopedJwtSecret,
+  ).generateScopedToken(
+    {
+      userId: grantorUserId,
+      orgId,
+      scopes: [TokenScopes.CONVERSATION_PERMISSIONS],
+    },
+    '5m',
+  );
+  return new AIServiceCommand<unknown>({
+    uri: `${appConfig.aiBackend}/api/v1/chat/${records}/permissions`,
+    method,
+    headers: {
+      Authorization: `Bearer ${serviceToken}`,
+      'Content-Type': 'application/json',
+    },
+    body,
+    timeoutMs,
+    maxAttempts,
+  }).execute();
+};
+
+const isSuccess = (statusCode: number): boolean =>
+  statusCode >= 200 && statusCode < 300;
+
+// Best-effort: a failure is logged and never fails the share or the view.
+const syncConversationRecordPermissions = async (
+  options: ConversationPermissionSyncOptions,
+): Promise<void> => {
+  const { requestId, conversationId, records, method } = options;
   const logContext = { requestId, conversationId, records, method };
   try {
-    const serviceToken = new AuthTokenService(
-      appConfig.jwtSecret,
-      appConfig.scopedJwtSecret,
-    ).generateScopedToken(
-      {
-        userId: grantorUserId,
-        orgId,
-        scopes: [TokenScopes.CONVERSATION_PERMISSIONS],
-      },
-      '5m',
-    );
-    const response = await new AIServiceCommand({
-      uri: `${appConfig.aiBackend}/api/v1/chat/${records}/permissions`,
-      method,
-      headers: {
-        Authorization: `Bearer ${serviceToken}`,
-        'Content-Type': 'application/json',
-      },
-      body,
-      timeoutMs,
-      maxAttempts,
-    }).execute();
-    // execute() resolves on 4xx/5xx; only transport errors reject.
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    const response = await requestConversationRecordPermissions(options);
+    if (!isSuccess(response.statusCode)) {
       logger.warn('Conversation record permission sync rejected', {
         ...logContext,
         statusCode: response.statusCode,
@@ -2197,6 +2265,31 @@ const syncConversationRecordPermissions = async ({
       error: error.message,
     });
   }
+};
+
+const UNSHARE_OPERATION = 'Unshare conversation';
+
+/** An unshare's revoke: anything but a 2xx fails the unshare (an outage keeps its Retry-After). */
+const requireRecordPermissionsRevoked = async (
+  options: ConversationPermissionSyncOptions,
+): Promise<void> => {
+  let response: AIServiceResponse<unknown>;
+  try {
+    response = await requestConversationRecordPermissions(options);
+  } catch (error) {
+    throw handleBackendError(error, UNSHARE_OPERATION);
+  }
+  if (isSuccess(response.statusCode)) return;
+  // Node writes this request's body and token, so a 4xx is our fault, not the owner's:
+  // relaying a 401 would send the owner's browser to re-login.
+  throw response.statusCode < 500
+    ? withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage(UNSHARE_OPERATION)),
+        ),
+        { status: response.statusCode },
+      )
+    : handleBackendError(response, UNSHARE_OPERATION);
 };
 
 export const getConversationById =
@@ -2336,6 +2429,11 @@ export const getConversationById =
 
       const conversationWithMessages = attachMessages(session, messages);
 
+      const viewerRead = {
+        orgId: String(orgId),
+        sessionId,
+        checkFailed: false,
+      };
       const conversationResponse = await attachSharedByIfRecipient(
         await withViewerChecks(
           buildConversationResponse(
@@ -2357,7 +2455,7 @@ export const getConversationById =
           ),
           req,
           checks,
-          { orgId: String(orgId), sessionId },
+          viewerRead,
         ),
         orgId,
       );
@@ -2371,8 +2469,9 @@ export const getConversationById =
           conversationResponse.messages,
           skip,
           totalMessages,
-          () => initiatorId,
+          (m) => messageActor(m, initiatorId),
           checks.citations?.checksRecords() === true,
+          viewerRead.checkFailed,
         )) as never,
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof conversationResponse.messages;
@@ -2395,6 +2494,7 @@ export const getConversationById =
           ...conversationResponse,
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
+          ...scheduleOriginField(session.metadata),
         },
         filters: filtersMetadata,
         meta: {
@@ -2882,14 +2982,17 @@ const createUnshareConversationHandler =
         String(id).toLowerCase(),
       );
 
-      async function performUnshareConversation(
-        tx?: Tx,
-      ): Promise<ParticipantChange> {
-        const conversation = await convRepo().findForUnshare(
+      const findOwnedConversation = (): Promise<ChatSessionDto | null> =>
+        convRepo().findForUnshare(
           conversationId as string,
           actorOf(orgId, userId),
           scope,
         );
+
+      async function performUnshareConversation(
+        tx?: Tx,
+      ): Promise<ParticipantChange> {
+        const conversation = await findOwnedConversation();
 
         if (!conversation) {
           throw new NotFoundError('Conversation not found or unauthorized');
@@ -2934,16 +3037,14 @@ const createUnshareConversationHandler =
         };
       }
 
-      const updatedConversation = await withParticipantRecord(
-        recorder,
-        performUnshareConversation,
-      );
-
+      // Revoke before the list changes: a refused revoke leaves the user listed, so the owner can retry.
+      if (!(await findOwnedConversation())) {
+        throw new NotFoundError('Conversation not found or unauthorized');
+      }
       // Revoke READER on chat attachments (message chips and ATTACHMENTS citations).
       const attachmentRecordIds = await loadConversationChatAttachmentRecordIds(
         String(conversationId),
       );
-
       const grantor = {
         appConfig,
         method: HttpMethod.DELETE,
@@ -2952,18 +3053,57 @@ const createUnshareConversationHandler =
         requestId,
         conversationId,
       } as const;
-      if (attachmentRecordIds.length > 0) {
-        await syncConversationRecordPermissions({
+      const revokesFor = (
+        recordIds: string[],
+      ): ConversationPermissionSyncOptions[] => [
+        ...(recordIds.length > 0
+          ? [
+              {
+                ...grantor,
+                records: 'attachments' as const,
+                body: { userIds: removedIds, recordIds },
+              },
+            ]
+          : []),
+        {
           ...grantor,
-          records: 'attachments',
-          body: { userIds: removedIds, recordIds: attachmentRecordIds },
+          records: 'artifacts',
+          body: { conversationId, userIds: removedIds },
+        },
+      ];
+      for (const revoke of revokesFor(attachmentRecordIds)) {
+        await requireRecordPermissionsRevoked(revoke);
+      }
+
+      const updatedConversation = await withParticipantRecord(
+        recorder,
+        performUnshareConversation,
+      );
+
+      // Again after the commit: a view that read the old list may have re-granted in between, also on an
+      // attachment added while the revokes ran, so the attachments are read again. It only has to beat that
+      // view's grant, so it gets the view's budget; the unshare is committed, so a failed read is only logged.
+      const latestAttachmentRecordIds =
+        await loadConversationChatAttachmentRecordIds(
+          String(conversationId),
+        ).catch((error: unknown) => {
+          logger.warn(
+            'Could not re-read chat attachments after unshare; repeating the revoke on the earlier list',
+            {
+              requestId,
+              conversationId,
+              errorType: error instanceof Error ? error.name : typeof error,
+            },
+          );
+          return attachmentRecordIds;
+        });
+      for (const revoke of revokesFor(latestAttachmentRecordIds)) {
+        await syncConversationRecordPermissions({
+          ...revoke,
+          timeoutMs: CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS,
+          maxAttempts: 1,
         });
       }
-      await syncConversationRecordPermissions({
-        ...grantor,
-        records: 'artifacts',
-        body: { conversationId, userIds: removedIds },
-      });
 
       logger.debug('Conversation unshared successfully', {
         requestId,
@@ -3831,8 +3971,12 @@ async function regenerateAnswersInternal(
           await dropReplacedTurn();
         })
         .then(
-          () => run.end({ kind: 'abandoned' }),
-          (error: unknown) => run.end({ kind: 'failed', error }),
+          () => {
+            run.end({ kind: 'abandoned' });
+          },
+          (error: unknown) => {
+            run.end({ kind: 'failed', error });
+          },
         )
         .finally(() => releaseRun(reservation));
     });
@@ -5034,7 +5178,11 @@ export const listAllArchivesConversation =
         appConfig,
         viewerOf(userId, orgId),
         entries.map((e) => e.dto),
-        (m) => ownerBySession.get(sessionOfMessage.get(m) ?? ''),
+        (m) =>
+          messageActor(
+            m,
+            ownerBySession.get(sessionOfMessage.get(m) ?? '') ?? '',
+          ),
       );
       // redactMessagesFor keeps the order, so each visible message belongs to the session of the stored one at its place.
       const messagesBySession = new Map<string, any[]>();
@@ -6646,8 +6794,8 @@ export const streamAgentConversation =
     try {
       // Before the stream opens; see streamChat.
       projectLink = await resolveProjectLink(
-        orgId as unknown as string,
-        userId as unknown as string,
+        orgId,
+        userId,
         req.body as Record<string, unknown>,
         projectCallerFromRequest(req, appConfig),
       );
@@ -6690,6 +6838,7 @@ export const streamAgentConversation =
         // Set explicitly: the legacy agentConversations schema defaulted this,
         // the unified chatSessions schema can't (it also backs plain chats).
         conversationSource: 'agent_chat',
+        ...scheduledSessionFields(req),
         ...(projectLink.projectId
           ? {
               projectId: projectLink.projectId,
@@ -6768,6 +6917,7 @@ export const streamAgentConversation =
           'Content-Type': 'application/json',
         },
         body: aiPayload,
+        scheduledTurnHeaders: scheduledTurnHeaders(req),
       };
 
       // Variables to collect complete response data
@@ -6780,32 +6930,48 @@ export const streamAgentConversation =
       let streamSettled = false;
       const contentAccumulator = new StreamedContentAccumulator();
 
-      const upstreamAbort = attachUpstreamAbort(res, () => {
-        if (streamSettled || !savedConversation) return;
-        if (completeData || upstreamAiErrorEventForwarded) {
-          runGuarded(finalizeRun);
-          return;
-        }
-        streamSettled = true;
-        void savePartialConversation(
-          savedConversation,
-          contentAccumulator.getText(),
-          null,
-          { parts: contentAccumulator.getParts() },
-        ).then(
-          () => run.end({ kind: 'abandoned' }),
-          (error: unknown) => run.end({ kind: 'failed', error }),
-        );
-      });
-      const stream = await run.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          'Agent Chat Stream',
-          upstreamAbort.signal,
-        ),
+      const upstreamAbort = attachUpstreamAbort(
+        res,
+        () => {
+          if (streamSettled || !savedConversation) return;
+          if (completeData || upstreamAiErrorEventForwarded) {
+            runGuarded(finalizeRun);
+            return;
+          }
+          streamSettled = true;
+          void savePartialConversation(
+            savedConversation,
+            contentAccumulator.getText(),
+            null,
+            { parts: contentAccumulator.getParts() },
+          ).then(
+            () => {
+              run.end({ kind: 'abandoned' });
+            },
+            (error: unknown) => {
+              run.end({ kind: 'failed', error });
+            },
+          );
+        },
+        scheduledTurnDetachMs(req) ?? DETACHED_RUN_MAX_MS,
+        { detached: scheduledTurnDetachMs(req) !== null },
       );
+      // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
+      const stream = await run
+        .open(() =>
+          startAIStream(
+            aiCommandOptions,
+            'Agent Chat Stream',
+            upstreamAbort.signal,
+          ),
+        )
+        .catch((error: unknown) => {
+          upstreamAbort.dispose();
+          throw error;
+        });
 
       if (!stream) {
+        upstreamAbort.dispose();
         if (upstreamAbort.isAborted()) return;
         throw new Error('Failed to get stream from AI service');
       }
@@ -7262,8 +7428,12 @@ export const addMessageStreamToAgentConversation =
             parts: contentAccumulator.getParts(),
           },
         ).then(
-          () => run.end({ kind: 'abandoned' }),
-          (error: unknown) => run.end({ kind: 'failed', error }),
+          () => {
+            run.end({ kind: 'abandoned' });
+          },
+          (error: unknown) => {
+            run.end({ kind: 'failed', error });
+          },
         );
       });
       const stream = await run.open(() =>
@@ -7865,6 +8035,11 @@ export const getAgentConversationById =
       const conversationWithMessages = attachMessages(session, messages);
 
       // Build conversation response using existing helper
+      const viewerRead = {
+        orgId: String(orgId),
+        sessionId,
+        checkFailed: false,
+      };
       const builtResponse = await withViewerChecks(
         buildConversationResponse(
           {
@@ -7885,7 +8060,7 @@ export const getAgentConversationById =
         ),
         req,
         checks,
-        { orgId: String(orgId), sessionId },
+        viewerRead,
       );
       // The recipient list is the owner's business: a viewer is told who shared
       // the chat, never who else can read it.
@@ -7905,8 +8080,9 @@ export const getAgentConversationById =
           conversationResponse.messages,
           skip,
           totalMessages,
-          () => initiatorId,
+          (m) => messageActor(m, initiatorId),
           checks.citations?.checksRecords() === true,
+          viewerRead.checkFailed,
         )) as never,
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof conversationResponse.messages;
@@ -7929,6 +8105,7 @@ export const getAgentConversationById =
           ...conversationResponse,
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
+          ...scheduleOriginField(session.metadata),
         },
         filters: filtersMetadata,
         meta: {
