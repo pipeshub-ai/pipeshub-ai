@@ -60,7 +60,11 @@ from qdrant_client.http.models import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD, checked_fence
-from app.services.vector_db.errors import OrgRequired, ServerVersionUnknown, UnsupportedStorageLayout
+from app.services.vector_db.errors import (
+    OrgRequired,
+    ServerVersionUnknown,
+    UnsupportedStorageLayout,
+)
 from app.services.vector_db.filters import (
     forbid_fence_in_payload,
     forbid_org_in_payload,

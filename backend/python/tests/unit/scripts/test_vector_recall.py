@@ -134,7 +134,7 @@ async def test_every_request_body_is_held_to_the_limit() -> None:
     sent: list[bytes] = []
 
     class Client:
-        async def request(self, method, url, content=None, headers=None):  # noqa: ANN001, ANN202
+        async def request(self, method, url, content=None, headers=None):  # noqa: ANN202
             sent.append(content)
             raise AssertionError("an over-limit body was sent")
 
