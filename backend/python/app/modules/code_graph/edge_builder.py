@@ -245,6 +245,26 @@ class EdgeBuildResult:
         }
 
 
+async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    """``asyncio.to_thread`` that leaves nothing of the call behind in the pool.
+
+    The thread that runs a call wakes the event loop before it drops its work item, and the work item holds the arguments and (through
+    its future) the result. Here both travel in one-slot boxes that are emptied as they are used, so what the thread still holds for a
+    moment is two empty boxes: an in-process build that trips its memory guard right after a call can release the builder and the index
+    at once, not whenever the pool thread gets round to letting go."""
+    box = [fn, args, kwargs]
+    answer: list[Any] = []
+
+    def run() -> list[Any]:
+        func, arguments, keywords = box
+        box.clear()
+        answer.append(func(*arguments, **keywords))
+        return answer
+
+    await asyncio.to_thread(run)
+    return answer.pop()
+
+
 class _RepoFiles:
     """recordId -> path and referencedNames, read from codeFiles.
 
@@ -322,7 +342,7 @@ async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
             break
         # A block of a record with no codeFiles row in this repo (an upload).
         await files.load(doc.get("recordId") for doc in page)
-        await asyncio.to_thread(index.add_docs, page, files.paths, files.referenced)
+        await _off_loop(index.add_docs, page, files.paths, files.referenced)
         if guard is not None:
             guard("scan")
         if len(page) < _SCAN_PAGE:
@@ -3077,7 +3097,7 @@ async def build_code_graph_edges(
     index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
     guard("blocks indexed")
     ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
-    builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
+    builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
     # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
     # files would otherwise vote alone and bind a Go import the whole build does not).
@@ -3089,7 +3109,7 @@ async def build_code_graph_edges(
     changed_names = await _names_changed_by(graph_provider, index, org_id, touched_record_ids)
     if touched_record_ids is not None:
         changed_names |= deleted_names
-    reresolve = await asyncio.to_thread(
+    reresolve = await _off_loop(
         _select_reresolve_set, index, touched_record_ids, changed_names,
     )
     if touched_record_ids:
@@ -3098,7 +3118,7 @@ async def build_code_graph_edges(
         )
     if touched_record_ids is not None:
         dropped = await _type_imports_dropped(graph_provider, index, builder.imports, touched_record_ids)
-        reresolve = await asyncio.to_thread(
+        reresolve = await _off_loop(
             _with_impl_partners, index, reresolve, touched_record_ids, changed_names, dropped)
         reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
         # A retry: the edges the selection was taken from may be partly deleted by the build that died, so it also
@@ -3135,7 +3155,7 @@ async def build_code_graph_edges(
     incremental = facts_source is not None and touched_record_ids is not None
     if incremental:
         builder.track_unloaded(reresolve, set(reresolve))
-    edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
+    edges = await _off_loop(_resolve, builder, index, reresolve)
     guard("resolved")
     # Tried apart: a file first read for its type table may later need its bindings too.
     tried_bindings: set[str] = set()
@@ -3151,7 +3171,7 @@ async def build_code_graph_edges(
         unbound = {index.record_by_file[f] for f in builder.bindings_missing}
         unbound = {r for r in unbound if (index.blocks_by_record[r] is not None)} - reresolve - tried_bindings
         if unbound:   # a type file joining the build rewrites its heritage: its impls' files join too
-            unbound = await asyncio.to_thread(_with_impl_partners, index, unbound) - reresolve - tried_bindings
+            unbound = await _off_loop(_with_impl_partners, index, unbound) - reresolve - tried_bindings
         missing_types = set(builder.types_missing) - builder.types_loaded - tried_types
         tried_bindings |= unbound
         tried_types |= missing_types
@@ -3175,11 +3195,11 @@ async def build_code_graph_edges(
         result = replace(builder.result, pending_edges_seen=0, ambiguous_skipped=0,
                          edges_by_type={}, external_refs=0, unresolved=0,
                          files_reresolved=len(reresolve))
-        builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
+        builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
         repo_globals.apply(builder.imports)
         builder.result = result
         builder.track_unloaded(reresolve, loaded)
-        edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
+        edges = await _off_loop(_resolve, builder, index, reresolve)
     called_fields = builder.called_field_records(edges)
     if facts_source is None:
         known = {r for r in called_fields if (index.type_table_by_record[r] is not None)}

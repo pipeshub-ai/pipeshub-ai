@@ -6,7 +6,6 @@ for its size. The build itself is ``partitioned_build.build_partitioned_edges``.
 """
 from __future__ import annotations
 
-import asyncio
 import errno
 import shutil
 import sqlite3
@@ -55,7 +54,6 @@ _DISK_HEADROOM = 1.25
 # and the unit are charged in estimated live bytes and the real heap is larger (measured on a 30k-block world).
 _CACHE_FRACTION = 0.6
 _UNIT_FRACTION = 0.12
-_POOL_LET_GO_SECONDS = 0.25
 
 
 class WorkingSetExceeded(RuntimeError):
@@ -125,11 +123,6 @@ async def build_repo_edges(
         # Out of the except block: while it runs, the exception's traceback holds the in-process build's frames (the index,
         # the builder, the facts), and nothing it holds can be freed.
         (log or eb.logger).info("Code graph build for %s: %s; building it bounded instead", record_group_id, tripped)
-        release_memory(0)
-        # The pool thread that ran the last resolution wakes the loop before it drops its work item (which holds the builder as an
-        # argument): the first collection can run in that moment and find the build still referenced, and an object that survives it
-        # is in an old generation, which a unit's young-generation collections never visit. So collect again once it has let go.
-        await asyncio.sleep(_POOL_LET_GO_SECONDS)
         release_memory(0)
         reservation = budget.admit(needed)
         resident_base = base

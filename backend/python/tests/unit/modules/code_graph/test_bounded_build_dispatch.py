@@ -271,19 +271,21 @@ async def test_the_guard_trips_while_the_facts_load_not_after_the_resolution(tmp
 
 @pytest.mark.asyncio
 async def test_a_pool_thread_still_holding_its_last_work_item_does_not_keep_the_tripped_build(tmp_path, monkeypatch) -> None:
-    """The thread that ran the resolution drops its work item (which holds the builder as an argument) a moment after it wakes the
-    loop; on a loaded host the loop gets to the fallback first. The fallback gives the memory back anyway, once the thread has let go.
-    (This is the race that failed the memory test on CI only.)"""
+    """The thread that ran the resolution drops its work item a moment after it wakes the loop; on a loaded host the loop gets to the
+    fallback first (the race that failed the memory test on CI only). Here the thread is held, on an Event, until the test has measured:
+    what it holds must not be the build. No timing is involved."""
     import concurrent.futures.thread as pool
-    import time
+    import threading
     import tracemalloc
 
     from app.modules.code_graph import edge_builder as eb
     real_run = pool._WorkItem.run
 
-    def slow_to_let_go(self) -> None:
+    release = threading.Event()
+
+    def hold_the_work_item(self) -> None:
         real_run(self)
-        time.sleep(0.1)           # the work item is still referenced by the worker's frame while it sleeps
+        release.wait(30)          # the work item is still referenced by the worker's frame until the test lets go
 
     graph = FakeGraphProvider()
     await project(graph, _modules(500))
@@ -307,12 +309,13 @@ async def test_a_pool_thread_still_holding_its_last_work_item_does_not_keep_the_
     await _build(graph, _budget(4096), tmp_path)          # untraced, once
     held.clear()
     seen[0] = False
-    monkeypatch.setattr(pool._WorkItem, "run", slow_to_let_go)
+    monkeypatch.setattr(pool._WorkItem, "run", hold_the_work_item)
     tracemalloc.start()
     try:
         base = tracemalloc.get_traced_memory()[0]
         await _build(graph, _budget(4096), tmp_path)
     finally:
+        release.set()
         tracemalloc.stop()
     assert held, "the build never fell back"
     assert held[0] - base < 2 * MIB, f"{(held[0] - base) / MIB:.1f} MiB of the in-process build were still held"
