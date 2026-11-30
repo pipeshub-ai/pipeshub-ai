@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from .partition_worlds import FakeGraphProvider, edge_rows, prepass_build, project, whole_build
+from .partition_worlds import (
+    FakeGraphProvider,
+    prepass_build,
+    project,
+    whole_build,
+)
 
 
 def _world(shapes: list[int]) -> dict[str, str]:
