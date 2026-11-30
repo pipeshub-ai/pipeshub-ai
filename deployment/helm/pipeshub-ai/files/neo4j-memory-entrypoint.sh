@@ -92,32 +92,40 @@ proc_cg=${PIPESHUB_PROC_CGROUP:-/proc/self/cgroup}
 # default-cgroupns-mode=host) it is the path in /proc/self/cgroup below the mount, and the smallest limit from there to the
 # root counts.
 limit= KNOWN=1
+# read_limit FILE: the file's limit in MiB into LIMIT_READ (empty = "no limit"), read ONCE; non-zero when it exists and cannot be read.
+read_limit() {
+  [ -e "$1" ] || { LIMIT_READ=; return 2; }                       # no such file: the group has no limit of its own (the caller says what that means)
+  txt=$(tr -d ' \n' < "$1" 2>/dev/null) || return 1                # there and unreadable: an unknown limit
+  LIMIT_READ=$(bytes_mib "$txt")
+}
+# walk_limits DIR TOP: the smallest limit from DIR up to TOP (TOP included when $3 is 1); KNOWN=0 when a limit file there cannot be read.
+walk_limits() {
+  wdir=$1
+  while :; do
+    if [ "$wdir" != "$2" ] || [ "${3:-0}" = 1 ]; then
+      read_limit "$wdir/memory.max" && rc=0 || rc=$?   # (not a bare call: set -e would stop the wrapper on the non-zero codes)
+      if [ "$rc" = 0 ]; then found=1; limit=$(min_mib "$limit" "$LIMIT_READ"); elif [ "$rc" = 1 ]; then KNOWN=0; fi
+    fi
+    [ "$wdir" != "$2" ] && [ -n "${wdir%/*}" ] || break
+    wdir=${wdir%/*}
+  done
+}
+rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
+found=0
 if [ -r "$cg/memory.max" ]; then                                   # cgroup v2, own namespace
-  limit=$(bytes_mib "$(tr -d ' \n' < "$cg/memory.max")")
+  read_limit "$cg/memory.max" || KNOWN=0
+  limit=${LIMIT_READ:-}
   # A process in a child group of that namespace (/proc/self/cgroup says 0::/child) is held by the tighter of the child's and its
-  # ancestors' limits too; the mount root's alone would size the store for the larger limit.
-  rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
-  dir="$cg$rel"
-  if [ -n "$rel" ] && [ "$rel" != / ] && [ -d "$dir" ]; then
-    while [ "$dir" != "$cg" ] && [ -n "${dir%/*}" ]; do
-      if [ -f "$dir/memory.max" ] && [ -r "$dir/memory.max" ]; then limit=$(min_mib "$limit" "$(bytes_mib "$(tr -d ' \n' < "$dir/memory.max")")")
-      elif [ -e "$dir/memory.max" ]; then KNOWN=0; fi   # a limit file that is there and cannot be read is an unknown limit
-      dir=${dir%/*}
-    done
+  # ancestors' limits too. A path that does not resolve below the mount is an unknown limit, not the mount root's.
+  if [ -n "$rel" ] && [ "$rel" != / ]; then
+    if [ -d "$cg$rel" ]; then walk_limits "$cg$rel" "$cg" 0; else KNOWN=0; fi
   fi
 elif [ -r "$cg/cgroup.controllers" ] && grep -qw memory "$cg/cgroup.controllers" 2>/dev/null; then   # cgroup v2, the host's namespace (or a nested group)
-  rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
-  dir="$cg$rel"; found=0
-  # The container's own group must have a limit file before an ancestor's counts: a path that does not resolve (nested or mismatched
-  # mounts) would otherwise read "max" from some parent and size the store from the host.
-  # A group that exists but has no memory.max of its own inherits its ancestors' limits; one whose memory.max exists and cannot be read is unknown.
-  [ "$rel" = / ] || { [ -d "$dir" ] && { [ -r "$dir/memory.max" ] || [ ! -e "$dir/memory.max" ]; }; } || dir=
-  while [ -n "$dir" ]; do
-    if [ -r "$dir/memory.max" ]; then found=1; limit=$(min_mib "$limit" "$(bytes_mib "$(tr -d ' \n' < "$dir/memory.max")")"); fi
-    [ "$dir" != "$cg" ] && [ -n "${dir%/*}" ] || break
-    dir=${dir%/*}
-  done
-  [ "$found" = 1 ] || { [ "$rel" = / ] || KNOWN=0; }
+  # The group must exist below the mount (a path that does not resolve would otherwise read "max" from some parent and size the store from
+  # the host). It may have no memory.max of its own and inherit its ancestors'; a limit file that is there and cannot be read is unknown.
+  if [ "$rel" = / ]; then walk_limits "$cg" "$cg" 1
+  elif [ -d "$cg$rel" ]; then walk_limits "$cg$rel" "$cg" 1; [ "$found" = 1 ] || KNOWN=0
+  else KNOWN=0; fi
 elif [ -d "$cg/memory" ]; then                                     # cgroup v1
   rel=$(awk -F: '$2 ~ /(^|,)memory(,|$)/ { print $3; exit }' "$proc_cg" 2>/dev/null)
   # The container's own memory group when the host's hierarchy is visible (it resolves below the mount); else the mount's root.

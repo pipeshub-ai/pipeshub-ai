@@ -152,7 +152,7 @@ def test_without_the_dry_run_the_stock_entrypoint_gets_the_settings(tmp_path: Pa
     copy.write_text(WRAPPER.read_text(encoding="utf-8").replace("/startup/docker-entrypoint.sh", str(stub)), encoding="utf-8")
     root = write(tmp_path / "cg", {"memory.max": str(6144 * MIB)})
     # PIPESHUB_NPROC pins the CPU count: the native reserve (and so the page cache below) is 20 MiB smaller on four CPUs than on eight.
-    env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_NPROC": "8", "NEO4J_dbms_memory_heap_max__size": "1750m", "NEO4J_AUTH": "neo4j/x"}
+    env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"), "PIPESHUB_NPROC": "8", "NEO4J_dbms_memory_heap_max__size": "1750m", "NEO4J_AUTH": "neo4j/x"}
     out = subprocess.run(["/bin/sh", str(copy), "neo4j"], env=env, capture_output=True, text=True, check=True).stdout
     assert "NEO4J_server_memory_heap_max__size=1750m" in out
     assert "NEO4J_dbms_memory_heap_max__size" not in out  # the Neo4j 4 name never reaches the image next to the 5 name
@@ -556,8 +556,8 @@ def test_a_process_in_a_child_group_is_held_by_the_childs_limit(tmp_path: Path) 
     assert settings_of(run_wrapper(looser))["limit"] == "4096" == str(reference(looser).limit)
     at_root = write(tmp_path / "c", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/\n"})
     assert settings_of(run_wrapper(at_root))["limit"] == "6144" == str(reference(at_root).limit)
-    unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # a path that does not resolve: the mount root stands
-    assert settings_of(run_wrapper(unresolved))["limit"] == "6144" == str(reference(unresolved).limit)
+    unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # does not resolve: unknown, not the mount root's limit
+    assert run_wrapper(unresolved).returncode == 1 and reference_unknown(unresolved)
 
 
 @pytest.mark.parametrize("share", ["1.001", "1.5", "2", "1.", "-1", "0", "0.0", "abc"])
@@ -754,3 +754,14 @@ def test_a_flag_the_operator_pinned_is_found_whatever_separates_the_options(tmp_
     root = write(tmp_path, {"memory.max": str(6144 * MIB)})
     got = settings_of(run_wrapper(root, {"NEO4J_server_jvm_additional": f"-Dfoo=bar{separator}-XX:-ExitOnOutOfMemoryError"}))
     assert "-XX:+ExitOnOutOfMemoryError" not in got["jvm_flags"], got["jvm_flags"]  # the opposite flag is not appended after their opt-out
+
+
+def test_an_unreadable_ancestor_limit_on_a_host_mount_is_unknown_not_skipped(tmp_path: Path) -> None:
+    host = tmp_path / "host"
+    (host / "a" / "b").mkdir(parents=True)
+    (host / "cgroup.controllers").write_text("memory\n")
+    (host / "a" / "b" / "memory.max").write_text(str(6000 * MIB))
+    (host / "a" / "memory.max").mkdir()  # the ancestor's limit exists and cannot be read
+    (host / "proc_cgroup").write_text("0::/a/b\n")
+    (host / "meminfo").write_text("MemTotal:       33554432 kB\n")
+    assert run_wrapper(host).returncode == 1 and reference_unknown(host)

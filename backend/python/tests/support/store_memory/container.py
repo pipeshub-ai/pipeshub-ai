@@ -72,42 +72,48 @@ def probe(
     def result(limit: int | None, source: str, *, determined: bool = True) -> ContainerMemory:
         return ContainerMemory(limit, source, kubernetes, host, determined)
 
+    def walk(directory: Path, *, include_top: bool) -> tuple[int | None, bool, bool]:
+        """(smallest limit from ``directory`` up to the mount root, a limit was found, a limit file could not be read). Each file is read once."""
+        limit: int | None = None
+        found = False
+        while True:
+            if include_top or directory != cgroup_root:
+                leaf = directory / "memory.max"
+                if leaf.exists():
+                    text = _read(leaf)
+                    if text is None:
+                        return None, found, True  # there and unreadable: an unknown limit, whatever an ancestor says
+                    found, limit = True, _min(limit, _limit(text))
+            if directory == cgroup_root or cgroup_root not in directory.parents:
+                return limit, found, False
+            directory = directory.parent
+
+    rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
+    directory = cgroup_root / rel.lstrip("/")
+    at_root = not rel.strip("/")
     own = _read(cgroup_root / "memory.max")
     if own is not None:
-        limit = _limit(own)
         # A process in a child group of that namespace (``0::/child``) is held by the tighter of the child's and its ancestors' limits too.
-        rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
-        directory = cgroup_root / rel.lstrip("/")
-        if rel.strip("/") and directory.is_dir():  # the group exists; it may have no memory.max of its own and inherit an ancestor's limit
-            while directory != cgroup_root and cgroup_root in directory.parents:
-                leaf = directory / "memory.max"
-                if leaf.exists() and _read(leaf) is None:
-                    return result(None, f"cannot read {leaf}", determined=False)  # a limit file that is there and cannot be read is unknown
-                limit = _min(limit, _limit(_read(leaf)))
-                directory = directory.parent
+        # A path that does not resolve below the mount is an unknown limit, not the mount root's.
+        limit = _limit(own)
+        if not at_root:
+            if not directory.is_dir():
+                return result(None, f"{rel} does not resolve under {cgroup_root}", determined=False)
+            below, _found, unreadable = walk(directory, include_top=False)
+            if unreadable:
+                return result(None, f"cannot read a memory.max between {directory} and {cgroup_root}", determined=False)
+            limit = _min(limit, below)
         return result(limit, "cgroup v2 memory.max")
     controllers = _read(cgroup_root / "cgroup.controllers")
     if controllers is not None and "memory" in controllers.split():
-        rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
-        directory = cgroup_root / rel.lstrip("/")
-        limit: int | None = None
-        found = False
-        # The container's own group must have a limit file before an ancestor's counts (a path that does not resolve would
-        # otherwise read "max" from some parent and size the store from the host).
-        # A group that exists but has no memory.max of its own inherits its ancestors' limits; one whose memory.max exists and cannot be read
-        # is unknown, whatever an ancestor says.
-        leaf = directory / "memory.max"
-        resolved = rel == "/" or (directory.is_dir() and (_read(leaf) is not None or not leaf.exists()))
-        while resolved:
-            text = _read(directory / "memory.max")
-            if text is not None:
-                found, limit = True, _min(limit, _limit(text))
-            if directory == cgroup_root or cgroup_root not in directory.parents:
-                break
-            directory = directory.parent
-        if found or rel == "/":
-            return result(limit, "cgroup v2 (host namespace)")
-        return result(None, f"no memory.max for {rel or 'this cgroup'} under {cgroup_root}", determined=False)
+        # The group must exist below the mount (a path that does not resolve would otherwise read "max" from some parent and size the store
+        # from the host). It may have no memory.max of its own and inherit its ancestors'; one that is there and cannot be read is unknown.
+        if not at_root and not directory.is_dir():
+            return result(None, f"{rel} does not resolve under {cgroup_root}", determined=False)
+        limit, found, unreadable = walk(directory if not at_root else cgroup_root, include_top=True)
+        if unreadable or not (found or at_root):
+            return result(None, f"no readable memory.max for {rel or 'this cgroup'} under {cgroup_root}", determined=False)
+        return result(limit, "cgroup v2 (host namespace)")
     memory_dir = cgroup_root / "memory"
     if memory_dir.is_dir():
         rel = next((ln.split(":", 2)[2] for ln in (_read(proc_cgroup) or "").splitlines()

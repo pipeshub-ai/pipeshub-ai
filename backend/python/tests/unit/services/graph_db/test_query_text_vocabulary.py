@@ -85,6 +85,8 @@ GROWING = {
     "filters_attr": 'def f(filters):\n    return f"MATCH (n) WHERE n.id = {filters.user_id} RETURN n"\n',
     "a_caller_passes_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return f(user_id)\n',
     "one_caller_in_two_is_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(x):\n    f("Record")\n    return f(x)\n',
+    "match_capture": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    match extra:\n        case depth:\n            pass\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
+    "star_capture": 'def f(label, items):\n    label = "Record"\n    match items:\n        case [*label]:\n            pass\n    return f"MATCH (n:{label}) RETURN n"\n',
     "augmented": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    depth += extra\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
     "self_defined": 'def f(x):\n    y = y + x\n    return f"MATCH (n:{y}) RETURN n"\n',
 }

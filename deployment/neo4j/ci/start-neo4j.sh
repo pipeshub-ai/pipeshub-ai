@@ -27,4 +27,4 @@ for _ in $(seq 1 90); do
   docker exec "$name" wget -q --spider http://localhost:7474 2>/dev/null && { sleep 5; docker logs "$name" 2>&1 | grep 'neo4j memory:' || true; exit 0; }
   sleep 2
 done
-docker logs "$name" | tail -30; docker rm -f -v "$name" >/dev/null 2>&1; exit 1
+docker logs "$name" 2>&1 | tail -30 || true; docker rm -f -v "$name" >/dev/null 2>&1; exit 1

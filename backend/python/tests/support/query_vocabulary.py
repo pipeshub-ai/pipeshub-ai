@@ -260,6 +260,10 @@ def _writes_of(n: ast.AST) -> list[tuple[str, ast.AST | None]]:
         out.extend((name, None) for i in n.items if i.optional_vars is not None for name in _targets(i.optional_vars))
     elif isinstance(n, ast.ExceptHandler) and n.name:
         out.append((n.name, None))
+    elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:  # ``case x:`` / ``case [*x]:`` capture whatever was matched
+        out.append((n.name, None))
+    elif isinstance(n, ast.MatchMapping) and n.rest:
+        out.append((n.rest, None))
     return out
 
 
