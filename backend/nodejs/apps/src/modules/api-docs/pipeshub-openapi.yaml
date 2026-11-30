@@ -29747,7 +29747,9 @@ components:
             Present (true) when entities the caller can access whose names match the query ranked past
             `limit` and were left out. Narrow `entityTypes` or `namedEntityKinds`, or raise `limit`, to
             see them. Only entities the caller can access and whose names match are counted, never mere
-            nearest neighbours. Absent when none was left out.
+            nearest neighbours. Only the best-ranked names past the limit are compared, within a short
+            time budget, and the signal is left out when that comparison fails or runs out of time, so
+            absent does not prove that no matching entity was left out.
         moreByType:
           type: object
           description: Set with `more`; at least how many entities of each type were left out.

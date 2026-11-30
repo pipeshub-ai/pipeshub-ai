@@ -282,6 +282,10 @@ async def _search_other_types(
         )
         shown = {(h.entity_type, h.entity_id) for h in hits}
         candidates = [h for h in wider if (h.entity_type, h.entity_id) not in shown]
+        # The wider search's own cut is compared in the same batch, after its candidates, so a
+        # match ranked past them still counts as left out.
+        wider_cut = wider.cut if isinstance(wider, EntitySearchHits) else []
+        candidates += [h for h in wider_cut if (h.entity_type, h.entity_id) not in shown][:_MAX_COMPARED_CUT]
         names_cosines = await store.dense_similarities(query, [h.name for h in candidates])
     except EntitySearchTimedOut:
         return _OtherTypes(incomplete=True)

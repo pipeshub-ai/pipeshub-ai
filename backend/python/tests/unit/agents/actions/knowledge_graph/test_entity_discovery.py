@@ -28,6 +28,7 @@ from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
+from tests.support.settle import settle
 
 CONTEXT = EntityAccessContext(
     org_id="org-1",
@@ -330,19 +331,24 @@ class TestReadableMatchesCutAtTheLimit:
         self, patched, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import asyncio
-        import time
 
-        async def _slow(query: str, names: list[str]) -> list[float]:
-            await asyncio.sleep(5)
+        cancelled = asyncio.Event()
+
+        async def _never(query: str, names: list[str]) -> list[float]:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
             return [0.9] * len(names)
 
         monkeypatch.setattr(entity_discovery, "_CUT_COMPARE_SECONDS", 0.05)
         patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("ne-1", "named_entity")])
         store = _matching_store()
-        store.dense_similarities = AsyncMock(side_effect=_slow)
-        started = time.monotonic()
-        ok, text = await execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1)
-        assert ok and "more" not in json.loads(text) and time.monotonic() - started < 2
+        store.dense_similarities = AsyncMock(side_effect=_never)
+        ok, text = await settle(execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1))
+        # The comparison that never answers is given up on, not awaited: the answer comes back without it.
+        assert ok and "more" not in json.loads(text) and cancelled.is_set()
 
     @pytest.mark.asyncio
     async def test_a_search_that_used_its_whole_deadline_makes_no_comparison(
@@ -370,6 +376,21 @@ class TestReadableMatchesCutAtTheLimit:
         payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
         assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
         assert payload["moreByType"] == {"record": 2}
+
+    @pytest.mark.asyncio
+    async def test_other_type_matches_ranked_past_the_wider_search_are_counted(self, patched) -> None:
+        """The wider search reads its candidates and cuts the rest: a match in that cut was left out too."""
+        candidates = [_hit("epic-0", "record"), *(_hit(f"n{i}", "topic") for i in range(TITLE_SEARCH_TOP_K - 1))]
+        wider_cut = [_hit("rg-sd", "record_group"), _hit("epic-late", "record"),
+                     *(_hit(f"m{i}", "topic") for i in range(30))]
+        patched[1].side_effect = [[_hit("rg-sd", "record_group")], EntitySearchHits(candidates, cut=wider_cut)]
+        state = _state(entity_vector_store=_matching_store("name epic-0", "name epic-late"))
+        payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
+        assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
+        assert payload["moreByType"] == {"record": 1}
+        # One batch: the candidates, then the best-ranked cut names not already shown.
+        names = state["entity_vector_store"].dense_similarities.await_args_list[1].args[1]
+        assert names == [h.name for h in candidates] + [h.name for h in wider_cut[1:][: entity_discovery._MAX_COMPARED_CUT]]
 
 
 class TestATypeFilterThatMatchesNoName:
