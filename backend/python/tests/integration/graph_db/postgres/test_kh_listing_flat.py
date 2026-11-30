@@ -406,11 +406,15 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
         statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
                        ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
+        statements += [("count", kgl.count_sql("", "$4", "$5", "$6", "$7"), [org, app_sk, 10_001, [1, 2], [3], ["x"], []])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")      # a statement with an index it can use has a plan without a scan, whatever the size of the tables the planner is guessing at
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
             assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
+            if name == "count":      # each class the viewer's grants meet is a range of records_list_class, never a walk of the connector's other rows
+                loose = plan_gate.unkeyed(plan, "records", r"app_sk = .*class_id = ", "records_list_class")
+                assert plan_gate.scans(plan, "records") and not loose, f"count ({'after' if analyzed else 'before'} ANALYZE): {loose}"
             if name.startswith("scoped"):      # a class test inside the read must not turn it into a read of the class across the organisation
                 loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = |org_id = .*app_sk = ")
                 assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"

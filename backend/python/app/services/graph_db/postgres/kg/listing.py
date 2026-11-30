@@ -256,9 +256,16 @@ def own_grant(a: str, granted: str, *, by_sk: bool) -> str:
 def count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, keys: str | None = None, *, by_sk: bool = False) -> str:
     """The rows kg admits, by type, each branch stopping at ``$3`` (the cap): a row whose class a clause of the viewer's grants meets with no grant of the row's own, or one that needs it and the row is granted.
     ``keys``: a scope's sks, its rows read by their keys (:func:`keyed_rows`)."""
-    rows = f"{keyed_rows(keys)} WHERE r.app_sk = $2" if keys is not None else "kg.records r WHERE r.org_id = $1 AND r.app_sk = $2"
-    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM {rows} AND {LIVE}{where} AND {DECIDED} "
-            f"AND NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND {own_grant('r', granted, by_sk=by_sk)})) LIMIT $3) t GROUP BY t.kind, t.folder")
+    admits = f"NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND {own_grant('r', granted, by_sk=by_sk)}))"
+    if keys is not None:
+        return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM {keyed_rows(keys)} WHERE r.app_sk = $2 AND {LIVE}{where} "
+                f"AND {DECIDED} AND {admits} LIMIT $3) t GROUP BY t.kind, t.folder")
+    # The connector's rows of each class the viewer's grants meet, a range of records_list_class each (in its order, so the plan is that index): read in the connector's
+    # order, a count of a viewer who reads a few of its classes scanned every row of the connector before the cap (at 2.5M records, 250,000 rows for 10,000 counted).
+    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM "
+            f"(SELECT DISTINCT c.id FROM unnest({plain}::bigint[] || {own}::bigint[]) AS c(id)) c CROSS JOIN LATERAL ("
+            f"SELECT r.kind, r.folder FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.class_id = c.id AND {LIVE}{where} AND {DECIDED} AND {admits} ORDER BY r.sk LIMIT $3) r "
+            "LIMIT $3) t GROUP BY t.kind, t.folder")
 
 
 def class_admit(alias: str, p: Params, viewer: dict[str, Any], *, raw: bool = False) -> str:
