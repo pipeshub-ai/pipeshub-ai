@@ -14,6 +14,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
 )
+from app.modules.retrieval.person_identity import MAX_PERSON_NODES
 from app.modules.retrieval.record_query import engine, paging
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
@@ -57,7 +58,8 @@ class FakeProvider:
         mine = [n for n in self.nodes if n["orgId"] == org_id]
         emails = {n["email"].lower() for n in mine if n["id"] in ids and n.get("email")}
         found = [n for n in mine if n["id"] in ids or (n.get("email") or "").lower() in emails]
-        return [{"id": n["id"], "name": n.get("name"), "email": n.get("email")} for n in found][:limit]
+        return [{"id": n["id"], "collection": n.get("collection", "users"), "name": n.get("name"), "email": n.get("email")}
+                for n in found][:limit]
 
     def _matching(self, kw: dict[str, Any]) -> list[dict[str, Any]]:
         self.scans += 1
@@ -277,6 +279,15 @@ async def test_a_person_named_as_an_entity_is_every_node_of_their_email(readable
     result = await run_record_query(provider, CONTEXT, q(where=[{"entity": {"type": "person", "id": "ravi"}}]))
     assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
     assert provider.calls[0]["pushdown"]["people"][0]["ids"] == ["ravi", "ravi-zd"]
+
+
+async def test_a_query_whose_people_reach_the_node_limit_is_refused_not_counted_short(readable: set[str]) -> None:
+    nodes = [{"id": f"u{i:03d}", "name": f"P{i}", "email": f"p{i}@x.io", "orgId": "org"} for i in range(MAX_PERSON_NODES)]
+    rows = [_row(1, assignee="u000")]
+    readable.update(r["_key"] for r in rows)
+    with pytest.raises(engine.QueryNotRunnable, match="too many people"):
+        await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT,
+                               q(where=[{"person": {"ids": [n["id"] for n in nodes]}}]))
 
 
 async def test_an_id_of_another_org_names_no_one_here(readable: set[str]) -> None:

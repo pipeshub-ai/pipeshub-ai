@@ -28,7 +28,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     admitted_node_ids,
 )
-from app.modules.retrieval.person_identity import people_of
+from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
     ROLE_OF_EDGE,
@@ -167,6 +167,11 @@ class QueryNotRunnable(ValueError):
     """The query cannot run as asked (a mention too broad to list); the message says what to change."""
 
 
+TOO_MANY_PEOPLE_MSG = (
+    "The query names too many people to resolve every account of each at once; ask about fewer people per call."
+)
+
+
 TOO_BROAD_MENTION_MSG = (
     "The mentions condition matches too many records to list; narrow it with a tighter range or a name, "
     "or add another condition."
@@ -253,6 +258,10 @@ async def resolve_people(
         people = await people_of(graph_provider, context.org_id, asked)
     except Exception as exc:
         raise EntityAccessError("Record query failed") from exc
+    if sum(len(person.nodes) for person in people) >= MAX_PERSON_NODES:
+        # The lookup stops at the limit, so a person's other accounts may be missing: refuse rather than count short.
+        logger.debug("record query id=%s people: node limit reached asked=%d", query_id, len(asked))
+        raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
     mates = {i: person.ids for person in people for i in person.ids}
     for cond in conditions:
         ids = named(cond.person.ids)
