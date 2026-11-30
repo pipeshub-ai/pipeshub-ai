@@ -16,6 +16,7 @@ import type { MigrationRuntime } from './runtime';
 import { JobState } from './state';
 import { SourceReport, prepareSource } from './source';
 import { fill } from '../../libs/repositories/pg-util';
+import { DbTimeout } from '../../libs/db';
 import { counterViolations } from './verify-identity';
 import { verifyCredentials, verifyCredentialsFor } from './credentials';
 import { SLACK_LINKS, verifySlackLinks } from './slack-links';
@@ -558,8 +559,9 @@ async function globalChecks(
 
 /**
  * For every organisation, as the application login bound to it: the visible rows equal the source count, and no visible row
- * belongs to another organisation. One read per organisation (every probed table in one statement); under row security each
- * statement reads only that organisation's rows, so the whole probe reads each row about once.
+ * belongs to another organisation. One transaction per organisation, one statement per table (each with its own statement
+ * timeout, behind a savepoint, so a table that runs past it is a named failure and the other tables are still probed); under row
+ * security each statement reads only that organisation's rows, so the whole probe reads each row about once.
  */
 async function isolationProbe(
   rt: MigrationRuntime,
@@ -595,28 +597,44 @@ async function isolationProbe(
       results.some((r) => r.collection === m.collection),
   );
   if (!probed.length) return { probed: orgs.length, failures };
-  const sql = probed
-    .map((m, i) =>
-      fill(
-        `SELECT ${String(i)} AS i, count(*)::text AS seen, count(*) FILTER (WHERE @{O} <> $1)::text AS foreign FROM @{T}`,
-        { T: ident(m.table), O: ident(m.orgCol as string) },
-      ),
-    )
-    .join(' UNION ALL ');
+  const sql = probed.map((m) =>
+    fill(
+      '/* pipeshub:verify.probe */ SELECT count(*)::text AS seen, count(*) FILTER (WHERE @{O} <> $1)::text AS foreign FROM @{T}',
+      { T: ident(m.table), O: ident(m.orgCol as string) },
+    ),
+  );
   for (const org of orgs) {
     const rows = await rt.asOrg(
       org,
-      async (_tx, k) =>
-        (
-          await k.query<{ i: number; seen: string; foreign: string }>(
-            `/* pipeshub:verify.probe */ ${sql}`,
-            [org],
-          )
-        ).rows,
+      async (_tx, k) => {
+        const out: Array<{ seen: string; foreign: string } | 'timeout'> = [];
+        for (const q of sql) {
+          try {
+            out.push(
+              await k.savepoint('verify_probe', async () => {
+                const r = await k.query<{ seen: string; foreign: string }>(q, [
+                  org,
+                ]);
+                return r.rows[0] as { seen: string; foreign: string };
+              }),
+            );
+          } catch (e) {
+            if (!(e instanceof DbTimeout)) throw e;
+            out.push('timeout');
+          }
+        }
+        return out;
+      },
       { write: false },
     );
-    for (const r of rows) {
-      const m = probed[r.i] as (typeof probed)[number];
+    for (const [i, r] of rows.entries()) {
+      const m = probed[i] as (typeof probed)[number];
+      if (r === 'timeout') {
+        failures.push(
+          `${m.table}: organisation ${org} could not be probed: the read ran past its statement timeout`,
+        );
+        continue;
+      }
       if (Number(r.foreign) !== 0)
         failures.push(
           `${m.table}: organisation ${org} can see ${r.foreign} rows of another organisation`,
