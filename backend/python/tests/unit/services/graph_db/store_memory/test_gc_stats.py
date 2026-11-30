@@ -78,7 +78,7 @@ def test_the_nightly_gate_fails_on_qas_round_6_aged_store(tmp_path: Path) -> Non
 
 def test_the_nightly_gate_passes_the_product_aged_stores(tmp_path: Path) -> None:
     """Seed 52817: one recovered Full GC (1278 -> 475 MiB), share 5.1 %; seed 66342: none, share 6.9 %."""
-    for name, full in (("gc-r7-product-aged-seed52817.log.gz", 1), ("gc-r7-product-aged-seed66342.log.gz", 0)):
+    for name, full in (("gc-r7-product-aged-seed52817.log.gz", 1), ("gc-r7-product-aged-seed66342.log.gz", 0), ("gc-r7-product-aged-seed40961.log.gz", 1)):
         rc, s = _gate(tmp_path, name)
         assert s["full"] == full and rc == 0, (name, s)
 
@@ -90,3 +90,23 @@ def test_each_condition_of_the_gate_can_fail_alone(tmp_path: Path) -> None:
     assert run(tmp_path, [YOUNG, THRASH, YOUNG], *flags) == 1  # recovery only
     slow = "[{t}s][gc] GC({n}) Pause Young (Normal) (G1 Evacuation Pause) 700M->300M(1280M) 9000.0ms"
     assert run(tmp_path, [slow, slow], *flags) == 1  # share only
+
+
+def test_qas_two_synthetic_thrashes_fail_and_the_limit_case_passes(tmp_path: Path) -> None:
+    """QA-N1a-55: a diluted 60 s burst inside 600 s, and young collections that free nothing with no Full GC, passed the 7b gate."""
+    Y = "Pause Young (Normal) (G1 Evacuation Pause)"
+    F = "Pause Full (G1 Compaction Pause)"
+
+    def write(rows: list[tuple[float, str, int, int, float]]) -> list[str]:
+        return [f"[{t:.3f}s][gc] GC({i}) {k} {b}M->{a}M(1280M) {ms:.3f}ms" for i, (t, k, b, a, ms) in enumerate(sorted(rows))]
+
+    def gate(lines: list[str], end: float) -> int:
+        log = tmp_path / "s.log"
+        log.write_text("\n".join(lines) + "\n")
+        return gc_stats.main(["x", str(log), "0", str(end), *_flags()])
+
+    burst = [(t, Y, 1278, 1270, 180.0) for t in range(0, 60)] + [(20.5, F, 1279, 947, 300.0), (40.5, F, 1279, 947, 300.0)]
+    burst += [(t, Y, 900, 300, 5.0) for t in range(60, 600, 5)]
+    assert gate(write(burst), 600) == 1
+    assert gate(write([(t, Y, 1279, 1275, 99.0) for t in range(0, 300)]), 300) == 1
+    assert gate(write([(t, Y, 1200, 960, 98.0) for t in range(0, 100)] + [(50.5, F, 1279, 960, 100.0), (70.5, F, 1279, 960, 100.0)]), 100) == 0

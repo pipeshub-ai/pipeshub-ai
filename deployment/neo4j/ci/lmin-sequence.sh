@@ -109,8 +109,11 @@ measure_one() { # <label> <texts.jsonl>
 #   organic Full GCs <= 2        good: 0-1 (seeds 66342, 52817), thrash: 19 in 50 s (QA r6, suite-aged store)
 #   GC share <= 100 permille     good: 51-76, thrash: 179-271
 #   each Full GC recovers to <= 75 % of the heap (the heap rule's own premise); thrash: 806-809 MiB of 1280
+#   worst 10 s window's GC share <= 300 permille    good: 205-233, thrash: 472 (a burst is not diluted by a long quiet window, QA-N1a-55)
+#   worst 10 s window's median heap after young/mixed GCs <= 90 %   good: 66-75 %, thrash or a burst: 99 % (a quiet window cannot dilute it)
+#   median heap after young/mixed GCs <= 75 %       good: 218-836 MiB of 1280 (17-65 %), thrash: 1238 (no Full GC with a near-full heap passes)
 # A Full GC is G1 giving up on concurrent and young collections; one that recovers is the designed fallback under a deliberate load.
-LOAD_GC_FLAGS="--max-full 2 --max-share-permille 100 --full-recovers-to-permille 750"
+LOAD_GC_FLAGS="--max-full 2 --max-share-permille 100 --full-recovers-to-permille 750 --max-worst-window-permille 300 --after-median-permille 750 --worst-window-after-median-permille 900"
 pool_load() { # <container> <port>
   local mname="$1" mport="$2" pid up0 up1 lrc
   pid="$(docker exec "$mname" sh -c 'pgrep -f org.neo4j | head -1')"
