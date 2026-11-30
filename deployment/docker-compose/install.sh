@@ -66,7 +66,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
-              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_SHM \
+              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
+              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
@@ -1255,8 +1256,18 @@ engines_compose_files() {
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
 
+# SERVICE's running container id, or nothing when it is not running. A lookup that fails is not "not running": the run
+# stops, since nothing after it can tell what the stack runs. Call it outside a command substitution, which would only
+# end the subshell: it sets ENGINES_CID.
+engines_container_id() { # args: service
+  ENGINES_CID="$(engines_compose ps -q "$1" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+  ENGINES_CID="${ENGINES_CID%%$'\n'*}"
+}
+
 engines_service_running() { # args: service
-  [[ -n "$(engines_compose ps -q "$1" 2>/dev/null | head -n 1)" ]]
+  engines_container_id "$1"
+  [[ -n "$ENGINES_CID" ]]
 }
 
 # A data store's container must keep the image it runs: when the files this run reads would give it another one (an
@@ -1300,20 +1311,48 @@ engines_app_env_differs() { # args: true|false
   return 1
 }
 
-# Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
-# Compared here and never printed, since the value can be a credential. Not running: nothing to recreate. A lookup
-# that fails is not "not running": the run stops, since it cannot tell how the container was started.
-engines_env_differs() { # args: service key value
-  local cid env line val=""
-  cid="$(engines_compose ps -q "$1" 2>/dev/null)" \
-    || die "Could not read how ${1} was started (docker compose ps failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
-  cid="${cid%%$'\n'*}"
-  [[ -n "$cid" ]] || return 1
-  env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
+# SERVICE's container environment (one VAR=value a line) in ENGINES_ENV, "" when SERVICE is not running. A lookup or
+# an inspect that fails stops the run: an outage is not "not running", and nothing after it could tell what runs.
+engines_service_env() { # args: service
+  engines_container_id "$1"
+  ENGINES_ENV=""
+  [[ -n "$ENGINES_CID" ]] || return 0
+  ENGINES_ENV="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$ENGINES_CID" 2>/dev/null)" \
+    || die "Could not read how ${1} was started (docker inspect failed); coding engines stay off. Re-run ./install.sh --enable-engines once Docker answers."
+}
+
+# KEY's value in an ENGINES_ENV listing, "" when absent. Read into a variable, never printed: it can be a credential.
+engines_env_get() { # args: env key
+  local line val=""
   while IFS= read -r line; do
     [[ "$line" == "$2="* ]] && val="${line#*=}"
-  done <<< "$env"
-  [[ "$val" != "$3" ]]
+  done <<< "$1"
+  printf '%s' "$val"
+}
+
+# Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
+# Not running: nothing to recreate. A failed lookup stops the run (engines_service_env).
+engines_env_differs() { # args: service key value
+  engines_service_env "$1"
+  [[ -n "$ENGINES_CID" ]] || return 1
+  [[ "$(engines_env_get "$ENGINES_ENV" "$2")" != "$3" ]]
+}
+
+# The EXIT trap of --enable-engines once the move to the broker has written SANDBOX_MODE=broker and the proxy may no
+# longer admit the app's Docker API credential. Any failing exit after that point (a die in any helper, a lookup that
+# fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
+# SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
+engines_recover_after_move() {
+  local status=$?
+  trap - EXIT
+  (( status == 0 )) && exit 0
+  warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
+  # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  engines_compose up -d --no-deps pipeshub-ai \
+    || warn "Could not restart pipeshub-ai either; start it with: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} up -d --no-deps pipeshub-ai"
+  exit "$status"
 }
 
 # The broker reaches Docker only through the proxy, and --no-deps waits for nothing, so each one is started and
@@ -2366,12 +2405,35 @@ if $ENGINES_ONLY; then
   ENGINES_STRICT=true
   ENGINES_REQUESTED=true
 
+  # Everything the run decides on is read here, before gVisor, an image build or any write to .env: a lookup that fails
+  # stops the run with nothing changed. Only checks of what this run itself restarted look again later.
+  engines_service_env pipeshub-ai
+  _engines_app_env="$ENGINES_ENV"
+  _engines_app_ok=false
+  [[ "$(engines_env_get "$_engines_app_env" HARNESS_ENGINE_RUNS)" == true \
+     && "$(engines_env_get "$_engines_app_env" SANDBOX_MODE)" == broker \
+     && "$(engines_env_get "$_engines_app_env" HARNESS_ENGINE_IMAGE_REGISTRY)" == "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
+    && _engines_app_ok=true
+  engines_service_env docker-socket-proxy
+  _engines_proxy_has_token=false
+  [[ -n "$(engines_env_get "$ENGINES_ENV" DOCKER_PROXY_TOKEN)" ]] && _engines_proxy_has_token=true
+  engines_service_env sandbox-broker
+  _engines_broker_registry_differs=false
+  [[ -n "$ENGINES_CID" && "$(engines_env_get "$ENGINES_ENV" HARNESS_ENGINE_IMAGE_REGISTRY)" != "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
+    && _engines_broker_registry_differs=true
+  _engines_plane_down=false
+  for _svc in "${ENGINES_PLANE_SERVICES[@]}"; do
+    engines_container_id "$_svc"
+    [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
+  done
+
   engines_ensure_images || die "Coding engines: ${ENGINES_FAIL}. No setting was changed."
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi
 
   ensure_gvisor true
 
   _engines_plane_changed=false
+  _engines_broker_started=false
   _engines_migrated=false
   if [[ "${SANDBOX_MODE-}" != broker ]]; then
     # The broker starts with credentials an .env from before it may lack (SEC-D-06, ADR-KEY-02).
@@ -2381,10 +2443,12 @@ if $ENGINES_ONLY; then
     export COMPOSE_PROFILES
     info "Starting the sandbox broker before the app moves code execution to it..."
     engines_start_plane || die "The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s. Code execution stays on SANDBOX_MODE=${SANDBOX_MODE:-docker} and coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
+    trap engines_recover_after_move EXIT
     engines_set_env SANDBOX_MODE broker
     sync_docker_proxy_app_token broker
     remove_legacy_socket_proxies
     _engines_plane_changed=true
+    _engines_broker_started=true
     _engines_migrated=true
   fi
   SANDBOX_PLAN=broker
@@ -2392,20 +2456,19 @@ if $ENGINES_ONLY; then
   export COMPOSE_PROFILES
   _engines_broker_line="The sandbox broker did not become healthy within ${SANDBOX_BROKER_WAIT_SECS}s; coding engines stay off. Broker logs: docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} logs --tail 50 sandbox-broker"
   if ! $_engines_plane_changed; then
-    for _svc in "${ENGINES_PLANE_SERVICES[@]}"; do
-      engines_service_running "$_svc" && continue
+    if $_engines_plane_down; then
       info "Starting the sandbox broker and its proxies..."
       engines_start_plane || die "$_engines_broker_line"
       _engines_plane_changed=true
-      break
-    done
+      _engines_broker_started=true
+    fi
     # Containers that already run are not proof the broker serves: engines would be on with no sandbox to run in.
     $_engines_plane_changed || wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
   fi
   engines_set_env COMPOSE_PROFILES "$COMPOSE_PROFILES"
   # The proxy dropped the app's credential with the move (SEC-A-04): recreate it from the new .env. The running proxy
   # is what counts: a run that stopped after writing SANDBOX_MODE=broker left it holding the old credential.
-  if $_engines_migrated || engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
+  if $_engines_migrated || $_engines_proxy_has_token; then
     engines_compose up -d --no-deps docker-socket-proxy \
       || die "Could not restart docker-socket-proxy (output above); it may still admit the app's old Docker API credential. Coding engines stay off; re-run ./install.sh --enable-engines."
     if engines_env_differs docker-socket-proxy DOCKER_PROXY_TOKEN ""; then
@@ -2415,7 +2478,8 @@ if $ENGINES_ONLY; then
   fi
   # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
   # it starts: a changed value restarts the broker here and the app below.
-  if engines_env_differs sandbox-broker HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+  # A proxy restart above is not a broker restart: only a broker this run started already has this registry.
+  if $_engines_broker_registry_differs && ! $_engines_broker_started; then
     info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
     engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
     wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
@@ -2425,8 +2489,8 @@ if $ENGINES_ONLY; then
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 
-  if engines_app_env_differs true \
-      || engines_env_differs pipeshub-ai HARNESS_ENGINE_IMAGE_REGISTRY "${HARNESS_ENGINE_IMAGE_REGISTRY:-}"; then
+  # The app is restarted only at the end, so the snapshot of it still holds.
+  if ! $_engines_app_ok; then
     info "Restarting the app with coding engines on..."
     engines_compose up -d --no-deps pipeshub-ai || die "Could not restart pipeshub-ai (output above)."
     if wait_service_healthy pipeshub-ai "$HEALTH_WAIT_SECS" 5; then
@@ -2450,6 +2514,7 @@ if $ENGINES_ONLY; then
   fi
   engines_warn_without_gvisor
   info "An org admin turns on Workspace > Labs > Agent harness (Beta), then gives an agent an engine profile."
+  trap - EXIT
   exit 0
 fi
 
@@ -2830,6 +2895,10 @@ if ! ${SKIP_WIZARD:-false}; then
   # Qdrant's memory limit decides search speed once the index grows
   # (docs/deployment/vector-db-sizing.md); keep an operator's value.
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
+  # The Qdrant release that last opened the volume; upgrade_qdrant_storage steps from it.
+  QDRANT_STORAGE_VERSION="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+  # The operator's word for an unmarked volume's release (read by the storage guard and upgrade_qdrant_storage).
+  PIPESHUB_QDRANT_STORAGE_VERSION="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
 
   # Same for the private-address switch: dropping it on --reconfigure would let AI
   # model endpoints reach internal addresses again without anyone noticing.
@@ -3063,6 +3132,11 @@ QDRANT_API_KEY=${QDRANT_API_KEY}
 # docs/deployment/vector-db-sizing.md.
 $(optional_env_line QDRANT_MEMORY_LIMIT "$QDRANT_MEMORY_LIMIT" "6G")
 $(optional_env_line QDRANT_MEMORY_RESERVATION "$QDRANT_MEMORY_RESERVATION" "2G")
+# The Qdrant release that last opened its volume. install.sh keeps it; it decides which
+# intermediate releases an upgrade walks through (Qdrant migrates one minor at a time).
+$(optional_env_line QDRANT_STORAGE_VERSION "$QDRANT_STORAGE_VERSION" "1.20.2")
+# Only for a volume with collections and no record of its own: the release that last opened it, if not 1.15.
+$(optional_env_line PIPESHUB_QDRANT_STORAGE_VERSION "$PIPESHUB_QDRANT_STORAGE_VERSION" "1.19.2")
 
 # ── Indexing concurrency ─────────────────────────────────────────────────────
 # Do not write MAX_CONCURRENT_* / EMBEDDING_*_CONCURRENCY here. Empty values
@@ -3438,7 +3512,7 @@ printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
-printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; broker) echo "sandbox broker" ;; docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; *) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
+printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in (migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; (broker) echo "sandbox broker" ;; (docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; (*) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
 # The engine images are checked just before the stack starts, so the state it starts with is printed at the end.
 if $ENGINES_REQUESTED; then
   printf "  %-22s %s\n" "Coding engines:" "requested; on once their images are ready (checked before the stack starts)"
@@ -3447,7 +3521,7 @@ elif [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)"
 fi
 printf "  %-22s %s\n" "Security profile:" "$([[ "${PIPESHUB_HARDENED:-false}" == true ]] && echo "hardened (PIPESHUB_HARDENED=true)" || echo "compatibility (PIPESHUB_HARDENED=false; PIPESHUB_HARDENED=true ./install.sh --upgrade to adopt)")"
 printf "  %-22s %s\n" "Local URL:"     "http://localhost:${APP_PORT}"
-printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in 127.0.0.1|localhost|::1) echo " (this machine only)" ;; *) echo " (every interface, plain HTTP)" ;; esac)"
+printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in (127.0.0.1|localhost|::1) echo " (this machine only)" ;; (*) echo " (every interface, plain HTTP)" ;; esac)"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
@@ -3785,6 +3859,436 @@ migrate_mongo_to_replset() {
   success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
 }
 
+# Qdrant converts its storage one minor release at a time and cannot open storage a newer release wrote: 1.17
+# refuses storage 1.16 never moved off RocksDB, and RocksDB is gone from 1.18. A volume last opened by an older
+# minor is opened by the latest patch of every minor in between, each run to ready, before the pinned image
+# starts. https://qdrant.tech/documentation/upgrades/
+QDRANT_UPGRADE_STEPS=(1.16.3 1.17.1 1.18.3 1.19.2)
+# What install.sh ran before the volume or .env recorded the release.
+QDRANT_UNRECORDED_VERSION="1.15.5"
+QDRANT_STEP_READY_SECS="${QDRANT_STEP_READY_SECS:-7200}"
+# The release that last opened the volume, kept in the volume itself. The storage guard in the qdrant command
+# (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh) reads and rewrites it on every start; this installer
+# writes it before each release it runs on the volume.
+QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
+# The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
+# after each step). A release that started and never finished is opened again before anything newer.
+QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
+# An upgrade's point counts under the release it started from, kept on the volume until the pinned release has counted
+# the same, so a rerun after an interruption or a stopped comparison still compares against the original counts.
+QDRANT_BASELINE="/qdrant/storage/.pipeshub-qdrant-upgrade-baseline"
+# The release upgrade_qdrant_storage leaves the volume for; record_qdrant_storage_version checks Qdrant took it.
+QDRANT_TARGET_VERSION=""
+
+qdrant_minor() { [[ "$1" =~ ^v?1\.([0-9]+)(\.|$) ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+qdrant_image_version() { [[ "$1" =~ :v?(1\.[0-9]+(\.[0-9]+)?) ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+qdrant_probe_name() { printf '%s-qdrant-upgrade' "$PROJECT_NAME"; }
+
+# Whether a container's "<entrypoint JSON> <cmd JSON>" starts the Qdrant server, as Compose files from before the
+# storage guard did: ./qdrant or the image's own ./entrypoint.sh. Anything else (the guard, a shell) is no evidence of
+# which release opened the volume, and neither is a flag that returns before storage opens (--stacktrace, --version).
+qdrant_command_runs_qdrant() { # args: command
+  local start='"(\./|/qdrant/)(qdrant|entrypoint\.sh)"'
+  [[ "$1" =~ ^(null|\[\])\ \[$start ]] || [[ "$1" =~ ^\[$start ]] || return 1
+  [[ ! "$1" =~ \"(--stacktrace|--version|-V|--help|-h)\" ]]
+}
+
+# Whether a container that started Qdrant has finished opening its storage: it is running and its /readyz answers 200,
+# which Qdrant gives only once every collection has loaded. Nothing else proves it: a container still starting is
+# running too, and one stopped (exit 0 or 143 from SIGTERM), crashed (a newer image refusing older storage) or caught in
+# a restart loop may never have got that far. Args: container id, "<status> <exit code> <restart count> <restarting>".
+qdrant_container_served() {
+  local status code restarts restarting env
+  read -r status code restarts restarting <<<"$2"
+  [[ "$status" == running && "$restarting" != true ]] || return 1
+  # Recovery mode answers /readyz on dummy shards without opening the collections. The image's entrypoint enters it on
+  # its own after a kill during start-up when QDRANT_ALLOW_RECOVERY_MODE is true, so either setting voids the evidence,
+  # and so does an environment that cannot be read.
+  env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null)" || return 1
+  ! grep -qE '^(QDRANT__STORAGE__RECOVERY_MODE=.+|QDRANT_ALLOW_RECOVERY_MODE=true)$' <<<"$env" || return 1
+  # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
+  # no API key.
+  docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
+    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep -q ' 200'
+}
+
+# One upgrade of a project's Qdrant volume at a time. Docker refuses a second container with the same name, so creating
+# this one is atomic across installer runs; it never runs, it only holds the name, and carries a token so a run only
+# ever removes its own.
+qdrant_lock_name() { printf '%s-qdrant-upgrade-lock' "$PROJECT_NAME"; }
+QDRANT_LOCK_TOKEN=""
+acquire_qdrant_lock() { # args: image
+  local token since
+  token="$$-$(date +%s)-$(hostname 2>/dev/null)"
+  if docker create --name "$(qdrant_lock_name)" --label "com.pipeshub.qdrant-upgrade-lock=${token}" \
+      --network none --entrypoint true "$1" >/dev/null 2>&1; then
+    QDRANT_LOCK_TOKEN="$token"
+    return 0
+  fi
+  since="$(docker inspect -f '{{.Created}}' "$(qdrant_lock_name)" 2>/dev/null)" \
+    || die "Could not run ${1} to lock this project's Qdrant upgrade. On an air-gapped host, docker load it first. Nothing was changed."
+  die "Another install.sh run is upgrading this project's Qdrant volume (lock $(qdrant_lock_name), created ${since}). Wait for it to finish. If no installer is running, remove the lock (docker rm $(qdrant_lock_name)) and run install.sh again. Nothing was changed."
+}
+release_qdrant_lock() {
+  [[ -n "$QDRANT_LOCK_TOKEN" ]] || return 0
+  if [[ "$(docker inspect -f '{{index .Config.Labels "com.pipeshub.qdrant-upgrade-lock"}}' "$(qdrant_lock_name)" 2>/dev/null)" == "$QDRANT_LOCK_TOKEN" ]]; then
+    docker rm -f "$(qdrant_lock_name)" >/dev/null 2>&1 || true
+  fi
+  QDRANT_LOCK_TOKEN=""
+}
+
+# A file of the volume, read, written (atomically) or removed in a throwaway container of the Qdrant image. A read
+# prints nothing for a missing file; each fails only when the image cannot be run.
+qdrant_volume_read() { # args: volume image path
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage:ro" --entrypoint sh "$2" -c '[ ! -f "$1" ] || cat "$1"' _ "$3"
+}
+
+qdrant_volume_write() { # args: volume image path content
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage" --entrypoint sh "$2" -c 'printf "%s\n" "$1" >"$2.tmp" && mv -f "$2.tmp" "$2"' \
+    _ "$4" "$3" >/dev/null
+}
+
+qdrant_volume_remove() { # args: volume image path
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage" --entrypoint rm "$2" -f "$3" >/dev/null
+}
+
+# A release a file of the volume names (its first line), nothing when there is none.
+qdrant_volume_release() { # args: volume image path
+  local out
+  out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
+  printf '%s\n' "$out" | head -n 1 | tr -d '[:space:]'
+}
+
+stop_qdrant_probe() {
+  docker stop -t 300 "$(qdrant_probe_name)" >/dev/null 2>&1 || true
+  docker rm -f "$(qdrant_probe_name)" >/dev/null 2>&1 || true
+}
+
+# HTTP on the probe's own loopback: the image has bash but no curl, and the probe has no network.
+qdrant_probe_http() {
+  docker exec "$(qdrant_probe_name)" bash -c \
+    'exec 3<>/dev/tcp/127.0.0.1/6333 &&
+     printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" \
+       "$1" "$2" "${#3}" "$3" >&3 && cat <&3' \
+    _ "$1" "$2" "${3:-}" 2>/dev/null
+}
+qdrant_probe_get() { qdrant_probe_http GET "$1"; }
+
+# "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded.
+qdrant_probe_counts() {
+  local body names name status count out=""
+  body="$(qdrant_probe_get /collections)" || return 1
+  [[ "$body" == *'"status":"ok"'* ]] || return 1
+  names="$(printf '%s' "$body" | grep -o '"name":"[^"]*"' | cut -d'"' -f4 || true)"
+  for name in $names; do
+    status="$(qdrant_probe_get "/collections/${name}" | grep -o '"result":{"status":"[a-z]*"' | cut -d'"' -f6)"
+    [[ -n "$status" && "$status" != "red" ]] || return 1
+    count="$(qdrant_probe_http POST "/collections/${name}/points/count" '{"exact":true}' \
+      | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)"
+    [[ -n "$count" ]] || return 1
+    out+="${name} ${count}"$'\n'
+  done
+  printf '%s' "$out" | sort
+}
+
+# RocksDB still holds data while a segment has an .sst file or a non-empty RocksDB log. 1.16 leaves (and, opening a
+# segment a newer release built, creates) an empty RocksDB directory with neither, so its files alone mean nothing.
+# Returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the probe could not be inspected: an exec that
+# failed printed nothing, and that is not "none" (1.17 cannot open storage 1.16 has not moved off RocksDB).
+qdrant_probe_rocksdb_state() {
+  local found
+  found="$(docker exec "$(qdrant_probe_name)" sh -ec '
+    [ -d /qdrant/storage/collections ] || exit 0
+    find /qdrant/storage/collections -path "*/segments/*" -name "*.sst" -print
+    find /qdrant/storage/collections -path "*/segments/*" -name "MANIFEST-*" \
+      -exec sh -c '"'"'find "$(dirname "$1")" -maxdepth 1 -name "[0-9]*.log" -size +0c -print'"'"' _ {} \;' \
+    2>/dev/null)" || return 2
+  [[ -n "$found" ]] && return 0
+  return 1
+}
+
+# Opens the volume with one release, without a network or an API key, until every collection has loaded. On 1.16
+# that includes its move off RocksDB, which 1.17 needs finished. The volume records the release before it opens
+# it: a step cut short may already have converted the storage, so a rerun must not go back to the release before.
+run_qdrant_step() { # args: volume version [image]
+  local volume="$1" version="$2" image="${3:-qdrant/qdrant:v$2}" probe i rocksdb
+  probe="$(qdrant_probe_name)"
+  stop_qdrant_probe
+  info "Opening the Qdrant volume with Qdrant ${version}..."
+  qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$version" \
+    || die "Could not run ${image}. On an air-gapped host, docker load it first; the volume is unchanged."
+  docker run -d --name "$probe" --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    --ulimit nofile=50000:50000 --memory "${QDRANT_MEMORY_LIMIT:-6G}" \
+    -v "${volume}:/qdrant/storage" "$image" ./qdrant >/dev/null \
+    || die "Could not start ${image}. On an air-gapped host, docker load it first."
+  for (( i = 0; i < QDRANT_STEP_READY_SECS; i += 5 )); do
+    [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
+    if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
+      rocksdb=1
+      # Status captured in an if: under set -e a bare call that returns 1 or 2 would end the installer.
+      if (( $(qdrant_minor "$version") == 16 )); then
+        if qdrant_probe_rocksdb_state; then rocksdb=0; else rocksdb=$?; fi
+      fi
+      # Only a successful inspection that found nothing finishes 1.16; a failed one is tried again until the timeout.
+      if (( rocksdb == 1 )); then
+        # The caller counts on the probe still running; Qdrant ignores the record file.
+        qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$version" \
+          || die "Could not record on ${volume} that Qdrant ${version} finished opening it; run install.sh again."
+        return 0
+      fi
+    fi
+    sleep 5
+  done
+  docker logs --tail 40 "$probe" 2>&1 || true
+  stop_qdrant_probe
+  return 1
+}
+
+# Walks this project's Qdrant volume from the release that last opened it to the pinned one. No-op for a fresh
+# install and for a volume one minor behind or less. Point counts are compared between the release the volume
+# came from and the pinned release, both opened here: an intermediate release can report a different exact count
+# (1.18.3 counted fewer points than 1.17.1 and 1.19.2 on the same storage) and the next release reports them
+# again, so a step's difference is shown and the walk goes on; a difference that is still there under the pinned
+# release stops the install.
+# The walk below under this project's Qdrant upgrade lock, held until the installer exits, after it has started Qdrant:
+# released at the walk's end, another run could pass its checks before this one's Compose starts Qdrant on the volume.
+# A die, a failure set -e ends the installer on, and a normal exit all release it through the trap (the installer's only
+# EXIT trap). Called plainly, not in an || list, which would turn set -e off inside it.
+upgrade_qdrant_storage() {
+  trap release_qdrant_lock EXIT
+  upgrade_qdrant_storage_locked
+}
+
+upgrade_qdrant_storage_locked() {
+  local volume="${PROJECT_NAME}_qdrant_storage" image target from from_minor target_minor step id ran from_src state command
+  local unproven image_ran marker_read marker_now opened_now
+  local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
+  local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)"
+  [[ -n "$image" ]] || return 0
+  target="$(qdrant_image_version "$image")"
+  target_minor="$(qdrant_minor "$target")"
+  [[ -n "$target_minor" ]] || return 0
+  QDRANT_TARGET_VERSION="$target"
+  volume_exists "$volume" || return 0
+  acquire_qdrant_lock "$image"
+
+  from="$(qdrant_volume_release "$volume" "$image" "$QDRANT_MARKER")" \
+    && opened="$(qdrant_volume_release "$volume" "$image" "$QDRANT_OPENED")" \
+    && baseline="$(qdrant_volume_read "$volume" "$image" "$QDRANT_BASELINE")" \
+    || die "Could not run ${image} to read ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+  marker_read="$from"
+  from_src="the volume's record"
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=qdrant" | head -1)"
+  ran="" unproven=""
+  if [[ -n "$id" ]]; then
+    # The container's image says which release opened the volume only if its command is the Qdrant server (an install
+    # from before the guard) and it shows it served. A guarded command writes the record before it execs Qdrant, so
+    # with no record on the volume it never opened it, whatever its state: Docker resets the exit code each time a
+    # restart policy starts the refused guard again, so the state cannot tell.
+    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.State.Restarting}}' "$id" 2>/dev/null)" || state=""
+    command="$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$id" 2>/dev/null)" || command=""
+    if [[ -n "$state" ]] && qdrant_command_runs_qdrant "$command"; then
+      image_ran="$(qdrant_image_version "$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")"
+      # Never started (created): no evidence either way, as with no container.
+      if qdrant_container_served "$id" "$state"; then ran="$image_ran"; elif [[ "${state%% *}" != created ]]; then unproven="$image_ran"; fi
+    fi
+  fi
+  # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
+  # guard reads too), then what this installer last recorded in .env.
+  if [[ -z "$from" ]]; then
+    from="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
+    from_src="PIPESHUB_QDRANT_STORAGE_VERSION"
+  fi
+  if [[ -z "$from" ]]; then
+    from="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+    from_src="QDRANT_STORAGE_VERSION in ${ENV_FILE}"
+  fi
+  if [[ -z "$from" && -n "$ran" ]]; then
+    from="$ran"
+    from_src="the image of this project's Qdrant container"
+  fi
+  if [[ -z "$from" && -n "$unproven" ]] && [[ "$(qdrant_minor "$unproven")" != "$(qdrant_minor "$QDRANT_UNRECORDED_VERSION")" ]]; then
+    # Neither the shipped release nor proof of another: a newer image that crashed on older storage looks like this, and
+    # so does one that opened it and was then killed. A wrong guess either way opens storage with the wrong release.
+    die "No record of the Qdrant release that last opened ${volume}, and this project's Qdrant container (${unproven}, $(cut -d' ' -f1-2 <<<"$state")) shows no run that opened it. Set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} to the release that last opened it (docker logs of that container say which) and run install.sh again. Nothing was changed."
+  fi
+  if [[ -z "$from" ]]; then
+    from="$QDRANT_UNRECORDED_VERSION"
+    from_src="the release PipesHub shipped before it recorded one"
+    warn "No record of the Qdrant release that last opened ${volume}; taking ${from}, the one PipesHub shipped."
+    warn "If it was a different release, set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
+  fi
+  from_minor="$(qdrant_minor "$from")"
+  [[ -n "$from_minor" ]] || die "${from_src} names ${from}, which is not a Qdrant release (for example 1.15.5)."
+  if [[ -n "$ran" ]] && (( $(qdrant_minor "$ran") < from_minor )); then
+    warn "This project's Qdrant container runs ${ran}, older than ${from}, the release that last opened ${volume}."
+    warn "If it ran on that volume, compare its point counts with what you indexed; Qdrant has no downgrade."
+  fi
+  if (( from_minor > target_minor )) || {
+    (( from_minor == target_minor )) && [[ "$from" =~ \.([0-9]+)$ && "$target" =~ \.([0-9]+)$ ]] &&
+      (( ${from##*.} > ${target##*.} ))
+  }; then
+    die "Qdrant ${from} last opened ${volume} (${from_src}); ${target} cannot open it (Qdrant has no downgrade). Pin ${from} or newer."
+  fi
+  if [[ -n "$baseline" ]]; then
+    pending="An earlier upgrade of ${volume} has not yet confirmed its point counts under ${target}"
+  elif [[ "$from_src" == "the volume's record" && "$opened" != "$from" ]]; then
+    pending="Qdrant ${from} started on ${volume} but never finished opening it"
+  fi
+  # 1.16 is the release that moves the storage off RocksDB, after /readyz already answers; only run_qdrant_step waits
+  # for that, so a volume on 1.16 is walked even when the pinned release is the next minor.
+  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && (( from_minor != 16 || target_minor == 16 )); then
+    # The guard in the qdrant command refuses a volume with collections and no record, and the next minor after a start
+    # that never finished; give it the release found here, which is what the operator or PipesHub says opened it.
+    if [[ "$from_src" != "the volume's record" ]]; then
+      qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+        && qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$from" \
+        || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+    fi
+    return 0
+  fi
+  [[ -z "$pending" ]] || warn "${pending}: ${volume} is opened again from Qdrant ${from} before ${target} starts."
+  (( from_minor >= 15 )) || die "Qdrant ${from} is older than this installer upgrades from (1.15); upgrade it to 1.15.5 by hand first."
+
+  info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
+  info "opened by each release in between first. This takes a few minutes per release on a large collection."
+  info "Stopping the app and Qdrant while the storage is upgraded..."
+  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
+    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
+  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
+  # no running container of any project that mounts the volume.
+  stop_qdrant_probe
+  local holders
+  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=qdrant"
+                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=pipeshub-ai"
+                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
+  [[ -z "${holders// /}" ]] \
+    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
+
+  need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
+    -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
+  mkdir -p "$MONGO_BACKUP_DIR"
+  free="$(df -Pk "$MONGO_BACKUP_DIR" | awk 'NR==2 {print $4}')"
+  backup="${MONGO_BACKUP_DIR}/qdrant-${PROJECT_NAME}-${from}-$(date +%Y%m%d%H%M%S).tar"
+  if [[ -z "$need" || -z "$free" ]] || (( need * 11 / 10 > free )); then
+    do_backup=false
+    backup=""
+    warn "Not enough free space in ${MONGO_BACKUP_DIR} for a copy of ${volume} (${need:-?} KiB); upgrading without one."
+    warn "A failed step leaves the volume to re-index; stop now (Ctrl-C) to free space first."
+    $FLAG_YES || { printf "\n  ${BOLD}Upgrade Qdrant without a backup? [y/N]: ${RESET}"; read -r reply; [[ "$reply" =~ ^[Yy] ]] || die "Stopped; nothing was changed."; }
+  elif ! $FLAG_YES; then
+    printf "\n  ${BOLD}Copy %s (%s MiB) to %s first? [Y/n]: ${RESET}" "$volume" "$(( need / 1024 ))" "$backup"
+    read -r reply
+    [[ "${reply:-Y}" =~ ^[Nn] ]] && { do_backup=false; backup=""; }
+  fi
+  # Agreed to go on: an unmarked volume gets the release this walk starts from, just before it is copied, so the copy
+  # says what it holds and, restored, its own record wins over .env. Not as a finished open: that release may be a
+  # guess (1.15.5), so the walk opens it again first, here and after a restore. Not before the prompts: a run stopped
+  # there must leave the volume unmarked, so PIPESHUB_QDRANT_STORAGE_VERSION can still name its release.
+  # The prompts can wait a long time, and another install.sh run on this project may have walked the volume meanwhile.
+  # Go on only while the volume's records are the ones this run read: never write an older release over a newer one.
+  marker_now="$(qdrant_volume_release "$volume" "$image" "$QDRANT_MARKER")" \
+    && opened_now="$(qdrant_volume_release "$volume" "$image" "$QDRANT_OPENED")" \
+    || die "Could not run ${image} to read ${volume}'s Qdrant release again. On an air-gapped host, docker load it first."
+  [[ "$marker_now" == "$marker_read" && "$opened_now" == "$opened" ]] \
+    || die "${volume}'s Qdrant record changed while this run waited (it now says ${marker_now:-nothing}; another install.sh run?). This run changed nothing; run install.sh again."
+  local marked_here=false
+  if [[ "$from_src" != "the volume's record" ]]; then
+    qdrant_volume_write "$volume" "$image" "$QDRANT_MARKER" "$from" \
+      || die "Could not run ${image} to record ${volume}'s Qdrant release. On an air-gapped host, docker load it first."
+    marked_here=true
+  fi
+  if $do_backup; then
+    info "Copying ${volume} to ${backup}..."
+    if ! (umask 077; docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint tar \
+        "qdrant/qdrant:v${from}" -C /qdrant/storage -cf - . >"$backup"); then
+      rm -f "$backup"
+      ! $marked_here || qdrant_volume_remove "$volume" "$image" "$QDRANT_MARKER" \
+        || die "The copy of ${volume} failed, and the record of ${from} written on it could not be removed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
+      die "The copy of ${volume} failed; nothing was changed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
+    fi
+    success "Qdrant volume copied to ${backup}"
+    info "To restore it: stop Qdrant, empty ${volume}, untar the copy into it (it records ${from} itself), and run install.sh again."
+  fi
+
+  run_qdrant_step "$volume" "$from" \
+    || die "Qdrant ${from} (${from_src}) could not open ${volume} to count its points. If another release last opened it, write that release into ${QDRANT_MARKER} on the volume and run install.sh again."
+  if [[ -n "$baseline" ]]; then
+    # The original counts: a rerun compares against them, not against what an interrupted upgrade left.
+    base_from="$(printf '%s\n' "$baseline" | head -n 1)"
+    before="$(printf '%s\n' "$baseline" | tail -n +2)"
+    from="${base_from:-$from}"
+    info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
+  else
+    before="$(qdrant_probe_counts)"
+    qdrant_volume_write "$volume" "$image" "$QDRANT_BASELINE" "${from}"$'\n'"${before}" \
+      || die "Could not record ${volume}'s point counts before upgrading it; nothing was upgraded. Run install.sh again."
+    info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
+  fi
+  stop_qdrant_probe
+  local -a walk=()
+  for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
+    (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
+  done
+  # bash 3.2 under set -u calls an empty array unbound.
+  for step in ${walk[@]+"${walk[@]}"} "$target"; do
+    if [[ "$step" == "$target" ]]; then
+      run_qdrant_step "$volume" "$target" "$image" \
+        || die "Qdrant ${target} did not open ${volume} within ${QDRANT_STEP_READY_SECS}s; run install.sh again to retry${backup:+, or restore ${backup}}."
+    else
+      run_qdrant_step "$volume" "$step" \
+        || die "Qdrant ${step} did not open ${volume} within ${QDRANT_STEP_READY_SECS}s. The volume records ${step}; run install.sh again to resume from it${backup:+, or restore ${backup}}."
+    fi
+    after="$(qdrant_probe_counts)"
+    stop_qdrant_probe
+    if [[ "$after" == "$before" ]]; then
+      success "Qdrant storage opened by ${step}: $(printf '%s\n' "$after" | grep -c . || true) collections, point counts unchanged."
+      continue
+    fi
+    if [[ "$step" == "$target" ]]; then
+      error "Qdrant ${target} counts different points than ${from} did (collection points under ${from}, then ${target}):"
+      diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
+      die "Stopped before starting PipesHub${backup:+; restore ${backup}} or re-index the collections that differ."
+    fi
+    differed+="${step} "
+    warn "Qdrant ${step} counts different points than ${from} (collection points under ${from}, then ${step}):"
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true
+    warn "Continuing: the counts are compared again under ${target}, which is what PipesHub runs."
+  done
+  # Before PipesHub writes again: a record left behind would compare the next run's counts with these old ones.
+  qdrant_volume_remove "$volume" "$image" "$QDRANT_BASELINE" \
+    || die "Could not clear the upgrade's count record on ${volume} (the counts matched); run install.sh again to finish."
+  # Only now, with the pinned release's counts confirmed: .env must never be ahead of the volume (a copy restored after
+  # a failed walk carries its own, older, record).
+  persist_env_var QDRANT_STORAGE_VERSION "$target"
+  [[ -z "$differed" ]] || success "Qdrant ${target} counts the same points as ${from}; ${differed% } differed only on the way."
+}
+
+# The guard in the qdrant command rewrites the volume's record as Qdrant starts; .env follows it once it has.
+record_qdrant_storage_version() {
+  [[ -n "$QDRANT_TARGET_VERSION" ]] || return 0
+  local i marker=""
+  for (( i = 0; i < 30; i++ )); do
+    marker="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T qdrant \
+      cat "$QDRANT_MARKER" 2>/dev/null | tr -d '[:space:]')" || marker=""
+    if [[ "$marker" == "$QDRANT_TARGET_VERSION" ]]; then
+      persist_env_var QDRANT_STORAGE_VERSION "$marker"
+      return 0
+    fi
+    sleep 1
+  done
+  warn "Qdrant has not recorded ${QDRANT_TARGET_VERSION} in its volume; its storage guard may have refused to start it."
+  warn "Its reason: docker compose -p ${PROJECT_NAME} logs qdrant"
+}
+
 # ==============================================================================
 # 15. LAUNCH
 # ==============================================================================
@@ -4119,6 +4623,7 @@ fi
 
 ensure_mongo_root_user
 migrate_mongo_to_replset
+upgrade_qdrant_storage
 
 # Baseline before anything starts, so the post-start checks below can tell a
 # crash loop from restarts this run had nothing to do with.
@@ -4207,6 +4712,7 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
     die "Failed to recreate pipeshub-ai after writing ROTATE_SIGNING_SECRETS. Signing secrets may not have rotated."
   fi
 fi
+record_qdrant_storage_version
 
 # ==============================================================================
 # 16. HEALTH WAIT
