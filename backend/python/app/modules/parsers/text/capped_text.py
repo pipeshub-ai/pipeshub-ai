@@ -9,6 +9,8 @@ bytes that are not UTF-16 is binary and is not read at all.
 from __future__ import annotations
 
 import codecs
+import re
+import string
 import unicodedata
 from dataclasses import dataclass
 
@@ -367,3 +369,204 @@ def prepare_capped_text(
     omitted = max(0, total - bom_length - _raw_length(head, codec) - _raw_length(tail, codec))
     marker = _marker(head, omitted, total)
     return CappedText(f"{head}{marker}{tail}", total, omitted)
+
+
+# Text holds next to no control characters other than tab, line breaks and form feed.
+_WHOLE_FILE_CONTROL_SHARE = 0.01
+# C0 controls but tab, line feed, vertical tab, form feed and carriage return, then DEL and the C1 controls.
+_CONTROL_CHARS = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f]")
+# Invalid bytes read as U+FFFD, in absolute terms: a share alone lets a binary tail through on a large file (5 KB of
+# random bytes in 1 MB of text is 0.3 %). 128 is below what any 512-byte region of random bytes gives (at least 185 in
+# 200 samples; 213 on average), so a binary block of a sector's size is refused whatever the file's size, and above
+# the handful of stray legacy bytes a text file carries.
+_WHOLE_FILE_MAX_REPLACED = 128
+
+
+_LEGACY_PLAIN_SHARE = 0.9
+
+
+def _plain_share(text: str) -> float:
+    """The share of *text* that is letters, digits, spaces or ASCII punctuation, whatever the script."""
+    plain = sum(1 for c in text if c.isalnum() or c.isspace() or c in string.punctuation)
+    return plain / len(text)
+
+
+def _checked(text: str, *, legacy: bool) -> str | None:
+    """*text* when it reads as text, else None.
+
+    A NUL anywhere refuses it (PostgreSQL ``text`` cannot hold U+0000, and a NUL is never in prose). U+FFFD stays at
+    or under ``_WHOLE_FILE_MAX_REPLACED`` characters, and with the other control characters under 1 % of the text:
+    random bytes give about 55 % (measured over 200 KB of NUL-free random bytes), a text file with a few damaged
+    bytes a tiny fraction. Text read through a legacy 8-bit codec must also be mostly letters.
+    """
+    if "\x00" in text:
+        return None
+    if not text.strip():
+        return text
+    replaced = text.count("\ufffd")
+    if replaced > _WHOLE_FILE_MAX_REPLACED:
+        return None
+    bad = sum(1 for _ in _CONTROL_CHARS.finditer(text)) + replaced
+    if bad > _WHOLE_FILE_CONTROL_SHARE * len(text):
+        return None
+    if legacy and _plain_share(text) < _LEGACY_PLAIN_SHARE:
+        return None  # 8-bit bytes read as Latin letters and symbols: noise, not prose
+    return text
+
+
+def _is_single_byte_codec(codec: str) -> bool:
+    """A detected 8-bit code page (Windows-125x, ISO 8859-x, KOI8, Mac): any byte reads as some character, so the
+    decode proves nothing and the text must be mostly letters. UTF and the multi-byte CJK codecs are exempt."""
+    try:
+        name = codecs.lookup(codec).name
+    except LookupError:
+        return False
+    return name.startswith(("cp125", "iso8859", "latin", "koi8", "mac", "cp437", "cp850", "cp866", "cp874"))
+
+
+# Code pages tried, in this order, for text that is not UTF-8 and that no detector named. A byte reads as some character
+# in every 8-bit page, so each reading is judged on what it reads as (see ``_legacy_score``).
+_LEGACY_CODECS = ("cp1252", "cp1250", "cp1251", "koi8-r", "iso8859-7", "cp932", "gbk", "big5", "euc-kr")
+_LEGACY_SAMPLE_BYTES = 1024 * 1024
+_LEGACY_SAMPLE_LEAD_BYTES = 4096
+_NON_ASCII_BYTE = re.compile(rb"[\x80-\xff]")
+_LEGACY_MIN_SCORE = 0.9
+_LEGACY_MAX_ODD_SHARE = 0.10
+_LEGACY_LATIN_MAX_ACCENTED = 0.5
+_LEGACY_RUN_SHARE = 0.5
+
+
+def _script_of(c: str) -> str:
+    name = unicodedata.name(c, "")
+    return name.split(" ", 1)[0] if name else "?"
+
+
+def _legacy_score(text: str) -> float:
+    """How much *text* reads as prose or code in one script, from 0 (noise, or the wrong page) to 1.
+
+    Three checks. Non-ASCII symbols and controls stay a small share of the characters (the wrong page turns letters
+    into symbols). The non-ASCII letters belong to one script. And the letters fit the script: in Latin text accented
+    letters are a minority and stand alone (café, über); in Cyrillic, Greek and CJK they come in runs, and in a cased
+    script a word is all lower case, all upper case or capitalised, which the wrong Cyrillic page (a Windows-1251
+    text read as KOI8-R) turns into mixed case. The result is the share of words cased as such.
+    """
+    if not text:
+        return 0.0
+    letters = [c for c in text if c.isalpha()]
+    non_ascii = [c for c in letters if ord(c) > 127]
+    odd = sum(1 for c in text if ord(c) > 127 and not c.isalpha() and not c.isspace() and unicodedata.category(c)[0] in "CSM")
+    if not non_ascii or odd > _LEGACY_MAX_ODD_SHARE * len(text):
+        return 0.0
+    scripts: dict[str, int] = {}
+    for c in non_ascii:
+        key = _script_of(c)
+        key = "CJK" if key in ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO") else key
+        scripts[key] = scripts.get(key, 0) + 1
+    script, count = max(scripts.items(), key=lambda kv: kv[1])
+    if count < 0.95 * len(non_ascii):
+        return 0.0
+    wide = [ord(c) > 127 and c.isalpha() for c in text]
+    in_run = sum(1 for i, w in enumerate(wide) if w and ((i > 0 and wide[i - 1]) or (i + 1 < len(wide) and wide[i + 1])))
+    run_share = in_run / len(non_ascii)
+    if script == "LATIN":
+        if len(non_ascii) > _LEGACY_LATIN_MAX_ACCENTED * len(letters) or run_share > _LEGACY_RUN_SHARE:
+            return 0.0
+    elif run_share < _LEGACY_RUN_SHARE:
+        return 0.0
+    if script == "CJK":
+        return 1.0
+    words = [w for w in re.findall(r"[^\W\d_]+", text) if len(w) > 1]
+    if not words:
+        return 0.0
+    regular = sum(1 for w in words if w.islower() or w.isupper() or (w[0].isupper() and w[1:].islower()))
+    return regular / len(words)
+
+
+def _decode_sample(sample: bytes, codec: str) -> str | None:
+    """*sample* strictly decoded under *codec*, allowing it to start or end inside a multi-byte character, else None."""
+    for skip in range(4):
+        decoder = codecs.getincrementaldecoder(codec)("strict")
+        try:
+            return decoder.decode(sample[skip:], final=False)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def _legacy_text(body: bytes) -> str | None:
+    """*body* read through the one legacy code page whose reading looks like text, or None when none does.
+
+    The choice is judged on a MiB that starts just before the first non-ASCII byte, and the whole body must then decode
+    under it."""
+    # The sample starts where the first non-ASCII byte is (a little before it), not at the start of the file: an ASCII
+    # prefix of a MiB or more says nothing about the page.
+    first = _NON_ASCII_BYTE.search(body)
+    start = 0 if first is None else max(0, first.start() - _LEGACY_SAMPLE_LEAD_BYTES)
+    sample = body[start:start + _LEGACY_SAMPLE_BYTES]
+    scored: list[tuple[float, int, str]] = []
+    for order, codec in enumerate(_LEGACY_CODECS):
+        reading = _decode_sample(sample, codec)
+        if reading is not None:
+            scored.append((_legacy_score(reading), -order, codec))
+    # Best reading first (the earlier page on a tie); the whole body must decode under it.
+    for score, _, codec in sorted(scored, reverse=True):
+        if score < _LEGACY_MIN_SCORE:
+            break
+        try:
+            return body.decode(codec)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def decode_whole_text_with_codec(content: bytes) -> tuple[str, bool] | None:
+    """``decode_whole_text`` and whether the bytes were read as UTF-8 (or its ASCII subset), so that a caller may cut
+    them at a line break and decode each piece alone with the same result. None when it is not text."""
+    if is_binary(content):
+        return None
+    codec, bom_length = _codec(content)
+    body = content[bom_length:]
+    legacy = codec is None or _is_single_byte_codec(codec)
+    as_utf8 = False
+    try:
+        if codec == "utf-8" or codec is None:
+            try:
+                text = body.decode("utf-8")
+                legacy = False
+                as_utf8 = bom_length == 0
+            except UnicodeDecodeError:
+                if codec == "utf-8":
+                    # The start read as UTF-8 and the rest does not. A stray legacy byte (one é in Windows-1252 among
+                    # UTF-8 text) is the file's, not binary: read it with U+FFFD for the bad byte; the share check
+                    # below refuses a file with more than ``_WHOLE_FILE_MAX_REPLACED`` such bytes, or a share over the control bound.
+                    text = body.decode("utf-8", errors="replace")
+                    checked = _checked(text, legacy=False)
+                    if checked is not None:
+                        return checked, bom_length == 0
+                    # More than a few stray bytes: not UTF-8 with a blemish, but a legacy page after an ASCII head.
+                    legacy_text = _legacy_text(body)
+                    checked = None if legacy_text is None else _checked(legacy_text, legacy=True)
+                    return None if checked is None else (checked, False)
+                # No encoding stood out: the legacy page whose reading looks like text, else not text.
+                legacy_text = _legacy_text(body)
+                if legacy_text is None:
+                    return None
+                text = legacy_text
+        else:
+            text = body.decode(codec)
+    except (UnicodeDecodeError, LookupError):
+        return None
+    checked = _checked(text, legacy=legacy)
+    return None if checked is None else (checked, as_utf8)
+
+
+def decode_whole_text(content: bytes) -> str | None:
+    """*content* as text, all of it, or None when it is not text.
+
+    Decided over the whole file, not its first 8 KiB: the bytes must decode strictly as UTF-8 or as the one
+    encoding detected for them (a byte-order mark, UTF-16 without one, a legacy code page chardet is sure of),
+    and control characters must stay a small share of the text. Random bytes, a text head followed by binary,
+    and a file with a NUL anywhere are refused. A stray invalid byte among UTF-8 text is read as U+FFFD.
+    """
+    decoded = decode_whole_text_with_codec(content)
+    return None if decoded is None else decoded[0]

@@ -15,6 +15,7 @@ file or logs its content.
 from __future__ import annotations
 
 import base64
+import codecs
 import contextlib
 import errno
 import importlib
@@ -22,7 +23,7 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -31,9 +32,7 @@ if TYPE_CHECKING:
 
 _PRESENTATION_PART = "ppt/presentation.xml"
 _SLIDE_PART = re.compile(r"ppt/slides/slide\d+\.xml")
-# OOXML never declares a DTD. A part that does is either damaged or an entity-expansion attack on the XML parser.
-_DTD = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
-_XML_HEAD_BYTES = 64 * 1024
+_XML_CHUNK_BYTES = 64 * 1024
 # zipfile parses the whole central directory before anything can be counted (as in ``ooxml_repair``).
 _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
@@ -122,21 +121,80 @@ def _directory_size(content: bytes) -> int | None:
 
 
 def _check_xml_parts(archive: zipfile.ZipFile) -> None:
-    """Refuse a deck with an XML part that declares a DTD (an entity-expansion attack, or damage).
+    """Refuse a deck with an XML part that declares a DTD. OOXML never does: a part that does is damaged or an
+    entity-expansion attack on the XML parser.
 
-    Reads the head of each part only. A member that inflates past its declared size needs no pass of its own:
-    zipfile stops at the declared size and fails the CRC, and the declared sizes are bounded in ``package_facts``.
+    Reads each part only as far as its root element. A member that inflates past its declared size needs no pass of
+    its own: zipfile stops at the declared size and fails the CRC, and the declared sizes are bounded in
+    ``package_facts``.
     """
     for info in archive.infolist():
         if info.is_dir() or not info.filename.endswith((".xml", ".rels")):
             continue
         try:
             with archive.open(info) as member:
-                head = member.read(_XML_HEAD_BYTES)
+                declared = _declares_dtd(member)
+        except MemoryError:
+            raise
         except Exception as exc:  # zlib.error, BadZipFile, NotImplementedError (a compression method)
             raise PresentationRefused("malformed") from exc
-        if _DTD.search(head):
+        if declared:
             raise PresentationRefused("malformed")
+
+
+def _xml_encoding(head: bytes) -> str | None:
+    """The part's encoding from its first bytes (XML 1.0, appendix F); None for UTF-32, which OOXML never uses."""
+    if head.startswith((b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\x00<", b"<\x00\x00\x00")):
+        return None
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    if head.startswith(b"<\x00"):
+        return "utf-16-le"
+    if head.startswith(b"\x00<"):
+        return "utf-16-be"
+    return "utf-8-sig"
+
+
+def _declares_dtd(member: IO[bytes]) -> bool:
+    """Whether the prolog (whatever precedes the root element: the declaration, processing instructions, comments,
+    whitespace) holds a document type declaration, in the part's own encoding and however far into the part it is.
+
+    Stops at the root element. Anything that is not a prolog is left for the XML parser to refuse.
+    """
+    head = member.read(4)
+    encoding = _xml_encoding(head)
+    if encoding is None:
+        return True
+    decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+    text = decoder.decode(head)
+    at_end = not head
+
+    def more() -> bool:
+        nonlocal text, at_end
+        if at_end:
+            return False
+        chunk = member.read(_XML_CHUNK_BYTES)
+        at_end = not chunk
+        text += decoder.decode(chunk, final=at_end)
+        return True
+
+    while True:
+        text = text.lstrip()
+        if len(text) < 4 and more():
+            continue
+        if text.startswith("<!--"):
+            terminator, start = "-->", 4
+        elif text.startswith("<?"):
+            terminator, start = "?>", 2
+        else:
+            return text.startswith("<!")
+        end = text.find(terminator, start)
+        while end < 0:
+            searched = max(start, len(text) - len(terminator))
+            if not more():
+                return False
+            end = text.find(terminator, searched)
+        text = text[end + len(terminator):]
 
 
 def _check_pictures(archive: zipfile.ZipFile, caps: PresentationCaps) -> None:
@@ -153,6 +211,8 @@ def _check_pictures(archive: zipfile.ZipFile, caps: PresentationCaps) -> None:
                 width, height = image.size
         except Image.DecompressionBombError as exc:
             raise PresentationRefused("too_heavy") from exc
+        except MemoryError:
+            raise
         except Exception:
             continue
         if width * height > caps.max_image_pixels:
@@ -317,7 +377,8 @@ def _shapes_in_order(shapes: Iterable[Any]) -> Iterator[Any]:
 
 def _paragraphs(text_frame: Any) -> Iterator[str]:  # noqa: ANN401
     for paragraph in text_frame.paragraphs:
-        text = "".join(run.text for run in paragraph.runs) if paragraph.runs else paragraph.text
+        # ``text`` has fields and line breaks (as a vertical tab), which the runs alone leave out.
+        text = paragraph.text.replace("\v", "\n")
         if text.strip():
             yield text
 
@@ -328,7 +389,10 @@ def _table(builder: _Builder, slide: int, table: Any) -> None:  # noqa: ANN401
 
 
 def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
-    """A chart's title, then its cached data as a table: categories down, one column per series."""
+    """A chart's title, then its cached data as a table: categories down, one column per series (for an XY or bubble
+    chart, one row per point)."""
+    from pptx.chart.series import XySeries
+
     with contextlib.suppress(Exception):
         if chart.has_title and chart.chart_title.has_text_frame:
             builder.text(slide, f"Chart: {chart.chart_title.text_frame.text}")
@@ -342,6 +406,9 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
     if not series:
         builder.text(slide, f"[chart on slide {slide}]")
         return
+    if any(isinstance(s, XySeries) for s in series):
+        _xy_chart(builder, slide, series)
+        return
     names = [str(s.name or f"Series {i + 1}") for i, s in enumerate(series)]
     values = [list(s.values) for s in series]
     if not categories:
@@ -351,6 +418,34 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
     for i, category in enumerate(categories):
         rows.append([category, *(_number(v[i]) if i < len(v) else "" for v in values)])
     builder.table(slide, rows)
+
+
+def _xy_chart(builder: _Builder, slide: int, series: list[Any]) -> None:
+    """One row per point: its series, X and Y, and a bubble's size. X values are not categories, so python-pptx has
+    no reader for them: they come from the series' cached points."""
+    from pptx.chart.series import BubbleSeries
+
+    sized = any(isinstance(s, BubbleSeries) for s in series)
+    rows = [["Series", "X", "Y", *(["Size"] if sized else [])]]
+    for i, each in enumerate(series):
+        name = str(each.name or f"Series {i + 1}")
+        xs = _cached_points(each, "c:xVal")
+        sizes = _cached_points(each, "c:bubbleSize") if sized else {}
+        for index, y in enumerate(each.values):
+            rows.append([name, xs.get(index, ""), _number(y), *([sizes.get(index, "")] if sized else [])])
+    builder.table(slide, rows)
+
+
+def _cached_points(series: Any, tag: str) -> dict[int, str]:  # noqa: ANN401 - a python-pptx series
+    points: dict[int, str] = {}
+    for point in series._element.xpath(f"./{tag}//c:pt"):
+        values = point.xpath("./c:v")
+        if values and values[0].text is not None:
+            text = values[0].text
+            with contextlib.suppress(ValueError):
+                text = _number(float(text))
+            points[int(point.get("idx", len(points)))] = text
+    return points
 
 
 def _number(value: object) -> str:

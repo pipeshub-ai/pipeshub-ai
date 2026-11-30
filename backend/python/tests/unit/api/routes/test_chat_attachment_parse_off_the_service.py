@@ -46,8 +46,9 @@ def test_a_deck_upload_loads_no_parser_into_the_service_and_parses_in_a_worker(t
 
 @pytest.mark.timeout(300)
 @pytest.mark.real_docling
-@pytest.mark.xfail(strict=True, reason="the DOCX path still runs Docling in the service's own process")
-def test_control_a_docx_upload_loads_no_parser_into_the_service(tmp_path: Path) -> None:
+def test_control_the_probe_sees_a_docx_parsed_in_the_service(tmp_path: Path) -> None:
+    """The DOCX path still runs Docling in a thread of the service: the probe must report exactly that, or its empty
+    answer for a deck would prove nothing."""
     from tests.unit.modules.parsers.real_files.samples import make_docx
 
     document = tmp_path / "notes.docx"
@@ -55,5 +56,6 @@ def test_control_a_docx_upload_loads_no_parser_into_the_service(tmp_path: Path) 
 
     probe = _probe(document, DOCX)
 
-    assert probe["loaded"] == []
-    assert probe["workers"]
+    assert probe["parse_mode"] == "docling"
+    assert {"docling", "docx"} <= set(probe["loaded"])
+    assert probe["workers"] == []

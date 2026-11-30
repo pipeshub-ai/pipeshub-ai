@@ -1,10 +1,18 @@
 """Unit tests for app.utils.time_conversion."""
 
+import importlib
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from app.utils.logger import log_record_fields
 from app.utils.time_conversion import (
+    UserTimeZone,
+    _llm_zone,
     _strip_or_none,
     _utc_offset_hh_mm,
     build_llm_time_context,
@@ -12,10 +20,15 @@ from app.utils.time_conversion import (
     epoch_ms_to_iso,
     format_user_timezone_prompt_line,
     get_epoch_timestamp_in_ms,
+    normalize_user_time_zone,
     parse_timestamp,
     prepare_iso_timestamps,
+    reset_llm_time_zone,
+    set_llm_time_zone,
     string_to_datetime,
 )
+from tests.support.log_capture import assert_text_free
+from tests.support.time_zones import BAD_ZONE_NAMES, NON_STRING_ZONES, bad_zone_name
 
 
 class TestGetEpochTimestampInMs:
@@ -199,9 +212,8 @@ class TestFormatUserTimezonePromptLine:
         assert format_user_timezone_prompt_line(None) == ""
         assert format_user_timezone_prompt_line("   ") == ""
 
-    def test_invalid_iana_returns_raw_label(self) -> None:
-        result = format_user_timezone_prompt_line("Not/A_Real_Zone")
-        assert result == "**Time zone**: Not/A_Real_Zone"
+    def test_invalid_iana_is_not_claimed_as_the_users_zone(self) -> None:
+        assert format_user_timezone_prompt_line("Not/A_Real_Zone") == ""
 
     def test_valid_iana_without_moment(self) -> None:
         result = format_user_timezone_prompt_line("UTC")
@@ -254,12 +266,13 @@ class TestBuildLlmTimeContext:
         assert "Asia/Kolkata" in result
         assert "(UTC)" not in result  # current_time was explicit
 
-    def test_invalid_timezone_still_emits_line(self) -> None:
+    def test_invalid_timezone_emits_no_zone_line(self) -> None:
         result = build_llm_time_context(
             current_time="2024-06-15T12:00:00Z",
             time_zone="Bad/Zone",
         )
-        assert "**Time zone**: Bad/Zone" in result
+        assert "**Time zone**" not in result
+        assert "Bad/Zone" not in result
 
 
 class TestEpochMsToIso:
@@ -330,3 +343,93 @@ class TestDatetimeToEpochMs:
         )
         assert result == expected
 
+
+class TestNormalizeUserTimeZone:
+    """The one boundary check for a client-supplied IANA zone."""
+
+    def test_valid_zone_unchanged(self) -> None:
+        assert normalize_user_time_zone("America/New_York") == "America/New_York"
+        assert normalize_user_time_zone("  Asia/Kolkata ") == "Asia/Kolkata"
+
+    def test_unset_stays_unset(self) -> None:
+        assert normalize_user_time_zone(None) is None
+        assert normalize_user_time_zone("") is None
+        assert normalize_user_time_zone("   ") is None
+
+    @bad_zone_name
+    def test_invalid_name_is_treated_as_not_given(self, bad: str) -> None:
+        assert normalize_user_time_zone(bad) is None
+
+    @pytest.mark.parametrize("bad", NON_STRING_ZONES, ids=repr)
+    def test_non_string_passes_through_so_the_model_rejects_it(self, bad: object) -> None:
+        assert normalize_user_time_zone(bad) is bad
+
+    def test_invalid_is_logged_as_an_event_without_the_raw_value(self, caplog) -> None:
+        with caplog.at_level(logging.DEBUG):
+            normalize_user_time_zone("../../etc/passwd")
+        assert [r.getMessage() for r in caplog.records] == ["time_zone.invalid"]
+        assert log_record_fields(caplog.records[0]).get("value_type") == "str"
+        assert_text_free(caplog.records, "../../etc/passwd", "passwd")
+
+    def test_pydantic_field(self) -> None:
+        class M(BaseModel):
+            timezone: UserTimeZone = None
+
+        assert M().timezone is None
+        assert M(timezone="Europe/Paris").timezone == "Europe/Paris"
+        for bad in BAD_ZONE_NAMES:
+            assert M(timezone=bad).timezone is None, repr(bad)
+        for bad in NON_STRING_ZONES:
+            with pytest.raises(ValidationError):
+                M(timezone=bad)
+
+
+class TestPromptLineNeverRaises:
+    @pytest.mark.parametrize("odd", [None, 5, b"UTC", b"../../etc/passwd", ["UTC"]], ids=repr)
+    def test_non_string_zone_gives_no_line(self, odd: object) -> None:
+        assert format_user_timezone_prompt_line(odd) == ""  # type: ignore[arg-type]
+
+    @bad_zone_name
+    def test_bad_zone_gives_no_line(self, bad: str) -> None:
+        assert format_user_timezone_prompt_line(bad) == ""
+
+    def test_context_builder_with_bad_zone(self) -> None:
+        out = build_llm_time_context(time_zone="../../etc/passwd")
+        assert "passwd" not in out
+        assert "**Time zone**" not in out
+
+
+class TestRequestModelsValidateTimeZone:
+    @pytest.mark.parametrize("path", ["app.api.routes.chatbot", "app.api.routes.agent"])
+    def test_models_drop_a_bad_zone_keep_valid_and_legacy_names(self, path: str) -> None:
+        model = importlib.import_module(path).ChatQuery
+
+        assert model(query="q", timezone="../../etc/passwd").timezone is None
+        assert model(query="q", timezone="Europe/Paris").timezone == "Europe/Paris"
+        # Legacy aliases come from the tzdata wheel the project pins, not the host's database.
+        assert model(query="q", timezone="Asia/Calcutta").timezone == "Asia/Calcutta"
+        assert model(query="q", timezone="US/Pacific").timezone == "US/Pacific"
+        assert model(query="q").timezone is None
+
+    @pytest.mark.parametrize("path", ["app.api.routes.chatbot", "app.api.routes.agent"])
+    def test_bytes_are_checked_after_they_become_a_string(self, path: str) -> None:
+        model = importlib.import_module(path).ChatQuery
+        assert model(query="q", timezone=b"../../etc/passwd\n").timezone is None
+        assert model(query="q", timezone=b"Europe/Paris").timezone == "Europe/Paris"
+
+    @pytest.mark.parametrize("path", ["app.api.routes.chatbot", "app.api.routes.agent"])
+    def test_a_non_string_zone_is_still_rejected(self, path: str) -> None:
+        model = importlib.import_module(path).ChatQuery
+        for bad in NON_STRING_ZONES:
+            with pytest.raises(ValidationError):
+                model(query="q", timezone=bad)
+
+
+class TestLlmZoneContext:
+    @bad_zone_name
+    def test_a_bad_zone_in_the_context_renders_as_utc(self, bad: str) -> None:
+        token = set_llm_time_zone(bad)
+        try:
+            assert _llm_zone() is timezone.utc
+        finally:
+            reset_llm_time_zone(token)

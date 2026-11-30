@@ -45,4 +45,8 @@ export interface EngineAvailability {
    * could not be asked.
    */
   gvisorSyscallFilter?(): Promise<boolean | null>;
+  /**
+   * Drops a remembered answer, so the next question asks the broker again (an admin's re-check, ENGINE-SETUP).
+   */
+  forget?(): void;
 }

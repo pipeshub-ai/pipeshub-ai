@@ -436,12 +436,19 @@ async def test_a_failed_read_logs_its_phase_and_record_but_not_the_file(caplog: 
                 side_effect=ParseWorkerError("internal", "crashed"))},
         )
 
-    lines = [r.getMessage() for r in caplog.records if r.name == "app.services.chat_attachments.presentations"]
-    assert any("phase=preflight outcome=ok" in line and "record_id=" in line and "slides=1" in line for line in lines)
-    failed = [line for line in lines if "phase=parse outcome=crashed" in line]
-    assert failed and "record_id=" in failed[0]
-    assert all("secret-plans" not in line for line in lines)
-    assert [r.levelno for r in caplog.records if "outcome=crashed" in r.getMessage()] == [logging.INFO]
+    from app.utils.logger import log_record_fields
+
+    records = [r for r in caplog.records if r.name == "app.services.chat_attachments.presentations"]
+    phases = [(r.getMessage(), log_record_fields(r), r.levelno) for r in records]
+    preflight = [fields for message, fields, _ in phases if fields.get("phase") == "preflight"]
+    assert preflight and preflight[0]["outcome"] == "ok" and preflight[0]["slides"] == 1
+    assert preflight[0]["record_id"] and isinstance(preflight[0]["size_bytes"], int)
+    [(message, failed, level)] = [each for each in phases if each[1].get("phase") == "parse"]
+    assert message == "chat_attachment.presentation"
+    assert (failed["outcome"], level) == ("crashed", logging.INFO)
+    assert failed["record_id"] == preflight[0]["record_id"]
+    assert isinstance(failed["duration_ms"], int)
+    assert all("secret-plans" not in r.getMessage() and "secret-plans" not in str(log_record_fields(r)) for r in records)
 
 
 def test_a_deck_is_a_document_both_attachment_readers_render() -> None:
@@ -661,3 +668,78 @@ class TestLegacyPpt:
 
         assert exc.value.status_code == 422
         assert "too large or complex" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_a_deck_still_waiting_for_capacity_near_the_deadline_is_told_the_service_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait for capacity ends while the deadline still leaves room to read the deck, as the wait for a worker
+    does: the deck never started, so the service is busy, not the deck too slow."""
+    from app.capacity.member_budget import AdmissionTimeout
+    from app.modules.parsers import parse_pool
+
+    waits: list[float | None] = []
+
+    async def reserve(_permit: object, _demand: object, *, deadline_s: float | None = None, **_k: object) -> None:
+        waits.append(deadline_s)
+        await asyncio.sleep(deadline_s or 0)
+        raise AdmissionTimeout
+
+    monkeypatch.setattr(parse_pool, "reserve_or_adopt", reserve)
+    monkeypatch.setattr(parse_pool, "parse_pool_workers", lambda: 1)
+    monkeypatch.setattr(presentations, "_PARSE_RESERVE_S", 0.5)
+    upload = _Upload()
+
+    with pytest.raises(HTTPException) as exc:
+        await upload(
+            _request(_item("deck.pptx", decks.text_deck(1))),
+            **{"app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 1.5},
+        )
+
+    assert exc.value.status_code == 503
+    assert "other presentations are being read right now" in exc.value.detail
+    [wait] = waits
+    assert wait is not None and wait <= 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_upload_undoes_its_graph_writes_only_after_they_land() -> None:
+    """A write the store already received commits whether or not its caller is still waiting: the undo must come
+    after it, or it deletes nothing and the write lands afterwards."""
+    order: list[str] = []
+    started = asyncio.Event()
+
+    async def write(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        async def statement_in_the_store() -> None:
+            await asyncio.sleep(0.2)
+            order.append("written")
+
+        in_store = asyncio.get_running_loop().create_task(statement_in_the_store())
+        started.set()
+        await asyncio.wait({in_store})
+
+    async def rollback(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        order.append("rolled back")
+
+    async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return _blocks()
+
+    upload = _Upload()
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **{
+            "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+            "app.api.routes.chatbot.write_attachment_graph": write,
+            "app.api.routes.chatbot._rollback_attachment_records": rollback,
+        },
+    ))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+
+    assert order == ["written", "rolled back"]
+    upload.blob.purge_document.assert_awaited_once()

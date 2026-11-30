@@ -27,7 +27,10 @@ def _published(port_spec: object) -> str:
     return rendered.rsplit(":", 1)[-1]
 
 
-@pytest.mark.parametrize("path", sorted(COMPOSE_DIR.glob("docker-compose*.yml")), ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", sorted([*COMPOSE_DIR.glob("docker-compose*.yml"), *COMPOSE_DIR.glob("integration/docker-compose*.yml")]),
+    ids=lambda p: p.name,
+)
 def test_no_compose_file_publishes_the_internal_listener(path: object) -> None:
     for name, service in compose_services(path).items():  # type: ignore[arg-type]
         published = [_published(spec) for spec in service.get("ports") or []]

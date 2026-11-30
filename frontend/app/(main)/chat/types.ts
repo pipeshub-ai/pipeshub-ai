@@ -1105,6 +1105,13 @@ export interface ContextCompactedView {
   focus?: string;
 }
 
+/** `GET …/runs/:runId/memories` (ADR-MEM-03 D2): what the turn kept, waits for review, or is not settled yet. */
+export interface TurnMemories {
+  saved: number;
+  waiting: number;
+  settling: number;
+}
+
 export interface ActivityFollowup {
   text: string;
 }
@@ -2138,6 +2145,11 @@ export interface ChatSlot {
   durableRun: DurableAgentRunHandle | null;
   /** The latest durable run of this conversation in this session, kept after it ends (UX5's panel and chips). */
   lastDurableRun?: DurableAgentRunHandle | null;
+  /**
+   * The run this tab's own send started (its admission answered here), never one it attached to: a viewer of a
+   * shared conversation follows the owner's live run too. Its actor is this person (ADR-MEM-03 D2).
+   */
+  sentRunId?: string | null;
 
   /**
    * A turn sent on the chat route whose first frame has not arrived: the
