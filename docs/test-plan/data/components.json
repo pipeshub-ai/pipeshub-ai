@@ -843,6 +843,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/run-key-digest.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/admission-pipeline.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/run-history*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/answers-only-history*.ts",
         "integration-tests/harness/fault/test_history_skew.py",
         "backend/nodejs/apps/tests/modules/agent-harness/assist1-assistant-agent.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ctl5b-run-notice.test.ts",
@@ -1313,6 +1314,7 @@
         "backend/python/tests/unit/harness/test_durable_chat_modes.py",
         "backend/python/tests/unit/harness/test_prompt_versions.py",
         "backend/nodejs/apps/tests/modules/agent-harness/steering.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/worker-run-earlier-results.test.ts",
         "backend/python/tests/unit/harness/assembly/**",
         "backend/python/tests/unit/harness/scope/**",
         "backend/python/tests/unit/harness_core/durable/**",
@@ -1939,6 +1941,8 @@
       ],
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/own-approval.ts",
+        "backend/python/app/harness/memory_asks.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
@@ -1956,6 +1960,8 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
+        "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
@@ -2739,6 +2745,7 @@
       ],
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/schedule-*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/own-approval.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/scheduled-run-admission.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/actor-agent-versions.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/schedules.ts",
@@ -3179,6 +3186,7 @@
         "backend/nodejs/apps/tests/modules/enterprise_search/adapters/harness-chat-session-repository.test.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/adapters/harness-conversation-writer.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer-shape.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer.failed-answer.test.ts",
         "frontend/app/(main)/chat/__tests__/continue-privately.test.tsx",
         "backend/python/tests/unit/harness/engines/test_p9_backup_drill.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts"

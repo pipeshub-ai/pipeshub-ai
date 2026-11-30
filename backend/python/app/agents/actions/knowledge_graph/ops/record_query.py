@@ -30,6 +30,7 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.record_index.lookup import describe_attributes
@@ -234,6 +235,8 @@ async def execute_find_records(
         classify_on_first_use_later(
             {"records": result.not_classified}, context.org_id, state["config_service"], logger,
         )
+    # Totals, sums and groups tell what every matched record holds, listed or not.
+    note_shown(records=sorted(result.matched_ids))
     keys = [r["record_id"] for r in result.rows if r.get("record_id")]
     if keys:
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})

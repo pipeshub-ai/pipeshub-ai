@@ -17,7 +17,7 @@ from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
 
@@ -104,15 +104,17 @@ async def read_platform_feature_flags(
     use_cache: bool = False,
     fail_closed: bool = False,
     raise_on_error: bool = False,
+    closed_on_failure: Collection[str] = (),
 ) -> dict[str, bool]:
     """``read_platform_feature_flag`` for several flags from one read of the
     settings: ``{flag: value}`` for every name, each one its release default
     (``PLATFORM_FLAG_DEFAULTS``) when absent. A read failure answers every
-    default, or every flag False with ``fail_closed``; with ``raise_on_error``
-    a store that could not answer raises instead."""
+    default, or every flag False with ``fail_closed``, or only the flags in
+    ``closed_on_failure`` False; with ``raise_on_error`` a store that could not
+    answer raises instead."""
     defaults = {name: platform_flag_default(name) for name in flag_names}
     try:
-        if fail_closed or raise_on_error:
+        if fail_closed or raise_on_error or closed_on_failure:
             settings = await config_service.get_config(
                 PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache, raise_on_error=True,
             )
@@ -132,7 +134,7 @@ async def read_platform_feature_flags(
     except Exception as e:
         if raise_on_error and error_class.retry_later(e):
             raise
-        fallback = {name: False if fail_closed else default for name, default in defaults.items()}
+        fallback = {name: False if fail_closed or name in closed_on_failure else default for name, default in defaults.items()}
         logger.error(
             "Failed to read %s for feature flags %s; using %s: %s",
             PLATFORM_SETTINGS_KEY,
@@ -272,14 +274,18 @@ async def knowledge_graph_flags(config_service: ConfigurationService | None = No
     """``KNOWLEDGE_GRAPH_TOOLS``, ``KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES``,
     ``KNOWLEDGE_GRAPH_RECORD_QUERY`` and the named-entity flag as
     ``is_named_entity_extraction_enabled`` answers it: a pinned run's stages
-    first, the rest from one live read of the settings. Unreadable settings, or
-    no ``config_service``, answer the release defaults."""
+    first, the rest from one live read of the settings. Unreadable settings
+    answer the release defaults, except people and companies, which stays off:
+    an org may have turned it off, and a failed read must not bring it back.
+    No ``config_service`` answers the release defaults."""
     pinned = {flag: pinned_stage(flag) for flag in _KNOWLEDGE_GRAPH_FLAGS}
     unpinned = [flag for flag, value in pinned.items() if value is None]
     if config_service is None or not unpinned:
         flags = {flag: platform_flag_default(flag) for flag in unpinned}
     else:
-        flags = await read_platform_feature_flags(unpinned, config_service)
+        flags = await read_platform_feature_flags(
+            unpinned, config_service, closed_on_failure=(CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,),
+        )
     flags.update({flag: value for flag, value in pinned.items() if value is not None})
     return KnowledgeGraphFlags(
         tools=flags[CONFIG.KNOWLEDGE_GRAPH_TOOLS],
