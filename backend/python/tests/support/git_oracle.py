@@ -1,8 +1,6 @@
 """Real git as the oracle for path matching: the tests compare the matcher with what git itself selects.
 
 ``exclude_selection``: files git ignores under an exclude pattern (``ls-files -o --exclude-from``).
-``include_selection``: files a pathspec selects in a commit (``read-tree`` into a scratch index, then
-``ls-files -- ':(top,glob)<spec>' ':(top,glob)<spec>/**'``). ``git ls-tree`` cannot be used: it refuses pathspec magic.
 Tests that use it fail, not skip, when git is missing: the image and CI have it.
 """
 
@@ -83,12 +81,3 @@ def commit_all(root: Path) -> str:
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "x")
     return _git(root, "rev-parse", "HEAD").decode().strip()
-
-
-def include_selection(root: Path, sha: str, spec: str, scratch: Path) -> set[str]:
-    """The files a root-anchored glob pathspec selects at ``sha``: the spec or a directory above it, matched whole."""
-    env = {**GIT_ENV, "GIT_INDEX_FILE": str(scratch)}
-    _git(root, "read-tree", sha, env=env)
-    base = spec.strip("/")
-    out = _git(root, "ls-files", "-z", "--", f":(top,glob){base}", f":(top,glob){base}/**", env=env)
-    return {x.decode("utf-8", "surrogateescape") for x in out.split(b"\0") if x}

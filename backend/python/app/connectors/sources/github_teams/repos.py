@@ -86,7 +86,7 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION, PathPolicy, exclude_meaning_stale
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.github.github_async import GhObject
 
@@ -136,6 +136,9 @@ def _oversized(file_path: str, repo_name: str, size: int) -> HTTPException:
             "metadata synced, content not indexed"
         ),
     )
+
+
+_EXCLUDE_MEANING_KEY = "exclude_meaning"
 
 
 class ReposSync:
@@ -200,6 +203,12 @@ class ReposSync:
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
 
+        if last_sha is not None and exclude_meaning_stale(
+            code_exclude_globs(c.sync_filters), checkpoint.get(_EXCLUDE_MEANING_KEY),
+        ):
+            # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
+            last_sha = None
         if last_sha is None:
             self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
             ok = await self._full_sync(repo, current_sha)
@@ -355,6 +364,7 @@ class ReposSync:
                 GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
                 GitHubLiterals.SYNCED_BRANCH.value: branch,
                 GitHubLiterals.FULL_NAME.value: repo.full_name,
+                _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
             },
         )
         await self._record_synced_commit(repo, commit_sha)

@@ -27,7 +27,18 @@ from app.modules.parsers.code_parser.path_match import PathMatcher, refusal
 if TYPE_CHECKING:
     import re
 
-__all__ = ["PathPolicy"]
+__all__ = ["EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale"]
+
+# Bump when an Exclude Paths entry that was already saved can select different paths than it did (the matcher's rules changed). A repository
+# whose last sync read the entries under an older version is walked in full once, so the records the new reading excludes are removed: an
+# incremental sync only looks at the files a commit touches and would leave them searchable, frozen at their old content.
+EXCLUDE_MEANING_VERSION = 2
+
+
+def exclude_meaning_stale(exclude_globs: tuple[str, ...], synced_under: object) -> bool:
+    """Whether a repository last synced under another reading of its Exclude entries (one full sync is owed). Without entries nothing changed meaning."""
+    return bool(exclude_globs) and synced_under != EXCLUDE_MEANING_VERSION
+
 
 
 class _Compiled(NamedTuple):
