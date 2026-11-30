@@ -687,6 +687,46 @@ def test_ls22_the_debian_scan_refuses_a_kind_it_does_not_know() -> None:
     assert done.returncode == 2 and "not a Debian engine image" in done.stderr
 
 
+@pytest.mark.parametrize(("present", "scanned"), [("2.1.300", "2.1.300"), ("", "2.1.319"), ("2.1.319", "2.1.319")])
+def test_ccv_the_layer_scan_takes_the_first_accepted_claude_code_image_on_this_host(
+    tmp_path: Path, present: str, scanned: str
+) -> None:
+    """CC-VERSIONS: PipesHub's layers are the same for every Claude Code version the release accepts, so the scan reads
+    whichever listed version's image the host has (an admin's older one), else the first listed."""
+    import os
+    import shutil
+    import subprocess
+
+    images = tmp_path / "deployment" / "sandbox-images"
+    (images / "claude-code").mkdir(parents=True)
+    shutil.copy(DEBIAN_SCAN, images / "debian-layer-scan.sh")
+    (images / "claude-code" / "Dockerfile").write_text("ARG DEBIAN=debian:test\n")
+    package = tmp_path / "backend" / "python" / "harness_engines"
+    package.mkdir(parents=True)
+    entries = [
+        {"kind": "claude_code", "version": v, "image": f"pxh-claude-code-tools:{v}-ph7", "supply": "admin"}
+        for v in ("2.1.319", "2.1.300")
+    ]
+    (package / "allowlist.json").write_text(json.dumps({"engines": entries}))
+    log = tmp_path / "docker.log"
+    stub = tmp_path / "bin" / "docker"
+    stub.parent.mkdir()
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{log}"\n'
+        'if [ "$1" = image ]; then [ -n "$PRESENT" ] && [ "$3" = "pxh-claude-code-tools:$PRESENT-ph7" ]; exit $?; fi\n'
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}", "PRESENT": present}
+    subprocess.run(
+        ["sh", str(images / "debian-layer-scan.sh"), "claude_code", str(tmp_path / "out")],
+        capture_output=True, text=True, check=False, timeout=30, env=env,
+    )
+    runs = [line for line in log.read_text().splitlines() if line.startswith("run ")]
+    assert runs and all(f"pxh-claude-code-tools:{scanned}-ph7" in line for line in runs[1:]), runs
+
+
 def test_ls12_the_github_api_gets_the_token_and_no_other_host_does() -> None:
     env = {"GITHUB_TOKEN": " test-token "}
     api = scan.http_request("https://api.github.com/repos/sst/opencode/releases/tags/v1.0.0", env)

@@ -1542,6 +1542,10 @@ export const RELEASE_ENGINE_NAMES = deepFreeze<Readonly<Record<string, string>>>
 
 export const RELEASE_ENGINE_SUCCESSORS = deepFreeze<Readonly<Record<string, string>>>({});
 
+export const RELEASE_ADMIN_SUPPLIED = deepFreeze<ReadonlyArray<string>>([
+  "claude_code"
+]);
+
 export const PIPESHUB_CONTRACT = deepFreeze<Readonly<{ version: number }>>({
   "version": 1
 });
