@@ -1160,6 +1160,9 @@ async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig:
     ("https://API.GitHub.com./", "https://github.com"),
     ("https://API.Acme.GHE.com.", "https://acme.ghe.com"),
     ("https://user:secret@ghe.example.com/api/v3", "https://ghe.example.com"),
+    # A base URL written without its scheme is still the admin's host, never the default one.
+    ("ghe.example.com/api/v3", "https://ghe.example.com"),
+    ("api.acme.ghe.com", "https://acme.ghe.com"),
 ])
 async def test_the_git_host_of_each_kind_of_github_base_url(rig: SyncRig, api: str, web: str) -> None:
     """A GHE.com data-residency API base maps to its git host, not to itself."""
@@ -1223,3 +1226,10 @@ def test_the_rename_gate_compares_only_names_that_could_pair(monkeypatch: pytest
     assert repos_module._could_be_edited_renames(deletes, adds) is False
     assert compared == 0
     assert repos_module._could_be_edited_renames({**deletes, "lib/readme.md": "c"}, {**adds, "doc/readme.md": "d"}) is True
+
+
+async def test_a_base_url_that_names_no_host_sends_the_token_nowhere(rig: SyncRig) -> None:
+    repos, _ = rig.repos()
+    repos.git.c.external_client = SimpleNamespace(client=SimpleNamespace(get_base_url=lambda: "https:///api/v3"))
+    with pytest.raises(ValueError, match="no host"):
+        repos.git._web_base()

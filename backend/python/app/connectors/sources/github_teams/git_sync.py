@@ -325,9 +325,13 @@ class GitSync:
         base = None
         with contextlib.suppress(Exception):
             base = self.c.external_client.client.get_base_url()
+        if base and "://" not in base:
+            base = f"https://{base.lstrip('/')}"      # an admin's ``ghe.example.com/api/v3``: a host, not a path; never the default host
         parsed = urlsplit(base) if base else None
         host = (parsed.hostname or "").rstrip(".").lower() if parsed else ""
-        if parsed and host and host != "api.github.com":
+        if parsed and not host:
+            raise ValueError("the GitHub base URL names no host")      # the token goes nowhere rather than to the default host
+        if parsed and host != "api.github.com":
             # The host is compared as a host, not as text: ``api.github.com.example`` is another server. It is written lower-case, with no
             # trailing dot and no user information, because the token is sent to exactly this host.
             if re.fullmatch(r"api\.[^.]+\.ghe\.com", host):
