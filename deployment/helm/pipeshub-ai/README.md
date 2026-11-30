@@ -413,12 +413,16 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
     case "$replicas" in
       ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
     esac
-    undrained=""
-    for i in $(seq 0 $(( replicas - 1 ))); do
+    # Counted in the shell, not with $(seq ...), whose failure or short output would leave pods unchecked; and 1.17
+    # goes ahead only if the number of pods checked is the replica count.
+    undrained=""; checked=0; i=0
+    while [ "$i" -lt "$replicas" ]; do
       kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
         '[ "$(head -n 1 /qdrant/storage/.pipeshub-qdrant-drained 2>/dev/null)" = "$1" ]' _ "$release" \
         || undrained="$undrained $REL-qdrant-$i"
+      checked=$((checked + 1)); i=$((i + 1))
     done
+    [ "$checked" -eq "$replicas" ] || { echo "checked $checked of $replicas Qdrant pods; run this again" >&2; break; }
     [ -z "$undrained" ] || { echo "not yet moved off RocksDB:$undrained; wait for those pods to become ready, then run this again" >&2; break; }
   fi
 done
@@ -512,6 +516,14 @@ From 1.19 Qdrant reads its on-disk structures through io_uring (`QDRANT__STORAGE
 `qdrant.env`), which issues a query's disk reads together instead of one page fault at a time. The container
 runtime's default seccomp profile usually refuses the io_uring calls, and Qdrant then reads through mmap without a
 log line; under `hardened` the pod runs that default profile. To allow io_uring:
+
+> [!WARNING]
+> The chart's io_uring profiles are for nodes running **Linux 5.1 or later only**. The OCI format cannot make a rule
+> depend on the kernel version, so the profiles hold Docker's per-kernel rules as they apply from 5.1 up, including
+> `ptrace`, `process_vm_readv` and `process_vm_writev`. Docker allows these only on kernels where `ptrace` cannot
+> bypass seccomp. **The chart does not check the node's kernel.** Before you set `qdrant.ioUring.localhostProfile`,
+> make sure Qdrant can be scheduled only on 5.1+ nodes (with `qdrant.nodeSelector` on a node label, or an admission
+> policy). On an older node, keep the runtime's default profile.
 
 1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
    `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
