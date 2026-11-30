@@ -314,6 +314,20 @@ describe('Redis Streams Service', () => {
           });
         }
 
+        it('text that already carries a ctx, naming another org, is sent as before (its ctx is never taken as signed)', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: OTHER } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        it('text that carries a ctx and names the bound org is signed afresh, never with the ctx it carried', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: ORG } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(v.ctx?.sig).to.not.equal('forged');
+        });
+
         it('with signing off, text is sent exactly as before', async () => {
           process.env.ENVELOPE_SIGN = 'false';
           const value = text({ orgId: ORG });

@@ -514,7 +514,11 @@ export function signableText(value: unknown): Record<string, unknown> | null {
   const payload = (parsed as { payload?: unknown }).payload;
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
     return null;
-  return parsed as Record<string, unknown>;
+  // A ctx the text already carries is never kept: only a signature made now may count as one (see isSigned).
+  const event = { ...(parsed as Record<string, unknown>) };
+  delete event.ctx;
+  delete event.org_ctx;
+  return event;
 }
 
 /** Whether `signMessage` signed the message (a message it could not sign comes back without `ctx`). */
