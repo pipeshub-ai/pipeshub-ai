@@ -75,6 +75,15 @@ export class MongoIdentityLookup implements IdentityLookup {
     return Promise.resolve();
   }
 
+  resolveAgentClaimOrg(): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  // Mongo agent registrations are not stored per org.
+  adoptAgentClaim(): Promise<void> {
+    return Promise.resolve();
+  }
+
   async resolveClient(clientId: string): Promise<ResolvedClient | null> {
     const app = await OAuthApp.findOne({
       clientId: { $eq: clientId },

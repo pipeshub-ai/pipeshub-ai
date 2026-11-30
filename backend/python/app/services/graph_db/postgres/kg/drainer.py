@@ -182,7 +182,19 @@ async def serves(tx: Tx, org: str, app_id: str) -> bool:
 
 
 async def serving_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
-    """Of ``app_ids``, the connectors :func:`serves` holds, read once for all of them (:func:`current_apps`, then their states in one statement)."""
+    """Of ``app_ids``, the connectors :func:`serves` holds, read once for all of them (:func:`current_apps`, then their states in one statement). In a snapshot unit
+    (``Tx.snapshot``) each connector's answer is read once and kept on the unit: a page asks it of every reader it runs, and inside one snapshot it cannot change.
+    A unit that reads at each statement (read committed) asks every time."""
+    memo = tx.kg_served if getattr(tx, "snapshot", False) else None
+    ask = sorted(set(app_ids) if memo is None else set(app_ids) - set(memo))
+    got = await _serving(tx, org, ask) if ask else set()
+    if memo is None:
+        return got
+    memo.update({a: a in got for a in ask})
+    return {a for a in app_ids if memo[a]}
+
+
+async def _serving(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
     current = await current_apps(tx, org, app_ids)
     if not current:
         return set()
