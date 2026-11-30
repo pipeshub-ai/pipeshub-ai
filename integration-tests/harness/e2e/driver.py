@@ -31,6 +31,11 @@ DECISIONS = {"allow_once": ("approved", "once"), "allow_conversation": ("approve
 APPROVAL = "approval_requested"
 TERMINAL = frozenset({"RUN_FINISHED", "RUN_ERROR", "complete", "error"})
 CONTENT = frozenset({"TEXT_MESSAGE_CONTENT", "TOOL_CALL_START"})
+# The web app names itself on every request (frontend/lib/api/streaming.ts): today's loop asks a person to approve a
+# call only for it, and refuses the call as unattended for any other client (tool_approvals.watched).
+WEB_CLIENT = {"client-name": "pipeshub-ai"}
+# A card the driver leaves for Node to settle (a regenerate after a Deny, ADR-GRANT-01 D9).
+LEAVE = "leave"
 # A webhook's credential headers (schedule-routes.ts TRIGGER_*_HEADER).
 TOKEN_HEADER = "x-pipeshub-trigger-token"
 SIGNATURE_HEADER, TIMESTAMP_HEADER = "x-pipeshub-signature", "x-pipeshub-timestamp"
@@ -124,12 +129,19 @@ class Driver:
             return self._scheduled(script)
         if self.plan.turn.action != "regenerate":
             return self._interactive(script)
-        # The first turn's held call is denied (04 EM-07), so it ends with an answer to regenerate; the row's own
-        # decision is the regenerated turn's.
-        first = self._interactive(script, decision="deny")
+        # The first turn answers its card as the row does, so the regenerate tests what that answer leaves behind. A
+        # Deny holds for the conversation: Node declines the same call as the regenerate raises it (ADR-GRANT-01 D9,
+        # EM-07), and with the fakes kept the row's 0 effects span both turns. Any other answer is Allow once, which
+        # grants nothing, so the regenerated turn is asked again and the row's decision answers it; the first turn's
+        # write is cleared from the fakes so only the regenerated turn's is counted.
+        denies = self.plan.turn.decision == "deny"
+        first = self._interactive(script, decision="deny" if denies else "allow_once")
         message = self._last_answer_id(first)
-        self._reset_fakes()
-        return self._regenerate(first, message)
+        if not denies:
+            self._reset_fakes()
+        # After a Deny the regenerated turn's card is Node's to answer (it declines it itself): answered by the driver
+        # too, it would race that decline and read as the user's own denial.
+        return self._regenerate(first, message, decision=LEAVE if denies else None)
 
     def _request_id(self, suffix: str) -> str:
         return f"qa6-{self.plan.row.id.lower()}-{suffix}-{secrets.token_hex(4)}"
@@ -143,19 +155,22 @@ class Driver:
                             decision=decision, role_model=self.role_model)
         drop = self.plan.turn.action == "reconnect"
         path = self.paths.stream() if session_id is None else self.paths.follow_up(session_id)
-        stream = self.stack.api.stream("POST", path, self._body(script), headers={"x-request-id": record.request_id},
+        stream = self.stack.api.stream("POST", path, self._body(script),
+                                       headers={"x-request-id": record.request_id, **WEB_CLIENT},
                                        stop=self._stop(drop_on_content=drop))
         self._follow(record, stream)
         return record
 
-    def _regenerate(self, first: TurnRecord, message_id: str) -> TurnRecord:
+    def _regenerate(self, first: TurnRecord, message_id: str, *, decision: str | None = None) -> TurnRecord:
         record = TurnRecord(self._request_id("regenerate"), first.script, session_id=first.session_id,
-                            previous_run_id=first.run_id, agent_key=self.agent_key, role_model=self.role_model)
+                            previous_run_id=first.run_id, agent_key=self.agent_key, role_model=self.role_model,
+                            decision=decision)
         body: Json = {"filters": {}, "chatMode": self.plan.turn.chat_mode, **self.model}
         if self.plan.turn.harness is not None:
             body["harness"] = self.plan.turn.harness
         stream = self.stack.api.stream("POST", self.paths.regenerate(str(first.session_id), message_id), body,
-                                       headers={"x-request-id": record.request_id}, stop=self._stop(drop_on_content=False))
+                                       headers={"x-request-id": record.request_id, **WEB_CLIENT},
+                                       stop=self._stop(drop_on_content=False))
         self._follow(record, stream)
         return record
 
@@ -190,7 +205,7 @@ class Driver:
                 self._decide(record, last)
             after = stream.last_id or next((f.id for f in reversed(record.frames) if f.id), None)
             stream = self.stack.api.stream("GET", f"{self.paths.run(record.session_id or '', record.run_id)}/stream",
-                                           headers={"Last-Event-ID": after} if after else None,
+                                           headers={**WEB_CLIENT, **({"Last-Event-ID": after} if after else {})},
                                            stop=self._stop(drop_on_content=False))
             record.reconnect_ids.append((after, [f.id or "" for f in stream.frames]))
             record.frames.extend(stream.frames)
@@ -212,6 +227,8 @@ class Driver:
         # A sub-agent's card is shown on its parent's stream and answered on the sub-agent's own run.
         run_id = str(value.get("childRunId") or record.run_id)
         decision = record.decision or self.plan.turn.decision
+        if decision == LEAVE:
+            return
         if decision == "expire":
             self._expire(record)
             record.decisions.append("expire")
@@ -362,8 +379,10 @@ def collect(stack: Stack, plan: RowPlan, record: TurnRecord) -> Observation:
     names = {str(f.data.get("toolCallId")): str(f.data.get("toolCallName")) for f in frames if f.type == "TOOL_CALL_START"}
     writes = record.script.writes
     if writes is not None:
-        obs.write_results = [str(f.data.get("content", "")) for f in frames if f.type == "TOOL_CALL_RESULT"
-                             and names.get(str(f.data.get("toolCallId")), "").endswith(writes)]
+        results = [f.data for f in frames if f.type == "TOOL_CALL_RESULT"
+                   and names.get(str(f.data.get("toolCallId")), "").endswith(writes)]
+        obs.write_results = [str(r.get("content", "")) for r in results]
+        obs.write_statuses = [str(r.get("status", "")) for r in results]
     if record.session_id is not None:
         journal = stack.journal(record.session_id)
         obs.session_events = list(journal["events"])
