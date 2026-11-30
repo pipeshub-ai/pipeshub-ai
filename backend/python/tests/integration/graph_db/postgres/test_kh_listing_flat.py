@@ -392,7 +392,7 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
     con = await connect(os.environ["PG_ADMIN_URL"])
     try:
         if analyzed:
-            await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys")
+            await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys; ANALYZE kg.scope_classes")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         statements = [(n, q["sql"], q["args"]) for n, q in await _plans(pg_db, org, app_sk, False)]
         adm = kgl.Params([org, app_sk, 201])
@@ -406,11 +406,14 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
         statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
                        ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
+        statements += [("classes", kgl.CLASSES, [org, app_sk, kh_listing.CLASS_MAX + 1])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")      # a statement with an index it can use has a plan without a scan, whatever the size of the tables the planner is guessing at
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
             assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
+            if name == "classes":      # the connector's classes by its range, counted and read, never the organisation's
+                assert plan_gate.scans(plan, "scope_classes") and not plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app"), plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app")
             if name.startswith("scoped"):      # a class test inside the read must not turn it into a read of the class across the organisation
                 loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = |org_id = .*app_sk = ")
                 assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
