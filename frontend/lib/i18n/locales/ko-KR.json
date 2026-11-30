@@ -159,8 +159,6 @@
       "historyTooLarge": "이 대화는 너무 길어서 계속할 수 없습니다. 새 채팅을 시작하세요.",
       "engineUnavailable": "이 에이전트의 코딩 엔진은 지금 이 배포에서 실행할 수 없습니다. 관리자에게 문의하세요.",
       "engineProfileUntrusted": "이 에이전트의 코딩 엔진은 이 배포에 대해 서명되지 않아 여기에서 실행할 수 없습니다. 관리자에게 문의하세요.",
-      "engineSandboxMissing": "코딩 엔진에는 샌드박스 애드온이 필요하지만 이 배포에는 설치되어 있지 않습니다. 관리자에게 문의하세요.",
-      "engineRunsOff": "이 서버에는 아직 코딩 엔진이 설정되지 않았습니다. 관리자에게 문의하세요.",
       "configUnavailable": "조직 설정을 지금 불러올 수 없어 아무것도 시작되지 않았습니다. 잠시 후 메시지를 다시 보내 주세요.",
       "placement": "이 서버에서는 조직을 위해 이 에이전트를 실행할 수 없습니다. 관리자에게 문의하세요.",
       "accountMissing": "이 에이전트의 모델 계정이 여기에 설정되어 있지 않습니다. 관리자에게 AI 모델에서 이 엔진용 모델을 설정해 달라고 요청한 다음 다시 보내세요.",
@@ -201,7 +199,6 @@
       "sandboxUnavailable": "이 작업을 실행할 수 있는 샌드박스가 없어 아무것도 실행되지 않았습니다. 몇 분 후에 다시 시도하세요. 계속 발생하면 관리자에게 문의하세요.",
       "storeUnavailable": "파일 저장소에 몇 분 동안 연결할 수 없어 이 작업이 중지되었습니다. 몇 분 후에 다시 시도하세요. 계속 발생하면 관리자에게 문의하세요.",
       "eventFlood": "코딩 엔진이 작업이 처리할 수 있는 것보다 훨씬 많은 업데이트를 보내 중지되었습니다. 메시지를 다시 보내세요. 계속 발생하면 관리자에게 문의하세요.",
-      "gvisorUnavailable": "코딩 엔진을 사용하려면 이 서버에 gVisor 샌드박스 런타임이 필요합니다. 관리자에게 설치를 요청하세요 — 설치 가이드: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "코딩 엔진이 PipesHub 도구에 연결하지 못해 이 작업이 완료되기 전에 중지되었습니다. 메시지를 다시 보내세요. 계속 발생하면 관리자에게 문의하세요.",
       "egressVolumeExceeded": "이 작업이 이 서버에서 한 작업에 허용된 것보다 많은 데이터를 주고받아 중지되었습니다. 더 작은 작업을 요청하거나 관리자에게 한도를 문의하세요.",
       "secretBlocked": "이 작업의 요청에 비밀 정보(API 키 또는 액세스 토큰)가 포함된 것으로 보여 PipesHub가 차단했고, 작업이 중단되었습니다. 메시지나 파일에서 비밀 정보를 제거한 뒤 다시 보내세요.",
@@ -215,7 +212,8 @@
       "operatorStoppedEgress": "관리자가 코딩 샌드박스의 인터넷 접속을 꺼서 이 작업이 중지되었습니다. 메시지를 다시 보내세요. 어시스턴트가 코딩 엔진 없이 답변합니다.",
       "imageUntrusted": "이 에이전트의 샌드박스 이미지가 이 서버가 신뢰하는 키로 서명되지 않아 아무것도 시작하지 않았습니다. 관리자에게 문의하세요.",
       "outOfMemory": "이 작업은 메모리가 부족해 중지되었습니다. 더 작은 작업으로 시도하거나 코딩 엔진의 메모리에 대해 관리자에게 문의하세요.",
-      "outOfMemoryLimit": "이 작업은 메모리가 부족해(한도 {{limit}}) 중지되었습니다. 더 작은 작업으로 시도하거나 코딩 엔진의 메모리에 대해 관리자에게 문의하세요."
+      "outOfMemoryLimit": "이 작업은 메모리가 부족해(한도 {{limit}}) 중지되었습니다. 더 작은 작업으로 시도하거나 코딩 엔진의 메모리에 대해 관리자에게 문의하세요.",
+      "engineNotSetUp": "코딩 엔진이 아직 설정되지 않았습니다. 관리자가 AI 설정에서 설정을 마칠 수 있습니다."
     },
     "toolFailure": {
       "unavailable": "{{tool}}에 연결할 수 없습니다.",
@@ -7818,7 +7816,6 @@
       "notInstalledHow": "이 서버에 {{engine}}이(가) 설치되어 있지 않아 아직 선택할 수 없습니다. 설정 항목이 아닙니다. PipesHub 서버를 운영하는 담당자가 {{command}}(으)로 설치하면 여기에서 선택할 수 있습니다.",
       "notInstalledClaudeCode": "{{engine}}이(가) 이 서버에 설치되어 있지 않아 아직 선택할 수 없습니다. 직접 보유한 claude 바이너리로 빌드한 Claude Code {{version}}이(가) 필요합니다. {{command}}를 참고하세요.",
       "runsOffAdmin": "이 서버에서 코딩 엔진이 꺼져 있습니다. Docker Compose에서는 ./install.sh --enable-engines를 실행하세요. 또는 HARNESS_ENGINE_RUNS=true로 설정하고 (.env) 다시 시작하세요.",
-      "runsOffMember": "이 서버에는 아직 코딩 엔진이 설정되지 않았습니다. 관리자에게 문의하세요.",
       "isolation": {
         "required": "코딩 엔진을 사용하려면 이 서버에 gVisor 샌드박스 런타임이 필요합니다 —",
         "guide": "설치 가이드",
@@ -7826,7 +7823,66 @@
         "noSyscallFilter": "코딩 엔진이 gVisor 자체의 시스템 호출 필터 없이 실행됩니다 — 방어 계층이 하나 부족합니다.",
         "syscallFilterGuide": "켜는 방법"
       },
-      "orgDescription": "사용자가 다른 엔진을 선택하지 않았을 때 에이전트 모드 채팅이 코드와 파일 작업을 넘기는 엔진입니다."
+      "orgDescription": "사용자가 다른 엔진을 선택하지 않았을 때 에이전트 모드 채팅이 코드와 파일 작업을 넘기는 엔진입니다.",
+      "setup": {
+        "title": "엔진 설정",
+        "count": "{{total}}개 중 {{ok}}개 준비됨",
+        "ready": "코딩 엔진이 준비되었습니다: {{engines}}",
+        "showChecks": "확인 항목 보기",
+        "hideChecks": "확인 항목 숨기기",
+        "recheck": "다시 확인",
+        "rechecking": "확인 중…",
+        "recheckFailed": "지금은 확인을 다시 실행할 수 없습니다. 잠시 후 다시 시도하세요.",
+        "state": {
+          "ok": "통과",
+          "action_needed": "조치 필요",
+          "unknown": "확인할 수 없음"
+        },
+        "names": {
+          "engine_sandbox": "엔진 샌드박스",
+          "engine_runs": "엔진 실행",
+          "isolation": "샌드박스 격리",
+          "images": "엔진 이미지",
+          "models": "모델 액세스",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "이 서버에는 엔진 샌드박스가 없습니다.",
+          "engine_runs": "이 서버의 어떤 워커도 코딩 엔진을 실행하지 않습니다.",
+          "isolation": "이 엔진들에 필요한 샌드박스 런타임이 설치되어 있지 않습니다: {{engines}}.",
+          "images": "설치되지 않았거나 이 서버용으로 서명되지 않았습니다: {{engines}}.",
+          "models": "조직의 어떤 AI 모델도 다음에서 사용할 수 없습니다: {{engines}}.",
+          "labs": "Labs에서 Agent harness가 꺼져 있습니다."
+        },
+        "unknown": "지금은 확인할 수 없습니다. 실패가 아니며, 다시 확인을 눌러 재시도하세요.",
+        "copyCommand": "명령 복사",
+        "copied": "명령을 복사했습니다",
+        "copyFailed": "명령을 복사할 수 없습니다. 직접 선택해 복사하세요.",
+        "addModel": "모델 추가",
+        "turnOn": "켜기",
+        "openPage": "열기",
+        "readGuide": "가이드 읽기",
+        "adminNotReady": "코딩 엔진이 아직 설정되지 않았습니다.",
+        "finishSetup": "AI 설정에서 설정 마치기",
+        "notSetUpReason": "아직 설정되지 않음"
+      },
+      "cards": {
+        "title": "엔진",
+        "ready": "준비됨",
+        "needsSetup": "설정 필요",
+        "offForOrg": "조직에서 꺼짐",
+        "version": "버전 {{version}}",
+        "needs": "필요: {{checks}}",
+        "claudeCodeByo": "Claude Code는 직접 가져온 claude 바이너리로 실행됩니다. 이미지는 가져온 바이너리로 서버에서 빌드됩니다.",
+        "adminGuide": "관리자 가이드",
+        "unavailableGroup": "이 서버에서 사용할 수 없음",
+        "unavailableHelp": "이 엔진들은 이 서버용으로 서명된 프로필이 없어 여기서 실행할 수 없습니다."
+      },
+      "banner": {
+        "notReady": "코딩 엔진이 아직 준비되지 않았습니다.",
+        "openChecklist": "설정 체크리스트 열기",
+        "dismiss": "닫기"
+      }
     },
     "org": {
       "title": "조직 AI 설정",
