@@ -6,6 +6,7 @@ scope, and a code file would be cut to its summary in some answers and not in ot
 from __future__ import annotations
 
 import contextlib
+import time
 from typing import Any
 
 from app.services.vector_db.const.const import VECTOR_DB_COLLECTION_NAME
@@ -14,6 +15,7 @@ MARKER_KEY = f"/services/vector-db/{VECTOR_DB_COLLECTION_NAME}/symbolUnitKindBac
 
 POSITION_KEY = f"{MARKER_KEY}/position"      # where the back-fill is: {"org": ..., "after": ...}, so a restart goes on from it
 _SEEN = "_symbol_units_marked_seen"
+_SEEN_SECONDS = 30.0
 
 NOT_READY_MESSAGE = (
     "Summary-only code search is not ready yet: the code files already indexed are still being prepared for it. "
@@ -24,17 +26,18 @@ NOT_READY_MESSAGE = (
 async def is_backfilled(config_service: Any) -> bool:  # noqa: ANN401
     """Whether the symbol points are all marked. Anything but a clear yes (a store that cannot be read, a malformed value) is a no.
 
-    A yes is kept in this process: the marker is never taken back, and a summary search should not read the configuration store first.
+    A yes is kept for ``_SEEN_SECONDS`` in this process, so a busy summary search does not read the configuration store each time; an
+    operator who deletes the marker to run the job again is obeyed everywhere within that time, with no reader restarted.
     """
-    if vars(config_service).get(_SEEN):
+    seen = vars(config_service).get(_SEEN)
+    if isinstance(seen, float) and time.monotonic() - seen < _SEEN_SECONDS:
         return True
     try:
         marked = await config_service.get_config(MARKER_KEY, False, use_cache=False, raise_on_error=True) is True
     except Exception:
         return False
-    if marked:
-        with contextlib.suppress(Exception):      # a service that takes no attribute just asks again
-            setattr(config_service, _SEEN, True)
+    with contextlib.suppress(Exception):      # a service that takes no attribute just asks again
+        setattr(config_service, _SEEN, time.monotonic() if marked else None)
     return marked
 
 

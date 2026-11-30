@@ -322,3 +322,37 @@ async def test_a_marker_seen_set_is_not_read_again_by_the_next_summary_search() 
     unset.get_config = AsyncMock(return_value=False)
     assert await is_backfilled(unset) is False and await is_backfilled(unset) is False
     assert unset.get_config.await_count == 2            # a no is asked again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("containers", [True, False], ids=["container path", "record-id path"])
+async def test_a_store_still_filling_the_field_gives_the_not_ready_answer_not_a_server_error(containers: bool) -> None:
+    """After a Redis restart the index may still be filling ``unitKind`` while the marker is set: the read is refused by the store, and the
+    search answers as the not-ready scope does (422), not 'Unexpected server error' (500) and not a partial answer."""
+    from app.services.vector_db.redis.errors import IndexBackfilling
+
+    store = _Store()
+    store.query_nearest_points = AsyncMock(side_effect=IndexBackfilling("records_idx", 0.4))      # type: ignore[method-assign]
+    store.transient_search_error = lambda _error: None      # type: ignore[attr-defined]  # not a timeout: the store says so
+    service = _service(store, _graph(ACCESS), containers=containers)
+
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=40, code_vector_scope="summary")
+
+    assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422 and response["searchResults"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_marker_is_noticed_by_a_reader_that_had_seen_it_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operator who deletes the marker to run the job again is obeyed by running readers within the cache window, with no restart."""
+    from app.services.vector_db import symbol_unit_kind as mod
+
+    now = [1000.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+    values = iter([True, False])
+    service = AsyncMock()
+    service.get_config = AsyncMock(side_effect=lambda *a, **k: next(values))
+    assert await mod.is_backfilled(service) is True
+    now[0] += mod._SEEN_SECONDS - 1
+    assert await mod.is_backfilled(service) is True and service.get_config.await_count == 1      # still cached
+    now[0] += 2
+    assert await mod.is_backfilled(service) is False and service.get_config.await_count == 2

@@ -115,6 +115,7 @@ from app.services.vector_db.models import (
     HybridSearchRequest,
     SearchFailureKind,
 )
+from app.services.vector_db.redis.errors import IndexBackfilling
 from app.services.vector_db.search_retry import (
     VectorSearchUnavailableError,
     query_nearest_points_with_retry,
@@ -1735,6 +1736,10 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except IndexBackfilling:
+            # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
+            # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(

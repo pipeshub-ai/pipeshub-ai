@@ -18,7 +18,8 @@ advancing and the pass ends with an error, so the marker is not set while a reco
 
 A replica still running the version before this one can write unmarked symbol points after the marker is set: finish the roll-out
 before relying on the scope. To run the job again, delete the marker AND the position (``symbol_unit_kind.POSITION_KEY``): with only the
-marker gone, the saved position is past the last key and the pass sets the marker again at once.
+marker gone, the saved position is past the last key and the pass sets the marker again at once. Then restart the indexing service: a loop that
+has finished returns and does not start another pass by itself. Readers notice the deleted marker within half a minute.
 
 A point is marked only if it has no ``blockType``, as the writer writes symbol points: the text, table, JSON, YAML and CSV points of a
 file the indexer read as source but did not split into symbols carry one and stay unmarked. A text point of such a file written before
