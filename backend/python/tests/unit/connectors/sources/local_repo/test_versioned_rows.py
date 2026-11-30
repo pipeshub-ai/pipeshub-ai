@@ -630,3 +630,35 @@ def test_an_earlier_release_that_writes_while_this_process_is_running_is_noticed
     repo.commit()
     snap = read_at(repo, repo.generation())
     assert snap["a.cc"][0] == sha("a2\n") and snap["b.cc"][0] == sha("b2\n") and repo.generation() > g1
+
+
+def test_an_earlier_release_that_writes_between_the_check_and_the_write_is_noticed_inside_the_write(base, monkeypatch):
+    """The check is also made in the write transaction itself, on the connection that holds the write lock, so an earlier writer that lands after the
+    call's own check and before its write cannot be written over silently."""
+    repo = mk(base)
+    repo.store([e("a.cc", "a1\n"), e("b.cc", "b1\n")])
+    repo.commit()
+    g1 = repo.generation()
+    lease, _ = repo.pin_lease(3600)
+    real_db = store.Repo._db
+    fired = []
+
+    def db_then_old_writer(self, **kw):
+        db = real_db(self, **kw)  # this call's own check has passed
+        if not fired:
+            fired.append(1)
+            old = earlier(base)  # the earlier release, still serving, writes now
+            old.store([e("a.cc", "a2\n")])
+            old.commit()
+        return db
+
+    monkeypatch.setattr(store.Repo, "_db", db_then_old_writer)
+    renewed = repo.renew_lease(lease, 60)  # a write made outside the repository's file lock (a sync's timer): the older writer lands after the check
+    monkeypatch.undo()
+    assert fired and renewed is False  # the lease was deleted by the re-derivation inside the write: the sync that holds it deletes nothing
+    with pytest.raises(store.StoreError, match="generation_collected"):
+        read_at(repo, g1)
+    repo.store([e("b.cc", "b2\n")])
+    repo.commit()
+    snap = read_at(repo, repo.generation())
+    assert snap["a.cc"][0] == sha("a2\n") and snap["b.cc"][0] == sha("b2\n")

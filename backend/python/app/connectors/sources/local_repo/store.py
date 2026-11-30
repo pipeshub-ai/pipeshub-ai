@@ -424,6 +424,7 @@ class _Build:
         self.on_published: list[Callable[[], None]] = []
 
 
+_repairing = threading.local()  # set while this thread re-derives a repository, so the write transactions of that work do not check again
 _builds: dict[str, _Build] = {}
 _builds_guard = threading.Lock()
 
@@ -471,7 +472,7 @@ class Repo:
         None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
         with self._lock:
             legacy = self.dir / "files.json"
-            db = ManifestDB(self.dir / "manifest.db")
+            db = ManifestDB(self.dir / "manifest.db", guard=self._guard)
             if legacy.is_file():
                 self._take_in_legacy(db, legacy)
             elif not db.exists():
@@ -481,6 +482,28 @@ class Repo:
             if db.exists():
                 self._open_versioned(db)  # every call: an earlier release can write at any time during a rolling restart (three values read, nothing written)
             return db
+
+    def _guard(self, conn: sqlite3.Connection) -> Callable[[], None] | None:
+        """Run by every write transaction once it holds the write lock: the check for an earlier writer, on the same connection and before the write.
+
+        An earlier release that wrote after this call looked (it does not take part in this process's locks) is found here, while it cannot write
+        again: the transaction is rolled back, the repository is re-derived (``_rederive``), and the write starts over."""
+        if getattr(_repairing, "on", False):
+            return None  # the re-derivation's own transaction
+        version = ManifestDB.get_meta(conn, "schema_version")
+        if version is None or int(version) > SCHEMA_VERSION:
+            return None  # not adopted yet, or too new: ``_open_versioned`` decides
+        seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
+        epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
+        e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+        stored = read_json_object(self.dir / "repo.json")
+        if seq <= e1_seq and epoch == e1_epoch and int(stored.get("generation", 0)) == e1_repo:
+            return None
+
+        def repair() -> None:
+            self._rederive(ManifestDB(self.dir / "manifest.db", guard=self._guard), read_json_object(self.dir / "repo.json"))
+
+        return repair
 
     def _open_versioned(self, db: ManifestDB) -> None:
         """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
@@ -525,6 +548,14 @@ class Repo:
         every committed row is born at it, every version still pending in ``history`` died at it, every lease is deleted (their renewal is refused,
         and a sync that held one fails without deleting anything), the counters are recounted, ``committedAt`` and ``codeChangedAt`` take the larger
         of the two stores, and a full sync is asked for (the delta a cursor could give is not to be trusted)."""
+        with self._lock:
+            _repairing.on = True
+            try:
+                self._rederive_locked(db, stored)
+            finally:
+                _repairing.on = False
+
+    def _rederive_locked(self, db: ManifestDB, stored: dict[str, Any]) -> None:
         with self._lock:
             # What the tree serves is what the new generation must equal. A path the earlier release uploaded again and did not commit is a
             # staged (or missing) row over a committed version it never kept: its served version is read from the tree and kept in history.
@@ -1410,6 +1441,8 @@ class Repo:
                 # page without rows that were live at ``g`` and not raise.
                 conn.execute("BEGIN")
                 try:
+                    if self._guard(conn) is not None:
+                        raise StoreError("generation_collected")  # an earlier release wrote since this call looked: what g holds is not to be trusted
                     if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
                         raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
                     try:
