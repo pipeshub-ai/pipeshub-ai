@@ -2982,12 +2982,8 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        res.status(200).json(metricsCollection).end();
-        return;
-      }
       // The page shows Data Collection only while telemetry can run, so whatever
-      // is collected can always be seen and switched off.
+      // is collected can always be seen and switched off. The stored value is not changed.
       const telemetryEnabled = isTelemetryEnabled();
       if (!telemetryEnabled) {
         metricsCollection.enableMetricCollection = 'false';

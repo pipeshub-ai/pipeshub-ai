@@ -75,31 +75,40 @@ describe('General page: Data Collection', () => {
     });
   };
 
-  it('is hidden when telemetry is switched off on the deployment', async () => {
-    await renderWith({ enableMetricCollection: 'false', telemetryEnabled: false });
-    expect(screen.queryByText('workspace.general.dataCollection')).toBeNull();
-  });
+  // Each payload is exactly what GET /configurationManager/metricsCollection answers in that
+  // state (getMetricsCollection in cm_controller.ts, pinned by cm_controller.test.ts): the
+  // server always adds telemetryEnabled, and answers the switch off while telemetry is off.
+  const FLAG_OFF_SWITCH_STORED_ON = { enableMetricCollection: 'false', pushIntervalMs: '60000', telemetryEnabled: false };
+  const FLAG_OFF_NOTHING_STORED = { enableMetricCollection: 'false', telemetryEnabled: false };
+  const FLAG_ON_SWITCH_ON = { enableMetricCollection: 'true', pushIntervalMs: '60000', telemetryEnabled: true };
+  const FLAG_ON_SWITCH_OFF = { enableMetricCollection: 'false', pushIntervalMs: '60000', telemetryEnabled: true };
 
-  it('stays hidden when telemetry is off on the deployment, even if the admin switch was left on', async () => {
-    await renderWith({ enableMetricCollection: 'true', telemetryEnabled: false });
+  it('is hidden, with no collecting notice, when telemetry is off on the deployment and the switch was left on', async () => {
+    await renderWith(FLAG_OFF_SWITCH_STORED_ON);
     expect(screen.queryByText('workspace.general.dataCollection')).toBeNull();
     expect(screen.queryByText('workspace.general.dataCollectionActive')).toBeNull();
   });
 
+  it('is hidden when telemetry is off on the deployment and nothing was stored', async () => {
+    await renderWith(FLAG_OFF_NOTHING_STORED);
+    expect(screen.queryByText('workspace.general.dataCollection')).toBeNull();
+  });
+
   it('is shown, saying data is being collected, while it is', async () => {
-    await renderWith({ enableMetricCollection: 'true', telemetryEnabled: true });
+    await renderWith(FLAG_ON_SWITCH_ON);
     expect(await screen.findByText('workspace.general.dataCollection')).toBeTruthy();
     expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
   });
 
   it('is shown without the collecting notice while switched off', async () => {
-    await renderWith({ enableMetricCollection: 'false', telemetryEnabled: true });
+    await renderWith(FLAG_ON_SWITCH_OFF);
     expect(await screen.findByText('workspace.general.dataCollection')).toBeTruthy();
     expect(screen.queryByText('workspace.general.dataCollectionActive')).toBeNull();
   });
 
-  it('is shown as before by a server that does not report telemetryEnabled', async () => {
+  it('is shown as before, notice included, by an older server that does not report telemetryEnabled', async () => {
     await renderWith({ enableMetricCollection: 'true' });
     expect(await screen.findByText('workspace.general.dataCollection')).toBeTruthy();
+    expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
   });
 });

@@ -1770,16 +1770,16 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
-  describe('getMetricsCollection where recording waits for consent', () => {
+  describe('getMetricsCollection answers whether telemetry can run here', () => {
     afterEach(() => {
       sinon.restore()
     })
-    const read = async (flagValue: string) => {
+    const read = async (flagValue: string, stored: Record<string, string> | null) => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       process.env.TELEMETRY_COLLECTION_FLAG = flagValue
       try {
         const kvs = createMockKeyValueStore({
-          get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: 'true' })),
+          get: sinon.stub().resolves(stored && JSON.stringify(stored)),
         })
         const res = createMockResponse()
         await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
@@ -1790,77 +1790,44 @@ describe('ConfigurationManager Controller', () => {
       }
     }
 
-    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('reports telemetryEnabled true and the stored switch while the deployment flag is on', async () => {
-      const body = await read('true')
-      expect(body.telemetryEnabled).to.equal(true)
-      expect(body.enableMetricCollection).to.equal('true')
-    })
-
-    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('reports telemetryEnabled false and the switch off while the deployment flag is off', async () => {
-      const body = await read('false')
-      expect(body.telemetryEnabled).to.equal(false)
-      expect(body.enableMetricCollection).to.equal('false')
-    })
-
-    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('with nothing stored the body is the flag alone while telemetry is allowed, and the switch off too while it is not', async () => {
-      const saved = process.env.TELEMETRY_COLLECTION_FLAG
-      try {
-        for (const [flagValue, expected] of [
-          ['true', { telemetryEnabled: true }],
-          ['false', { enableMetricCollection: 'false', telemetryEnabled: false }],
-        ] as const) {
-          process.env.TELEMETRY_COLLECTION_FLAG = flagValue
-          const res = createMockResponse()
-          await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
-            createMockRequest(), res, createMockNext())
-          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(expected)
-        }
-      } finally {
-        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
-        else process.env.TELEMETRY_COLLECTION_FLAG = saved
-      }
-    })
-  })
-
-  describe('getMetricsCollection where recording does not wait for consent', () => {
-    afterEach(() => {
-      sinon.restore()
-    })
-
-    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored, whatever the deployment flag', async () => {
-      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+    it('with the deployment flag on: telemetryEnabled true and the settings as stored', async () => {
       const stored = { enableMetricCollection: 'true', pushIntervalMs: '60000' }
+      expect(await read('true', stored)).to.deep.equal({ ...stored, telemetryEnabled: true })
+    })
+
+    it('with the deployment flag off: telemetryEnabled false and the switch answered off, the store untouched', async () => {
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: 'true', pushIntervalMs: '60000' })),
+      })
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+      process.env.TELEMETRY_COLLECTION_FLAG = 'false'
       try {
-        for (const flagValue of ['true', 'false']) {
-          process.env.TELEMETRY_COLLECTION_FLAG = flagValue
-          const res = createMockResponse()
-          await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify(stored)) }))(
-            createMockRequest(), res, createMockNext())
-          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(stored)
-        }
+        const res = createMockResponse()
+        await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0]).to.deep.equal(
+          { enableMetricCollection: 'false', pushIntervalMs: '60000', telemetryEnabled: false })
+        expect((kvs.set as sinon.SinonStub).called).to.be.false
       } finally {
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
     })
 
-    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns {} with nothing stored', async () => {
-      const res = createMockResponse()
-      await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
-        createMockRequest(), res, createMockNext())
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+    it('with nothing stored: the flag alone while telemetry can run, and the switch off too while it cannot', async () => {
+      expect(await read('true', null)).to.deep.equal({ telemetryEnabled: true })
+      expect(await read('false', null)).to.deep.equal({ enableMetricCollection: 'false', telemetryEnabled: false })
     })
 
-    // A build whose recording waits for consent documents `telemetryEnabled` in its own spec files.
-    it('the base spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored', () => {
+    it('the spec documents telemetryEnabled on the metrics settings response', () => {
       const spec = yaml.load(readFileSync(
         join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8')) as any
       const get = spec.paths['/configurationManager/metricsCollection'].get
       expect(get.responses['200'].content['application/json'].schema.$ref)
         .to.equal('#/components/schemas/MetricsCollectionConfig')
-      expect(spec.components.schemas.MetricsCollectionConfig.properties).to.not.have.property('telemetryEnabled')
-      expect(get.responses['200'].content['application/json'].example).to.not.have.property('telemetryEnabled')
-      expect(get.description).to.match(/`\{\}` is\s+returned when nothing has been stored/)
+      const prop = spec.components.schemas.MetricsCollectionConfig.properties.telemetryEnabled
+      expect(prop).to.include({ type: 'boolean', readOnly: true })
+      expect(get.responses['200'].content['application/json'].example).to.have.property('telemetryEnabled', true)
+      expect(get.description).to.match(/`telemetryEnabled`/)
     })
   })
 
@@ -1891,9 +1858,7 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledWith(COLLECTION_NEEDS_CONSENT
-        ? { enableMetricCollection: true, telemetryEnabled: true }
-        : { enableMetricCollection: true })).to.be.true
+      expect(res.json.calledWith({ enableMetricCollection: true, telemetryEnabled: true })).to.be.true
     })
   })
 
