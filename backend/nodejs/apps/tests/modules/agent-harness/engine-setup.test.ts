@@ -478,13 +478,19 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
 
     it('ES-19: an answer in flight when forget() runs is not remembered; the next read asks again', async () => {
       let answer: (value: Response) => void = () => undefined;
+      let markStarted: () => void = () => undefined;
+      // ask() awaits the endpoint and credential before it fetches: forget() must land once the fetch is under way.
+      const started = new Promise<void>((resolve) => (markStarted = resolve));
       const fetchImpl = sinon.stub();
-      fetchImpl
-        .onFirstCall()
-        .returns(new Promise<Response>((resolve) => (answer = resolve)));
+      fetchImpl.onFirstCall().callsFake(() => {
+        const pending = new Promise<Response>((resolve) => (answer = resolve));
+        markStarted();
+        return pending;
+      });
       fetchImpl.callsFake(async () => health(['docker', 'gvisor']));
       const availability = client(fetchImpl);
       const before = availability.modes();
+      await started;
       availability.forget();
       answer(health(['docker']));
       expect([...((await before) ?? [])]).to.deep.equal(['docker']);
