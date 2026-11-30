@@ -218,3 +218,7 @@ async def test_an_external_org_is_filled_and_marked(pg_provider) -> None:
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(pg_provider, monkeypatch) -> None:
     await world_of.org_with_leftovers_does_not_block_another(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(pg_provider, monkeypatch) -> None:
+    await world_of.marked_org_is_skipped(pg_provider, LOG, monkeypatch, _strip)

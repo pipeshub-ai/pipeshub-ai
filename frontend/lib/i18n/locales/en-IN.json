@@ -75,6 +75,7 @@
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Ask your admin.",
       "engineProfileUntrusted": "This agent's coding engine isn't signed for this deployment, so it can't run here. Ask your admin.",
       "engineSandboxMissing": "Coding engines need the sandbox add-on, which isn't installed on this deployment. Ask your admin.",
+      "engineRunsOff": "Coding engines aren't set up on this server yet. Ask your admin.",
       "configUnavailable": "Your organisation's settings couldn't be loaded just now, so nothing was started. Send your message again in a moment.",
       "placement": "This agent can't run on this server for your organisation. Ask your admin.",
       "accountMissing": "This agent's model account isn't set up here. Ask your admin to set up a model for this engine under AI Models, then send again.",
@@ -7789,6 +7790,7 @@
       "engine_unavailable": "This coding engine is not installed on this server.",
       "engine_profile_untrusted": "This engine's profile isn't signed for this deployment.",
       "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment.",
+      "engine_runs_off": "Coding engines are turned off on this server.",
       "engine_profile_widening": "Your organization does not allow this."
     },
     "agent": {
@@ -7827,12 +7829,16 @@
         "engine_unavailable": "Not installed on this server",
         "engine_profile_untrusted": "Profile not signed for this deployment",
         "engine_sandbox_missing": "Coding engines need the sandbox add-on, not installed on this deployment",
+        "engine_runs_off": "Coding engines are turned off on this server",
         "offering_not_permitted": "Not available in this kind of installation with your organization's models",
         "engine_profile_widening": "No longer allowed by your organization",
         "engine_isolation_unavailable": "Needs the gVisor sandbox runtime on this server",
         "engine_group_required": "Only some groups in your organization can use it"
       },
       "notInstalledHow": "{{engine}} isn't installed on this server, so it can't be chosen yet. It isn't a setting: whoever runs your PipesHub server installs it with {{command}}, and it can then be chosen here.",
+      "notInstalledClaudeCode": "{{engine}} isn't installed on this server, so it can't be chosen yet. It needs Claude Code {{version}}, built from your own claude binary — see {{command}}.",
+      "runsOffAdmin": "Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app.",
+      "runsOffMember": "Coding engines aren't set up on this server yet. Ask your admin.",
       "isolation": {
         "required": "Coding engines need the gVisor sandbox runtime on this server —",
         "guide": "install guide",

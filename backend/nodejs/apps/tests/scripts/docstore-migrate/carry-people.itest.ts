@@ -293,7 +293,7 @@ function scriptedRun(events: Event[]): MigrationRuntime {
 }
 
 const job = (): JobState =>
-  ({ progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } }, checkpoint: async () => undefined }) as unknown as JobState;
+  ({ progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } }, checkpoint: async () => undefined, guardWrite: async () => undefined }) as unknown as JobState;
 const runFollow = (events: Event[]): ReturnType<typeof follow> => follow(scriptedRun(events), job(), { untilIdleMs: 300, log: () => undefined });
 
 const bad = (v: Awaited<ReturnType<typeof verifyCarried>>): string => JSON.stringify(v.filter((x) => !x.ok));

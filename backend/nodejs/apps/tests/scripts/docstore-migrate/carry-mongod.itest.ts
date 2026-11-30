@@ -15,10 +15,11 @@ import { reverseCopy } from '../../../src/scripts/docstore-migrate/reverse';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
 import { verifyAll } from '../../../src/scripts/docstore-migrate/verify';
 import { clearCarried } from '../../../src/scripts/docstore-migrate/carry/run';
+import { carryMongo } from '../../../src/scripts/docstore-migrate/carry/steps';
 import { finalize } from '../../../src/scripts/docstore-migrate/finalize';
 import { reverseFollow, rollbackOnline } from '../../../src/scripts/docstore-migrate/reverse-follow';
 import { runCommand } from './cli-run';
-import { ADMIN_A, ORG_A, identityDocs } from './fixtures/identity';
+import { ADMIN_A, MEMBER_A, ORG_A, identityDocs } from './fixtures/identity';
 import { haveMongod } from './mongo-harness';
 import { World, startWorld } from './world';
 
@@ -79,6 +80,21 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
 
     const sql = async (q: string, p: unknown[] = []): Promise<any[]> => (await w.stack.admin((c) => c.query(q, p))).rows;
+
+    it('a filtered read finds documents by ObjectId _id, and by an ObjectId field the read marks, from the hex the carriers use', async () => {
+      const ids = async (filter: Parameters<ReturnType<typeof carryMongo>['find']>[1], idPaths?: string[]): Promise<string[]> => {
+        const out: string[] = [];
+        for await (const d of carryMongo(w.rt).find('users', filter, { pick: ['email'], idPaths })) out.push(d.id);
+        return out.sort();
+      };
+      const admin = ADMIN_A.toHexString();
+      const member = MEMBER_A.toHexString();
+      expect(await ids({ _id: { $in: [admin, member] } })).to.deep.equal([admin, member].sort());
+      expect(await ids({ _id: { $in: [admin.toUpperCase()] } })).to.deep.equal([admin]);
+      expect(await ids({ orgId: { $in: [ORG_A.toHexString()] }, _id: { $in: [member] } }, ['orgId'])).to.deep.equal([member]);
+      // a field the read does not mark is compared as text, as MongoDB compares it
+      expect(await ids({ orgId: { $in: [ORG_A.toHexString()] } })).to.deep.equal([]);
+    });
 
     it('preflight lets the carried collections and fields through and still refuses a held collection', async () => {
       let pre = await preflight(w.rt, { allowClients: true });

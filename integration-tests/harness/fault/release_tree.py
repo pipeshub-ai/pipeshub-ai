@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -149,9 +150,38 @@ def release_python(tree: ReleaseTree) -> Path:
     return python
 
 
+# What git says for an object the repository does not hold; any other failure (not a repository, dubious ownership,
+# an unreadable store) is the checkout's problem and must not read as a missing release.
+_ABSENT = ("Not a valid object name", "not a tree object")
+
+
+def has_tree(ref: str, repo: Path = stack.REPO) -> bool:
+    """Whether ``repo`` holds ``ref``'s tree; raises when git fails for a reason other than the object being absent."""
+    done = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{ref}^{{tree}}"],
+                          check=False, capture_output=True, text=True)
+    if done.returncode == 0:
+        return True
+    if any(marker in done.stderr for marker in _ABSENT):
+        return False
+    raise RuntimeError(f"git cannot read release tree {ref[:12]} in {repo}: {done.stderr.strip()}")
+
+
+def pinned_by(ref: str) -> str:
+    """Where ``ref`` is pinned, so a skip says what to move."""
+    if ref == release_ref():
+        return "the newest replay corpus's gitRef (contracts/harness/vectors/replay-corpus/*/manifest.json)"
+    return "release-trees.json (`previous` or its `postdates`)"
+
+
 def extract(ref: str) -> ReleaseTree:
     root = cache_root() / ref
     tree = ReleaseTree(ref, root)
+    if not (root / ".complete").exists() and not has_tree(ref):
+        # The pinned trees predate the harness on main: it shipped squashed (#6259) after the last release (v1.3.0),
+        # so no public commit holds an earlier harness to roll back to. A checkout with the development history runs
+        # these; on main they wait for the first release that carries the harness, pinned where `pinned_by` says.
+        pytest.skip(f"release tree {ref[:12]} is not in this checkout: no public release before this build carries "
+                    f"the harness yet; move {pinned_by(ref)} to one that does (R-29)")
     if not (root / ".complete").exists():
         root.mkdir(parents=True, exist_ok=True)
         archive = subprocess.Popen(["git", "-C", str(stack.REPO), "archive", ref, *PATHS], stdout=subprocess.PIPE)

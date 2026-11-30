@@ -443,6 +443,7 @@ _ENGINE_NOTICES = {
     "ENGINE_PROFILE_INVALID": "engine_profile",
     "ENGINE_UNAVAILABLE": "engine_unavailable",
     "ENGINE_SANDBOX_MISSING": "engine_unavailable",
+    "ENGINE_RUNS_OFF": "engine_unavailable",
 }
 
 
