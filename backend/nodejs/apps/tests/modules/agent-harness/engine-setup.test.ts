@@ -88,6 +88,7 @@ const workers = (live: string[] | 'down') => ({
 const ENGINES_LIVE = ['chat', 'executor_engine'];
 
 interface Sources {
+  ceilings?: FakeEngineCeilings;
   broker?: BrokerState;
   workers?: string[] | 'down';
   labs?: boolean | null | 'throws';
@@ -96,7 +97,7 @@ interface Sources {
 
 const service = (sources: Sources = {}): CodingEngineService =>
   new CodingEngineService({
-    ceilings: new FakeEngineCeilings(),
+    ceilings: sources.ceilings ?? new FakeEngineCeilings(),
     access: {
       engineRefusals: async (_orgId, kinds) => {
         if (sources.refusals === 'throws') throw new Error('models unreadable');
@@ -125,6 +126,15 @@ const service = (sources: Sources = {}): CodingEngineService =>
     },
   });
 
+const ACP = [
+  ...new Set(RELEASE_ENGINE_PROFILES.map((p) => p.engine.kind)),
+].filter(isAcpKind);
+/** An org whose ceiling names only the ACP engines (opted in, so they are allowed). */
+const acpOnly = async (): Promise<FakeEngineCeilings> => {
+  const ceilings = new FakeEngineCeilings();
+  await ceilings.write('org-1', { engines: ACP }, 'p_admin');
+  return ceilings;
+};
 const ADMIN = { admin: true };
 const MEMBER = { admin: false };
 const check = (setup: CodingEngineSetup, id: SetupCheck['id']): SetupCheck => {
@@ -415,6 +425,92 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
     it('ES-15: a view without setup asked for carries none, as the PUT routes answer', async () => {
       const view = await service().view('org-1', 'u1');
       expect(view).to.not.have.property('setup');
+    });
+  });
+
+  describe('every engine the ceiling allows is checked, installed or not', () => {
+    it('ES-17: an ACP-only ceiling with the broker down lists its engines as unknown, not as none allowed', async () => {
+      expect(ACP.length).to.be.greaterThan(0);
+      const setup = await setupOf({
+        ceilings: await acpOnly(),
+        broker: { down: true },
+      });
+      const images = check(setup, 'images');
+      expect(images.engines?.map((e) => e.kind)).to.deep.equal(ACP);
+      expect(images.engines?.every((e) => e.state === 'unknown')).to.equal(
+        true,
+      );
+      expect(images.state).to.equal('unknown');
+      expect(setup.ready).to.equal(false);
+      expect(setupLines(setup).join('\n')).to.not.contain(
+        'allows no coding engine',
+      );
+    });
+
+    it('ES-18: an ACP engine the picker leaves out as not installed is images action_needed here', async () => {
+      const setup = await setupOf({
+        ceilings: await acpOnly(),
+        broker: { missing: ACP },
+      });
+      const images = check(setup, 'images');
+      expect(images.engines?.map((e) => [e.kind, e.state])).to.deep.equal(
+        ACP.map((k) => [k, 'action_needed']),
+      );
+      expect(setup.ready).to.equal(false);
+      expect(setupLines(setup).join('\n')).to.not.contain(
+        'allows no coding engine',
+      );
+    });
+  });
+
+  describe('the broker client behind fresh', () => {
+    const health = (modes: string[]) =>
+      new Response(
+        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        { status: 200 },
+      );
+    const client = (fetchImpl: sinon.SinonStub) =>
+      new HttpEngineAvailability(
+        async () => 'http://sandbox-broker:8095',
+        async () => 'worker-credential',
+        fetchImpl as unknown as typeof fetch,
+      );
+
+    it('ES-19: an answer in flight when forget() runs is not remembered; the next read asks again', async () => {
+      let answer: (value: Response) => void = () => undefined;
+      const fetchImpl = sinon.stub();
+      fetchImpl
+        .onFirstCall()
+        .returns(new Promise<Response>((resolve) => (answer = resolve)));
+      fetchImpl.callsFake(async () => health(['docker', 'gvisor']));
+      const availability = client(fetchImpl);
+      const before = availability.modes();
+      availability.forget();
+      answer(health(['docker']));
+      expect([...((await before) ?? [])]).to.deep.equal(['docker']);
+      expect([...((await availability.modes()) ?? [])].sort()).to.deep.equal([
+        'docker',
+        'gvisor',
+      ]);
+      expect(fetchImpl.callCount).to.equal(2);
+    });
+
+    it('ES-20: a failed question is not remembered; the next read asks again', async () => {
+      const fetchImpl = sinon.stub();
+      fetchImpl.onFirstCall().rejects(new TypeError('fetch failed'));
+      fetchImpl.callsFake(async () => health(['gvisor']));
+      const availability = client(fetchImpl);
+      let failed = false;
+      await availability.modes().catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect([...((await availability.modes()) ?? [])]).to.deep.equal([
+        'gvisor',
+      ]);
+      expect(fetchImpl.callCount).to.equal(2);
+      await availability.modes();
+      expect(fetchImpl.callCount, 'the good answer is remembered').to.equal(2);
     });
   });
 

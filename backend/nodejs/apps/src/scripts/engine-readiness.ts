@@ -32,8 +32,11 @@ export const EXIT = {
   unreachable: 3,
 } as const;
 
-const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** An org id never starts with `-`, so `--org --json` is a missing id, not an org named `--json`. */
+const ORG_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 const ASK_TIMEOUT_MS = 15_000;
+/** The configuration store's client retries for up to an hour; the operator is told within this instead. */
+export const CREDENTIAL_TIMEOUT_MS = 20_000;
 
 export interface ReadinessOptions {
   orgId?: string;
@@ -65,6 +68,28 @@ export interface ReadinessDeps {
   env: NodeJS.ProcessEnv;
   out: (line: string) => void;
   err: (line: string) => void;
+  /** How long to wait for the credential; unset: `CREDENTIAL_TIMEOUT_MS`. */
+  credentialTimeoutMs?: number;
+}
+
+/** `work`, or a rejection once `ms` pass; the timer does not keep the process alive. */
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('timed out'));
+    }, ms);
+    timer.unref();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error('failed'));
+      },
+    );
+  });
 }
 
 /** This container's internal listener: on its own address when one is set, else on loopback. */
@@ -108,7 +133,10 @@ export async function run(
   }
   let credential: string | null;
   try {
-    credential = await deps.credential();
+    credential = await within(
+      deps.credential(),
+      deps.credentialTimeoutMs ?? CREDENTIAL_TIMEOUT_MS,
+    );
   } catch {
     deps.err(
       'The worker credential could not be read from the configuration store: run this in the app container, with its environment.',

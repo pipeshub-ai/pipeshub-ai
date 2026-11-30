@@ -179,6 +179,7 @@ export function setupLines(setup: CodingEngineSetup): string[] {
       ? `Coding engines are ready: ${setup.readyEngines.join(', ')}`
       : 'Coding engines are not ready',
   ];
+  // The per-engine checks list every engine the org's ceiling allows, installed or not, read or not.
   if (!setup.checks.some((check) => (check.engines ?? []).length > 0)) {
     lines.push("  This organization's engine profile allows no coding engine");
   }

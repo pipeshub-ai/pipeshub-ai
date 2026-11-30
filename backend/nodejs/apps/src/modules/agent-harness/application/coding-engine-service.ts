@@ -264,13 +264,11 @@ export class CodingEngineService {
       this.engineRunsState(),
       (this.options.labs ?? orgHarnessLabsFlag)(orgId).catch(() => null),
     ]);
-    const listed = listedOf(
-      allowed,
-      broker?.unavailable ?? null,
-      broker?.untrusted ?? new Set(),
-    );
-    const models = await this.modelStates(orgId, listed);
-    const engines: SetupReadings['engines'] = listed.map((profile) => {
+    // Every engine the ceiling allows, not the picker's list: an ACP engine the picker leaves out because it is not
+    // installed, or because the broker cannot be asked, is one whose images check is action_needed or unknown here.
+    // So an empty list means the ceiling allows none.
+    const models = await this.modelStates(orgId, allowed);
+    const engines: SetupReadings['engines'] = allowed.map((profile) => {
       const ref = engineRef(profile.engine);
       const modes = broker?.modes ?? null;
       const unavailable = broker?.unavailable ?? null;

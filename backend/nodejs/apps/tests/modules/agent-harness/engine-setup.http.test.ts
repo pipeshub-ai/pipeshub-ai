@@ -285,6 +285,11 @@ describe('ENGINE-SETUP: the operator readiness route and its CLI', () => {
   it('ESR-4: a usage mistake exits 2; no credential, an app that does not answer or refuses exits 3', async () => {
     expect((await cli(['--org'], toRoute)).code).to.equal(EXIT.usage);
     expect((await cli(['--bogus'], toRoute)).code).to.equal(EXIT.usage);
+    expect(
+      (await cli(['--org', '--json'], toRoute)).code,
+      'a flag is not an org id',
+    ).to.equal(EXIT.usage);
+    expect((await cli(['--org', '-x'], toRoute)).code).to.equal(EXIT.usage);
     expect((await cli([], toRoute, async () => null)).code).to.equal(
       EXIT.unreachable,
     );
@@ -313,6 +318,34 @@ describe('ENGINE-SETUP: the operator readiness route and its CLI', () => {
     );
     expect(unauthorized.code).to.equal(EXIT.unreachable);
     expect(unauthorized.err).to.contain('HTTP 401');
+  });
+
+  it('ESR-6: a configuration store that does not answer exits 3 within the bound, not after its hour of retries', async () => {
+    const started = Date.now();
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await run([], {
+      credential: () => new Promise<string | null>(() => undefined),
+      fetchImpl: toRoute,
+      env: {},
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      credentialTimeoutMs: 50,
+    });
+    expect(code).to.equal(EXIT.unreachable);
+    expect(Date.now() - started).to.be.lessThan(2_000);
+    expect(err.join('\n')).to.contain('configuration store');
+  });
+
+  it('ESR-7: a real org id is still taken after --org', () => {
+    expect(
+      parseArgs(['--org', '665f1c2ab4e8a9d3c1f0e7a2', '--json']),
+    ).to.deep.equal({
+      orgId: '665f1c2ab4e8a9d3c1f0e7a2',
+      json: true,
+      fresh: true,
+    });
+    expect(parseArgs(['--org', 'org_1-a'])?.orgId).to.equal('org_1-a');
   });
 
   it('ESR-5: asks fresh by default, on loopback unless the listener has its own address', () => {
