@@ -1997,12 +1997,9 @@ class TestUserAddedConnectorLink:
         c = _connector(link=link)
         svc = _link_service({"c1": c})
         svc.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=[True, answer])
-        loop = asyncio.get_running_loop()
-        began = loop.time()
         with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40):
             assert await svc._link_connector("c1") is True
-        # wall-clock-ok: stopped 10 ms in; without the stop the pass waits out the 5 s rewrite
-        assert loop.time() - began < 1      # stopped at the refused rewrite, 10 ms in
+        # Not a time: a pass that was not stopped would have let ``link`` finish, and it is ``link`` being cancelled that sets this.
         assert stopped.is_set() and svc.graph_provider.batch_upsert_nodes.await_count == 2
 
     @pytest.mark.asyncio
@@ -2028,13 +2025,21 @@ class TestUserAddedConnectorLink:
         c = _connector(link=link)
         svc = _link_service({"c1": c})
         svc.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=write)
-        loop = asyncio.get_running_loop()
-        began = loop.time()
-        with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40):
+        deadlines: list[float] = []
+        real_wait_for = asyncio.wait_for
+
+        async def spy(awaitable: object, timeout: float | None = None) -> object:
+            deadlines.append(timeout)  # the write's own deadline, read from the call: no clock decides this
+            return await real_wait_for(awaitable, timeout)  # type: ignore[arg-type]
+
+        with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40), patch.object(asyncio, "wait_for", spy):
             assert await svc._link_connector("c1") is True
-        assert stopped.is_set() and len(written) == 1       # cancelled at the rewrite's deadline; the stalled rewrite never landed
-        # wall-clock-ok: a watchdog: without the deadline the pass waits out the 5 s rewrite
-        assert loop.time() - began < 1      # a watchdog only: without the deadline the pass waits out the 5 s rewrite
+        # Cancelled at the rewrite's deadline, so the stalled rewrite never landed: without the deadline the pass waits the 5 s out and the
+        # rewrite lands (a second write), whatever the speed of the host.
+        assert stopped.is_set() and len(written) == 1
+        # And the deadline is a quarter of the mark's TTL (40 ms), so the stop comes before the mark held expires: a deadline as long as
+        # the TTL would also cancel this 5 s rewrite, after the mark it replaces had already gone.
+        assert deadlines and all(0 < d <= 0.040 / 4 for d in deadlines), deadlines
 
     @pytest.mark.asyncio
     async def test_a_pass_that_fails_partway_writes_nothing_after_it(self, no_debounce: None) -> None:

@@ -812,9 +812,24 @@ class KhListingMixin(PgBase):
             if len(kids) >= bound and cut is not None:      # the last row read may be partial, the ones after it unread
                 cut |= set(rest[rest.index(kids[-1]["parent"]) if kids else 0:])
         ok, left = self._kh_class_split(kids, sets, gset)
-        for i in range(0, len(left), ADMIT_CHUNK):
-            ok |= {r["id"] for r in await access_sql.accessible_rows(tx, org, [r["id"] for r in left[i:i + ADMIT_CHUNK]], [], access)}
+        # A row's arrow is on once one child it may open is no placeholder (``_kh_lists``): the check is asked first about one such child of each row the classes did not
+        # light, then about the rest of the sample of the rows still unlit only. Asked about every child of the sample, it read ARROW_CHILDREN children a row, nearly all of
+        # them readable (at 10M records, 10,000 children a page of a connector with more classes than a page evaluates, about 900 ms of the walk).
+        lit = lists | {k["parent"] for k in kids if k["id"] in ok and not k["placeholder"]}
+        first = list({k["parent"]: k["id"] for k in reversed(left) if k["parent"] not in lit and not k["placeholder"]}.values())
+        ok |= await self._kh_check_ids(tx, org, first, access)
+        lit |= {k["parent"] for k in left if k["id"] in ok and not k["placeholder"]}
+        asked = set(first)
+        ok |= await self._kh_check_ids(tx, org, list(dict.fromkeys(k["id"] for k in left if k["parent"] not in lit and k["id"] not in asked)), access)
         return lists, kids, ok, held
+
+    @staticmethod
+    async def _kh_check_ids(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> set[str]:
+        """The ids of ``ids`` the access check admits, ADMIT_CHUNK at a time, in the caller's unit."""
+        ok: set[str] = set()
+        for i in range(0, len(ids), ADMIT_CHUNK):
+            ok |= {r["id"] for r in await access_sql.accessible_rows(tx, org, ids[i:i + ADMIT_CHUNK], [], access)}
+        return ok
 
     async def _kh_lists(self, read: tuple[set[int], list[Any], set[str], set[int]], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str,
                         transaction: str | None, tops: Callable[[list[Any]], Awaitable[set[int]]] | None = None, budget: LeadBudget | None = None, *,

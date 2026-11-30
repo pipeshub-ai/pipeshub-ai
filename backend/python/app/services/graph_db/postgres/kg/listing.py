@@ -256,9 +256,27 @@ def own_grant(a: str, granted: str, *, by_sk: bool) -> str:
 def count_sql(where: str, plain: str, own: str, granted: str, unvouched: str, keys: str | None = None, *, by_sk: bool = False) -> str:
     """The rows kg admits, by type, each branch stopping at ``$3`` (the cap): a row whose class a clause of the viewer's grants meets with no grant of the row's own, or one that needs it and the row is granted.
     ``keys``: a scope's sks, its rows read by their keys (:func:`keyed_rows`)."""
-    rows = f"{keyed_rows(keys)} WHERE r.app_sk = $2" if keys is not None else "kg.records r WHERE r.org_id = $1 AND r.app_sk = $2"
-    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM {rows} AND {LIVE}{where} AND {DECIDED} "
-            f"AND NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND {own_grant('r', granted, by_sk=by_sk)})) LIMIT $3) t GROUP BY t.kind, t.folder")
+    admits = f"NOT r.class_id = ANY({unvouched}::bigint[]) AND (r.class_id = ANY({plain}::bigint[]) OR (r.class_id = ANY({own}::bigint[]) AND {own_grant('r', granted, by_sk=by_sk)}))"
+    if keys is not None:
+        return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM (SELECT r.kind, r.folder FROM {keyed_rows(keys)} WHERE r.app_sk = $2 AND {LIVE}{where} "
+                f"AND {DECIDED} AND {admits} LIMIT $3) t GROUP BY t.kind, t.folder")
+    # Rows of a class met with no grant of the row's own: a range of records_list_class per class (in its order, so the plan is that index). Rows of a class that needs
+    # the row's own grant: the viewer's grants, each by its key (such a class, @self alone, can hold most of a connector). In the connector's order, a count of a viewer
+    # who reads a small share of it scanned most of it before the cap (at 2.5M records, 250,000 rows for 10,000 counted).
+    cond = f"r.app_sk = $2 AND {LIVE}{where} AND {DECIDED} AND NOT r.class_id = ANY({unvouched}::bigint[])"
+    # each grant a seek of its key (the first row at or after it in the unique index, kept when it is the key: as read.BY_ID), the conditions on the row after it
+    if by_sk:
+        seek = ("SELECT DISTINCT g.sk FROM unnest({granted}::bigint[]) AS g(sk)) g CROSS JOIN LATERAL (SELECT * FROM (SELECT * FROM kg.records k "
+                "WHERE k.org_id = $1 AND k.sk >= g.sk ORDER BY k.sk LIMIT 1) s WHERE s.sk = g.sk OFFSET 0) r").format(granted=granted)
+    else:
+        seek = ("SELECT DISTINCT g.id, c.coll FROM unnest({granted}::text[]) AS g(id) CROSS JOIN unnest('{{2,3}}'::smallint[]) AS c(coll)) g CROSS JOIN LATERAL ("
+                "SELECT * FROM (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.coll = g.coll AND k.id >= g.id ORDER BY k.id LIMIT 1) s WHERE s.id = g.id OFFSET 0) r"
+                ).format(granted=granted)
+    return (f"/* pipeshub:kg.listing_count */ SELECT t.kind, t.folder, count(*) AS n FROM ("
+            f"(SELECT r.kind, r.folder FROM (SELECT DISTINCT c.id FROM unnest({plain}::bigint[]) AS c(id)) c CROSS JOIN LATERAL ("
+            f"SELECT r.kind, r.folder FROM kg.records r WHERE r.org_id = $1 AND r.class_id = c.id AND {cond} ORDER BY r.sk LIMIT $3) r LIMIT $3) "
+            f"UNION ALL (SELECT r.kind, r.folder FROM ({seek} WHERE {cond} AND r.class_id = ANY({own}::bigint[]) LIMIT $3) "
+            "LIMIT $3) t GROUP BY t.kind, t.folder")
 
 
 def class_admit(alias: str, p: Params, viewer: dict[str, Any], *, raw: bool = False) -> str:

@@ -3374,6 +3374,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Consistent answers with semantic caching",
+        "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person is allowed to see."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3800,7 +3804,8 @@
             "time_limit": "Reached its time limit; the next sync carries on",
             "stalled": "The site stopped answering; the next sync carries on",
             "rate_limited": "The site kept asking for fewer requests; the next sync carries on",
-            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again"
+            "start_not_recorded": "The sync could not save its start, so it did not run; the next sync tries again",
+            "graph_busy": "The database was too busy to save every item; the next sync tries again"
           },
           "pagesSaved": "{{count}} pages saved",
           "failed": "{{count}} pages failed",
