@@ -8,11 +8,12 @@ fields of different tools stay apart.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from difflib import get_close_matches
 from typing import TYPE_CHECKING
 
-from app.modules.record_index.catalog import MAX_MATCHES, AttributeMatch, CatalogCache
+from app.modules.record_index.catalog import MAX_MATCHES, AttributeMatch, CatalogCache, closest_by_spelling
 from app.modules.record_index.packs import pack_registry
 from app.modules.record_index.stores import ConfigCatalogStore
 from app.modules.retrieval.record_fields import FIELDS
@@ -78,7 +79,9 @@ async def describe_attributes(
             lines += [_match_line(m, app_names) for m in matches]
             continue
         lines.append(not_declared_line(name))
-        closest = catalog.closest(name, readable, limit=MAX_MATCHES)
+        # Comparing spellings over a catalog of thousands takes a while, so it runs off the event loop, over a list
+        # taken here: another request may add to the cached catalog meanwhile.
+        closest = await asyncio.to_thread(closest_by_spelling, name, catalog.visible(readable), limit=MAX_MATCHES)
         if not closest:
             lines.append(f'No attribute named like "{name}" in the sources you can open.')
             continue

@@ -132,3 +132,40 @@ def test_the_cache_reads_the_store_once_within_its_lifetime() -> None:
         assert calls == 2
 
     asyncio.run(run())
+
+
+def _closest_by_full_ratio(text: str, definitions: list[AttributeDefinition], limit: int) -> list[tuple[str, float]]:
+    """``closest_by_spelling`` as it was, every name scored in full: what the cheap bounds must still find."""
+    from difflib import SequenceMatcher
+
+    phrase = " ".join(cat._tokens(text))
+    scored = []
+    for d in definitions:
+        best = max(SequenceMatcher(None, phrase, " ".join(cat._tokens(name))).ratio() for name in (d.label, *d.aliases))
+        if best >= cat.CLOSEST_CUTOFF:
+            scored.append((d, best))
+    scored.sort(key=lambda m: (-m[1], m[0].label.lower(), m[0].key))
+    return [(d.key, s) for d, s in scored[:limit]]
+
+
+@pytest.mark.parametrize("text", ["alpah bravo", "budjet quarter", "severty", "region levle 12", "zzz", "cost"])
+def test_the_closest_spellings_are_the_ones_a_full_comparison_finds(text: str) -> None:
+    definitions = _five_thousand()[:600] + [_definition("jira-1", "cf", "Budget", aliases=("Quarter budget",))]
+    found = [(m.definition.key, m.score) for m in cat.closest_by_spelling(text, definitions, limit=cat.MAX_MATCHES)]
+    assert found == _closest_by_full_ratio(text, definitions, cat.MAX_MATCHES)
+
+
+def test_names_that_cannot_reach_the_cutoff_are_never_scored_in_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The full comparison is the costly part; a name whose cheap upper bound is below the cutoff cannot match.
+    full = 0
+    real = cat.SequenceMatcher.ratio
+
+    def counted(self: object) -> float:
+        nonlocal full
+        full += 1
+        return real(self)
+
+    monkeypatch.setattr(cat.SequenceMatcher, "ratio", counted)
+    definitions = _five_thousand()
+    cat.closest_by_spelling("severty", definitions, limit=cat.MAX_MATCHES)
+    assert full < len(definitions) // 10

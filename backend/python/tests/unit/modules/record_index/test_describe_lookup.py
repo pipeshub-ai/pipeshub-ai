@@ -205,3 +205,22 @@ def test_a_checkpoint_that_cannot_be_read_raises_rather_than_restarting_the_back
     with pytest.raises(ConnectionError):
         asyncio.run(store.load("org", "jira-1"))
     assert asyncio.run(ConfigCheckpointStore(_Config()).load("org", "jira-1")) == {}  # type: ignore[arg-type]
+
+
+def test_a_misspelt_name_is_matched_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from app.modules.record_index import catalog
+
+    on_loop: list[bool] = []
+    real = catalog.closest_by_spelling
+
+    def watched(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(catalog, "closest_by_spelling", watched)
+    monkeypatch.setattr(lookup, "closest_by_spelling", watched, raising=False)
+    lines = asyncio.run(lookup.describe_attributes(_config(), "org", ["jira-1"], ["Story pionts"], {}))
+    assert on_loop == [False]
+    assert any("Closest attributes" in line for line in lines)

@@ -176,8 +176,15 @@ def closest_by_spelling(text: str, definitions: Iterable[AttributeDefinition], *
     if not phrase:
         return []
     scored: list[AttributeMatch] = []
+    matcher = SequenceMatcher(None, phrase)
     for d in definitions:
-        best = max(SequenceMatcher(None, phrase, " ".join(_tokens(name))).ratio() for name in (d.label, *d.aliases))
+        best = 0.0
+        for name in (d.label, *d.aliases):
+            matcher.set_seq2(" ".join(_tokens(name)))
+            # Both quick ratios bound the full one from above, so a name either can put below the cutoff cannot
+            # match: only the few left are compared in full, and the answer is the same.
+            if matcher.real_quick_ratio() >= CLOSEST_CUTOFF and matcher.quick_ratio() >= CLOSEST_CUTOFF:
+                best = max(best, matcher.ratio())
         if best >= CLOSEST_CUTOFF:
             scored.append(AttributeMatch(d, best))
     scored.sort(key=lambda m: (-m.score, m.definition.label.lower(), m.definition.key))

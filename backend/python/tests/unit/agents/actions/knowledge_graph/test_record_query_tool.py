@@ -15,6 +15,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
 
@@ -118,6 +119,32 @@ async def test_a_stopped_scan_labels_every_aggregate_and_group_approximate(engin
     assert len(figures) == 4
     assert all("approximate" in line for line in figures), figures
     assert "exact" not in text.replace("(approximate", "")
+
+
+class _Shown(LabelLedger):
+    """A ledger that only keeps the records a writer put in front of the model."""
+
+    labels = True
+
+    def __init__(self) -> None:
+        self.records: set[str] = set()
+
+    def shown(self, *, records=(), vrids=(), nodes=(), call_id=None) -> None:
+        self.records.update(records)
+
+
+async def test_every_record_a_total_or_group_counts_is_in_the_answers_label(engine: AsyncMock) -> None:
+    # A sum or a group over records the answer never lists still tells what those records hold.
+    engine.return_value = RecordQueryResult(
+        total=3, value=60.0, groups=[Group(key="a", label="Ann", count=3, value=60.0)],
+        matched_ids=frozenset({"r1", "r2", "r3"}),
+    )
+    ledger = _Shown()
+    with bind_ledger(ledger):
+        ok, _ = await op.execute_find_records(
+            _state(), aggregate={"op": "sum", "field": "amount"}, group_by={"person_role": "owner"}, limit=0,
+        )
+    assert ok and ledger.records == {"r1", "r2", "r3"}
 
 
 async def test_a_complete_scan_labels_every_aggregate_and_group_exact(engine: AsyncMock) -> None:

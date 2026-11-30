@@ -35,6 +35,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
 from app.agents.actions.knowledge_graph.views import _short
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.core.org_context import spawn_in_request
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.coref import names_one_organization
 from app.modules.named_entities.domain.kinds import (
@@ -312,6 +313,8 @@ async def _render(
     if policy.search_by_entities:
         hint += '; knowledgegraph__search_by_entities(mentions=[...], match="all") lists the records naming both'
     lines.append(hint + ".")
+    # The names and counts come from every readable record that mentions the entity.
+    note_shown(records=[str(r.get("_key") or r.get("id")) for r in readable.records if r.get("_key") or r.get("id")])
     # So a follow-up find_records_by_entity or search(entity_ids=...) knows these ids.
     remember_entities(state, [{"entityId": e, "entityType": NAMED_ENTITY_TYPE, "name": spelled[e]} for e in ranked])
     remember_record_ids(state, examples, names={r: by_key[r].get("recordName") or "" for r in examples})
