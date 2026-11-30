@@ -224,6 +224,8 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.utils import (
+    WAITING_SINCE_FIELD,
+    waiting_marked,
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
     AGENT_GATES_FIELD,
@@ -1045,10 +1047,11 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 # already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
-# {name: (fields, sparse)}. The deferral and upload indexes are sparse: a record is in them only while it carries the flag (a null or absent attribute is
-# left out), so every other record's writes cost them nothing.
+# {name: (fields, sparse)}. All three are sparse: a record is in one only while it carries its key (a null or absent attribute is left out): the waiting
+# marker (``waitingSince``, kept by the provider while the status is QUEUED or NOT_STARTED), the pending-wait flag, the re-sendable-upload flag. Every
+# other record's writes cost them nothing.
 _WAITING_SPLIT_INDEXES = {
-    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "queuedAtTimestamp", "_key"], False),
+    "records_waiting_due": (["orgId", "connectorId", "indexingStatus", "waitingSince", "_key"], True),
     "records_waiting_deferral": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], True),
     "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
 }
@@ -3399,7 +3402,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 UPDATE doc WITH @fields IN @@collection
                 RETURN 1
             """,
-            {"@collection": CollectionNames.RECORDS.value, "keys": unique_ids, "fields": dict(fields)},
+            {"@collection": CollectionNames.RECORDS.value, "keys": unique_ids, "fields": dict(waiting_marked(CollectionNames.RECORDS.value, fields))},
         )
         return len(rows or [])
 
@@ -4395,7 +4398,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return True
 
             # Translate nodes from generic format to ArangoDB format
-            arango_nodes = self._translate_nodes_to_arango(nodes)
+            arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
 
             if collection != CollectionNames.RECORDS.value:
                 result = await self.http_client.batch_insert_documents(
@@ -4437,6 +4440,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
     async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
         """batch_upsert_nodes on ``records``."""
         try:
+            arango_nodes = [waiting_marked(CollectionNames.RECORDS.value, n) for n in arango_nodes]
             if record_created_at_insert_only():
                 await self._upsert_record_base_docs(arango_nodes, transaction)
                 return True
@@ -4469,6 +4473,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         if not docs:
             return
+        docs = [waiting_marked(CollectionNames.RECORDS.value, d) for d in docs]
         remaining = docs
         promoting = [d for d in docs if d["_key"] in promotes]
         if promoting:
@@ -4507,7 +4512,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         merge into the stored document), and AQL modifies a collection once per
         query, so the releases go through the same INSERT.
         """
-        docs = self._translate_nodes_to_arango(nodes)
+        docs = [waiting_marked(CollectionNames.RECORDS.value, d) for d in self._translate_nodes_to_arango(nodes)]
         await self.execute_query(
             """
             LET releases = (
@@ -4621,6 +4626,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             bool: True if successful
         """
         try:
+            updates = waiting_marked(collection, updates)
             if collection == CollectionNames.RECORDS.value and _scope_changed_keys([{**updates, "_key": key}]):
                 # one statement: the record, and its code file's copy of its scope
                 done = await self.http_client.execute_aql(f"""
@@ -4679,7 +4685,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return await self.update_node_fields_if_match(key, collection, updates, expected, transaction)
         if any(snapshot.get(name) != value for name, value in expected.items()):
             return False
-        return await self.http_client.patch_document_if_match(collection, key, updates, revision, txn_id=transaction)
+        return await self.http_client.patch_document_if_match(collection, key, waiting_marked(collection, updates), revision, txn_id=transaction)
 
     async def update_node_if_match(
         self,
@@ -4696,7 +4702,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         `match_value` and `expected` holds. FILTER + REPLACE is one AQL statement
         so a concurrent overwrite cannot sneak in between the check and the write."""
         try:
-            arango_node = self._translate_node_to_arango(node)
+            arango_node = waiting_marked(collection, self._translate_node_to_arango(node))
             arango_node["_key"] = key
             bind_vars: dict[str, Any] = {
                 "@collection": collection,
@@ -4744,7 +4750,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return True
 
             # Translate nodes from generic format to ArangoDB format
-            arango_nodes = self._translate_nodes_to_arango(nodes)
+            arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
 
             # Build AQL query for batch UPDATE (not UPSERT)
             # Missing documents are skipped by the FILTER (reported as False below).
@@ -7515,7 +7521,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise ValueError("update_node_fields_if_match needs an expectation")
         if clock_at_most is not None and transaction is not None:
             raise ValueError("update_node_fields_if_match: clock_at_most is checked in a transaction of its own on ArangoDB, not in the caller's")
-        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(updates)}
+        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates))}
         filters = []
         for i, (name, value) in enumerate(expected.items()):
             bind_vars[f"f{i}"] = name
@@ -7623,7 +7629,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         """
         check_conditions(conditions)
         filters, condition_vars = self._condition_filters(conditions)
-        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(updates), **condition_vars}
+        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates)), **condition_vars}
         options = " OPTIONS { mergeObjects: false, keepNull: false }" if replace_objects else ""
         newline = "\n                "
         if unset:
@@ -7704,7 +7710,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 raise ValueError("update_nodes_fields_if_match needs an expectation per row")
             params.append({
                 "key": key,
-                "updates": dict(updates),
+                "updates": dict(waiting_marked(collection, updates)),
                 "fields": list(expected),
                 "values": list(expected.values()),
             })
@@ -18753,6 +18759,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         if not restores:
             return []
         items, reclaims = restore_items(restores, connector_id)
+        items = [{**item, "set": waiting_marked(CollectionNames.RECORDS.value, item["set"])} for item in items]
         # keepNull false drops the cleared fields instead of storing nulls.
         cleared = {"isDeleted": False, **dict.fromkeys(TRASH_STATE_FIELDS)}
         # The same checks and writes as Neo4j's single statement, so both backends

@@ -267,6 +267,7 @@ def aql_parts(
             f"(_open ? {{ firstQueuedAt: _fill, indexingAttempts: BIT_OR((IS_NUMBER({d}.indexingAttempts) ? {d}.indexingAttempts : 0) + 1, 0) }}"
             f" : {{ firstQueuedAt: _start, indexingAttempts: 1 }})"
         )
+        patch = f"MERGE({patch}, {{ waitingSince: null }})"        # the attempt's status is IN_PROGRESS: the record has left the waiting set
         if rev is not None:
             patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ pageCount: null }} : {{}})"
         return lets, patch
@@ -276,7 +277,9 @@ def aql_parts(
         return "", "{ firstQueuedAt: null }"
     if kind is WriteKind.STATUS_VAR:
         patch = (
-            f"({status} IN {_q(_QUEUE_STATUSES)} ? MERGE({queue}, {{ queuedAtTimestamp: {now} }}) : ({status} == '{_FAILED}' ? {{ failedAt: {now} }} : {{}}))"
+            # waitingSince is the key of the sweep's sparse index on ArangoDB: the queue time while the record waits, null once it has left
+            f"({status} IN {_q(_QUEUE_STATUSES)} ? MERGE({queue}, {{ queuedAtTimestamp: {now}, waitingSince: {now} }}) : "
+            f"({status} == '{_FAILED}' ? {{ failedAt: {now}, waitingSince: null }} : {{ waitingSince: null }}))"
         )
         return lets, patch
     raise ValueError(f"unknown write kind {kind!r}")

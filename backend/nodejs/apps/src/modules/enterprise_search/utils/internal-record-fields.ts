@@ -9,6 +9,7 @@
  */
 export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'deferralPending',
+  'waitingSince',
   'strandRepublish',
   'deletedAtTimestamp',
   'deleteSource',

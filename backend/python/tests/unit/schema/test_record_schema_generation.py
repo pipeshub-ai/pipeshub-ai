@@ -36,6 +36,7 @@ PINNED = {
     8: "38cb8cba9a68b08cd185a0e5384b2f785d564d87d4975ceb30b208614f957b7b",  # + CLOUDFLARE R2 connectorName
     9: "eea21e16acad8d9b84cbe912b9c2d9fb1e7919bfc4739b33685ce402f1ddef82",  # + editionFields, chat-attachment uploader fields
     10: "391b9ce6a03c123e1468000d0a59ae6656b30ac49ac67cffefc990a4444d9325",  # + deferralPending, strandRepublish
+    11: "3bcccd0f6e4daaac2ce40006906aa450e419ad0a86f156e646bcd80faa549c4e",  # + waitingSince
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

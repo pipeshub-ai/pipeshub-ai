@@ -173,6 +173,91 @@ async def test_every_provider_write_that_puts_a_record_in_line_sets_the_clock_th
             assert isinstance(doc.get("queuedAtTimestamp"), (int, float)) and doc["queuedAtTimestamp"] >= before, (name, doc.get("queuedAtTimestamp"))
 
 
+async def _entering(p, org: str, writer: str, key: str, c: str, status: str) -> None:  # noqa: ANN001
+    """One provider write of ``status`` on the record ``key`` of connector ``c``, by the entry point ``writer`` names."""
+    if writer == "update_node":
+        assert await p.update_node(key, RECORDS, {"indexingStatus": status})
+    elif writer == "batch_update_nodes":
+        assert await p.batch_update_nodes([{"id": key, "indexingStatus": status}], RECORDS)
+    elif writer == "batch_upsert_nodes":
+        assert await p.batch_upsert_nodes([{**record_doc(key, org, c, status), "_key": key}], RECORDS)
+    elif writer == "update_node_fields_if_match":
+        assert await p.update_node_fields_if_match(key, RECORDS, {"indexingStatus": status}, {"orgId": org})
+    elif writer == "update_nodes_fields_if_match":
+        assert await p.update_nodes_fields_if_match(RECORDS, [(key, {"indexingStatus": status}, {"orgId": org})]) == [key]
+    elif writer == "update_node_if_match":
+        assert await p.update_node_if_match(key, RECORDS, {**record_doc(key, org, c, status), "contentRev": "rev1"}, "orgId", org)
+    elif writer == "update_node_fields_if":
+        from app.services.graph_db.conditions import Cond
+
+        assert await p.update_node_fields_if(key, RECORDS, {"indexingStatus": status}, [Cond("orgId", "eq", org)])
+    elif writer == "compare_and_set_record_fields":
+        assert await p.compare_and_set_record_fields([key], "rev1", {"indexingStatus": status}) == [key]
+    elif writer == "update_record_fields_for_ids":
+        assert await p.update_record_fields_for_ids([key], {"indexingStatus": status}) == 1
+    elif writer == "update_indexing_status_for_record_ids":
+        await p.update_indexing_status_for_record_ids([key], status)
+    elif writer == "compare_and_set_indexing_status":
+        current = (await p.get_document(key, RECORDS))["indexingStatus"]
+        assert await p.compare_and_set_indexing_status([key], current, status) == [key]
+    elif writer == "reset_indexing_status_for_connector":
+        await p.reset_indexing_status_for_connector(c, status)
+    elif writer == "write_attempt_start":
+        assert status == ProgressStatus.IN_PROGRESS.value
+        assert await p.write_attempt_start(key, {"indexingStatus": status})
+    else:
+        raise AssertionError(writer)
+
+
+# Every provider entry point that can write a record's status. The sweep's due index holds a record only while it carries the waiting marker, so each
+# must set it when the status written is a waiting one and remove it for any other: a record that waits without the marker is never found by the due seek.
+MARKER_WRITERS = [
+    "update_node", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match", "update_nodes_fields_if_match",
+    "update_record_fields_for_ids", "update_indexing_status_for_record_ids", "compare_and_set_indexing_status", "reset_indexing_status_for_connector",
+    "update_node_if_match", "update_node_fields_if", "compare_and_set_record_fields",
+]
+
+
+@pytest.mark.parametrize("writer", MARKER_WRITERS)
+async def test_a_status_write_keeps_the_waiting_marker_exactly_while_the_record_waits(world: World, writer: str) -> None:  # noqa: F811
+    c = world.connector("marker")
+    key = world.key("marked")
+    await world.seed([record_doc(key, world.org, c, COMPLETED, contentRev="rev1")])
+    p = world.provider
+    with for_org(world.org, job="test"):
+        assert await world.waiting_marked(key) in (False, None)
+        await _entering(p, world.org, writer, key, c, QUEUED)
+        assert await world.waiting_marked(key) in (True, None), f"{writer}: QUEUED set no marker"
+        await _entering(p, world.org, writer, key, c, COMPLETED) if writer != "reset_indexing_status_for_connector" else await p.update_node(key, RECORDS, {"indexingStatus": COMPLETED})
+        assert await world.waiting_marked(key) in (False, None), f"{writer}: COMPLETED left the marker"
+        await _entering(p, world.org, writer, key, c, NOT_STARTED)
+        assert await world.waiting_marked(key) in (True, None), f"{writer}: NOT_STARTED set no marker"
+
+
+async def test_a_record_taken_for_an_attempt_leaves_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("marker")
+    key = world.key("attempt")
+    await world.seed([record_doc(key, world.org, c, QUEUED)])
+    with for_org(world.org, job="test"):
+        await world.provider.update_node(key, RECORDS, {"indexingStatus": QUEUED})            # marks a record seeded without the write path
+        assert await world.waiting_marked(key) in (True, None)
+        await _entering(world.provider, world.org, "write_attempt_start", key, c, ProgressStatus.IN_PROGRESS.value)
+        assert await world.waiting_marked(key) in (False, None)
+
+
+async def test_a_record_restored_from_the_trash_into_a_waiting_status_carries_the_waiting_marker(world: World) -> None:  # noqa: F811
+    c = world.connector("restore")
+    key = world.key("restored")
+    await world.seed([record_doc(key, world.org, c, COMPLETED, isDeleted=True, deleteBatchId="b1")])
+    with for_org(world.org, job="test"):
+        assert await world.waiting_marked(key) in (False, None)
+        restored = await world.provider.restore_records(
+            [{"id": key, "set": {"indexingStatus": NOT_STARTED, "queuedAtTimestamp": int(time.time() * 1000)}}], "b1", connector_id=c
+        )
+        assert restored == [key]
+        assert await world.waiting_marked(key) in (True, None)
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""

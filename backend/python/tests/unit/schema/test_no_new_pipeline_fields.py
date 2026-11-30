@@ -31,7 +31,7 @@ STAGE_STATE_PROPERTIES = frozenset({
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
 RECORD_PROPERTIES = frozenset({
-    "deferralPending", "strandRepublish",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
+    "deferralPending", "strandRepublish", "waitingSince",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
     "accessRule", "connectorId", "connectorName", "contentRev", "createdAtTimestamp", "definition",
     "deleteBatchId", "deleteSource", "deletedAtTimestamp", "deletedByUserId", "duplicateReconcileAttempts",

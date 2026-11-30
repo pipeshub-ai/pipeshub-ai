@@ -80,6 +80,18 @@ class World:
                 with for_org(org, job="test"):
                     assert await p.batch_upsert_nodes([{**d, "_key": d["id"]} for d in docs if d["orgId"] == org], RECORDS)
 
+    async def waiting_marked(self, key: str) -> bool | None:
+        """Whether the record carries the marker the sweep's due index is keyed on: the label ``RecordWaiting`` on Neo4j, a numeric ``waitingSince`` on
+        ArangoDB. PostgreSQL has no marker (its partial index is defined by the status itself): None."""
+        p = self.provider
+        if self.store == "neo4j":
+            rows = await p.client.execute_query("MATCH (n:Record:RecordWaiting {id: $k}) RETURN count(n) AS c", parameters={"k": key})
+            return bool(rows[0]["c"])
+        if self.store == "arango":
+            rows = await p.http_client.execute_aql("RETURN DOCUMENT(@@c, @k).waitingSince", {"@c": RECORDS, "k": key})
+            return isinstance(rows[0], (int, float)) and not isinstance(rows[0], bool)
+        return None
+
     async def set_status(self, org: str, keys: list[str], status: str, **fields: Any) -> None:  # noqa: ANN401
         """Move records to ``status`` (the write a consumer or a connector makes)."""
         patch = {"indexingStatus": status, **fields}

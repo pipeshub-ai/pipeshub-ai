@@ -179,7 +179,7 @@ async def test_the_split_waiting_indexes_exist_on_arango(arango_store: World) ->
 
 
 async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_accept_the_two_flags_when_this_release_starts(arango_store: World) -> None:
-    """The flags are in the stored record schema only from the generation that adds them (10). A database that holds generation 9, the release
+    """The flags and the waiting marker are in the stored record schema only from the generations that add them (10, 11). A database that holds generation 9, the release
     before, is widened when a process of this release starts, because its generation is higher: a process applies its schema only while the live
     generation is lower, so without the bump every deferral, push and restore write would be refused (the rule is closed to unknown fields)."""
     import copy
@@ -192,7 +192,7 @@ async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_acc
     client = store.provider.http_client
     session = await client._get_session()
     previous = copy.deepcopy(record_schema)
-    for name in ("deferralPending", "strandRepublish"):
+    for name in ("deferralPending", "strandRepublish", "waitingSince"):
         previous["rule"]["properties"].pop(name)
     previous["rule"]["$comment"] = f"pipeshub-record-schema gen={previous_generation}"
     props_url = f"{client.base_url}/_db/{client.database}/_api/collection/records/properties"
@@ -212,7 +212,7 @@ async def test_an_arango_that_holds_the_previous_record_schema_is_widened_to_acc
         assert "deferralPending" not in (await live_rule())["properties"]
         await store.provider.ensure_schema()                    # a process of this release starts
         rule = await live_rule()
-        assert {"deferralPending", "strandRepublish"} <= set(rule["properties"]) and rule["$comment"].endswith(f"gen={RECORD_SCHEMA_GENERATION}")
+        assert {"deferralPending", "strandRepublish", "waitingSince"} <= set(rule["properties"]) and rule["$comment"].endswith(f"gen={RECORD_SCHEMA_GENERATION}")
         with for_org(store.org, job="test"):
             for patch in ({"retryNotBefore": 123, "deferralPending": True}, {"strandRepublish": True}):
                 assert await store.provider.update_node(key, "records", patch)

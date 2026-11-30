@@ -664,9 +664,29 @@ def _cypher_kh_edge_order(v: str) -> str:
 _KH_STATE_INPUTS = frozenset({"name", "recordName", "groupName", "isDeleted", "hideChildren", "isPlaceholder", "mimeType", "recordType"})
 
 
+_WAITING_LABEL = "RecordWaiting"
+_WAITING_STATUSES_CYPHER = ", ".join(f"'{status}'" for status in WAITING_RECORD_STATUSES)
+
+
+def _cypher_waiting_state(v: str) -> str:
+    """Keep the label ``RecordWaiting`` on the Record ``v`` exactly while its ``indexingStatus`` is one the stranded-record sweep reads (QUEUED, NOT_STARTED),
+    derived from the node's own state after the write, so no writer has to say it. The sweep's due index is on that label: it holds only waiting records,
+    and a record that is not waiting costs it nothing."""
+    holds = f"({v}:Record AND {v}.indexingStatus IN [{_WAITING_STATUSES_CYPHER}])"
+    return (
+        f"FOREACH (_ IN CASE WHEN {holds} THEN [1] ELSE [] END | SET {v}:{_WAITING_LABEL})\n"
+        f"            FOREACH (_ IN CASE WHEN {holds} THEN [] ELSE [1] END | REMOVE {v}:{_WAITING_LABEL})"
+    )
+
+
 def _cypher_kh_state_for(v: str, label: str, keys: Iterable[str]) -> str:
-    """`_cypher_kh_node_state` for a write of ``keys`` to ``v``, a ``label`` node: empty when the write cannot change that state."""
-    return _cypher_kh_node_state(v) if label in _KH_STATE_LABELS and _KH_STATE_INPUTS.intersection(keys) else ""
+    """`_cypher_kh_node_state` for a write of ``keys`` to ``v``, a ``label`` node: empty when the write cannot change that state. A write of a
+    Record's ``indexingStatus`` also keeps its waiting label (`_cypher_waiting_state`)."""
+    if label in _KH_STATE_LABELS and _KH_STATE_INPUTS.intersection(keys):
+        return _cypher_kh_node_state(v)
+    if label == Neo4jLabel.RECORDS.value and "indexingStatus" in keys:
+        return _cypher_waiting_state(v)
+    return ""
 
 
 def _cypher_kh_node_state(v: str) -> str:
@@ -683,6 +703,7 @@ def _cypher_kh_node_state(v: str) -> str:
         lines.append(f"FOREACH (_ IN CASE WHEN {holds} THEN [1] ELSE [] END | SET {v}:{label})")
         lines.append(f"FOREACH (_ IN CASE WHEN {holds} THEN [] ELSE [1] END | REMOVE {v}:{label})")
     lines.append(_cypher_kh_edge_order(v))
+    lines.append(_cypher_waiting_state(v))
     return "\n            ".join(lines)
 
 
@@ -1734,12 +1755,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.id)"
         )
 
-        # COMPOSITES: the three kinds of waiting record the stranded-record sweep seeks apart, each in the order its seek reads. The status leads the
+        # COMPOSITES: the three kinds of waiting record the stranded-record sweep seeks apart, each in the order its seek reads. The due index is on the
+        # label that only a waiting record carries (`_cypher_waiting_state`), so a record that is not waiting costs it nothing. The status leads the
         # property that only a waiting record carries, so a seek reads waiting rows and no others. due: by queue time, for the age rule; deferral: the
         # records whose rate-limit wait is pending, by when it ends; upload: the uploads the sweep may re-send (restored, pushed).
         indexes.append(
-            "CREATE INDEX record_waiting_due IF NOT EXISTS "
-            "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.queuedAtTimestamp, n.id)"
+            f"CREATE INDEX record_waiting_due IF NOT EXISTS "
+            f"FOR (n:{_WAITING_LABEL}) ON (n.connectorId, n.indexingStatus, n.queuedAtTimestamp, n.id)"
         )
         indexes.append(
             "CREATE INDEX record_waiting_deferral IF NOT EXISTS "
@@ -17393,6 +17415,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 SET n.indexingStatus = $status, n += {run_patch}
                 {"SET n += $fields" if fields else ""}
                 {_cypher_kh_state_for("n", label, fields or {})}
+                {_cypher_waiting_state("n")}
                 """,
                 parameters={"ids": unique_ids, "status": status, "now": get_epoch_timestamp_in_ms(), **({"fields": dict(fields)} if fields else {})},
                 txn_id=None,
@@ -17497,6 +17520,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             {visibility_clause}
             {run_with}
             SET n.indexingStatus = $status{reason_clause}, n += {run_patch}
+            {_cypher_waiting_state("n")}
             """
             parameters: dict = {
                 "connector_id": connector_id,
@@ -17667,6 +17691,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE n.indexingStatus = $expected
             {run_with}
             SET n.indexingStatus = $new_status{queued_stamp}, n += {run_patch}
+            {_cypher_waiting_state("n")}
             RETURN n.id AS id
             """
             results = await self.client.execute_query(
@@ -17807,6 +17832,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             WHERE n.indexingStatus = $expected AND {cypher_live_record("n")}
             {run_with}
             SET n.indexingStatus = $to, n.reason = null{stamp}, n += {run_patch}
+            {_cypher_waiting_state("n")}
             RETURN n.id AS id
             """,
             parameters={

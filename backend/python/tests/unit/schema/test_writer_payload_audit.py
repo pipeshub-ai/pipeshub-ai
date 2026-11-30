@@ -735,7 +735,7 @@ def _cypher_writers() -> set[str]:
             if fn:
                 names.add(fn.name)
     # Schema bootstrap and the derived listing state are not data writes of a caller.
-    return {n for n in names if not n.startswith(("_generate_", "_cypher_kh_", "ensure_schema"))}
+    return {n for n in names if not n.startswith(("_generate_", "_cypher_kh_", "_cypher_waiting_", "ensure_schema"))}
 
 
 def test_every_cypher_writer_of_the_neo4j_provider_has_been_audited() -> None:

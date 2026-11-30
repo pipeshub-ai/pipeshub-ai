@@ -408,6 +408,9 @@ record_schema = {
             # True while a rate-limit wait is pending (set with retryNotBefore, removed when it is acted on), and on an upload the sweep may re-send
             # (restored or pushed): the keys of the sweep's two seeks.
             "deferralPending": {"type": ["boolean", "null"]},
+            # The queue time of a record while it waits (QUEUED, NOT_STARTED), null once it has left: derived by the provider from the status on
+            # every write that carries one; the key of the sweep's sparse index.
+            "waitingSince": {"type": ["number", "null"]},
             "strandRepublish": {"type": ["boolean", "null"]},
             "rateLimitedSince": {"type": ["number", "null"]},
             # A record handed back to the broker for a model provider's rate-limit wait: when its delayed message
@@ -551,7 +554,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 10
+RECORD_SCHEMA_GENERATION = 11
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

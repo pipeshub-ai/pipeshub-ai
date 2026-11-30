@@ -1,0 +1,81 @@
+"""The waiting marker the sweep's due index is keyed on is kept by the providers, on every write that can change a record's status.
+
+Neo4j keeps the label ``RecordWaiting`` in the statement of the write, from the node's own status (`_cypher_waiting_state`); ArangoDB keeps the field
+``waitingSince`` (`waiting_marked`, and the run rule's AQL for the status statements). A record that waits without the marker is never found by the due
+seek, and one that has left keeps costing the index, so this lists the write paths that carry it and fails when one is added, moved or loses it. The
+real-store behaviour of each is in ``tests/integration/graph_db/test_waiting_record_pages_real_backends.py``.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+
+from app.modules.indexing.record_diagnostics import WriteKind, aql_parts, cypher_parts
+from app.services.graph_db.common.utils import WAITING_SINCE_FIELD, waiting_marked
+
+pytestmark = pytest.mark.timeout(300)         # the first import of a provider module is slow on a loaded host
+
+PROVIDERS = Path(__file__).resolve().parents[4] / "app/services/graph_db"
+NEO4J = PROVIDERS / "neo4j/neo4j_provider.py"
+ARANGO = PROVIDERS / "arango/arango_http_provider.py"
+
+
+def _functions(path: Path) -> dict[str, str]:
+    source = path.read_text()
+    tree = ast.parse(source)
+    return {node.name: ast.get_source_segment(source, node) or "" for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)}
+
+
+def test_every_neo4j_statement_that_sets_a_records_status_keeps_the_waiting_label() -> None:
+    setters = {name for name, body in _functions(NEO4J).items() if re.search(r"SET n\.indexingStatus = \$", body)}
+    assert setters == {
+        "update_indexing_status_for_record_ids", "reset_indexing_status_for_connector", "compare_and_set_indexing_status", "transition_unsupported",
+    }, setters
+    missing = sorted(name for name in setters if "_cypher_waiting_state(" not in _functions(NEO4J)[name])
+    assert not missing, f"these set a record's status without keeping its waiting label: {missing}"
+
+
+def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_label_too() -> None:
+    from app.services.graph_db.neo4j.neo4j_provider import _cypher_kh_node_state, _cypher_kh_state_for, _cypher_waiting_state
+
+    assert "RecordWaiting" in _cypher_waiting_state("n") and _cypher_waiting_state("n") in _cypher_kh_node_state("n")
+    assert _cypher_kh_state_for("n", "Record", {"indexingStatus"}) == _cypher_waiting_state("n")      # a status write alone: the label, not the whole state
+    assert _cypher_kh_state_for("n", "Record", {"recordName"}) == _cypher_kh_node_state("n")
+    assert _cypher_kh_state_for("n", "Record", {"mimeType2"}) == ""
+    assert _cypher_kh_state_for("n", "File", {"indexingStatus"}) == ""
+
+
+ARANGO_MARKING = {
+    "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
+    "update_node_fields_if", "update_nodes_fields_if_match", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
+    "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs",
+}
+
+
+def test_the_arango_write_paths_that_take_a_status_mark_it_and_none_is_added_unmarked() -> None:
+    marking = {name for name, body in _functions(ARANGO).items() if "waiting_marked(" in body}
+    assert marking == ARANGO_MARKING, f"new {sorted(marking - ARANGO_MARKING)}, gone {sorted(ARANGO_MARKING - marking)}"
+    rule_users = {name for name, body in _functions(ARANGO).items() if "aql_parts(" in body}
+    assert rule_users == {
+        "update_indexing_status_for_record_ids", "reset_indexing_status_for_connector", "compare_and_set_indexing_status", "transition_unsupported",
+        "compare_and_set_record_fields", "write_attempt_start",
+    }, rule_users
+
+
+def test_the_aql_rule_sets_the_marker_for_a_waiting_status_clears_it_for_any_other_and_the_attempt_start_clears_it() -> None:
+    patch = aql_parts("doc", WriteKind.STATUS_VAR)[1]
+    assert "waitingSince: @now" in patch and "waitingSince: null" in patch
+    assert "waitingSince: null" in aql_parts("doc", WriteKind.ATTEMPT_START)[1]
+    assert "waitingSince" not in cypher_parts("n", WriteKind.STATUS_VAR)[1]          # Neo4j has no such property: its marker is the label
+
+
+def test_the_marker_of_a_write_is_the_queue_time_while_waiting_and_null_otherwise() -> None:
+    assert waiting_marked("records", {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5}) == {"indexingStatus": "QUEUED", "queuedAtTimestamp": 5, WAITING_SINCE_FIELD: 5}
+    assert waiting_marked("records", {"indexingStatus": "NOT_STARTED"}, now=7)[WAITING_SINCE_FIELD] == 7
+    assert waiting_marked("records", {"indexingStatus": "NOT_STARTED", "queuedAtTimestamp": "x"}, now=7)[WAITING_SINCE_FIELD] == 7
+    assert waiting_marked("records", {"indexingStatus": "COMPLETED"})[WAITING_SINCE_FIELD] is None
+    assert waiting_marked("records", {"recordName": "n"}) == {"recordName": "n"}              # no status in the write: nothing to derive
+    assert waiting_marked("files", {"indexingStatus": "QUEUED"}) == {"indexingStatus": "QUEUED"}
