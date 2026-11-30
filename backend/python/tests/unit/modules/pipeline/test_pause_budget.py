@@ -181,3 +181,14 @@ def test_sends_are_requests_on_the_wire() -> None:
     assert pause_verdict(prior, sent=False, trial=False, chargeable=False, now_ms=T0 + 1, ledger_now=0, requests=3).state.sends == 5
     atcap = pause_verdict(PauseState(since_ms=T0, sends=18), sent=True, trial=False, chargeable=False, now_ms=T0 + 1, ledger_now=0, requests=3)
     assert atcap.verdict is Verdict.FAIL_ABSOLUTE
+
+
+def test_a_wall_failure_names_what_the_job_waited_for() -> None:
+    prior = PauseState(since_ms=T0)
+    late = T0 + 25 * HOUR_MS
+    store = pause_verdict(prior, sent=False, trial=False, chargeable=False, now_ms=late, ledger_now=0,
+                          waited_for="vector or graph database")
+    assert store.verdict is Verdict.FAIL_WALL
+    assert store.reason.startswith("The vector or graph database was unavailable for 24 h")
+    model = pause_verdict(prior, sent=False, trial=False, chargeable=False, now_ms=late, ledger_now=0, provider="openai")
+    assert model.reason.startswith("The model provider (openai) was unavailable for 24 h")
