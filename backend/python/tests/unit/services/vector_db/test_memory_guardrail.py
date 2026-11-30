@@ -120,7 +120,7 @@ def test_the_gauges_follow_the_report(guard) -> None:
 
 @pytest.mark.parametrize(("raw", "expected"), [
     (None, 3600.0), ("", 3600.0), ("900", 900.0), ("5", 60.0), ("0", None),
-    ("-1", 3600.0), ("soon", 3600.0), ("nan", 3600.0),
+    ("-1", 3600.0), ("soon", 3600.0), ("nan", 3600.0), ("1e309", 3600.0), ("inf", 3600.0),
 ])
 def test_the_interval_reads_the_env(raw, expected, monkeypatch) -> None:
     monkeypatch.delenv(mg.CHECK_INTERVAL_ENV, raising=False)

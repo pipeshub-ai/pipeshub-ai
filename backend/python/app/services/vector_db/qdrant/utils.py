@@ -116,11 +116,10 @@ def dense_search_params(quantization: Optional[DenseQuantization] = None) -> Sea
     """
     ef = int(env_number(QDRANT_HNSW_EF_ENV, DEFAULT_HNSW_EF, 0, MAX_HNSW_EF, int))
     oversampling, rescore = default_rescore(quantization)
-    raw = os.getenv(QDRANT_OVERSAMPLING_ENV)
-    if raw is not None and raw.strip():
-        fallback = oversampling if oversampling is not None else DEFAULT_OVERSAMPLING
-        oversampling = float(env_number(QDRANT_OVERSAMPLING_ENV, fallback, 1.0, MAX_OVERSAMPLING, float))
-        rescore = True
+    # An override that is not a usable number is warned about and ignored: it changes neither default (NaN marks it).
+    override = float(env_number(QDRANT_OVERSAMPLING_ENV, math.nan, 1.0, MAX_OVERSAMPLING, float))
+    if not math.isnan(override):
+        oversampling, rescore = override, True
     return SearchParams(
         hnsw_ef=ef or None,
         quantization=(

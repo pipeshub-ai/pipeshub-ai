@@ -34,3 +34,11 @@ class PartialResult(RuntimeError):
 class UnsupportedStorageLayout(NonRetryableError, ValueError):
     """A ``CollectionConfig`` asks for a quantization, encoding or memory tier this store (or this server version) cannot build.
     Raised at collection creation instead of building a different layout than the operator chose."""
+
+
+class ServerVersionUnknown(RuntimeError):
+    """A layout that needs a minimum server release was asked of a server whose release could not be read.
+
+    Retryable, unlike ``UnsupportedStorageLayout``: the release is unknown, not too old. Building anyway could make a
+    server that ignores the requested settings build another layout and report success.
+    """

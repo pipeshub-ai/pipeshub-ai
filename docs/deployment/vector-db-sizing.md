@@ -6,8 +6,11 @@ what happens below it, and how PipesHub warns you.
 
 ## Why memory decides search speed
 
-PipesHub stores every large Qdrant structure on disk and memory-maps it, so a
-collection never makes Qdrant run out of memory. Speed is the cost instead. Each
+In the disk-backed layouts (int8, and collections created before Qdrant 1.19), PipesHub stores every large Qdrant
+structure on disk and memory-maps it, so a collection never makes Qdrant run out of memory; speed is the cost
+instead. The balanced layout, the default for new collections on Qdrant 1.19+, pins its TurboQuant 2-bit codes in
+Qdrant's memory: they cannot be reclaimed, so Qdrant needs room for them and is killed for running out of memory if
+the limit is too small (see "Keeping the quantized vectors in RAM" below). Each
 query walks four structures:
 
 - the **quantized vectors**, a compact int8 copy of every vector that the
@@ -139,12 +142,14 @@ Where the figures come from:
   of points in each payload index, multiplied by the per-point figures above.
   It lands within about 5% of the files on disk, on the low side, because points
   deleted but not yet cleaned up are not counted.
-- **What Qdrant has** is `QDRANT_MEMORY_LIMIT`. Qdrant cannot report its own
-  container limit (its telemetry reports the host's RAM), and PipesHub cannot
-  read another container's limit, so the deployment states it. Without it, the
-  host's RAM is the only figure. That can prove a shortfall (the index is bigger
-  than the whole machine) but never that memory is enough, so with only that
-  figure the page warns or stays silent; it never reports "enough".
+- **What Qdrant has** is `QDRANT_MEMORY_LIMIT` when the deployment states it. Without it, Qdrant's own figure is
+  used, and what that is depends on the release. From 1.20 Qdrant reports its cgroup (container) limit when it runs
+  under one, and the host's RAM otherwise: the figure is what Qdrant can actually use, so it can show that memory
+  is enough (`available_source=reported`). Before 1.20 it reports the host's RAM even inside a container, and
+  PipesHub cannot read another container's limit. That figure can prove a shortfall (the index is bigger than the
+  whole machine) but never that memory is enough, so with only it the page warns or stays silent and never reports
+  "enough" (`available_source=host`). A stated `QDRANT_MEMORY_LIMIT` above the figure Qdrant reports is lowered to
+  it.
 
 There is no warning while the index itself is under 1 GiB, whatever the limit,
 so small installs never see one.
@@ -278,7 +283,10 @@ Qdrant can hold the quantized vectors in its own process memory instead of the
 page cache (`always_ram: true` in the collection's quantization config). They
 then never leave memory, but that memory cannot be reclaimed: if the limit is
 too small, Qdrant is killed for running out of memory instead of slowing down.
-PipesHub creates collections with `always_ram: false` for that reason.
+For that reason the disk-backed int8 layout (the default before Qdrant 1.19) creates collections with
+`always_ram: false`. The balanced layout, the default for new collections on Qdrant 1.19+, pins its 2-bit codes
+(`memory: pinned`) on purpose, because at 384 bytes a point at 1536 dimensions they are small enough to fit; size
+`QDRANT_MEMORY_LIMIT` for them with the table above, or the memory report warns and the autotuner acts.
 
 Turning it on with Qdrant's update-collection API makes Qdrant rebuild the
 quantized data of every segment in the background: heavy disk I/O, and

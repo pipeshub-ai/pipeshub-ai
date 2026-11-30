@@ -16,9 +16,12 @@ from app.services.vector_db.layout_autotune.settings import (
     Mode,
 )
 from app.services.vector_db.storage_layout import (
+    BINARY_ENCODING_ENV,
+    BINARY_QUERY_ENCODING_ENV,
     PRESET_ENV,
     QUANTIZATION_ENV,
     TIER_ENVS,
+    TURBO_BITS_ENV,
 )
 
 LOG = logging.getLogger("test")
@@ -55,7 +58,8 @@ def test_min_interval_has_a_floor_and_a_fallback(raw, expected) -> None:
     assert settings(**{MIN_INTERVAL_ENV: raw}).min_interval_s == expected
 
 
-@pytest.mark.parametrize("name", [PRESET_ENV, QUANTIZATION_ENV, TIER_ENVS["quantized"], TIER_ENVS["payload_indexes"]])
+@pytest.mark.parametrize("name", [PRESET_ENV, QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV,
+                                  TIER_ENVS["quantized"], TIER_ENVS["payload_indexes"]])
 def test_any_layout_setting_makes_the_layout_the_operators(name) -> None:
     assert settings(**{name: "x"}).operator_owned
     assert not settings(**{name: "  "}).operator_owned

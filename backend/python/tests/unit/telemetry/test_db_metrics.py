@@ -167,10 +167,11 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
 
         monkeypatch.setattr(db_metrics, "METRICS_BACKEND", NoopBackend())
     log = logging.getLogger("t")
-    fake = _Fake()
 
     async def make(*_a, **_k) -> _Fake:
-        return fake
+        # Each factory its own provider: one shared instance would be wrapped twice (graph, then vector) and time a call
+        # twice under two different reentrancy keys.
+        return _Fake()
 
     monkeypatch.setenv("DATA_STORE", "neo4j")
     monkeypatch.setenv("VECTOR_DB_TYPE", "qdrant")

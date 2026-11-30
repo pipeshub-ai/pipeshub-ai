@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from app.services.vector_db.storage_layout import (
     BINARY_ENCODING_ENV,
+    BINARY_QUERY_ENCODING_ENV,
     PRESET_DEFAULT,
     PRESET_ENV,
     QUANTIZATION_ENV,
@@ -32,7 +33,9 @@ DEFAULT_MIN_INTERVAL_S = 6 * 3600
 MIN_INTERVAL_FLOOR_S = 600
 
 # Settings that mean the operator chose the layout; the autotuner then only reports.
-_OPERATOR_LAYOUT_ENVS = (PRESET_ENV, QUANTIZATION_ENV, BINARY_ENCODING_ENV, TURBO_BITS_ENV, *TIER_ENVS.values())
+_OPERATOR_LAYOUT_ENVS = (
+    PRESET_ENV, QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV, *TIER_ENVS.values(),
+)
 
 
 class Mode(Enum):

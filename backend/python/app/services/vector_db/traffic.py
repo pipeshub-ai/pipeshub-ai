@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import os
 import threading
 import time
@@ -111,7 +112,8 @@ def _env_number(name: str, default: float, *, cast: Callable[[str], float]) -> f
     except ValueError:
         logger.warning("vector_traffic.invalid_env", extra={"env": name, "default": default})
         return default
-    if value < 0:
+    # NaN passes `< 0` and would silently turn the slow-call signal off; inf is no number of calls or seconds either.
+    if not math.isfinite(value) or value < 0:
         logger.warning("vector_traffic.invalid_env", extra={"env": name, "default": default})
         return default
     return value

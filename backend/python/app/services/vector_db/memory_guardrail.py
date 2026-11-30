@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from typing import TYPE_CHECKING
 
@@ -78,7 +79,7 @@ def check_interval_s(raw: str | None = None) -> float | None:
         seconds = float(value)
     except ValueError:
         return DEFAULT_CHECK_INTERVAL_S
-    if seconds != seconds or seconds < 0:  # NaN or negative
+    if not math.isfinite(seconds) or seconds < 0:  # NaN, infinite (1e309 parses as inf) or negative
         return DEFAULT_CHECK_INTERVAL_S
     if seconds == 0:
         return None

@@ -116,7 +116,9 @@ stays memory-mapped on a server that ignores `memory`. A structure without a
 tier is sent only the legacy flag, as before. Over gRPC an older server drops
 fields it does not know without an error, so PipesHub reads the server version
 first and refuses tiers before 1.19, TurboQuant before 1.18 and binary
-encodings before 1.15. A payload index tier is set on the indexes of a new
+encodings before 1.15. While the version cannot be read it sends none of these
+either: the create fails and is tried again, rather than risk a server that
+ignores them. A payload index tier is set on the indexes of a new
 collection only.
 
 **Other stores.** OpenSearch builds `none` and `scalar`; a `cached` tier on the

@@ -147,6 +147,13 @@ class TestLimits:
         monkeypatch.setenv(traffic.SEARCH_CONCURRENCY_ENV, raw)
         assert lane_limit(VectorLane.SEARCH) == traffic.DEFAULT_SEARCH_CONCURRENCY
 
+    @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "1e309"])
+    async def test_a_non_finite_slow_call_threshold_keeps_the_default(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        """NaN passed `< 0` and turned the slow-call signal off: every comparison with it is false."""
+        monkeypatch.setenv(traffic.SLOW_CALL_ENV, raw)
+        assert traffic._env_number(traffic.SLOW_CALL_ENV, traffic.DEFAULT_SLOW_CALL_SECONDS, cast=float) \
+            == traffic.DEFAULT_SLOW_CALL_SECONDS
+
     async def test_the_indexing_lane_bounds_calls_in_flight_across_stores(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "2")
         stores = [_FakeStore(), _FakeStore()]

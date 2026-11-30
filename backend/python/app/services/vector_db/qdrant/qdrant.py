@@ -60,7 +60,7 @@ from qdrant_client.http.models import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD, checked_fence
-from app.services.vector_db.errors import OrgRequired, UnsupportedStorageLayout
+from app.services.vector_db.errors import OrgRequired, ServerVersionUnknown, UnsupportedStorageLayout
 from app.services.vector_db.filters import (
     forbid_fence_in_payload,
     forbid_org_in_payload,
@@ -514,6 +514,17 @@ def _quantization_patch(collection_config: object, config: CollectionConfig) -> 
         else:
             placement = {"always_ram": config.quantization_always_ram, "memory": None}
         quantization = _build_quantization_config(_keeping_unset(config, current), **placement)
+        if quantization is None and per_vector and _current_quantization(
+            getattr(collection_config, "quantization_config", None)
+        ) is not None:
+            # No quantization, asked of a collection that has both the vector's own config and a collection-level
+            # one: removing only the vector's leaves the collection's in force, and nothing comes back to clear it
+            # unless a later index pass runs reconcile. The dense vector is the only quantized one (sparse has none),
+            # so both go in the same update: one rebuild, and the layout asked for.
+            return StoragePatch("quantization", {
+                "vectors_config": {"dense": VectorParamsDiff(quantization_config=Disabled.DISABLED)},
+                "quantization_config": Disabled.DISABLED,
+            })
         return patch("quantization", quantization if quantization is not None else Disabled.DISABLED)
     if current is None:
         return None
@@ -1080,14 +1091,20 @@ class QdrantService(IVectorDBService):
     async def _require_server_for(self, config: CollectionConfig, collection_name: str) -> None:
         """Refuse a layout this server would silently build as something else.
 
-        An unreadable version does not refuse: the create or update that follows
-        reaches the same server and fails on its own if the server is down.
+        A layout that needs a minimum release is not sent while the release cannot be read either: a reachable server
+        whose version read failed may be one that ignores the settings and builds another layout. That refusal is
+        retryable (``ServerVersionUnknown``); a release known to be too old is not (``UnsupportedStorageLayout``).
         """
         required = _required_server(config)
         if required is None:
             return
         version = await self._server_version()
-        if version is not None and version < required[0]:
+        if version is None:
+            raise ServerVersionUnknown(
+                f"Qdrant's release could not be read, so {required[1]} for '{collection_name}' (which needs Qdrant "
+                f"{'.'.join(map(str, required[0]))} or later) is not sent; it is tried again"
+            )
+        if version < required[0]:
             raise UnsupportedStorageLayout(
                 f"Qdrant {'.'.join(map(str, version))} cannot build {required[1]} for "
                 f"'{collection_name}'; it needs Qdrant {'.'.join(map(str, required[0]))} or later"

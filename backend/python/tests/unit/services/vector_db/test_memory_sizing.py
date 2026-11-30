@@ -12,8 +12,8 @@ from app.services.vector_db.qdrant.memory_sizing import (
     GIB,
     MIN_INDEX_BYTES_TO_WARN,
     SOURCE_CONFIGURED,
-    SOURCE_CONTAINER,
     SOURCE_HOST,
+    SOURCE_REPORTED,
     STATUS_INSUFFICIENT,
     STATUS_OK,
     STATUS_UNKNOWN,
@@ -235,7 +235,7 @@ class TestAssessMemory:
             reported_is_container_limit=True,
         )
         assert report.status == STATUS_OK
-        assert report.available_source == SOURCE_CONTAINER
+        assert report.available_source == SOURCE_REPORTED
 
     def test_a_container_limit_reported_by_qdrant_proves_a_shortfall(self) -> None:
         report = assess_memory(
@@ -245,7 +245,17 @@ class TestAssessMemory:
             reported_is_container_limit=True,
         )
         assert report.status == STATUS_INSUFFICIENT
-        assert report.available_source == SOURCE_CONTAINER
+        assert report.available_source == SOURCE_REPORTED
+
+    def test_a_lower_figure_qdrant_reports_is_labelled_as_reported_not_host(self) -> None:
+        """Under a configured 12 GiB limit, Qdrant 1.20 reporting a 6 GiB cgroup is its own figure, not the host's RAM."""
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=12 * GIB,
+            host_ram_bytes=6 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.available_bytes == 6 * GIB and report.available_source == SOURCE_REPORTED
 
     def test_a_configured_limit_still_wins_over_a_larger_container_figure(self) -> None:
         report = assess_memory(

@@ -67,8 +67,9 @@ STATUS_UNKNOWN = "unknown"
 
 SOURCE_CONFIGURED = "configured"
 SOURCE_HOST = "host"
-# Qdrant 1.20 reports its cgroup limit as ram_size (checked on 1.20.2), so that figure is the container limit.
-SOURCE_CONTAINER = "container"
+# From 1.20 Qdrant reports its cgroup limit as ram_size when it runs under one, and the host's RAM when it does not
+# (checked on 1.20.2). PipesHub cannot tell which, so the figure is labelled as Qdrant's own, not as either.
+SOURCE_REPORTED = "reported"
 
 
 def parse_memory_size(value: Optional[str]) -> Optional[int]:
@@ -261,9 +262,9 @@ def assess_memory(
     if configured_limit_bytes:
         available, source = configured_limit_bytes, SOURCE_CONFIGURED
         if host_ram_bytes and host_ram_bytes < configured_limit_bytes:
-            available, source = host_ram_bytes, SOURCE_HOST
+            available, source = host_ram_bytes, SOURCE_REPORTED if reported_is_container_limit else SOURCE_HOST
     elif host_ram_bytes:
-        available, source = host_ram_bytes, SOURCE_CONTAINER if reported_is_container_limit else SOURCE_HOST
+        available, source = host_ram_bytes, SOURCE_REPORTED if reported_is_container_limit else SOURCE_HOST
 
     if available is None:
         status = STATUS_UNKNOWN

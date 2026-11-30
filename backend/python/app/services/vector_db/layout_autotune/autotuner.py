@@ -95,9 +95,14 @@ class LayoutAutotuner:
         if spec is None or collection is None:
             return
         if spec.rung == Rung.COLD_WRITE_INDEXES:
-            fields = {name: schema for name, schema in PAYLOAD_KEYWORD_INDEXES
-                      if name in WRITE_PATH_PAYLOAD_INDEX_FIELDS}
-            await provider.set_payload_index_tier(collection, fields, MemoryTier.COLD)
+            # Only the write-path indexes the collection has and that are still warm: moving one it lacks would make the
+            # store build it, and one already cold needs nothing.
+            snapshot = await provider.layout_snapshot(collection)
+            warm = (WRITE_PATH_PAYLOAD_INDEX_FIELDS & snapshot.indexed_payload_fields) - snapshot.cold_payload_indexes \
+                if snapshot is not None else frozenset()
+            fields = {name: schema for name, schema in PAYLOAD_KEYWORD_INDEXES if name in warm}
+            if fields:
+                await provider.set_payload_index_tier(collection, fields, MemoryTier.COLD)
             return
         if spec.target_quantization is None:
             return

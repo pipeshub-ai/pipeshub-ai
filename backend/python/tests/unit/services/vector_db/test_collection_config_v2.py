@@ -26,7 +26,7 @@ from qdrant_client.http.models import (
 )
 
 from app.services.vector_db import storage_layout as sl
-from app.services.vector_db.errors import UnsupportedStorageLayout
+from app.services.vector_db.errors import ServerVersionUnknown, UnsupportedStorageLayout
 from app.services.vector_db.models import (
     BinaryEncoding,
     BinaryQueryEncoding,
@@ -258,8 +258,17 @@ class TestQdrantCreate:
             await svc.create_collection("c", config)
         svc.client.create_collection.assert_not_awaited()
 
-    async def test_an_unreadable_version_does_not_refuse(self) -> None:
+    async def test_an_unreadable_version_refuses_a_chosen_tier_for_now(self) -> None:
+        """Not sent: a reachable server whose version read failed may ignore the tier and build another layout. The
+        refusal is retryable, unlike a release known to be too old."""
         svc = _qdrant(None)
+        with pytest.raises(ServerVersionUnknown) as raised:
+            await svc.create_collection("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
+        assert not isinstance(raised.value, UnsupportedStorageLayout)
+        svc.client.create_collection.assert_not_awaited()
+
+    async def test_a_chosen_tier_is_sent_once_the_version_reads(self) -> None:
+        svc = _qdrant("1.20.2")
         await svc.create_collection("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
         svc.client.create_collection.assert_awaited_once()
 
@@ -334,6 +343,21 @@ class TestQdrantReconcile:
         binary = patch.kwargs["quantization_config"].binary
         # the copy stays where it was: one rebuild, not two
         assert binary.memory == Memory.PINNED and binary.query_encoding == BinaryQuantizationQueryEncoding.SCALAR8BITS
+
+    def test_no_quantization_clears_the_vectors_and_the_collections_config_together(self) -> None:
+        """With both levels set, removing only the vector's own config would leave the collection's in force."""
+        dense = VectorParams(size=8, distance="Cosine", on_disk=True, quantization_config=_int8())
+        cfg = CollectionConfig(quantization=QuantizationType.NONE, quantization_configured=True)
+        (patch,) = q._pending_storage_patches(_info(_int8(), dense=dense), cfg)
+        assert patch.kwargs["quantization_config"] == Disabled.DISABLED
+        assert patch.kwargs["vectors_config"]["dense"].quantization_config == Disabled.DISABLED
+
+    def test_no_quantization_with_only_the_vectors_config_clears_just_that(self) -> None:
+        dense = VectorParams(size=8, distance="Cosine", on_disk=True, quantization_config=_int8())
+        cfg = CollectionConfig(quantization=QuantizationType.NONE, quantization_configured=True)
+        (patch,) = q._pending_storage_patches(_info(None, dense=dense), cfg)
+        assert "quantization_config" not in patch.kwargs
+        assert patch.kwargs["vectors_config"]["dense"].quantization_config == Disabled.DISABLED
 
     def test_changing_only_the_stored_encoding_keeps_the_query_encoding(self) -> None:
         """Qdrant replaces a binary config whole: an encoding the operator left unset keeps the collection's value."""
@@ -440,6 +464,14 @@ class TestSearchDefaults:
     @pytest.mark.parametrize("profile", [_profile("none"), _profile("turbo"), _profile("turbo", "bits8")])
     def test_left_to_qdrant(self, profile) -> None:
         assert dense_search_params(profile).quantization is None
+
+    @pytest.mark.parametrize("raw", ["invalid", "0.5", "inf", "nan"])
+    def test_an_unusable_oversampling_leaves_both_defaults(self, monkeypatch, raw) -> None:
+        """Ignored, not half-applied: TurboQuant 4-bit stays left to Qdrant (no rescore requested)."""
+        monkeypatch.setenv(QDRANT_OVERSAMPLING_ENV, raw)
+        assert dense_search_params(_profile("turbo")).quantization is None
+        params = dense_search_params(_profile("turbo", "bits2"))
+        assert params.quantization.oversampling == 2.0 and params.quantization.rescore is True
 
     def test_an_explicit_oversampling_wins(self, monkeypatch) -> None:
         monkeypatch.setenv(QDRANT_OVERSAMPLING_ENV, "1.5")

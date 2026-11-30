@@ -262,13 +262,20 @@ def resolve_api_key(env_name: str, key_file: str | None, env: dict[str, str]) ->
 class QdrantReader:
     """The few read-only REST calls the measurement needs, paced and one body size at most."""
 
-    def __init__(self, client: Any, collection: str, *, concurrency: int, sleep_s: float) -> None:  # noqa: ANN401 - httpx.AsyncClient
+    def __init__(
+        self, client: Any, collection: str, *, concurrency: int, sleep_s: float,  # noqa: ANN401 - httpx.AsyncClient
+        max_body_bytes: int | None = None,
+    ) -> None:
         self._client = client
         self._base = f"/collections/{quote(collection, safe='')}"
         self._gate = asyncio.Semaphore(concurrency)
         self._sleep_s = sleep_s
+        self._max_body_bytes = max_body_bytes
 
     async def _call(self, method: str, path: str, body: bytes | None = None) -> tuple[dict[str, Any], float]:
+        # Every request, not only the queries: a large --filter makes the count and sample bodies large too.
+        if body is not None and self._max_body_bytes is not None and len(body) > self._max_body_bytes:
+            raise ValueError(f"a request body is {len(body)} bytes, over the {self._max_body_bytes}-byte limit")
         async with self._gate:
             start = time.perf_counter()
             response = await self._client.request(
@@ -424,7 +431,8 @@ async def run(args: argparse.Namespace, env: dict[str, str]) -> dict[str, Any]:
     headers = {"api-key": api_key} if api_key else {}
 
     async with httpx.AsyncClient(base_url=resolve_url(args.url, env), headers=headers, timeout=args.timeout) as client:
-        reader = QdrantReader(client, args.collection, concurrency=args.concurrency, sleep_s=args.sleep)
+        reader = QdrantReader(client, args.collection, concurrency=args.concurrency, sleep_s=args.sleep,
+                              max_body_bytes=args.max_body_kb * 1024)
         info = await reader.info()
         using, dimension = pick_vector(info, args.using)
         matching = await reader.count(query_filter)
@@ -465,6 +473,10 @@ def main(argv: list[str] | None = None) -> int:
         _err(f"vector_recall: {type(exc).__name__}")
         return EXIT_FAILED
     sys.stdout.write((json.dumps(report, indent=2) if args.json else render_table(report)) + "\n")
+    if not any(c.get("recall_mean") is not None for c in report.get("configs", [])):
+        # Every query failed (bodies over --max-body-kb, timeouts): the report is there to diagnose, not a measurement.
+        _err("vector_recall: no exact/approximate comparison succeeded")
+        return EXIT_FAILED
     return 0
 
 

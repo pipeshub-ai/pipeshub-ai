@@ -112,3 +112,34 @@ def test_the_table_has_a_row_per_config() -> None:
                              "queries": 2, "truth": "full", "exact": exact.summary(), "configs": [result.summary()]})
     lines = table.splitlines()
     assert len(lines) == 4 and lines[3].startswith("ef=64") and "0.75" in lines[3]
+
+
+def test_a_run_with_no_comparison_fails_but_still_reports(monkeypatch, capsys) -> None:
+    """Every query refused (a body over --max-body-kb) or timed out: the report prints, and the exit says nothing was measured."""
+    failed = vr.ConfigResult(label="ef=64", params={}, errors=3)
+
+    async def nothing(args, env):  # noqa: ANN202
+        return {"collection": "c", "points": 10, "vector": None, "dimension": 3072, "k": 10, "queries": 3,
+                "truth": "full", "filter": False, "exact": vr.ConfigResult(label="exact", params={}, errors=3).summary(),
+                "configs": [failed.summary()]}
+
+    monkeypatch.setattr(vr, "run", nothing)
+    assert vr.main(["--collection", "c", "--json"]) == vr.EXIT_FAILED
+    out = capsys.readouterr()
+    assert '"collection": "c"' in out.out and "no exact/approximate comparison succeeded" in out.err
+
+
+async def test_every_request_body_is_held_to_the_limit() -> None:
+    """count() and sample() too: a large --filter would otherwise be sent before any query is checked."""
+    sent: list[bytes] = []
+
+    class Client:
+        async def request(self, method, url, content=None, headers=None):  # noqa: ANN001, ANN202
+            sent.append(content)
+            raise AssertionError("an over-limit body was sent")
+
+    reader = vr.QdrantReader(Client(), "c", concurrency=1, sleep_s=0, max_body_bytes=64)
+    big = {"must": [{"key": "k", "match": {"value": "x" * 200}}]}
+    with pytest.raises(ValueError, match="over the 64-byte limit"):
+        await reader.count(big)
+    assert sent == []

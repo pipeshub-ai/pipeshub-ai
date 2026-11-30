@@ -76,6 +76,16 @@ async def test_a_short_layout_walks_the_ladder_one_step_per_report() -> None:
     assert third.reason == "exhausted" and len(store.calls) == 2
 
 
+async def test_the_cold_step_moves_only_the_write_indexes_the_collection_has_warm() -> None:
+    """A missing index would be built by the store, and one already cold needs nothing."""
+    one = sorted(WRITE_PATH_PAYLOAD_INDEX_FIELDS)[0]
+    other = sorted(WRITE_PATH_PAYLOAD_INDEX_FIELDS)[1]
+    store = FakeTunable(records=snapshot(indexed=frozenset({one, other}), cold=frozenset({other})))
+    decision = await tuner()(report(), store)
+    assert decision is not None and decision.rung.rung == Rung.COLD_WRITE_INDEXES
+    assert store.calls == [("tier", "records", frozenset({one}), MemoryTier.COLD)]
+
+
 async def test_a_rebuild_in_progress_waits_then_the_interval_holds_the_next() -> None:
     store, clock = FakeTunable(), Clock()
     t = tuner(AutotuneSettings(min_interval_s=3600, allow_lossy=True), clock)
