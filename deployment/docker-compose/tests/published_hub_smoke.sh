@@ -153,6 +153,8 @@ trap cleanup EXIT
 
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
+# the compose file names ./seccomp/qdrant-io-uring.json (the profile that lets Qdrant use io_uring): it must sit beside it
+[[ -d "$COMPOSE_DIR/seccomp" ]] && cp -R "$COMPOSE_DIR/seccomp" "$WORK/seccomp"
 chmod +x "$WORK/install.sh"
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
