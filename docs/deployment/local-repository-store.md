@@ -23,3 +23,9 @@ Size the volume for the repositories you expect: about one copy of each reposito
 | `PIPESHUB_LOCAL_REPO_MAX_FILES`, `_MAX_FILE_BYTES`, `_MAX_TOTAL_BYTES`, `_MAX_USER_BYTES`, `_MAX_REPOS_PER_USER` | Operator limits. Unset, there is no fixed cap on files or bytes: the volume's budget decides. |
 
 The service runs one connectors worker. A second process on the same volume (a rolling restart, say) waits for a repository's file lock and is refused cleanly with `repository_busy` after the wait; it never writes at the same time as the first.
+
+## Going back to an earlier release
+
+The store counts each distinct object once, however many files and history entries name it. A process checks, once when it first opens a repository, whether an earlier release (one that does not count this way) wrote to it, and recounts if so. It does not check again while it runs.
+
+To go back to an earlier release and forward again, stop every process of the earlier release before you restart the release that counts. If an earlier-release process keeps writing while a counting process stays up, the counting process does not notice those writes, and the figure used to admit uploads can drift until the next restart.
