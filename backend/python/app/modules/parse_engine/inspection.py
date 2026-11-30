@@ -41,8 +41,8 @@ async def inspect_facts(
     """Page count and scanned flag of a PDF, the page or slide count of a docx or pptx, or the cell area of an
     xlsx; empty when it cannot be read cheaply.
 
-    A ``SpoolHandle`` is read where it is: an Office package by its path (the central directory and two members' first
-    bytes), a PDF into bytes for the duration of the inspection only (the PDF inspection takes bytes)."""
+    A ``SpoolHandle`` is read where it is, by its path: an Office package (the central directory and two members' first
+    bytes) in a thread, a PDF in the inspect pool's worker, so neither process holds a copy of the file."""
     kind = wiring.format_kind(extension, mime_type)
     if kind in (FormatKind.DOCX, FormatKind.PPTX, FormatKind.XLSX):
         import asyncio
@@ -61,9 +61,7 @@ async def inspect_facts(
 
     from app.modules.parsers.pdf.untrusted_pdf import inspect_for_class
 
-    data = await asyncio.to_thread(content.read_bytes) if isinstance(content, SpoolHandle) else bytes(content)
-    facts = await inspect_for_class(data, label=label)
-    del data
+    facts = await inspect_for_class(content.path if isinstance(content, SpoolHandle) else bytes(content), label=label)
     if facts is None or facts.page_count <= 0:
         return InspectedFacts()
     return InspectedFacts(pages=facts.page_count, scanned=facts.scanned)

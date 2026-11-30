@@ -167,3 +167,44 @@ def test_a_name_without_an_extension_gives_the_file_itself(spool) -> None:  # no
     finally:
         handle.release()
 
+
+async def test_the_pdf_class_inspection_job_is_a_path_under_4_kib(spool, monkeypatch) -> None:  # noqa: F811
+    """The cost-class inspection of a spooled PDF sends the file's path to the inspect pool, as the parse does: this
+    process never reads the file. Kills: reading the spool file into bytes for the inspection."""
+    from app.modules.parse_engine import inspection
+    from app.modules.parsers.pdf.pdf_inspection import PdfFacts, quick_facts
+
+    handle = big_handle(spool)
+
+    def no_read(*_a: object) -> bytes:
+        raise AssertionError("the inspection read the spool file into memory")
+
+    monkeypatch.setattr(handle, "read_bytes", no_read)
+    seen: list[tuple[Any, tuple, dict]] = []
+
+    async def spy(fn: Any, *args: Any, **kwargs: Any) -> PdfFacts:  # noqa: ANN401
+        seen.append((fn, args, kwargs))
+        return PdfFacts(3, False)
+
+    with patch.object(parse_pool, "submit", spy):
+        facts = await inspection.inspect_facts(handle, label="t", extension="pdf")
+
+    fn, args, kwargs = seen[0]
+    assert fn is quick_facts and args == (handle.path,)
+    assert kwargs["size"] == BIG  # admission still prices the job by the file's size
+    assert len(pickle.dumps((fn, args))) < LIMIT
+    assert facts == inspection.InspectedFacts(pages=3, scanned=False)
+
+
+async def test_a_spooled_pdf_has_the_class_facts_of_its_bytes(spool) -> None:  # noqa: F811
+    from app.modules.parse_engine import inspection
+
+    data = text_pdf()
+    handle = handle_of(spool, data)
+    try:
+        from_file = await inspection.inspect_facts(handle, label="t", extension="pdf")
+        from_bytes = await inspection.inspect_facts(data, label="t", extension="pdf")
+        assert from_file == from_bytes and from_file.pages
+    finally:
+        handle.release()
+
