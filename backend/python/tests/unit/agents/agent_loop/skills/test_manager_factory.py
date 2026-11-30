@@ -180,7 +180,7 @@ class TestSyncBuiltinSkills:
         ), patch(
             "app.agents.agent_loop.skills.manager_factory.SkillSource",
         ) as mock_source, patch(
-            "app.agents.agent_loop.skills.manager_factory.GraphSkillStore",
+            "app.edition_services.skill_store",
         ):
             mock_source.BUILTIN = "builtin"
             await sync_builtin_skills(MagicMock(), "org-1", manager)
@@ -201,7 +201,7 @@ class TestSyncBuiltinSkills:
             "app.agents.agent_loop.skills.manager_factory.get_builtin_seeder",
             return_value=seeder,
         ), patch(
-            "app.agents.agent_loop.skills.manager_factory.GraphSkillStore",
+            "app.edition_services.skill_store",
         ):
             await sync_builtin_skills(MagicMock(), "org-1", manager)
         manager.refresh.assert_not_called()
@@ -309,7 +309,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore") as mock_store, \
+        with patch("app.edition_services.skill_store") as mock_store, \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -336,7 +336,7 @@ class TestBuildManagerInternal:
         mock_manager.start = AsyncMock()
         mock_transport = MagicMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -364,7 +364,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -390,7 +390,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore") as mock_store, \
+        with patch("app.edition_services.skill_store") as mock_store, \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \
@@ -418,7 +418,7 @@ class TestBuildManagerInternal:
         mock_manager = MagicMock()
         mock_manager.start = AsyncMock()
 
-        with patch("app.agents.agent_loop.skills.manager_factory.GraphSkillStore"), \
+        with patch("app.edition_services.skill_store"), \
              patch("app.agents.agent_loop.skills.manager_factory.SemanticSkillIndex"), \
              patch("app.agents.agent_loop.skills.manager_factory.GraphUsageTracker"), \
              patch("app.agents.agent_loop.skills.manager_factory.RubricSkillEvaluator"), \

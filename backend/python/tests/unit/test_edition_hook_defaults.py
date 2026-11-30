@@ -43,6 +43,18 @@ def test_configure_app_and_extra_toolsets_do_nothing() -> None:
 
 
 @pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
+def test_the_skill_store_is_the_graph_store_with_the_options_passed_through() -> None:
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
+
+    graph, visibility = MagicMock(), SkillVisibility.everyone()
+    store = edition_services.skill_store(graph, "org-1", "user-1", visibility=visibility, allow_builtin_writes=True)
+
+    assert type(store) is GraphSkillStore
+    assert (store._graph, store._org_id, store._user_id) == (graph, "org-1", "user-1")
+    assert store._visibility is visibility and store._allow_builtin_writes is True
+
+
+@pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
 @pytest.mark.parametrize("key", ["/services/aiModels", "a" * 24 + "/services/aiModels", ""])
 def test_the_key_value_store_binds_no_org_for_any_key(key: str) -> None:
     assert edition.kv_key_binds_org(key) is False

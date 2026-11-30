@@ -59,7 +59,6 @@ from app.agents.agent_loop.skills.builtin_seeder import (
     BuiltinSkillSeeder,
 )
 from app.agents.agent_loop.skills.graph_store import (
-    GraphSkillStore,
     SharedSkillRights,
     SkillVisibility,
 )
@@ -178,7 +177,9 @@ async def _reconcile(graph_provider: "IGraphDBProvider", org_id: str) -> None:
     seeder = get_builtin_seeder()
     if seeder is None or _is_reconciled(org_id, seeder):
         return
-    seed_store = GraphSkillStore(
+    from app.edition_services import skill_store
+
+    seed_store = skill_store(
         graph_provider, org_id, SEED_IDENTITY, visibility=SkillVisibility.everyone(), allow_builtin_writes=True,
     )
     try:
@@ -291,7 +292,9 @@ async def _build_manager(
     provenance: Callable[[], SkillProvenance] | None = None,
     is_admin: bool = False,
 ) -> SkillManager:
-    store = GraphSkillStore(
+    from app.edition_services import skill_store
+
+    store = skill_store(
         graph_provider, org_id, user_id, visibility=visibility, rights=rights, provenance=provenance,
         is_admin=is_admin, reserved_names=_reserved_skill_names,
     )
