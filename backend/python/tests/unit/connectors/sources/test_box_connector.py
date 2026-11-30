@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.registry.filters import FilterCollection
+from app.connectors.sources.box.events import EventReconciler
 from app.connectors.sources.box.connector import (
     BoxConnector,
     get_file_extension,
@@ -19,6 +20,7 @@ from app.connectors.sources.box.connector import (
 )
 from app.models.entities import AppUser, AppUserGroup, RecordGroupType, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
+from app.sources.client.box.box import BoxResponse
 import asyncio
 from app.connectors.core.registry.filters import (
     FilterOperator,
@@ -102,7 +104,10 @@ def mock_data_entities_processor():
     proc.on_updated_record_permissions = AsyncMock()
     proc.on_user_group_deleted = AsyncMock()
     proc.get_all_active_users = AsyncMock(return_value=[MagicMock(email="user@test.com")])
+    proc.get_all_users = AsyncMock(return_value=[MagicMock(email="user@test.com")])
     proc.get_all_app_users = AsyncMock(return_value=[])
+    proc.get_app_user_links = AsyncMock(return_value=[])
+    proc.withdraw_app_user_access = AsyncMock()
     proc.get_record_by_external_id = AsyncMock(return_value=None)
     proc.get_record_group_by_external_id = AsyncMock(return_value=None)
     proc.get_app_user_by_email = AsyncMock(return_value=None)
@@ -176,7 +181,11 @@ class TestBoxConnectorInit:
         mock_client.get_client.return_value.create_client = AsyncMock()
         mock_build.return_value = mock_client
         mock_ds_cls.return_value = MagicMock()
+        previous = box_connector.data_source = MagicMock()
         assert await box_connector.init() is True
+        # A second init() closes the connections of the client it replaces.
+        previous.close.assert_called_once_with()
+        assert box_connector.data_source is mock_ds_cls.return_value
 
     async def test_init_fails_no_config(self, box_connector):
         box_connector.config_service.get_config = AsyncMock(return_value=None)
@@ -250,7 +259,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=False, error="404")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is not None
         assert result.is_new is True
@@ -264,7 +274,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=False, error="404")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is not None
         assert result.record.is_file is False
@@ -272,14 +283,16 @@ class TestProcessBoxEntry:
     async def test_entry_without_id_skipped(self, box_connector):
         entry = {"type": "file", "name": "doc.pdf"}
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is None
 
     async def test_entry_without_name_skipped(self, box_connector):
         entry = {"type": "file", "id": "f1"}
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is None
 
@@ -296,7 +309,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=False, error="None")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result.is_new is False
         assert result.is_updated is True
@@ -307,23 +321,28 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=True, data={"entries": []})
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         org_id = box_connector.data_entities_processor.org_id
         assert [(p.external_id, p.entity_type, p.type) for p in result.new_permissions] == [
             (org_id, EntityType.ORG, PermissionType.READ)
         ]
 
-    async def test_shared_link_company_is_not_applied_when_collaborators_are_unreadable(self, box_connector) -> None:
+    async def test_shared_link_company_is_added_when_collaborators_are_unreadable(self, box_connector) -> None:
+        """The link's grant does not depend on the collaborator list, so it is applied; it is added to the stored grants,
+        never put in their place, since the unread list says nothing about who else may read the item."""
         entry = _make_box_entry(shared_link={"access": "company", "url": "https://box.com/s/123"})
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=False, error="None")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
-        assert result.new_permissions == []
-        assert result.permissions_changed is False
+        assert [p.entity_type for p in result.new_permissions] == [EntityType.ORG]
+        assert result.record.adds_permissions is True and result.record.rewrite_permissions is False
+        assert result.permissions_known is False
 
     async def test_shared_link_open_writes_no_grant(self, box_connector):
         entry = _make_box_entry(shared_link={"access": "open", "url": "https://box.com/s/public"})
@@ -331,7 +350,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=True, data={"entries": []})
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result.new_permissions == []
 
@@ -341,7 +361,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=False, error="None")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result.record.shared_with_me_record_group_ids == ["0S:user@test.com"]
 
@@ -352,7 +373,8 @@ class TestProcessBoxEntry:
             return_value=MagicMock(success=False, error="None")
         )
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result.record.size_in_bytes == 0
 
@@ -365,7 +387,8 @@ class TestProcessBoxEntry:
         box_connector.indexing_filters.is_enabled.return_value = False
 
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
 
@@ -376,7 +399,8 @@ class TestProcessBoxEntry:
         )
 
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is None
 
@@ -406,7 +430,7 @@ class TestBoxGetPermissions:
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=True, data=collab_data)
         )
-        perms = await box_connector._get_permissions("f1", "file")
+        perms = await box_connector._get_permissions("f1", "file", ds=box_connector.data_source)
         assert len(perms) == 3
         assert perms[0].type == PermissionType.WRITE
         assert perms[1].type == PermissionType.READ
@@ -422,7 +446,7 @@ class TestBoxGetPermissions:
         box_connector.data_source.collaborations_get_folder_collaborations = AsyncMock(
             return_value=MagicMock(success=True, data=collab_data)
         )
-        perms = await box_connector._get_permissions("d1", "folder")
+        perms = await box_connector._get_permissions("d1", "folder", ds=box_connector.data_source)
         assert [p.external_id for p in perms] == ["u2", "u3"]
 
     async def test_folder_permissions(self, box_connector):
@@ -437,7 +461,7 @@ class TestBoxGetPermissions:
         box_connector.data_source.collaborations_get_folder_collaborations = AsyncMock(
             return_value=MagicMock(success=True, data=collab_data)
         )
-        perms = await box_connector._get_permissions("d1", "folder")
+        perms = await box_connector._get_permissions("d1", "folder", ds=box_connector.data_source)
         assert len(perms) == 1
         assert perms[0].type == PermissionType.WRITE
 
@@ -446,14 +470,14 @@ class TestBoxGetPermissions:
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=False, error="503 Service Unavailable")
         )
-        perms = await box_connector._get_permissions("f1", "file")
+        perms = await box_connector._get_permissions("f1", "file", ds=box_connector.data_source)
         assert perms is None
 
     async def test_404_keeps_stored_access_without_a_retry(self, box_connector):
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
-            return_value=MagicMock(success=False, error="404 not found")
+            return_value=BoxResponse(success=False, error="404 not found", status=404)
         )
-        perms = await box_connector._get_permissions("f1", "file")
+        perms = await box_connector._get_permissions("f1", "file", ds=box_connector.data_source)
         assert perms is None
         assert box_connector._read_complete is True
 
@@ -466,14 +490,14 @@ class TestBoxGetPermissions:
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=True, data=collab_data)
         )
-        perms = await box_connector._get_permissions("f1", "file")
+        perms = await box_connector._get_permissions("f1", "file", ds=box_connector.data_source)
         assert perms == []
 
     async def test_exception_returns_none(self, box_connector):
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             side_effect=Exception("API error")
         )
-        perms = await box_connector._get_permissions("f1", "file")
+        perms = await box_connector._get_permissions("f1", "file", ds=box_connector.data_source)
         assert perms is None
 
 
@@ -594,28 +618,6 @@ class TestBoxGetAppUsersByEmails:
 # _remove_user_access_from_folder_recursively
 # ===========================================================================
 
-class TestBoxRemoveUserAccess:
-    async def test_removes_access_recursively(self, box_connector):
-        child = MagicMock()
-        child.external_record_id = "child-1"
-        tx = _make_mock_tx_store()
-        tx.get_records_by_parent = AsyncMock(side_effect=[[child], []])
-        box_connector.data_store_provider = _make_mock_data_store_provider()
-
-        await box_connector._remove_user_access_from_folder_recursively("folder-1", "user-1")
-        # Should not raise
-
-    async def test_handles_exception(self, box_connector):
-        box_connector.data_store_provider = MagicMock()
-        box_connector.data_store_provider.transaction.side_effect = Exception("DB error")
-        await box_connector._remove_user_access_from_folder_recursively("folder-1", "user-1")
-        # Should not raise
-
-
-# ===========================================================================
-# _process_box_items_generator
-# ===========================================================================
-
 class TestProcessBoxItemsGenerator:
     async def test_yields_new_records(self, box_connector):
         mock_update = MagicMock()
@@ -629,7 +631,8 @@ class TestProcessBoxItemsGenerator:
             mock_proc.return_value = mock_update
             results = []
             async for rec, perms, update in box_connector._process_box_items_generator(
-                [_make_box_entry()], "u1", "user@test.com", "rg1"
+                [_make_box_entry()], "u1", "user@test.com", "rg1",
+                ds=box_connector.data_source,
             ):
                 results.append(update)
             assert len(results) == 1
@@ -646,7 +649,8 @@ class TestProcessBoxItemsGenerator:
             mock_proc.return_value = mock_update
             results = []
             async for rec, perms, update in box_connector._process_box_items_generator(
-                [_make_box_entry()], "u1", "user@test.com", "rg1"
+                [_make_box_entry()], "u1", "user@test.com", "rg1",
+                ds=box_connector.data_source,
             ):
                 results.append(update)
             assert len(results) == 1
@@ -663,7 +667,8 @@ class TestProcessBoxItemsGenerator:
             mock_proc.return_value = mock_update
             results = []
             async for rec, perms, update in box_connector._process_box_items_generator(
-                [_make_box_entry()], "u1", "user@test.com", "rg1"
+                [_make_box_entry()], "u1", "user@test.com", "rg1",
+                ds=box_connector.data_source,
             ):
                 results.append(update)
             assert len(results) == 1
@@ -673,7 +678,8 @@ class TestProcessBoxItemsGenerator:
             mock_proc.return_value = None
             results = []
             async for rec, perms, update in box_connector._process_box_items_generator(
-                [_make_box_entry()], "u1", "user@test.com", "rg1"
+                [_make_box_entry()], "u1", "user@test.com", "rg1",
+                ds=box_connector.data_source,
             ):
                 results.append(update)
             assert len(results) == 0
@@ -705,9 +711,8 @@ class TestBoxReconcileDeletedGroups:
 
 
 # ===========================================================================
-# DEEP SYNC LOOP TESTS — run_sync, _sync_folder_recursively,
-# _run_sync_for_user, _process_users_in_batches, _sync_users,
-# _sync_user_groups, _sync_record_groups
+# DEEP SYNC LOOP TESTS — run_sync, _sync_users, _sync_user_groups,
+# _sync_record_groups (the walk itself: behaviour/test_box_walk_once_behaviour.py)
 # ===========================================================================
 
 
@@ -730,7 +735,8 @@ class TestBoxRunSync:
         box_connector._ensure_virtual_groups = AsyncMock()
         box_connector._sync_user_groups = AsyncMock()
         box_connector._sync_record_groups = AsyncMock()
-        box_connector._process_users_in_batches = AsyncMock()
+        box_connector._walk_users = AsyncMock()
+        box_connector._sweep_unreached = AsyncMock(return_value=(True, set()))
         box_connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
 
         with patch(
@@ -744,14 +750,15 @@ class TestBoxRunSync:
         box_connector._ensure_virtual_groups.assert_awaited_once()
         box_connector._sync_user_groups.assert_awaited_once()
         box_connector._sync_record_groups.assert_awaited_once()
-        box_connector._process_users_in_batches.assert_awaited_once()
+        box_connector._walk_users.assert_awaited_once()
 
     async def test_incremental_sync_path(self, box_connector):
         import time
         now_ms = int(time.time() * 1000)
-        box_connector.box_cursor_sync_point.read_sync_point = AsyncMock(
-            return_value={"cursor": "cursor-val", "cursor_updated_at": now_ms}
-        )
+        points = {"event_stream_cursor": {"cursor": "cursor-val", "cursor_updated_at": now_ms},
+                  # A walk has completed under this build, so no repair walk is owed.
+                  "walk_engine": {"repair_done": True}}
+        box_connector.box_cursor_sync_point.read_sync_point = AsyncMock(side_effect=lambda key: points.get(key))
         box_connector.run_incremental_sync = AsyncMock()
         box_connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
 
@@ -780,7 +787,8 @@ class TestBoxRunSync:
         box_connector._ensure_virtual_groups = AsyncMock()
         box_connector._sync_user_groups = AsyncMock()
         box_connector._sync_record_groups = AsyncMock()
-        box_connector._process_users_in_batches = AsyncMock()
+        box_connector._walk_users = AsyncMock()
+        box_connector._sweep_unreached = AsyncMock(return_value=(True, set()))
         box_connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
 
         with patch(
@@ -812,241 +820,11 @@ class TestBoxRunSync:
             box_connector._ensure_virtual_groups = AsyncMock()
             box_connector._sync_user_groups = AsyncMock()
             box_connector._sync_record_groups = AsyncMock()
-            box_connector._process_users_in_batches = AsyncMock()
+            box_connector._walk_users = AsyncMock()
             with pytest.raises(Exception, match="read fail"):
                 await box_connector.run_sync()
             box_connector._sync_users.assert_not_awaited()
             box_connector.data_source.events_get_events.assert_not_awaited()
-
-
-class TestBoxSyncFolderRecursively:
-    """Tests for _sync_folder_recursively deep recursion."""
-
-    async def test_empty_folder(self, box_connector):
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=True, data={"entries": [], "total_count": 0})
-        )
-        box_connector._to_dict = MagicMock(return_value={"entries": [], "total_count": 0})
-
-        user = MagicMock()
-        user.source_user_id = "admin-1"
-        user.email = "admin@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        assert batch == []
-
-    async def test_file_items_added_to_batch(self, box_connector):
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-
-        file_entry = _make_box_entry(entry_type="file", entry_id="f1", name="report.pdf")
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=True, data={"entries": [file_entry], "total_count": 1})
-        )
-        box_connector._to_dict = MagicMock(
-            return_value={"entries": [file_entry], "total_count": 1}
-        )
-
-        from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
-        mock_record = MagicMock()
-        mock_record.mime_type = "application/pdf"
-        mock_update = RecordUpdate(
-            record=mock_record,
-            is_new=True,
-            is_updated=False,
-            is_deleted=False,
-            metadata_changed=False,
-            content_changed=False,
-            permissions_changed=False,
-            new_permissions=[],
-        )
-        box_connector._process_box_entry = AsyncMock(return_value=mock_update)
-
-        user = MagicMock()
-        user.source_user_id = "admin-1"
-        user.email = "admin@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        assert len(batch) == 1
-
-    async def test_folder_items_trigger_recursion(self, box_connector):
-        from app.config.constants.arangodb import MimeTypes as MimeTypesConst
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-
-        folder_entry = _make_box_entry(entry_type="folder", entry_id="sub1", name="Sub")
-        empty_resp = {"entries": [], "total_count": 0}
-
-        call_count = [0]
-
-        def _to_dict_side(data):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return {"entries": [folder_entry], "total_count": 1}
-            return empty_resp
-
-        box_connector._to_dict = MagicMock(side_effect=_to_dict_side)
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=True, data={})
-        )
-
-        from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
-        mock_record = MagicMock()
-        mock_record.mime_type = MimeTypesConst.FOLDER.value
-        mock_record.external_record_id = "sub1"
-        mock_update = RecordUpdate(
-            record=mock_record,
-            is_new=True,
-            is_updated=False,
-            is_deleted=False,
-            metadata_changed=False,
-            content_changed=False,
-            permissions_changed=False,
-            new_permissions=[],
-        )
-        box_connector._process_box_entry = AsyncMock(return_value=mock_update)
-
-        user = MagicMock()
-        user.source_user_id = "admin-1"
-        user.email = "admin@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        # Folder added + recursion triggered
-        assert len(batch) == 1
-
-    async def test_api_failure_breaks_loop(self, box_connector):
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=False, error="403 Forbidden")
-        )
-
-        user = MagicMock()
-        user.source_user_id = "admin-1"
-        user.email = "admin@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        assert batch == []
-
-    async def test_updated_record_calls_handle_updates(self, box_connector):
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-
-        file_entry = _make_box_entry()
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=True, data={"entries": [file_entry], "total_count": 1})
-        )
-        box_connector._to_dict = MagicMock(
-            return_value={"entries": [file_entry], "total_count": 1}
-        )
-
-        from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
-        mock_record = MagicMock()
-        mock_update = RecordUpdate(
-            record=mock_record,
-            is_new=False,
-            is_updated=True,
-            is_deleted=False,
-            metadata_changed=True,
-            content_changed=True,
-            permissions_changed=False,
-            new_permissions=[],
-        )
-        box_connector._process_box_entry = AsyncMock(return_value=mock_update)
-        box_connector._handle_record_updates = AsyncMock()
-
-        user = MagicMock()
-        user.source_user_id = "admin-1"
-        user.email = "admin@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        box_connector._handle_record_updates.assert_awaited_once()
-
-    async def test_sets_as_user_context_for_different_user(self, box_connector):
-        box_connector.current_user_id = "admin-1"
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
-        box_connector.data_source.folders_get_folder_items = AsyncMock(
-            return_value=MagicMock(success=True, data={"entries": [], "total_count": 0})
-        )
-        box_connector._to_dict = MagicMock(return_value={"entries": [], "total_count": 0})
-
-        user = MagicMock()
-        user.source_user_id = "user-2"
-        user.email = "user2@test.com"
-        batch = []
-        await box_connector._sync_folder_recursively(user, "0", batch)
-        box_connector.data_source.set_as_user_context.assert_awaited_once_with("user-2")
-
-
-class TestBoxRunSyncForUser:
-    """Tests for _run_sync_for_user."""
-
-    async def test_syncs_and_flushes(self, box_connector):
-        box_connector._sync_folder_recursively = AsyncMock()
-
-        user = MagicMock()
-        user.email = "test@test.com"
-        await box_connector._run_sync_for_user(user)
-        box_connector._sync_folder_recursively.assert_awaited_once()
-
-    async def test_flushes_remaining_batch(self, box_connector):
-        async def _mock_sync(user, folder_id, batch_records):
-            batch_records.append(("rec", []))
-
-        box_connector._sync_folder_recursively = _mock_sync
-
-        user = MagicMock()
-        user.email = "test@test.com"
-        await box_connector._run_sync_for_user(user)
-        box_connector.data_entities_processor.on_new_records.assert_awaited_once()
-
-    async def test_exception_handled(self, box_connector):
-        box_connector._sync_folder_recursively = AsyncMock(
-            side_effect=Exception("sync error")
-        )
-
-        user = MagicMock()
-        user.email = "test@test.com"
-        await box_connector._run_sync_for_user(user)  # Should not raise
-
-
-class TestBoxProcessUsersInBatches:
-    """Tests for _process_users_in_batches."""
-
-    async def test_filters_active_users(self, box_connector):
-        active_user = MagicMock()
-        active_user.email = "active@test.com"
-        inactive_user = MagicMock()
-        inactive_user.email = "inactive@test.com"
-
-        box_connector.data_entities_processor.get_all_active_users = AsyncMock(
-            return_value=[active_user]
-        )
-        box_connector._run_sync_for_user = AsyncMock()
-
-        users = [
-            MagicMock(email="active@test.com"),
-            MagicMock(email="inactive@test.com"),
-        ]
-        await box_connector._process_users_in_batches(users)
-        box_connector._run_sync_for_user.assert_awaited_once()
-
-    async def test_continues_on_user_error(self, box_connector):
-        user1 = MagicMock(email="u1@test.com")
-        user2 = MagicMock(email="u2@test.com")
-
-        box_connector.data_entities_processor.get_all_active_users = AsyncMock(
-            return_value=[user1, user2]
-        )
-        box_connector._run_sync_for_user = AsyncMock(
-            side_effect=[Exception("error"), None]
-        )
-
-        await box_connector._process_users_in_batches([user1, user2])
-        assert box_connector._run_sync_for_user.await_count == 2
 
 
 class TestBoxSyncUserGroups:
@@ -1089,8 +867,6 @@ class TestBoxSyncRecordGroups:
         user.email = "user@test.com"
         user.full_name = "Test User"
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=True, data={"id": "0", "name": "All Files"})
         )
@@ -1106,9 +882,7 @@ class TestBoxSyncRecordGroups:
         user.source_user_id = "u1"
         user.email = "user@test.com"
 
-        box_connector.data_source.set_as_user_context = AsyncMock(
-            side_effect=Exception("context error")
-        )
+        box_connector.data_source.for_user = MagicMock(side_effect=ValueError("context error"))
 
         await box_connector._sync_record_groups([user])
         box_connector.data_entities_processor.on_new_record_groups.assert_not_called()
@@ -1118,8 +892,6 @@ class TestBoxSyncRecordGroups:
         user.source_user_id = "u1"
         user.email = "user@test.com"
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=False, error="403")
         )
@@ -1154,6 +926,7 @@ class TestBoxSyncUsersPagination:
                 {"id": f"u{i}", "login": f"u{i}@t.com", "name": f"U{i}",
                  "status": "active"} for i in range(1000)
             ],
+            "next_marker": "m-2",
         }
         page2 = {
             "entries": [
@@ -1262,7 +1035,10 @@ def mock_data_entities_processor_fullcov():
     proc.on_updated_record_permissions = AsyncMock()
     proc.on_user_group_deleted = AsyncMock()
     proc.get_all_active_users = AsyncMock(return_value=[MagicMock(email="user@test.com")])
+    proc.get_all_users = AsyncMock(return_value=[MagicMock(email="user@test.com")])
     proc.get_all_app_users = AsyncMock(return_value=[])
+    proc.get_app_user_links = AsyncMock(return_value=[])
+    proc.withdraw_app_user_access = AsyncMock()
     proc.get_record_by_external_id = AsyncMock(return_value=None)
     proc.get_record_group_by_external_id = AsyncMock(return_value=None)
     proc.get_app_user_by_email = AsyncMock(return_value=None)
@@ -1307,6 +1083,10 @@ def box_connector(mock_logger_fullcov, mock_data_entities_processor_fullcov,
     connector.sync_filters = FilterCollection()
     connector.indexing_filters = FilterCollection()
     connector.data_source = AsyncMock()
+    # Every identity's view is this one mock, so the calls made through views are recorded here.
+    connector.data_source.for_user = MagicMock(return_value=connector.data_source)
+    # start_run is synchronous: an AsyncMock here would leave a coroutine that is never awaited.
+    connector.data_source.start_run = MagicMock()
     connector.box_cursor_sync_point = AsyncMock()
     connector.box_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     connector.box_cursor_sync_point.update_sync_point = AsyncMock()
@@ -1377,7 +1157,7 @@ class TestBoxRunIncrementalSync:
         )
 
         event = {
-            "event_id": "e1", "event_type": "ITEM_UPLOAD",
+            "event_id": "e1", "event_type": "UPLOAD",
             "source": {"id": "f1", "type": "file", "owned_by": {"id": "u1"}},
             "created_at": "2024-01-01T00:00:00Z",
         }
@@ -1398,10 +1178,14 @@ class TestBoxRunIncrementalSync:
             return {"entries": [], "next_stream_position": "pos-200"}
 
         box_connector._to_dict = MagicMock(side_effect=_to_dict_side)
-        box_connector._process_event_batch = AsyncMock()
-
-        await box_connector.run_incremental_sync()
-        box_connector._process_event_batch.assert_awaited_once()
+        # A page is read into the reconciler's marks (events.py), which are then applied.
+        with patch.object(EventReconciler, "load", AsyncMock(return_value=True)), \
+                patch.object(EventReconciler, "save", AsyncMock(return_value=True)), \
+                patch.object(EventReconciler, "apply", AsyncMock()), \
+                patch.object(EventReconciler, "read", AsyncMock()) as read:
+            await box_connector.run_incremental_sync()
+        read.assert_awaited_once()
+        assert read.await_args.args[0] == [event] and read.await_args.kwargs == {"live": True}
 
     async def test_incremental_sync_api_failure(self, box_connector):
         box_connector._sync_users = AsyncMock(return_value=[])
@@ -1438,275 +1222,8 @@ class TestBoxRunIncrementalSync:
         await box_connector.run_incremental_sync()
 
 
-class TestBoxProcessEventBatch:
-    async def test_deletion_event(self, box_connector):
-        events = [{
-            "event_id": "e1", "event_type": "ITEM_TRASH",
-            "source": {"id": "f1", "type": "file"},
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        box_connector._execute_deletions = AsyncMock()
-        await box_connector._process_event_batch(events)
-        box_connector._execute_deletions.assert_awaited_once()
-
-    async def test_collaboration_grant_event(self, box_connector):
-        events = [{
-            "event_id": "e2", "event_type": "COLLABORATION_CREATED",
-            "source": {
-                "item": {"id": "f1", "type": "file"},
-                "accessible_by": {"id": "u1", "login": "user@test.com"},
-                "owned_by": {"id": "owner1"},
-            },
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[])
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner1"})
-        box_connector._fetch_and_sync_files_for_owner.assert_awaited_once()
-
-    @pytest.mark.parametrize("role,queued", [("uploader", False), ("viewer", True)])
-    async def test_grant_event_queues_shared_with_me_unless_uploader(self, box_connector, role, queued) -> None:
-        events = [{
-            "event_id": "e2", "event_type": "COLLABORATION_CREATED",
-            "source": {
-                "item": {"id": "d1", "type": "folder"},
-                "accessible_by": {"id": "u1", "login": "user@test.com"},
-                "owned_by": {"id": "owner1"},
-                "role": role,
-            },
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[MagicMock()])
-        box_connector._fetch_and_sync_folders_for_owner = AsyncMock()
-        box_connector._fetch_and_sync_items_as_shared_with_me = AsyncMock()
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner1", "u1"})
-        assert box_connector._fetch_and_sync_items_as_shared_with_me.await_count == int(queued)
-
-    async def test_collaboration_revocation_event(self, box_connector):
-        events = [{
-            "event_id": "e3", "event_type": "COLLABORATION_REMOVE",
-            "source": {
-                "item": {"id": "f1"},
-                "accessible_by": {"id": "u1", "login": "user@test.com"},
-            },
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        mock_user = MagicMock()
-        mock_user.id = "internal-1"
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_user])
-
-        existing_record = MagicMock()
-        existing_record.mime_type = "application/pdf"
-        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing_record)
-
-        await box_connector._process_event_batch(events)
-
-    async def test_duplicate_event_skipped(self, box_connector):
-        event = {
-            "event_id": "dup1", "event_type": "ITEM_UPLOAD",
-            "source": {"id": "f1", "type": "file", "owned_by": {"id": "u1"}},
-            "created_at": "2024-01-01T00:00:00Z",
-        }
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-        await box_connector._process_event_batch([event, event])
-
-    async def test_event_without_source_skipped(self, box_connector):
-        events = [{
-            "event_id": "e5", "event_type": "ITEM_UPLOAD",
-            "source": None,
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        await box_connector._process_event_batch(events)
-
-    async def test_collaboration_grant_fetches_email_from_box(self, box_connector):
-        events = [{
-            "event_id": "e6", "event_type": "COLLABORATION_CREATED",
-            "source": {
-                "item": {"id": "f2", "type": "file"},
-                "accessible_by": {"id": "u2"},
-                "owned_by": {"id": "owner2"},
-            },
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        box_connector.data_source.users_get_user_by_id = AsyncMock(
-            return_value=MagicMock(success=True, data={"login": "u2@test.com"})
-        )
-        box_connector._to_dict = MagicMock(return_value={"login": "u2@test.com"})
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[])
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner2"})
-
-    async def test_revocation_folder_recursion(self, box_connector):
-        events = [{
-            "event_id": "e7", "event_type": "COLLABORATION_REMOVE",
-            "source": {
-                "item": {"id": "folder1"},
-                "accessible_by": {"id": "u1", "login": "user@test.com"},
-            },
-            "created_at": "2024-01-01T00:00:00Z",
-        }]
-        mock_user = MagicMock()
-        mock_user.id = "internal-1"
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_user])
-
-        folder_record = MagicMock()
-        folder_record.mime_type = MimeTypes.FOLDER.value
-        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        box_connector._remove_user_access_from_folder_recursively = AsyncMock()
-
-        await box_connector._process_event_batch(events)
-        box_connector._remove_user_access_from_folder_recursively.assert_awaited_once()
-
-    async def test_grant_then_revoke_same_collab_id_collapses_to_revoke(self, box_connector):
-        events = [
-            {
-                "event_id": "e8", "event_type": "COLLABORATION_ACCEPT",
-                "source": {
-                    "item": {"id": "f1", "type": "file"},
-                    "accessible_by": {"id": "u1", "login": "user@test.com"},
-                    "owned_by": {"id": "owner1"},
-                },
-                "additional_details": {"collab_id": "c1"},
-                "created_at": "2024-01-01T00:00:00Z",
-            },
-            {
-                "event_id": "e9", "event_type": "COLLABORATION_REMOVE",
-                "source": {
-                    "item": {"id": "f1"},
-                    "accessible_by": {"id": "u1", "login": "user@test.com"},
-                },
-                "additional_details": {"collab_id": "c1"},
-                "created_at": "2024-01-01T00:00:10Z",
-            },
-        ]
-        mock_user = MagicMock()
-        mock_user.id = "internal-1"
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_user])
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-        box_connector._fetch_and_sync_items_as_shared_with_me = AsyncMock()
-
-        existing_record = MagicMock()
-        existing_record.mime_type = "application/pdf"
-        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing_record)
-
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner1"})
-
-        box_connector._fetch_and_sync_files_for_owner.assert_not_awaited()
-        box_connector._fetch_and_sync_items_as_shared_with_me.assert_not_awaited()
-        box_connector.data_entities_processor.remove_user_access_to_record.assert_awaited_once()
-
-    async def test_revoke_then_grant_same_collab_id_collapses_to_grant(self, box_connector):
-        events = [
-            {
-                "event_id": "e10", "event_type": "COLLABORATION_REMOVE",
-                "source": {
-                    "item": {"id": "f1"},
-                    "accessible_by": {"id": "u1", "login": "user@test.com"},
-                },
-                "additional_details": {"collab_id": "c2"},
-                "created_at": "2024-01-01T00:00:00Z",
-            },
-            {
-                "event_id": "e11", "event_type": "COLLABORATION_INVITE_ACCEPTED",
-                "source": {
-                    "item": {"id": "f1", "type": "file"},
-                    "accessible_by": {"id": "u1", "login": "user@test.com"},
-                    "owned_by": {"id": "owner1"},
-                },
-                "additional_details": {"collab_id": "c2"},
-                "created_at": "2024-01-01T00:00:10Z",
-            },
-        ]
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[])
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner1"})
-
-        # The earlier revoke is superseded by the re-invite sharing the same collab_id,
-        # so the removal call should never run - only the final grant is processed.
-        box_connector.data_entities_processor.remove_user_access_to_record.assert_not_awaited()
-        box_connector._fetch_and_sync_files_for_owner.assert_awaited_once()
-
-    async def test_collaboration_events_without_collab_id_processed_individually(self, box_connector):
-        events = [
-            {
-                "event_id": "e12", "event_type": "COLLABORATION_CREATED",
-                "source": {
-                    "item": {"id": "f2", "type": "file"},
-                    "accessible_by": {"id": "u2", "login": "user2@test.com"},
-                    "owned_by": {"id": "owner2"},
-                },
-                "created_at": "2024-01-01T00:00:00Z",
-            },
-            {
-                "event_id": "e13", "event_type": "COLLABORATION_REMOVE",
-                "source": {
-                    "item": {"id": "f3"},
-                    "accessible_by": {"id": "u3", "login": "user3@test.com"},
-                },
-                "created_at": "2024-01-01T00:00:10Z",
-            },
-        ]
-
-        mock_user = MagicMock()
-        mock_user.id = "internal-3"
-
-        async def _get_app_users_side_effect(emails):
-            return [mock_user] if emails == ["user3@test.com"] else []
-
-        box_connector._get_app_users_by_emails = AsyncMock(side_effect=_get_app_users_side_effect)
-        box_connector._fetch_and_sync_files_for_owner = AsyncMock()
-
-        existing_record = MagicMock()
-        existing_record.mime_type = "application/pdf"
-        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing_record)
-
-        await box_connector._process_event_batch(events, our_org_box_user_ids={"owner2"})
-
-        # Neither event carries additional_details.collab_id, so both fall back to
-        # being processed on their own - no collapsing across the unrelated items.
-        box_connector._fetch_and_sync_files_for_owner.assert_awaited_once()
-        box_connector.data_entities_processor.remove_user_access_to_record.assert_awaited_once()
-
-    async def test_multiple_revokes_same_collab_id_collapse_to_single_call(self, box_connector):
-        events = [
-            {
-                "event_id": "e14", "event_type": "COLLABORATION_REMOVE",
-                "source": {
-                    "item": {"id": "f4"},
-                    "accessible_by": {"id": "u4", "login": "user4@test.com"},
-                },
-                "additional_details": {"collab_id": "c3"},
-                "created_at": "2024-01-01T00:00:00Z",
-            },
-            {
-                "event_id": "e15", "event_type": "COLLABORATION_REMOVE",
-                "source": {
-                    "item": {"id": "f4"},
-                    "accessible_by": {"id": "u4", "login": "user4@test.com"},
-                },
-                "additional_details": {"collab_id": "c3"},
-                "created_at": "2024-01-01T00:00:05Z",
-            },
-        ]
-        mock_user = MagicMock()
-        mock_user.id = "internal-4"
-        box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_user])
-
-        existing_record = MagicMock()
-        existing_record.mime_type = "application/pdf"
-        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing_record)
-
-        await box_connector._process_event_batch(events)
-
-        box_connector.data_entities_processor.remove_user_access_to_record.assert_awaited_once()
-
-
 class TestBoxFetchAndSyncFilesForOwner:
     async def test_successful_sync(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov())
         )
@@ -1718,21 +1235,14 @@ class TestBoxFetchAndSyncFilesForOwner:
 
         await box_connector._fetch_and_sync_files_for_owner("owner1", ["f1"])
         box_connector.data_entities_processor.on_new_records.assert_awaited_once()
-        box_connector.data_source.clear_as_user_context.assert_awaited()
 
     async def test_exception_clears_context(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock(
-            side_effect=Exception("context error")
-        )
-        box_connector.data_source.clear_as_user_context = AsyncMock()
+        box_connector.data_source.for_user = MagicMock(side_effect=ValueError("context error"))
         await box_connector._fetch_and_sync_files_for_owner("owner1", ["f1"])
-        box_connector.data_source.clear_as_user_context.assert_awaited()
 
 
 class TestBoxFetchAndSyncFoldersForOwner:
     async def test_successful_folder_sync(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov(entry_type="folder"))
         )
@@ -1748,8 +1258,6 @@ class TestBoxFetchAndSyncFoldersForOwner:
         box_connector.data_entities_processor.on_new_records.assert_awaited_once()
 
     async def test_folder_fetch_failure(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=False, error="403")
         )
@@ -1764,7 +1272,7 @@ class TestBoxSyncFolderContentsRecursively:
         )
         box_connector._to_dict = MagicMock(return_value={"entries": [], "total_count": 0})
         batch = []
-        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch)
+        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch, ds=box_connector.data_source)
         assert batch == []
 
     async def test_with_items(self, box_connector):
@@ -1782,7 +1290,7 @@ class TestBoxSyncFolderContentsRecursively:
             record=mock_record, new_permissions=[]
         ))
         batch = []
-        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch)
+        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch, ds=box_connector.data_source)
         assert len(batch) == 1
 
     async def test_api_failure(self, box_connector):
@@ -1790,7 +1298,7 @@ class TestBoxSyncFolderContentsRecursively:
             return_value=MagicMock(success=False, error="API error")
         )
         batch = []
-        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch)
+        await box_connector._sync_folder_contents_recursively("owner1", "d1", batch, ds=box_connector.data_source)
         assert batch == []
 
 
@@ -1799,7 +1307,7 @@ class TestBoxEnsureParentFoldersExist:
         existing = MagicMock()
         box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
 
-        await box_connector._ensure_parent_folders_exist("owner1", ["f1"])
+        await box_connector._ensure_parent_folders_exist("owner1", ["f1"], ds=box_connector.data_source)
         box_connector.data_entities_processor.on_new_records.assert_not_awaited()
 
     async def test_folder_not_exists_creates(self, box_connector):
@@ -1816,7 +1324,7 @@ class TestBoxEnsureParentFoldersExist:
             record=MagicMock(), new_permissions=[]
         ))
 
-        await box_connector._ensure_parent_folders_exist("owner1", ["d1"])
+        await box_connector._ensure_parent_folders_exist("owner1", ["d1"], ds=box_connector.data_source)
         box_connector.data_entities_processor.on_new_records.assert_awaited()
 
 
@@ -1841,14 +1349,11 @@ class TestBoxGetSignedUrl:
         record.external_record_id = "f1"
         record.external_record_group_id = "u1"
         record.record_name = "doc.pdf"
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             return_value=MagicMock(success=True, data="https://download.box.com/file")
         )
         result = await box_connector.get_signed_url(record)
         assert result == "https://download.box.com/file"
-        box_connector.data_source.clear_as_user_context.assert_awaited()
 
     async def test_failure(self, box_connector):
         record = MagicMock()
@@ -1856,8 +1361,6 @@ class TestBoxGetSignedUrl:
         record.external_record_group_id = "u1"
         record.record_name = "doc.pdf"
         record.id = "r1"
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             return_value=MagicMock(success=False, error="denied")
         )
@@ -1876,8 +1379,6 @@ class TestBoxGetSignedUrl:
         class _BoxAPIError(Exception):
             response_info = SimpleNamespace(status_code=401)
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             side_effect=_BoxAPIError("token expired")
         )
@@ -1890,10 +1391,7 @@ class TestBoxGetSignedUrl:
         record.external_record_id = "f1"
         record.external_record_group_id = "u1"
         record.id = "r1"
-        box_connector.data_source.set_as_user_context = AsyncMock(
-            side_effect=Exception("error")
-        )
-        box_connector.data_source.clear_as_user_context = AsyncMock()
+        box_connector.data_source.for_user = MagicMock(side_effect=ValueError("error"))
         # The SDK failure must propagate, not collapse into None -> 404.
         with pytest.raises(HTTPException) as exc_info:
             await box_connector.get_signed_url(record)
@@ -1981,8 +1479,6 @@ class TestBoxReindexRecords:
         record.mime_type = "application/pdf"
         record.record_name = "doc.pdf"
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov())
         )
@@ -2001,8 +1497,6 @@ class TestBoxReindexRecords:
         record.mime_type = MimeTypes.FOLDER.value
         record.record_name = "MyFolder"
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov(entry_type="folder"))
         )
@@ -2024,8 +1518,6 @@ class TestBoxReindexRecords:
         record.mime_type = "application/pdf"
         record.record_name = "doc.pdf"
 
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=False, error="gone")
         )
@@ -2164,8 +1656,6 @@ class TestBoxFetchAndSyncItemsAsSharedWithMe:
         await box_connector._fetch_and_sync_items_as_shared_with_me([])
 
     async def test_file_sync(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov())
         )
@@ -2181,8 +1671,6 @@ class TestBoxFetchAndSyncItemsAsSharedWithMe:
     async def test_items_are_fetched_with_owner_field(self, box_connector) -> None:
         # Without owned_by a shared folder looks like the collaborator's own and is regrouped into their drive.
         from app.connectors.sources.box.connector import ITEM_FIELDS
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov(entry_type="folder"))
         )
@@ -2191,19 +1679,20 @@ class TestBoxFetchAndSyncItemsAsSharedWithMe:
         box_connector.data_source.folders_get_folder_by_id.assert_awaited_once_with("d1", fields=ITEM_FIELDS)
 
     async def test_datasource_forwards_fields(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
         from app.sources.external.box.box import BoxDataSource
         manager = MagicMock()
         client = MagicMock(folders=manager, files=manager)
-        ds = BoxDataSource.__new__(BoxDataSource)
-        ds._get_client = AsyncMock(return_value=client)
-        await ds.folders_get_folder_by_id("d1", fields="id,owned_by")
-        manager.get_folder_by_id.assert_called_once_with("d1", fields=["id", "owned_by"])
-        await ds.files_get_file_by_id("f1", fields="id,owned_by")
-        manager.get_file_by_id.assert_called_once_with("f1", fields=["id", "owned_by"])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            ds = BoxDataSource(MagicMock(), executor)
+            ds._get_client = AsyncMock(return_value=client)
+            await ds.folders_get_folder_by_id("d1", fields="id,owned_by")
+            manager.get_folder_by_id.assert_called_once_with("d1", fields=["id", "owned_by"])
+            await ds.files_get_file_by_id("f1", fields="id,owned_by")
+            manager.get_file_by_id.assert_called_once_with("f1", fields=["id", "owned_by"])
 
     async def test_folder_sync(self, box_connector):
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.folders_get_folder_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov(entry_type="folder"))
         )
@@ -2217,26 +1706,25 @@ class TestBoxFetchAndSyncItemsAsSharedWithMe:
 
         items = [("d1", "folder", "u1", "user@test.com", None)]
         await box_connector._fetch_and_sync_items_as_shared_with_me(items)
-        box_connector._sync_folder_contents_recursively.assert_awaited()
+        # Only the shared folder joins "Shared with Me"; what it holds inherits from it and is not listed.
+        box_connector._sync_folder_contents_recursively.assert_not_awaited()
+        box_connector.data_entities_processor.on_new_records.assert_awaited()
 
     async def test_skips_external_owner_without_fetch(self, box_connector):
         box_connector._get_app_users_by_emails = AsyncMock(return_value=[])
-        box_connector.data_source.set_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock()
 
         items = [("f1", "file", "u1", "user@test.com", "external@other.com")]
         await box_connector._fetch_and_sync_items_as_shared_with_me(items)
 
         box_connector._get_app_users_by_emails.assert_awaited_once_with(["external@other.com"])
-        box_connector.data_source.set_as_user_context.assert_not_awaited()
+        box_connector.data_source.for_user.assert_not_called()
         box_connector.data_source.files_get_file_by_id.assert_not_awaited()
 
     async def test_in_org_owner_is_fetched(self, box_connector):
         mock_owner_user = MagicMock()
         mock_owner_user.email = "owner@pipeshub.app"
         box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_owner_user])
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov())
         )
@@ -2254,8 +1742,6 @@ class TestBoxFetchAndSyncItemsAsSharedWithMe:
         mock_owner_user = MagicMock()
         mock_owner_user.email = "owner@pipeshub.app"
         box_connector._get_app_users_by_emails = AsyncMock(return_value=[mock_owner_user])
-        box_connector.data_source.set_as_user_context = AsyncMock()
-        box_connector.data_source.clear_as_user_context = AsyncMock()
         box_connector.data_source.files_get_file_by_id = AsyncMock(
             return_value=MagicMock(success=True, data=_make_box_entry_fullcov())
         )
@@ -2279,7 +1765,8 @@ class TestBoxProcessBoxEntryFileExtensionFilter:
         box_connector._should_include_file = MagicMock(return_value=False)
         entry = _make_box_entry_fullcov()
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is None
 
@@ -2294,7 +1781,8 @@ class TestBoxProcessBoxEntryFileExtensionFilter:
 
         entry = _make_box_entry_fullcov(owned_by={"id": "other-user"})
         result = await box_connector._process_box_entry(
-            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1"
+            entry, user_id="u1", user_email="user@test.com", record_group_id="rg1",
+            ds=box_connector.data_source,
         )
         assert result is not None
         assert result.record.shared_with_me_record_group_ids == ["0S:user@test.com"]

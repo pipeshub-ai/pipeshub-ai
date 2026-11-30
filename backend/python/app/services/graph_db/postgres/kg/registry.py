@@ -49,6 +49,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_records_and_relations": (PROJECTED, ""),
     "delete_records_recursive": (PROJECTED, ""),
     "delete_single_record": (PROJECTED, ""),
+    "delete_sync_points_by_connector_id": (NO_PROJECTION, _SYNC),
     "delete_team_member_edges": (PROJECTED, ""),
     "ensure_app_membership": (PROJECTED, ""),
     "ensure_nodes": (NO_PROJECTION, _CODE),
@@ -91,7 +92,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "migrate_agent_hub_knowledge": (NO_PROJECTION, "agent knowledge sources and their edges to the agents: kg holds no agent data"),
     # permissions.py
     "batch_update_team_member_roles": (PROJECTED, ""), "delete_all_team_permissions": (PROJECTED, ""), "remove_user_access_to_connector": (PROJECTED, ""),
-    "remove_unlinked_user_access_to_connector": (PROJECTED, ""),
+    "remove_unlinked_user_access_to_connector": (PROJECTED, ""), "remove_grants_on_records_owned_by": (PROJECTED, ""),
     # core.py, lookups.py: an edge's document changes (a grant's role or type is what the projection reads of it), and the sync's edges and the stale external memberships go
     "update_edge": (PROJECTED, ""), "delete_connector_sync_edges": (PROJECTED, ""), "reap_stale_external_app_relations": (PROJECTED, ""),
     # delete.py: a connector instance and everything of it goes in one unit

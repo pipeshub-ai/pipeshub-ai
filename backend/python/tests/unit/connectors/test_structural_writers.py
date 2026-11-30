@@ -18,6 +18,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import (
     _CONNECTOR_WRITERS,
+    _CONNECTOR_WRITERS_WHEN_REMOVED,
     _HARMLESS_WRITERS,
     _STRUCTURAL_WRITERS,
     GraphDataStore,
@@ -54,7 +55,7 @@ def _provider_writes(method) -> set[str]:
 def unclassified(cls: type) -> set[str]:
     out = set()
     for name, fn in inspect.getmembers(cls, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in _STRUCTURAL_WRITERS or name in _CONNECTOR_WRITERS or name in HARMLESS:
+        if name.startswith("_") or name in HARMLESS or name in {*_STRUCTURAL_WRITERS, *_CONNECTOR_WRITERS, *_CONNECTOR_WRITERS_WHEN_REMOVED}:
             continue
         if _provider_writes(fn):
             out.add(name)
@@ -773,8 +774,21 @@ async def test_deleting_a_user_group_notes_the_connector_of_the_group() -> None:
 
 
 def test_the_connector_writers_are_structural_in_the_classes() -> None:
-    assert set(_CONNECTOR_WRITERS) <= classes.STRUCTURAL
+    assert set(_CONNECTOR_WRITERS) | set(_CONNECTOR_WRITERS_WHEN_REMOVED) <= classes.STRUCTURAL
     assert "remove_user_access_to_connector" in classes.STRUCTURAL and "remove_user_access_to_connector" not in classes.HARMLESS
+
+
+async def test_taking_the_grants_off_an_owners_records_moves_the_connector_only_when_some_went() -> None:
+    """Run on every sync for every owner the source hides: a call that found no grant changed nothing, and must not make the connector
+    wait for a full pass each time."""
+    store, provider = _store()
+    provider.remove_grants_on_records_owned_by = AsyncMock(return_value=0)
+    assert await store.remove_grants_on_records_owned_by("c9", ["u1"]) == 0
+    assert store.structural_connectors == set()
+
+    provider.remove_grants_on_records_owned_by = AsyncMock(return_value=2)
+    assert await store.remove_grants_on_records_owned_by("c9", ["u1"]) == 2
+    assert store.structural_connectors == {"c9"}
 
 
 def test_the_classes_hold_the_writers_that_were_missed() -> None:

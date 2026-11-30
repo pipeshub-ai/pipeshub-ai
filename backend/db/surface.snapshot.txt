@@ -1970,6 +1970,7 @@ func graph.person_by_source_key(text) owner=pipeshub_vetted_graph secdef=true le
 func graph.principals_by_email(text[],text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=6a33bd7db303fb546e7d022e6e760846 ext=-
 func graph.record_by_external(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fecf8201da859ec9b8130c4a6c38c607 ext=-
 func graph.record_by_issue_url(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e4633fcd31ecdc8695837ee6dc77ad9a ext=-
+func graph.record_groups_by_external(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3ce8ce03a8ef4259c2d3c50a888ddb72 ext=-
 func graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3e5b96b74289a4072cbcb72f4d1abf07 ext=-
 func graph.record_groups_by_repo_key(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a50d7e850216f9024d18b528ebe9b5fc ext=-
 func graph.records_by_name(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=256d0309251ba56a2701c3613b4460ec ext=-
@@ -2160,6 +2161,9 @@ funcacl graph.record_by_external(text,text) pipeshub_query EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_connectors EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_indexing EXECUTE
 funcacl graph.record_by_issue_url(text,text) pipeshub_query EXECUTE
+funcacl graph.record_groups_by_external(text,text) pipeshub_connectors EXECUTE
+funcacl graph.record_groups_by_external(text,text) pipeshub_indexing EXECUTE
+funcacl graph.record_groups_by_external(text,text) pipeshub_query EXECUTE
 funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.record_groups_by_parent(text,text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE

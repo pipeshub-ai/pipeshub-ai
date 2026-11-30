@@ -19,7 +19,11 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
-from app.connectors.core.registry.filters import FilterOptionsResponse
+from app.connectors.core.registry.filters import (
+    FilterCollection,
+    FilterOptionsResponse,
+    SyncFilterCheck,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.thread_pool import (
     SharedConnectorThreadPool,
@@ -408,6 +412,14 @@ class BaseConnector(ABC):
         return []
 
     @classmethod
+    def sync_filter_problems(cls, sync_values: dict[str, Any]) -> list[str]:
+        """What is wrong with sync filter values about to be saved or enabled, each fit to show the user.
+
+        Called with the merged ``filters.sync.values`` a save would store, and on the
+        enable toggle. A value is never quoted: it may be an email. None by default."""
+        return []
+
+    @classmethod
     def auth_save_problem(
         cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
     ) -> str | None:
@@ -457,6 +469,10 @@ class BaseConnector(ABC):
         lists part of itself (a feed), should say so here.
         """
         return FullSyncCoverage()
+
+    async def full_sync_unlinked(self) -> None:
+        """Called once a full sync of this connector ran to the end and the platform unlinked every node it did not see,
+        so every node still linked was written or kept as stored by that run. Nothing by default."""
 
     @abstractmethod
     def handle_webhook_notification(self, notification: Dict) -> None:
@@ -561,6 +577,22 @@ class BaseConnector(ABC):
         default publishes them as they are stored, skipping placeholders and internal records.
         """
         await self.data_entities_processor.reindex_existing_records(records)
+
+    async def records_outside_sync_filters(
+        self, records: list[Record], sync_filters: FilterCollection,
+    ) -> SyncFilterCheck | None:
+        """Which of these stored records the sync filters leave out, asked before a reindex queues them again.
+
+        Every reindex asks, in every mode, stage re-runs and the file-type re-queue
+        included, before it changes a status. ``sync_filters`` are the saved ones, read for
+        each batch: this instance's own may be stale, or empty in a process that has not
+        synced. The reindex removes the records in ``outside`` instead, and neither queues
+        nor removes the ``unsure`` ones. A connector that overrides this has its reindex
+        stop when its saved filters cannot be read.
+
+        The default checks nothing, so the filters are not even read: every record is reindexed.
+        """
+        return None
 
     @classmethod
     @abstractmethod

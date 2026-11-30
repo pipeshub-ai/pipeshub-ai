@@ -945,10 +945,20 @@ class LookupsMixin(PgBase):
             return []
 
     async def delete_sync_points_by_connector_id(self, connector_id: str, transaction: str | None = None) -> tuple[int, bool]:
-        """Deletes the connector's sync points: (how many, whether all went)."""
-        current_org_id()
+        """Deletes the connector's sync points, except those stored with ``keepOnFullSync: true`` (see the interface):
+        (how many, whether all went)."""
+        org = current_org_id()
+
+        async def go(tx: Tx) -> int:
+            ids = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_sync_points_by_connector_id */ SELECT id FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'connectorId' = $2
+                AND NOT (doc @> '{"keepOnFullSync": true}')""", org, connector_id)]
+            if ids:
+                await _sweep_edges(tx, org, _EDGE_COLLS, [f"syncPoints/{i}" for i in ids])
+                await tx.execute("/* pipeshub:graph.delete_sync_points_by_connector_id_delete */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints' AND id = ANY($2::text[])", org, ids)
+            return len(ids)
         try:
-            return (await self.remove_nodes_by_field("syncPoints", "connectorId", field_value=connector_id, transaction=transaction), True)
+            return (await self._q(go, transaction, write=True), True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_sync_points_by_connector_id", connector_id=connector_id)

@@ -5810,7 +5810,9 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> tuple[int, bool]:
         """
-        Delete all sync points for a given connector.
+        Delete the sync points of a given connector, as a full sync's preparation does. A sync point stored with
+        ``keepOnFullSync: true`` is kept: it holds state a full sync must carry over (deleting the connector removes
+        it with the rest, by its connectorId).
 
         Args:
             connector_id (str): The connector ID to delete sync points for
@@ -6221,6 +6223,56 @@ class IGraphDBProvider(ABC):
         linked meanwhile, say by a verified email taking over a stub, keeps them). Before the org's All team passes
         the connector gate, no grant may wait there for a person the connector does not link. Returns how many
         edges were deleted."""
+        raise NotImplementedError
+
+    async def remove_grants_on_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into the connector's records that are these owners' content, whoever holds the
+        grant: content the source now shows to no one. A record is theirs when its stored owner (an OWNED_BY entity
+        relation from the record) is one of these users or people, by node id, or when it belongs to one of the
+        connector's record groups whose external id is in ``owned_group_ids`` (an owner's own drive, which also holds
+        records written before owners were stored). The lookups start at the owners' nodes and at those groups. Grants
+        on record groups and inherit edges stay. Returns how many edges were deleted."""
+        raise NotImplementedError
+
+    async def get_records_owned_by(
+        self,
+        connector_id: str,
+        owner_ids: list[str],
+        owned_group_ids: list[str] | None = None,
+        transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them (stored owner or record group), each once, as ``{"externalRecordId", "mimeType"}`` items. A record in
+        the trash is left out. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_people_by_emails(
+        self,
+        emails: list[str],
+        org_id: str,
+        transaction: str | None = None,
+    ) -> dict[str, str]:
+        """The people (``person`` nodes) of ``org_id`` with one of these emails, as ``{email: person id}``. People's emails are
+        stored lowercased, so ``emails`` must be too. Each email is looked up by the (org, email) business key, never by a
+        scan of every org's people. An empty ``org_id`` raises; another org than the bound one reads nothing. A failed read
+        raises."""
+        raise NotImplementedError
+
+    async def get_record_group_grantees(
+        self,
+        connector_id: str,
+        external_group_ids: list[str],
+        transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """For each of the connector's record groups whose external id is one of these, the ids of the users holding a
+        PERMISSION edge on it. A group no user holds a grant on, or that is not stored, is left out. A failed read
+        raises."""
         raise NotImplementedError
 
     async def get_user_granted_records(

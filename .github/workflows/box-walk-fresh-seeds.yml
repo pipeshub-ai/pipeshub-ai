@@ -1,0 +1,70 @@
+name: Box walk fresh seeds
+
+# The Box connector's walk and its event handling are checked against generated enterprises on fixed seeds in every PR
+# (unit-test.yml, connectors-b), with no filter and under random folder and owner filters. This nightly run takes 200
+# fresh seeds for each of the six generators. A failure names its seed, which replays with BOX_WALK_SEEDS,
+# BOX_WALK_GROUP_SEEDS, BOX_WALK_COMPANY_SEEDS, BOX_EVENT_WORLD_SEEDS, BOX_SCOPE_SEEDS or BOX_SCOPE_EVENT_SEEDS=<seed>.
+on:
+  schedule:
+    - cron: '40 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-seeds:
+    name: Generated Box enterprises (fresh seeds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: backend/python
+        run: |
+          requirements/install.sh dev --project . --editable
+
+      - name: Pick 200 fresh seeds for each generator
+        run: |
+          start=$(( (RANDOM * 32768 + RANDOM) % 900000 + 100000 ))
+          echo "BOX_WALK_SEEDS=$(seq -s, "$start" $((start + 199)))" >> "$GITHUB_ENV"
+          echo "BOX_WALK_GROUP_SEEDS=$((start + 200))-$((start + 399))" >> "$GITHUB_ENV"
+          echo "BOX_WALK_COMPANY_SEEDS=$((start + 400))-$((start + 599))" >> "$GITHUB_ENV"
+          echo "BOX_EVENT_WORLD_SEEDS=$((start + 600))-$((start + 799))" >> "$GITHUB_ENV"
+          echo "BOX_SCOPE_SEEDS=$((start + 800))-$((start + 999))" >> "$GITHUB_ENV"
+          echo "BOX_SCOPE_EVENT_SEEDS=$((start + 1000))-$((start + 1199))" >> "$GITHUB_ENV"
+          echo "Seeds $start to $((start + 1199))"
+
+      - name: Run the generated enterprises
+        working-directory: backend/python
+        run: |
+          mkdir -p "$RUNNER_TEMP/box-walk"
+          python -m pytest tests/unit/connectors/sources/box/behaviour/test_box_walk_generated_worlds.py \
+            tests/unit/connectors/sources/box/behaviour/test_box_event_worlds.py -n 3 \
+            -p no:cacheprovider --junitxml "$RUNNER_TEMP/box-walk/junit.xml"
+
+      - name: Run the generated enterprises under folder and owner filters
+        if: always()
+        working-directory: backend/python
+        run: |
+          mkdir -p "$RUNNER_TEMP/box-walk"
+          python -m pytest tests/unit/connectors/sources/box/behaviour/test_box_scope_generated_worlds.py \
+            tests/unit/connectors/sources/box/behaviour/test_box_scope_event_worlds.py -n 3 \
+            -p no:cacheprovider --junitxml "$RUNNER_TEMP/box-walk/junit-scope.xml"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: box-walk-fresh-seeds
+          path: ${{ runner.temp }}/box-walk
+          retention-days: 14

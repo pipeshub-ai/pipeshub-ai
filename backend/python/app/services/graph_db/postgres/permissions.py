@@ -370,6 +370,60 @@ class PermissionsMixin(PgBase):
                               AND l.from_coll = 'users' AND l.from_id = p.from_id AND l.to_coll = 'apps' AND l.to_id = $2)
             RETURNING 1) SELECT count(*) FROM gone""", current_org_id(), connector_id), transaction, write=True) or 0
 
+    async def remove_grants_on_records_owned_by(self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+                                                transaction: str | None = None) -> int:
+        """Every PERMISSION edge into the connector's records that are these owners' content goes, whoever holds it: a record whose stored
+        owner (an OWNED_BY entity relation) is one of these users or people, or that belongs to one of the connector's record groups with an
+        external id in ``owned_group_ids``. Returns how many went."""
+        if not owner_ids and not owned_group_ids:
+            return 0
+        # The relations and grants are read by edges_by_target. The drives are found by the vetted graph.record_groups_by_external, every copy of each
+        # external id: row security keeps a plain statement from nodes_group_external (`->>` is not leakproof). get_records_owned_by reads the same set.
+        return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.remove_grants_on_records_owned_by */ WITH owned AS (
+            SELECT o.from_id AS id FROM graph.edges o JOIN graph.nodes r ON r.org_id = o.org_id AND r.coll = 'records' AND r.id = o.from_id
+            WHERE o.org_id = $1 AND o.coll = 'entityRelations' AND o.to_id = ANY($2::text[]) AND o.to_coll IN ('users', 'person')
+              AND o.from_coll = 'records' AND o.doc->>'edgeType' = 'OWNED_BY' AND r.doc->>'connectorId' = $3
+            UNION
+            SELECT b.from_id FROM unnest($4::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($3, e.ext) AS g
+              JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'recordGroups' AND b.to_id = g.node_id AND b.from_coll = 'records'
+        ), gone AS (
+            DELETE FROM graph.edges p USING owned
+            WHERE p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'records' AND p.to_id = owned.id
+            RETURNING 1) SELECT count(*) FROM gone""", current_org_id(), list(owner_ids), connector_id, list(owned_group_ids or [])),
+            transaction, write=True) or 0
+
+    async def get_records_owned_by(self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+                                   transaction: str | None = None) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by`` finds them."""
+        if not owner_ids and not owned_group_ids:
+            return []
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_owned_by */ WITH owned AS (
+            SELECT o.from_id AS id FROM graph.edges o JOIN graph.nodes r ON r.org_id = o.org_id AND r.coll = 'records' AND r.id = o.from_id
+            WHERE o.org_id = $1 AND o.coll = 'entityRelations' AND o.to_id = ANY($2::text[]) AND o.to_coll IN ('users', 'person')
+              AND o.from_coll = 'records' AND o.doc->>'edgeType' = 'OWNED_BY' AND r.doc->>'connectorId' = $3
+            UNION
+            SELECT b.from_id FROM unnest($4::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($3, e.ext) AS g
+              JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'recordGroups' AND b.to_id = g.node_id AND b.from_coll = 'records'
+        )
+            SELECT n.doc->>'externalRecordId' AS ext, n.doc->>'mimeType' AS mime FROM owned
+            JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = owned.id
+            WHERE coalesce((n.doc->>'isDeleted')::boolean, false) = false""",
+            current_org_id(), list(owner_ids), connector_id, list(owned_group_ids or [])), transaction)
+        return [{"externalRecordId": r["ext"], "mimeType": r["mime"]} for r in rows]
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str], transaction: str | None = None) -> dict[str, list[str]]:
+        """The users holding a grant on each of the connector's record groups with these external ids, on any copy of the group. The groups are
+        found by the vetted graph.record_groups_by_external (row security keeps a plain statement from nodes_group_external), and their grants by
+        edges_by_target."""
+        if not external_group_ids:
+            return {}
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_group_grantees */ SELECT e.ext AS ext,
+            array_agg(DISTINCT p.from_id ORDER BY p.from_id) AS holders
+            FROM unnest($3::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($2, e.ext) AS g
+            JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'recordGroups' AND p.to_id = g.node_id AND p.from_coll = 'users'
+            GROUP BY 1""", current_org_id(), connector_id, list(external_group_ids)), transaction)
+        return {r["ext"]: list(r["holders"]) for r in rows}
+
     async def get_user_granted_records(self, connector_id: str, user_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
         """The connector's records the user holds a direct USER grant on; grants held by a group, a team or the organization are not included."""
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_user_granted_records */ SELECT DISTINCT n.id, n.doc->>'externalRecordId' AS ext,

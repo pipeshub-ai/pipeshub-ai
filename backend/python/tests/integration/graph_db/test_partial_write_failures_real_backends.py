@@ -749,6 +749,37 @@ async def test_a_users_own_grants_go_from_many_records_and_nothing_else_does(wor
         assert await _readers(w, record.id, alice, bob) == {alice}
 
 
+async def test_every_grant_on_records_goes_whoever_holds_it_and_what_they_inherit_stays(world: _World) -> None:
+    """remove_grants_from_records deletes every permission edge on the records themselves, a user's and a group's alike, a
+    batch at a time, in the store's own edge shape; the record still inherits its drive's grant, and another record keeps
+    its own."""
+    w = world
+    alice, alice_email = await _add_user(w, "alice")
+    bob, bob_email = await _add_user(w, "bob")
+    carol, carol_email = await _add_user(w, "carol")
+    await _add_app(w, alice, bob, carol)
+    drive = _Target("record_group", w)
+    await drive.sync(alice_email)
+    team = _Target("user_group", w)
+    await team.sync(carol_email)
+    records = [_file(w, f"doc{i}", drive) for i in range(3)]
+    kept = _file(w, "kept", drive)
+    for record in (*records, kept):
+        await w.processor.on_updated_record_permissions(record, _grants(bob_email))
+        await _share_with(w, team, record)
+        assert await _readers(w, record.id, alice, bob, carol) == {alice, bob, carol}
+
+    removed = await w.processor.remove_grants_from_records([r.id for r in records], w.connector_id, batch=2)
+
+    assert removed == 6
+    for record in records:
+        assert await _sources(w, record.id, CollectionNames.RECORDS.value) == set()
+        assert await _links(w, record.id, drive) == BELONGS_AND_INHERITS
+        assert await _readers(w, record.id, alice, bob, carol) == {alice}
+    assert await _sources(w, kept.id, CollectionNames.RECORDS.value) == {bob, team.node.id}
+    assert await w.processor.remove_grants_from_records([r.id for r in records], w.connector_id) == 0
+
+
 async def _share_with(w: _World, target: _Target, record: FileRecord) -> None:
     """Let the user group or app role read the record."""
     entity_type = EntityType.GROUP if target.kind == "user_group" else EntityType.ROLE

@@ -48,7 +48,7 @@ FILE_ENTRY = {
 
 
 async def test_file_entry_maps_creator_modifier_and_owner(box_connector) -> None:
-    update = await box_connector._process_box_entry(FILE_ENTRY, "333", "olga@acme.com", "rg-1")
+    update = await box_connector._process_box_entry(FILE_ENTRY, "333", "olga@acme.com", "rg-1", ds=box_connector.data_source)
 
     record = update.record
     assert record.authored_by == SourcePerson(source_id="111", email="Ann@Acme.com", display_name="Ann Author")
@@ -60,7 +60,7 @@ async def test_file_entry_maps_creator_modifier_and_owner(box_connector) -> None
 async def test_entry_without_people_fields_names_no_one(box_connector) -> None:
     entry = {k: v for k, v in FILE_ENTRY.items() if k not in ("created_by", "modified_by", "owned_by")}
 
-    record = (await box_connector._process_box_entry(entry, "333", "olga@acme.com", "rg-1")).record
+    record = (await box_connector._process_box_entry(entry, "333", "olga@acme.com", "rg-1", ds=box_connector.data_source)).record
 
     assert record.authored_by is None
     assert record.last_modified_by is None
@@ -75,7 +75,7 @@ async def test_service_account_and_anonymous_users_are_marked(box_connector) -> 
         "modified_by": {"type": "user", "id": "", "name": "Anonymous User", "login": ""},
     }
 
-    record = (await box_connector._process_box_entry(entry, "333", "olga@acme.com", "rg-1")).record
+    record = (await box_connector._process_box_entry(entry, "333", "olga@acme.com", "rg-1", ds=box_connector.data_source)).record
 
     assert record.authored_by is not None and record.authored_by.is_service_account
     assert record.last_modified_by is None
@@ -88,7 +88,7 @@ async def test_folder_listing_requests_people_fields(box_connector) -> None:
     )
     box_connector.data_source = data_source
 
-    await box_connector._sync_folder_contents_recursively("333", "0", [])
+    await box_connector._sync_folder_contents_recursively("333", "0", [], ds=box_connector.data_source)
 
     fields = data_source.folders_get_folder_items.call_args.kwargs["fields"].split(",")
     assert {"created_by", "modified_by", "owned_by"} <= set(fields)

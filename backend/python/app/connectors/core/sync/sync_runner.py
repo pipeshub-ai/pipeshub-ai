@@ -12,6 +12,7 @@ task's status, and startup-resumed syncs become visible.
 import asyncio
 import contextlib
 import functools
+import inspect
 import json
 import logging
 import time
@@ -796,7 +797,23 @@ async def _unlink_what_full_sync_missed(
         await note_structure_change(graph_provider, connector_id, logger)
     if ok:
         logger.info("Full sync removed the edges of nodes it did not see", extra={"removed_edges": deleted})
+        await _note_full_sync_unlinked(connector, logger)
     return bool(ok)
+
+
+async def _note_full_sync_unlinked(connector: "BaseConnector", logger: logging.Logger) -> None:
+    """Tell the connector that a full sync of it ran to the end and its unlink ran: every node still linked was written or
+    kept as stored by that run. Only here is that known; a connector that keeps evidence of it does so in ``full_sync_unlinked``. Its failure
+    is logged and changes nothing the unlink did."""
+    hook = getattr(connector, "full_sync_unlinked", None)
+    if not callable(hook):
+        return
+    try:
+        noted = hook()
+        if inspect.isawaitable(noted):
+            await noted
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="full_sync_unlinked")
 
 
 def _run_outcome(*, stopped: bool, failed: bool, skipped: bool, finished: bool, lost: bool) -> SyncRunOutcome:
