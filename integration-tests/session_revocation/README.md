@@ -33,3 +33,9 @@ stack/down.sh a <image> 61 48601
 ```
 
 Tokens are never printed (only their length). The state files hold ids and addresses only.
+
+## The cases as one table
+`p_cases.py <label>` checks, in one PASS/FAIL table, what a sign-in and its tokens must do: sign-out, reset by the mail link, the person's own
+password change, removal by an administrator, refresh-token rotation (asked for with the `x-pipeshub-refresh-rotation` header; the replay grace is
+60 s, so the run waits for it) and personal access tokens. Each run changes people's passwords and removes one, so it needs a fresh stack; removing a
+person needs MongoDB as a replica set (`MONGO_RS=1`). `CASES="1 2"` runs a subset.
