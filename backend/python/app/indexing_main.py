@@ -87,6 +87,10 @@ from app.modules.indexing.recovery_budget import (
     recovery_exhausted,
     recovery_tracking_id,
 )
+from app.modules.indexing.recovery_metrics import (
+    FOREIGN_ORG_WAITING_RECORDS,
+    INDEX_NOT_READY_SKIPS,
+)
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
@@ -151,7 +155,6 @@ from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.shared_slots import shared_slots_directory
 from app.services.resource_governor.yield_signal import YieldSignal
-from app.modules.indexing.recovery_metrics import FOREIGN_ORG_WAITING_RECORDS, INDEX_NOT_READY_SKIPS
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
