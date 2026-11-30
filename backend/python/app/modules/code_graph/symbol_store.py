@@ -412,8 +412,19 @@ class _Bloom:
             bits[i >> 3] |= 1 << (i & 7)
 
     def maybe(self, key: str) -> bool:
+        # The same three probes as ``_slots``, written out: this runs for every absent key a table is asked for.
         bits = self._bits
-        return all(bits[i >> 3] & (1 << (i & 7)) for i in self._slots(key))
+        m = self._mask
+        h = hash(key) & 0xFFFFFFFFFFFFFFFF
+        i = h & m
+        if not bits[i >> 3] & (1 << (i & 7)):
+            return False
+        step = ((h * 0x9E3779B97F4A7C15) >> 29 | 1) & 0xFFFFFFFFFFFFFFFF
+        i = (h + step) & m
+        if not bits[i >> 3] & (1 << (i & 7)):
+            return False
+        i = (h + 2 * step) & m
+        return bool(bits[i >> 3] & (1 << (i & 7)))
 
 
 class Table(dict):

@@ -437,3 +437,23 @@ def test_a_whole_pass_over_a_table_is_one_query_per_page_and_answers_as_the_tabl
     assert got["k7"] == "pinned" and got["k499"] == "v499" * 5 and len(got) == 500 and "only-pinned" not in got
     assert len(list(d.values())) == 500
     assert scratch.calls - calls <= 6, "a pass over 500 entries must be a few queries, not one per key"
+
+
+def test_the_unrolled_key_filter_decides_exactly_as_the_original_did() -> None:
+    """The check was `all(bit set for each of three slots)`; it is written out now for speed. Same decisions, false positives included,
+    on random keys against a filter holding a random subset of them."""
+    from app.modules.code_graph.symbol_store import _Bloom
+    rng = random.Random(4242)
+    held = [f"k{rng.randrange(10**9)}" for _ in range(3_000)]
+    bloom = _Bloom(len(held))
+    for key in held:
+        bloom.add(key)
+
+    def original(b, key: str) -> bool:
+        return all(b._bits[i >> 3] & (1 << (i & 7)) for i in b._slots(key))
+
+    probes = [f"k{rng.randrange(10**9)}" for _ in range(60_000)] + held
+    answers = [bloom.maybe(k) for k in probes]
+    assert answers == [original(bloom, k) for k in probes]
+    assert all(bloom.maybe(k) for k in held), "a held key is never ruled out"
+    assert 0 < sum(answers[:60_000]) < 60_000 * 0.05, "some false positives, few: the filter is not trivially true or false"
