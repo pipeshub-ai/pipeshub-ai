@@ -44,7 +44,7 @@ vi.mock('../bots/components', () => ({
 vi.mock('../prompts/api', () => ({ PromptsApi: { getSystemPrompts } }));
 
 vi.mock('../agent-activity/api', () => ({ AgentActivityApi: { list: listAgentActivity } }));
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({ ...(await importOriginal<object>()), useIsMobile: () => false }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
 
