@@ -255,6 +255,7 @@ class GitSync:
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
+        self._given_first_byte: dict[RepoKey, float] = {}  # the first-byte wait the last listing fetch of a repository was given
         self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
@@ -432,11 +433,18 @@ class GitSync:
         units = self._units(key)
         # the median per entry: a one-entry listing is mostly fixed overhead and must not price a large one
         expected = units * self.rates.estimate("listing_bytes_per_unit", _PRIOR_LISTING_BYTES_PER_UNIT, 0.5)
-        return fetch_limits(
-            self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=self._stall_factor.get("listing", 1.0),
-            kill_bps=self._retry_bps.get("listing"),
-            size_kb=None if key in self._last_paths else self._size_kb.get(key),
+        first_listing = key not in self._last_paths
+        factor = self._stall_factor.get("listing", 1.0)
+        if first_listing:
+            # a repository never listed grows by its own kills, not by the factor every other repository's finished listing eases
+            factor = max(factor, 2.0 ** min(self._dead.get(key, [0, 0])[1], 20))
+        limits = fetch_limits(
+            self.rates, units=units, expected_bytes=expected, key="listing_bps", factor=factor,
+            kill_bps=self._retry_bps.get("listing"), size_kb=self._size_kb.get(key) if first_listing else None,
+            first_listing=first_listing,
         )
+        self._given_first_byte[key] = limits.first_byte_s
+        return limits
 
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
         blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
@@ -476,6 +484,11 @@ class GitSync:
         if failure.detail != "first_byte" or key in self._last_paths:
             return False
         kills = (self._dead.get(key) or [0, 0])[1] + 1
+        size, waited = self._size_kb.get(key), self._given_first_byte.get(key)
+        if size and waited:
+            # the first byte took longer than the wait it was given: a lower bound of the server's seconds per KB for this size
+            typical = self.rates.estimate("connect_s", 0.0, PER_UNIT_QUANTILE)
+            self.rates.observe("first_byte_per_kb_s", max(0.0, waited - typical) / size)
         self._dead[key] = [2**kills - 1, kills]
         return True
 

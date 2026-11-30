@@ -323,11 +323,7 @@ async def run_git(
             if process.returncode is not None:  # exited, but something still holds its pipes
                 exited_at = exited_at or time.monotonic()
                 if time.monotonic() - exited_at >= grace:
-                    straggler = True
-                    with contextlib.suppress(Exception):
-                        process._transport.close()  # type: ignore[attr-defined]
-                    await asyncio.wait({waiter}, timeout=grace)
-                    waiter.cancel()  # the process is reaped (it has a return code): nothing is left to wait for
+                    straggler = True  # the transport is closed below, once, for every way out
                     break
                 continue
             if stop is not None and stop():
@@ -345,18 +341,14 @@ async def run_git(
             if stopped or stalled:
                 kill_group(process.pid)
                 await asyncio.wait({waiter}, timeout=grace)
-                if not waiter.done():  # a daemon outside the tree holds the pipes: close the transport and go on
+                if not waiter.done():  # a daemon outside the tree holds the pipes: the transport is closed below, then go on
                     straggler = True
-                    with contextlib.suppress(Exception):
-                        process._transport.close()  # type: ignore[attr-defined]
-                    await asyncio.wait({waiter}, timeout=grace)
-                    waiter.cancel()
                 break
     except BaseException:
         kill_group(process.pid)
         raise
     finally:
-        if not waiter.done():
+        if not waiter.done() and not straggler:
             kill_group(process.pid)
             await asyncio.shield(waiter)
         feeding.cancel()
@@ -370,6 +362,8 @@ async def run_git(
         kill_group(process.pid)  # a member that left the group (setsid) is found by session
     with contextlib.suppress(Exception):  # a killed command can leave a pipe open: close the transport here, not in its destructor
         process._transport.close()  # type: ignore[attr-defined]
+    if not waiter.done():
+        waiter.cancel()  # a straggler held the pipes: the process was reaped, nothing is left to wait for
     # it ended between two looks, having received bytes: its end is the first byte's upper bound
     if (
         not first and progress_of is not None and not stopped and not stalled and process.returncode == 0

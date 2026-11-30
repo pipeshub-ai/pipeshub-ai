@@ -687,6 +687,7 @@ def _bare_sync() -> object:
     sync.rates = ObservedRates()
     sync.rss = FittedRss(BootstrapRss())
     sync._stall_factor, sync._kill_bps, sync._retry_bps, sync._held_listing, sync._size_kb = {}, {}, {}, {}, {}
+    sync._dead, sync._given_first_byte = {}, {}
     sync.rates = _seen()  # a healthy account: first bytes under half a second for small repositories
     sync._last_paths = {}
     return sync

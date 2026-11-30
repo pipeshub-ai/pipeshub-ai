@@ -245,7 +245,9 @@ PER_UNIT_QUANTILE = 0.9
 SLACK = 2.0  # a host a little slower than anything observed is alive: the limit is twice the worst expectation
 
 
-def first_byte_limit_s(observed: ObservedRates, units: int, size_kb: float | None = None) -> float:
+def first_byte_limit_s(
+    observed: ObservedRates, units: int, size_kb: float | None = None, *, first_listing: bool = False
+) -> float:
     """How long a fetch may take to show its first received byte. The server enumerates before it sends, so the wait grows
     with the work (``units``: tree entries of a listing, wants of a chunk): the account's p99 of the first-byte times plus
     the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
@@ -253,11 +255,12 @@ def first_byte_limit_s(observed: ObservedRates, units: int, size_kb: float | Non
     base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 1.0)
     per_unit = observed.estimate("first_byte_per_unit_s", 0.0, PER_UNIT_QUANTILE)
     wait = max(units, 0) * per_unit
-    if size_kb is not None and size_kb > 0 and "first_byte_per_kb_s" in observed.to_dict():
-        # the repository's own size is known before the fetch (the entry count is not): the server's seconds per KB it has shown
-        wait = size_kb * observed.estimate("first_byte_per_kb_s", 0.0, PER_UNIT_QUANTILE)
-        # nothing small shows how a very large repository's server behaves, so the wait is never below the slowest honest first
-        # byte the priors measure (a repository never listed is not killed before that)
+    if first_listing or size_kb is not None:
+        # a repository never listed: its size (known before the fetch, the entry count is not) and the server's seconds per KB
+        # it has shown, when it has shown any; and never less than the slowest honest first byte the priors measure, with or
+        # without a per-KB history (an account that predates it, or a repository without a size, is not priced as a small one)
+        if size_kb is not None and size_kb > 0 and "first_byte_per_kb_s" in observed.to_dict():
+            wait = size_kb * observed.estimate("first_byte_per_kb_s", 0.0, PER_UNIT_QUANTILE)
         return max(SLACK * (base + wait), SLACK * PRIOR_FIRST_BYTE_S)
     return SLACK * (base + wait)
 
@@ -296,7 +299,7 @@ class Limits(NamedTuple):
 
 def fetch_limits(
     observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None,
-    size_kb: float | None = None,
+    size_kb: float | None = None, first_listing: bool = False,
 ) -> Limits:
     """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
     data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
@@ -305,7 +308,7 @@ def fetch_limits(
     is also a rate sample (``observe_fetch``): the retry's deadline is then the bytes over that real rate, which is what
     lets a slow honest link finish. With the first-byte wait, the data deadline bounds what a hostile host can cost."""
     f = max(factor, 1.0)
-    base = first_byte_limit_s(observed, units, size_kb)
+    base = first_byte_limit_s(observed, units, size_kb, first_listing=first_listing)
     data = data_deadline_s(observed, expected_bytes, key, kill_bps)
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
     grown = min(data * f, max(data, worst))

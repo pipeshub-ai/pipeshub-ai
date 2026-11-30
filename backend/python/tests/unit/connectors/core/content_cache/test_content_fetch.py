@@ -379,23 +379,31 @@ async def test_a_fetch_that_receives_no_byte_in_time_is_killed_at_the_first_byte
 
 
 async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_the_limit_the_kill_taught(rig: Rig) -> None:
-    """R4-2 (D3 rule b): refetch once before the members go to REST. The first attempt waits for a host that answers after
-    1.5 s with a 0.5 s limit; ``on_stall`` is what a caller learns from the kill, and the second attempt's limit is its doing."""
-    rig.host.delay_s = 1.5
-    asked: list[tuple[float, float]] = []
+    """R4-2 (D3 rule b): refetch once before the members go to REST. The host answers after a delay, the first attempt's limit is
+    below it and ``on_stall`` (what a caller learns from the kill) lifts the second above it. The three figures are scaled
+    from the first byte this host showed in a run with no delay, so a loaded machine moves them together (R8-3)."""
+    seen: list[git_spawn.FetchObservation] = []
+    probe = rig.cache(observer=seen.append, liveness=lambda _plan: (600.0, 600.0))
+    parts = [s async for s in probe.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
+    assert [p.disposition for p in parts] == ["present"], parts
+    answer = max(o.first_progress_s or 0.0 for o in seen if not o.killed)  # what this host, at this load, takes to say a first byte
+    rig.host.delay_s = 8 * answer + 1.0
+    first = 4 * answer + 0.5  # below the delay; the retry's limit is above it
+    asked: list[float] = []
     factor = {"v": 1.0}
 
     def liveness(_plan: object) -> tuple[float, float]:
-        asked.append((0.5 * factor["v"], 60.0))
-        return asked[-1]
+        asked.append(first * factor["v"])
+        return asked[-1], 600.0
 
     def learn(_plan: object) -> None:
         factor["v"] *= 8
 
     cache = rig.cache(liveness=liveness, on_stall=learn)
-    parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
+    other = RepoKey(KEY.org_id, KEY.connector_id, "repo-2")  # its own content.git: the probe's blob is not there
+    parts = [s async for s in cache.fetch_plan(other, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
     assert [p.disposition for p in parts] == ["present"], parts
-    assert [a[0] for a in asked] == [0.5, 4.0], asked
+    assert asked == [first, 8 * first], asked
 
 
 async def test_the_retry_of_a_killed_chunk_reports_its_end_even_when_it_is_killed_too(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:

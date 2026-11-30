@@ -606,3 +606,92 @@ async def test_the_retry_rate_of_a_kill_is_spent_when_the_retry_ends_killed_too(
     assert await g._with_retries(once, rig.source.repo()) is None
     g._stall_factor.clear()
     assert g._retry_bps.get("listing") is None and g._listing_limits(KEY0).deadline_s <= before * 1.01
+
+
+_CHROMIUM_KB = 69_102_722.0
+
+
+def _first_listing_account(g: object, *, per_kb_history: bool, sized: bool = True) -> RepoKey:
+    """An account of small repositories that list fine (latency history), meeting a repository never listed."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+
+    for first in (0.25, 0.3, 0.26, 0.28):
+        g._observe(FetchObservation("listing", 9_000, 0, 0.6, first))  # type: ignore[attr-defined]
+    if per_kb_history:
+        for _ in range(4):
+            g.rates.observe("first_byte_per_kb_s", 0.0)  # type: ignore[attr-defined]
+    key = RepoKey("org1", "conn1", "huge")
+    if sized:
+        g._size_kb[key] = _CHROMIUM_KB  # type: ignore[attr-defined]
+    return key
+
+
+def _syncs_until_git(g: object, key: RepoKey, first_byte_needed_s: float, *, others: bool, syncs: int = 24) -> list[str]:
+    """Each sync: other repositories finish listings (easing the shared factor); the never-listed one is skipped, or fetched with
+    the limits ``GitSync`` gives it, and killed when its honest first byte comes later than that."""
+    from app.connectors.core.base.content_cache.git_spawn import FetchObservation
+    from harness_core.repos import git_cli
+
+    out: list[str] = []
+    for _ in range(syncs):
+        if others:
+            g._observe(FetchObservation("listing", 9_000, 0, 0.4, 0.25))  # type: ignore[attr-defined]
+        if g._skipped_as_dead(key):  # type: ignore[attr-defined]
+            out.append("skipped")
+            continue
+        limit = g._listing_limits(key).first_byte_s  # type: ignore[attr-defined]
+        if limit >= first_byte_needed_s:
+            out.append(f"ok@{limit:.0f}")
+            break
+        g._learn_listing_stall()  # type: ignore[attr-defined]
+        g._dead_on_first_listing(key, git_cli.GitFailure("stalled", "first_byte"))  # type: ignore[attr-defined]
+        out.append(f"killed@{limit:.0f}")
+    return out
+
+
+@pytest.mark.parametrize("others", [False, True])
+async def test_a_slow_honest_host_for_a_huge_never_listed_repository_gets_git_by_a_bounded_try(rig: SyncRig, others: bool) -> None:
+    """R8-1: 40 s to enumerate a 69 GB repository. Each first-byte kill of that repository doubles its own budget (not the shared
+    factor other repositories' finished listings ease back), so the third try is given 100 s and the sync lists by git."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=True)
+    out = _syncs_until_git(g, key, 40.0, others=others)
+    assert out[-1].startswith("ok") and len([o for o in out if o.startswith("killed")]) <= 2, out
+
+
+async def test_a_kill_teaches_a_lower_bound_of_the_servers_seconds_per_kb(rig: SyncRig) -> None:
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=False)
+    before = g._listing_limits(key).first_byte_s
+    g._learn_listing_stall()
+    g._dead_on_first_listing(key, __import__("harness_core.repos.git_cli", fromlist=["GitFailure"]).GitFailure("stalled", "first_byte"))
+    taught = g.rates.to_dict()["first_byte_per_kb_s"]
+    assert taught[-1] == pytest.approx((before - 0.28) / _CHROMIUM_KB, rel=0.2) and taught[-1] > 0
+
+
+@pytest.mark.parametrize("per_kb_history", [False, True])
+@pytest.mark.parametrize("sized", [False, True])
+async def test_every_never_listed_repository_gets_the_floor_with_or_without_a_per_kb_history_or_a_size(
+    rig: SyncRig, per_kb_history: bool, sized: bool
+) -> None:
+    """R8-2: rates saved by an earlier build, or a repository the API gave no size, are not priced as a small repository."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=per_kb_history, sized=sized)
+    assert g._listing_limits(key).first_byte_s >= 25.0
+    out = _syncs_until_git(g, key, 10.0, others=True)
+    assert out[0].startswith("ok"), out
+    g._last_paths[key] = 5
+    assert g._listing_limits(key).first_byte_s < 25.0, "a repository listed before keeps its own derived limit"
+
+
+async def test_a_slow_honest_host_gets_git_for_a_repository_without_a_size_by_its_own_growth(rig: SyncRig) -> None:
+    """R8-1 without the size (so nothing is learned per KB): the repository's own kills double its budget while the finished
+    listings of other repositories ease the shared factor back."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = _first_listing_account(g, per_kb_history=False, sized=False)
+    out = _syncs_until_git(g, key, 40.0, others=True)
+    assert out[-1].startswith("ok") and len([o for o in out if o.startswith("killed")]) <= 2, out
