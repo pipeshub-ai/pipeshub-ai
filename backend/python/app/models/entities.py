@@ -1454,6 +1454,9 @@ class TicketRecord(Record):
     components: list[str] | None = Field(default_factory=list)
     # Timeboxes it was scheduled in (Jira sprints, Linear cycles), the current one first.
     iterations: list[str] | None = Field(default_factory=list)
+    # The external record ids of those timeboxes' ITERATION records, in the same order: names can repeat (two
+    # sprints of one name), the ids cannot. Empty where the connector does not record them.
+    iteration_ids: list[str] | None = Field(default_factory=list)
     # The source's size estimate (story points, Linear estimate).
     story_points: float | None = None
 
@@ -1630,6 +1633,7 @@ class TicketRecord(Record):
             "fixVersions": self.fix_versions or [],
             "components": self.components or [],
             "iterations": self.iterations or [],
+            "iterationIds": self.iteration_ids or [],
             "storyPoints": self.story_points,
         }
 
@@ -1680,6 +1684,7 @@ class TicketRecord(Record):
             "fix_versions": ticket_doc.get("fixVersions") or [],
             "components": ticket_doc.get("components") or [],
             "iterations": ticket_doc.get("iterations") or [],
+            "iteration_ids": ticket_doc.get("iterationIds") or [],
             "story_points": ticket_doc.get("storyPoints"),
         }
 

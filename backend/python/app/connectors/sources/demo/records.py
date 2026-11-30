@@ -39,7 +39,7 @@ from app.models.entities import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from app.connectors.sources.demo.systems import Slots
     from app.models.entities import Record
@@ -295,6 +295,20 @@ BUILDERS: dict[tuple[str, str], Builder] = {
     ("GITHUB", "RELEASE"): _release,
     ("KB", "KB_FILE"): _kb_file,
 }
+
+
+def iterations_by_name(records: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    """``{(container, title): id}`` of the fixture's ITERATION records: a ticket names its sprints by title."""
+    return {(rec["container"], rec["title"]): rec["id"] for rec in records
+            if rec.get("type") == RecordType.ITERATION.value and rec.get("container") and rec.get("title")}
+
+
+def with_iteration_ids(record: Record, container_id: str, by_name: Mapping[tuple[str, str], str]) -> Record:
+    """``record`` naming its sprints' ITERATION records by id too, as the Jira connector does."""
+    if isinstance(record, TicketRecord) and record.iterations:
+        record.iteration_ids = [by_name[(container_id, name)] for name in record.iterations
+                                if (container_id, name) in by_name]
+    return record
 
 
 def build_record(

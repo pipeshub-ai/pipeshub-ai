@@ -27,7 +27,11 @@ from app.connectors.core.work_periods import (
     withdraw_unlisted_work_periods,
     work_period_state_category,
 )
-from app.connectors.sources.atlassian.jira.work_fields import WorkFieldIds, sprints_of
+from app.connectors.sources.atlassian.jira.work_fields import (
+    WorkFieldIds,
+    sprint_external_id,
+    sprints_of,
+)
 from app.models.entities import RecordGroupType, RecordType
 
 if TYPE_CHECKING:
@@ -42,10 +46,6 @@ if TYPE_CHECKING:
 
 def version_external_id(version_id: object) -> str:
     return f"jira-version-{version_id}"
-
-
-def sprint_external_id(project_id: str, sprint_id: object) -> str:
-    return f"jira-sprint-{project_id}-{sprint_id}"
 
 
 def versions_sync_point_key(project_id: str) -> str:

@@ -833,6 +833,8 @@ ticket_record_schema = {
             "fixVersions": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
             "components": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
             "iterations": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            # External record ids of the iterations' ITERATION records, in the order of iterations.
+            "iterationIds": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
             "storyPoints": {"type": ["number", "null"]},
         },
     },

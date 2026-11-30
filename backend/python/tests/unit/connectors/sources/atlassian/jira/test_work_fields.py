@@ -11,6 +11,7 @@ from app.connectors.sources.atlassian.jira.work_fields import (
     work_field_ids,
     work_fields_of,
 )
+from app.connectors.sources.atlassian.jira.work_periods import sprint_period
 from app.models.entities import Record, RecordType, TicketRecord
 from app.models.work_state import StateCategory
 
@@ -158,3 +159,63 @@ class TestWorkFields:
         )
 
         assert "iterations" not in with_stored_work_fields(work_fields_of({}, None), stored)
+
+
+class TestSprintIds:
+    """Each work item names its sprints' ITERATION records by id, so two sprints of one name stay two."""
+
+    IDS = WorkFieldIds(("customfield_10020",), ())
+
+    def test_two_sprints_of_one_name_in_a_project_stay_two(self) -> None:
+        fields = {
+            "status": status("indeterminate"), "project": {"id": "10000", "key": "ENG"},
+            "customfield_10020": [
+                {"id": 41, "name": "Sprint 1", "state": "active"},
+                {"id": 7, "name": "Sprint 1", "state": "closed", "completeDate": "2025-03-01T10:00:00.000Z"},
+            ],
+        }
+
+        work = work_fields_of(fields, self.IDS)
+
+        assert work["iterations"] == ["Sprint 1"]
+        assert work["iteration_ids"] == ["jira-sprint-10000-41", "jira-sprint-10000-7"]
+
+    def test_the_id_is_the_one_its_iteration_record_is_stored_under(self) -> None:
+        sprint = {"id": 41, "name": "Sprint 1", "state": "active"}
+        fields = {"project": {"id": "10000"}, "customfield_10020": [sprint]}
+
+        (record_id,) = work_fields_of(fields, self.IDS)["iteration_ids"]
+
+        assert record_id == sprint_period(sprint, "10000").external_id
+
+    def test_data_center_sprint_strings_give_ids_too(self) -> None:
+        fields = {"project": {"id": "20000"}, "customfield_10020": [
+            "com.atlassian.greenhopper.service.sprint.Sprint@7a8b9c0d[id=12,rapidViewId=2,state=ACTIVE,"
+            "name=Sprint 12,startDate=<null>,endDate=<null>,completeDate=<null>,activatedDate=<null>,sequence=12,"
+            "goal=,autoStartStop=false]",
+        ]}
+
+        assert work_fields_of(fields, self.IDS)["iteration_ids"] == ["jira-sprint-20000-12"]
+
+    def test_an_unreadable_field_list_keeps_the_stored_ids(self) -> None:
+        stored = TicketRecord(
+            org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1", version=0,
+            origin="CONNECTOR", connector_name="JIRA", connector_id="c", mime_type="text/plain",
+            iterations=["Sprint 1"], iteration_ids=["jira-sprint-10000-41"],
+        )
+
+        kept = with_stored_work_fields(work_fields_of({}, None), stored)
+
+        assert kept["iteration_ids"] == ["jira-sprint-10000-41"]
+
+    def test_the_ids_are_stored_on_the_ticket_and_read_back(self) -> None:
+        ticket = TicketRecord(
+            org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1", version=0,
+            origin="CONNECTOR", connector_name="JIRA", connector_id="c", mime_type="text/plain",
+            iterations=["Sprint 1"], iteration_ids=["jira-sprint-10000-41", "jira-sprint-10000-7"],
+        )
+
+        doc = ticket.to_arango_record()
+
+        assert doc["iterationIds"] == ["jira-sprint-10000-41", "jira-sprint-10000-7"]
+        assert TicketRecord.from_arango_record(doc, ticket.to_arango_base_record()).iteration_ids == doc["iterationIds"]

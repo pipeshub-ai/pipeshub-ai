@@ -59,6 +59,8 @@ from app.connectors.sources.demo.records import (
     SYSTEM_TO_CONNECTOR,
     People,
     build_record,
+    iterations_by_name,
+    with_iteration_ids,
 )
 from app.connectors.sources.demo.rendering import render_bodies
 from app.connectors.sources.demo.systems import thread_slots
@@ -595,9 +597,10 @@ class DemoConnector(BaseConnector):
         singles, by_thread = split_threads(fx)
         records: dict[str, Record] = {}
         batch: list[tuple[Record, list[Permission]]] = []
+        sprints = iterations_by_name(singles)
         for rec in singles:
             c = containers[rec["container"]]
-            record = self._build_record(rec, c, people, record_groups[c["id"]], now)
+            record = with_iteration_ids(self._build_record(rec, c, people, record_groups[c["id"]], now), c["id"], sprints)
             records[rec["id"]] = record
             batch.append((record, [_group_permission(rec.get("group") or c["group"])]))
         for tid, msgs in by_thread.items():

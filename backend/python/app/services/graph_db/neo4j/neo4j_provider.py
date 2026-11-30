@@ -26309,7 +26309,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
                             stateCategory: t.stateCategory, type: t.type, labels: t.labels,
                             milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
-                            iterations: t.iterations, storyPoints: t.storyPoints}} LIMIT 1
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints}} LIMIT 1
                   }}),
                   project: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pj:Project)

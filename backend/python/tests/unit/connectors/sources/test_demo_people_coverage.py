@@ -729,6 +729,17 @@ async def test_every_release_and_sprint_a_flow_ticket_names_is_a_record_in_flow(
     assert named_sprints == {r.record_name for r in flow if r.record_type == RecordType.ITERATION}
 
 
+async def test_a_flow_ticket_names_its_sprints_iteration_records_by_id(synced) -> None:
+    # A name can repeat across sprints; the id is the one each ITERATION record is stored under.
+    _, processor, _ = synced
+    assert _emitted(processor, "jira-flow-351").iteration_ids == ["jira-sprint-115", "jira-sprint-114"]
+    sprints = {r.external_record_id: r.record_name for r in processor.records
+               if r.record_type == RecordType.ITERATION and r.external_record_group_id == "jira-flow"}
+    for ticket in (r for r in processor.records if r.record_type == RecordType.TICKET and r.iterations
+                   and r.external_record_group_id == "jira-flow"):
+        assert [sprints[i] for i in ticket.iteration_ids] == ticket.iterations, ticket.external_record_id
+
+
 async def test_an_epics_stories_are_its_children(synced) -> None:
     # Jira stores an epic's stories as PARENT_CHILD edges from the epic.
     _, processor, _ = synced

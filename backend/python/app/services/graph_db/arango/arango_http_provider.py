@@ -24011,7 +24011,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
                             stateCategory: t.stateCategory, type: t.type, labels: t.labels,
                             milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
-                            iterations: t.iterations, storyPoints: t.storyPoints,
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints,
                         }},
                         "project": pj == null ? null : {{
                             status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,

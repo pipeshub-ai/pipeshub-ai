@@ -145,9 +145,13 @@ def sprints_of(value: object) -> list[dict[str, Any]]:
     return sprints
 
 
-def sprint_names(value: object) -> list[str]:
-    """Sprint names, active first, then future in Jira's order, then closed most recent first."""
-    sprints = sprints_of(value)
+def sprint_external_id(project_id: str, sprint_id: object) -> str:
+    """The external id of a sprint's ITERATION record in ``project_id`` (``work_periods.sprint_period``)."""
+    return f"jira-sprint-{project_id}-{sprint_id}"
+
+
+def _sprints_in_order(value: object) -> list[dict[str, Any]]:
+    """Active first, then future in Jira's order, then closed most recent first."""
 
     def order(sprint: dict[str, Any]) -> tuple[int, float, int]:
         rank = _SPRINT_STATE_RANK.get(str(sprint.get("state") or "").lower(), len(_SPRINT_STATE_RANK))
@@ -156,7 +160,22 @@ def sprint_names(value: object) -> list[str]:
         ended = _timestamp(sprint.get("completeDate")) or _timestamp(sprint.get("endDate"))
         return rank, -ended, -_sprint_id(sprint)
 
-    return _names(sorted(sprints, key=order))
+    return sorted(sprints_of(value), key=order)
+
+
+def sprint_names(value: object) -> list[str]:
+    """Sprint names, active first, then future in Jira's order, then closed most recent first."""
+    return _names(_sprints_in_order(value))
+
+
+def sprint_record_ids(value: object, project_id: str) -> list[str]:
+    """The external ids of the ITERATION records of these sprints, in ``sprint_names``' order: two sprints of
+    the same name stay two."""
+    if not project_id:
+        return []
+    return list(dict.fromkeys(
+        sprint_external_id(project_id, sprint["id"]) for sprint in _sprints_in_order(value) if sprint.get("id")
+    ))
 
 
 def story_points_of(fields: dict[str, Any], field_ids: tuple[str, ...]) -> float | None:
@@ -183,6 +202,10 @@ def work_fields_of(fields: dict[str, Any], ids: WorkFieldIds | None) -> dict[str
         work["iterations"] = list(dict.fromkeys(
             name for field_id in ids.sprint for name in sprint_names(fields.get(field_id))
         ))
+        project_id = str((fields.get("project") or {}).get("id") or "")
+        work["iteration_ids"] = list(dict.fromkeys(
+            record_id for field_id in ids.sprint for record_id in sprint_record_ids(fields.get(field_id), project_id)
+        ))
         work["story_points"] = story_points_of(fields, ids.story_points)
     return work
 
@@ -203,6 +226,7 @@ def with_stored_work_fields(work: dict[str, Any], stored: Record | None) -> dict
     kept = dict(work)
     if isinstance(stored, TicketRecord):
         kept["iterations"] = list(stored.iterations or [])
+        kept["iteration_ids"] = list(stored.iteration_ids or [])
         kept["story_points"] = stored.story_points
     return kept
 
@@ -212,7 +236,9 @@ __all__ = [
     "WORK_SYSTEM_FIELDS",
     "WorkFieldIds",
     "jira_state_category",
+    "sprint_external_id",
     "sprint_names",
+    "sprint_record_ids",
     "sprints_of",
     "story_points_of",
     "with_stored_work_fields",

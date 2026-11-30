@@ -73,7 +73,11 @@ declared ("Not started" is `not_started`).
 GitLab milestone) and `ITERATION` (a Jira sprint, a GitLab iteration, a
 Linear cycle) records are stored as projects are and carry the project
 fields above. They are structured records: the record query and the graph
-reach them, and they are never parsed, classified or embedded.
+reach them, and they are never parsed, classified or embedded. A ticket's
+`iterations` holds its timeboxes' names; `iterationIds` holds the external
+record ids of their `ITERATION` records in the same order (Jira:
+`jira-sprint-<project id>-<sprint id>`), so two sprints of one name in a
+project stay two. A connector that does not record them leaves it empty.
 
 **List fields** (`labels`, `component`, `release`, `iteration`): `in`
 matches when any stored value is wanted, case-insensitively; a ticket
@@ -281,7 +285,7 @@ returns the rows of ids the access check already admitted, read in windows
 of `WINDOW` ids. Rows carry: `_key`, `recordName`, `recordType`,
 `connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
-`milestone`, `fixVersions`, `components`, `iterations`, `storyPoints`),
+`milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, name, email}]`,
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
