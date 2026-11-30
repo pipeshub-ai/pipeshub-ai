@@ -8057,7 +8057,7 @@
       "clientCredentials": {
         "title": "服務帳號的細粒度權限僅在企業版（Enterprise Edition）中提供",
         "description": "將使用 client_credentials 的應用程式限制為你選擇的來源、空間、資料夾和檔案。",
-        "kept_other": "此應用程式有先前設定的限制：可以檢視 {{count}} 個已選項目。在你移除該限制之前，它無法取得權杖。",
+        "kept_other": "此應用程式有先前設定的限制：可以檢視 {{count}} 個已選項目。在你移除該限制之前，它無法取得 client_credentials 權杖。",
         "remove": "移除限制",
         "removeToSave": "若要使用 client_credentials，請在「細粒度權限」分頁中移除知識限制。"
       }

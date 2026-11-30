@@ -8197,8 +8197,8 @@
       "clientCredentials": {
         "title": "Granular permissions for service accounts are available in the Enterprise Edition",
         "description": "Limit an application that uses client_credentials to the sources, spaces, folders and files you pick.",
-        "kept_one": "This application has a limit from before: it can see {{count}} picked item. It gets no tokens until you remove the limit.",
-        "kept_other": "This application has a limit from before: it can see {{count}} picked items. It gets no tokens until you remove the limit.",
+        "kept_one": "This application has a limit from before: it can see {{count}} picked item. It gets no client_credentials tokens until you remove the limit.",
+        "kept_other": "This application has a limit from before: it can see {{count}} picked items. It gets no client_credentials tokens until you remove the limit.",
         "remove": "Remove the limit",
         "removeToSave": "Remove the knowledge limit on the Granular permissions tab to use client_credentials."
       }

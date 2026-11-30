@@ -8057,7 +8057,7 @@
       "clientCredentials": {
         "title": "서비스 계정의 세부 권한은 Enterprise Edition에서 사용할 수 있습니다",
         "description": "client_credentials를 사용하는 애플리케이션을 선택한 소스, 스페이스, 폴더, 파일로 제한합니다.",
-        "kept_other": "이 애플리케이션에는 이전에 설정된 제한이 있습니다: 선택한 항목 {{count}}개를 볼 수 있습니다. 제한을 제거할 때까지 토큰을 받을 수 없습니다.",
+        "kept_other": "이 애플리케이션에는 이전에 설정된 제한이 있습니다: 선택한 항목 {{count}}개를 볼 수 있습니다. 제한을 제거할 때까지 client_credentials 토큰을 받을 수 없습니다.",
         "remove": "제한 제거",
         "removeToSave": "client_credentials를 사용하려면 세부 권한 탭에서 지식 제한을 제거하세요."
       }
