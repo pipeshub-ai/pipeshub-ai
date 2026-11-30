@@ -746,7 +746,7 @@ async def test_a_first_listings_wait_never_exceeds_the_priors_slowest_honest_cas
 
 
 async def test_a_200_second_honest_host_gets_git_for_a_69_gb_repository_and_a_dead_one_plateaus_at_the_size_cap(rig: SyncRig) -> None:
-    """O-92: the per-repository growth may reach the size cap (the slowest honest first listing the priors measure for the
+    """The per-repository growth may reach the size cap (the slowest honest first listing the priors measure for the
     repository's size): that cap, not the data deadline of the small listing, governs the first-byte wait. A host that needs
     200 s gets git within a few tries; a dead host's wait stops at the cap."""
     from harness_core.repos import git_cli
@@ -1155,6 +1155,11 @@ async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig:
     # A server whose own name starts with ``api.`` is not a GHE.com API host: the token goes only where the admin pointed it.
     ("https://api.git.corp.example/api/v3", "https://api.git.corp.example"),
     ("https://api.corp.example", "https://api.corp.example"),
+    # The host is compared as a host: a name that merely starts with api.github.com is another server, and spelling does not matter.
+    ("https://api.github.com.evil.example", "https://api.github.com.evil.example"),
+    ("https://API.GitHub.com./", "https://github.com"),
+    ("https://API.Acme.GHE.com.", "https://acme.ghe.com"),
+    ("https://user:secret@ghe.example.com/api/v3", "https://ghe.example.com"),
 ])
 async def test_the_git_host_of_each_kind_of_github_base_url(rig: SyncRig, api: str, web: str) -> None:
     """A GHE.com data-residency API base maps to its git host, not to itself."""
@@ -1174,6 +1179,28 @@ def test_compare_is_asked_for_renames_only_when_a_delete_and_an_add_look_like_on
     assert not could({"src/m2.py": "1"}, {"src/new.py": "2"}), "a delete and an add in one directory are not a rename for that"
     assert not could({"src/a.py": "1"}, {"src/a.txt": "2"}), "another extension"
     assert not could({}, {"a.py": "1"}) and not could({"a.py": "1"}, {})
+
+
+def test_the_rename_gate_spends_a_budget_of_comparisons_proportional_to_the_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """300 deletes and 300 adds that all sit in one directory with one extension and share no name: a pair-by-pair comparison is 90,000 name
+    comparisons. The gate spends a few per path, and when that is spent it answers yes (one Compare call decides), never a long run on the loop."""
+    import difflib
+
+    from app.connectors.sources.github_teams import repos as repos_module
+
+    compared = 0
+    real = difflib.SequenceMatcher
+
+    def counting(*args: object, **kwargs: object) -> difflib.SequenceMatcher:
+        nonlocal compared
+        compared += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(repos_module.difflib, "SequenceMatcher", counting)
+    deletes = {f"src/aaaaaaaa{i:04d}.md": "a" for i in range(300)}
+    adds = {f"src/bbbbbbbb{i:04d}.md": "b" for i in range(300)}
+    assert repos_module._could_be_edited_renames(deletes, adds) is True
+    assert compared <= 10 * (len(deletes) + len(adds)), f"{compared} comparisons for {len(deletes)} deletes and {len(adds)} adds"
 
 
 def test_the_rename_gate_compares_only_names_that_could_pair(monkeypatch: pytest.MonkeyPatch) -> None:

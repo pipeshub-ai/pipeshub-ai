@@ -114,14 +114,20 @@ if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
 
 
+# Name comparisons the rename gate may make per deleted or added path before it stops comparing and asks Compare.
+_RENAME_COMPARISONS_PER_PATH = 4
+
+
 def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> bool:
     """Whether a deleted and an added path look like one file moved and edited: the same file name in another directory, or in
     the same directory a similar name with the same extension (``b.py`` to ``b2.py``). Compare is asked only then, so a sync
     whose deletes and adds are unrelated costs no extra call (a file moved and renamed and edited at once is not paired)."""
     if not deletes or not adds:
         return False
-    # Deleted paths bucketed by file name and by (directory, extension), so each added path is compared only with the
-    # deleted paths it could pair with: the cost is linear in the paths, not deletes times adds.
+    # Deleted paths bucketed by file name and by (directory, extension), so each added path is compared only with the deleted paths
+    # it could pair with. Within one bucket the names are compared pair by pair, which is deletes times adds on a large change that
+    # sits in one directory: the comparisons have a budget proportional to the paths, and a gate that spends it answers yes, which
+    # costs one Compare call and is never wrong (a wrong yes pairs nothing).
     names: set[str] = set()
     stems: dict[tuple[str, str], list[str]] = {}
     for d in deletes:
@@ -129,13 +135,18 @@ def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> b
         d_stem, d_ext = os.path.splitext(d_name)
         names.add(d_name)
         stems.setdefault((d_dir, d_ext), []).append(d_stem)
+    budget = _RENAME_COMPARISONS_PER_PATH * (len(deletes) + len(adds))
     for added in adds:
         a_dir, a_name = added.rpartition("/")[0], added.rsplit("/", 1)[-1]
         if a_name in names:
             return True
         a_stem, a_ext = os.path.splitext(a_name)
-        if any(difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6 for d_stem in stems.get((a_dir, a_ext), ())):
-            return True
+        for d_stem in stems.get((a_dir, a_ext), ()):
+            if budget <= 0:
+                return True
+            budget -= 1
+            if difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6:
+                return True
     return False
 
 

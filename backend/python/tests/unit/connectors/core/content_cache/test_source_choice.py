@@ -758,7 +758,7 @@ def test_a_finished_fetch_eases_the_factor_back() -> None:
 
 
 def test_a_chunks_unknown_members_are_priced_at_the_observed_mean_not_at_the_floor() -> None:
-    """L3: waiting for 1,000 members of unknown size as if each were 100 MiB would hold a stalled fetch for hours."""
+    """Waiting for 1,000 members of unknown size as if each were 100 MiB would hold a stalled fetch for hours."""
     rates = ObservedRates()
     for _ in range(5):
         rates.observe("blob_mean_bytes", 20_000.0)

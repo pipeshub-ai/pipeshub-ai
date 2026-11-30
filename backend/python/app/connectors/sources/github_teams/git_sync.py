@@ -36,6 +36,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
+from urllib.parse import urlsplit
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.content_cache import layout, learned, lifecycle
@@ -324,11 +325,18 @@ class GitSync:
         base = None
         with contextlib.suppress(Exception):
             base = self.c.external_client.client.get_base_url()
-        if base and "api.github.com" not in base:
-            web = base.split("/api/")[0].rstrip("/")
-            # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``.
-            # No other host is known to be the same server without its ``api.``, and the token is sent to this host.
-            return re.sub(r"^(https?://)api\.(?=[^/:]+\.ghe\.com(?:[:/]|$))", r"\1", web, count=1)
+        parsed = urlsplit(base) if base else None
+        host = (parsed.hostname or "").rstrip(".").lower() if parsed else ""
+        if parsed and host and host != "api.github.com":
+            # The host is compared as a host, not as text: ``api.github.com.example`` is another server. It is written lower-case, with no
+            # trailing dot and no user information, because the token is sent to exactly this host.
+            if re.fullmatch(r"api\.[^.]+\.ghe\.com", host):
+                # GHE.com (data residency) serves its API from ``api.<subdomain>.ghe.com`` and git from ``<subdomain>.ghe.com``.
+                # No other host is known to be the same server without its ``api.``.
+                host = host.removeprefix("api.")
+            netloc = f"{host}:{parsed.port}" if parsed.port else host
+            path = (parsed.path.split("/api/")[0] if "/api/" in parsed.path else parsed.path).rstrip("/")
+            return f"{parsed.scheme}://{netloc}{path}"
         return "https://github.com"
 
     @property

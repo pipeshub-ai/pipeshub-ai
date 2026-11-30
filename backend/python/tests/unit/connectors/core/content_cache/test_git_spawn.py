@@ -313,7 +313,7 @@ def _reap(pid: int) -> None:
 
 @pytest.mark.parametrize("tail", ["exit 0", "sleep 60"])
 async def test_a_daemon_holding_the_pipes_does_not_hold_run_git_and_the_transport_is_closed(tmp_path, monkeypatch, tail: str) -> None:
-    """O-70: a daemon outside the process tree (its own session, parent gone) keeps the command's pipes open. On Python 3.12
+    """A daemon outside the process tree (its own session, parent gone) keeps the command's pipes open. On Python 3.12
     ``process.wait()`` waits for the pipes, so the run would last as long as the daemon (60 s here). After the command has
     exited, ``run_git`` waits a grace derived from its limits, closes the transport and returns; for a command that is killed
     at its limit the same."""

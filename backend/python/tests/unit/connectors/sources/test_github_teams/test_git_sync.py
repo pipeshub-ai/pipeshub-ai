@@ -686,7 +686,7 @@ async def test_the_sync_gives_every_fetch_the_measured_disk_bound_and_a_derived_
         assert first is not None and deadline is not None and 0 < first <= deadline, "a chunk has no derived limits"
 
 
-async def test_the_first_chunk_is_measured_after_a_tenant_observation_already_exists(rig: Rig) -> None:
+async def test_the_first_chunk_is_measured_after_an_observation_already_exists(rig: Rig) -> None:
     """the budget is sampled before the listing and again before each chunk, so the first chunk's reserve already
     rests on the drain observed over the listing, not on a single reading of all the free space."""
     repos, _ = rig.repos()
