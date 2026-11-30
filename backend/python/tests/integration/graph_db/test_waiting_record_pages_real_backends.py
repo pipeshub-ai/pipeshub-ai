@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import pytest
@@ -272,20 +273,54 @@ async def test_the_plan_reads_the_connectors_index_in_order_without_sorting(worl
 
         with for_org(world.org, job="test"):
             assert await world.provider._q(served_by_the_partial_index, None) >= 1, "the page was not served from the partial index of the waiting records"
-        await postgres_buffers(world, c, None)                  # the first call of a session also reads the function's plan
-        buffers = min([await postgres_buffers(world, c, None) for _ in range(3)])
+        buffers = await postgres_buffers(world, c, None)
         assert buffers < 1500, f"a page of 100 rows read {buffers} buffers"
 
 
-async def postgres_buffers(world: World, connector: str, after: str | None) -> int:  # noqa: F811 - the parameter is the fixture's value
-    """Shared buffers (hit + read) of one call of the vetted function, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
-    with for_org(world.org, job="test"):
-        rows = await world.provider._q(lambda tx: tx.fetch(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)", connector, after or ""), None)
+async def explained_buffers(tx: Any, connector: str, after: str | None) -> int:  # noqa: ANN401
+    """Shared buffers (hit + read) of one call of the vetted function in ``tx``, as EXPLAIN (ANALYZE, BUFFERS) measures them at the call."""
+    rows = await tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT node_id, doc FROM graph.records_waiting_page($1, 'QUEUED', $2, 100)",
+                          connector, after or "")
     plan = rows[0][0]
     plan = json.loads(plan) if isinstance(plan, str) else plan
     root = plan[0]["Plan"]
     return int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0))
+
+
+async def postgres_buffers(world: World, connector: str, after: str | None, calls: int = 3) -> int:  # noqa: F811 - the parameter is the fixture's value
+    """The least of ``calls`` calls of the vetted function after one that warms the session, all made in the one connection. A session's first call
+    on the partitioned table also reads its catalog entries (about 2,400 buffers with two partitions, 3,700 with four hundred, whatever the
+    statement), so calls spread over the pool's connections would measure that load and not the page."""
+    async def measure(tx: Any) -> list[int]:  # noqa: ANN401
+        return [await explained_buffers(tx, connector, after) for _ in range(calls + 1)][1:]
+
+    with for_org(world.org, job="test"):
+        return min(await world.provider._q(measure, None))
+
+
+async def postgres_plan_report(world: World, connector: str, after: str) -> str:  # noqa: F811
+    """What a failed bound needs to be read from the log alone: the server, the number of partitions of graph.nodes, the statistics of this org's
+    partition, and the plan (with buffers) of the statement the function runs, as the function binds it."""
+    for value in (world.org, connector, after):
+        assert re.fullmatch(r"[\w.-]+", value), value          # the ids the test made: safe to write into the statement shown
+    inner = (f"EXPLAIN (ANALYZE, BUFFERS, SETTINGS) SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = '{world.org}' AND n.coll = 'records' "
+             f"AND n.doc->>'indexingStatus' = 'QUEUED' AND n.doc->>'connectorId' = '{connector}' AND n.id COLLATE ucs_basic > '{after}' COLLATE ucs_basic "
+             "ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT 100")
+
+    async def collect(tx: Any) -> list[str]:  # noqa: ANN401
+        lines = [f"server {(await tx.fetch('SHOW server_version'))[0][0]}",
+                 f"partitions of graph.nodes {(await tx.fetch('SELECT count(*) FROM pg_inherits WHERE inhparent = $1::regclass', 'graph.nodes'))[0][0]}"]
+        stats = await tx.fetch("SELECT c.relname, c.reltuples, c.relpages, s.n_live_tup, s.last_analyze, s.last_autoanalyze FROM pg_class c "
+                               "LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid WHERE c.oid = (SELECT tableoid FROM graph.nodes WHERE org_id = $1 LIMIT 1)", world.org)
+        lines += [f"partition {dict(r)}" for r in stats]
+        lines += [r[0] for r in await tx.fetch(inner)]
+        return lines
+
+    with for_org(world.org, job="test"):
+        try:
+            return "\n".join(await world.provider._q(collect, None))
+        except Exception as exc:  # the report must not hide the failure it explains
+            return f"(plan report failed: {type(exc).__name__}: {exc})"
 
 
 @pytest.mark.pg_table_lock
@@ -316,8 +351,7 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
             return (time.perf_counter() - start) / 20 * 1000          # ms: ArangoDB reports no db hits; the plan test pins the shape
         with for_org(world.org, job="test"):
             await world.provider._q(lambda tx: tx.execute("ANALYZE graph.nodes"), None, write=True)
-        await postgres_buffers(world, c, world.key("w01000"))        # the first call of a session also reads the function's own plan and the catalogs
-        return float(min([await postgres_buffers(world, c, world.key("w01000")) for _ in range(3)]))      # warm, the least of three: a cold read cannot widen the bound
+        return float(await postgres_buffers(world, c, world.key("w01000")))      # warm, the least of three calls of one session: a cold read cannot widen the bound
 
     async def main_cost() -> float:
         """Negative control, Neo4j: main's page (the status and org filters, ORDER BY id, SKIP) in the plan it took on the live stack and at a million
@@ -343,7 +377,8 @@ async def test_a_page_costs_the_same_in_a_store_ten_times_as_large(world: World)
         # a block), the index's levels once and the function's own bookkeeping. At the small size the planner may take another plan for lack of statistics
         # (827 buffers were seen at 20,000 records): the ratio between the two sizes compares two plans, so only the large store, where the partial index is
         # the plan, is held to the bound, and the small one only has to be correct and bounded by the store's own size.
-        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records"
+        report = await postgres_plan_report(world, c, world.key("w01000")) if after > 3 * PAGE_ROWS else ""
+        assert after <= 3 * PAGE_ROWS, f"a page of {PAGE_ROWS} rows read {after} buffers at {large} records\n{report}"
     else:
         assert after <= before * 1.2 + 25, f"a page cost {before} at {small} records and {after} at {large}"
 
