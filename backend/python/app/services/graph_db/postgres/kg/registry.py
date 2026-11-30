@@ -30,6 +30,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_upsert_records": (PROJECTED, ""),
     "compare_and_set_indexing_status": (NO_PROJECTION, _STATUS),
     "transition_unsupported": (NO_PROJECTION, _STATUS),
+    "mark_waiting_records": (NO_PROJECTION, "a record's queue time: not a projected field (kg.proj_doc), written by the sweep's backfill"),
     "compare_and_set_record_fields": (PROJECTED, ""),
     "copy_document_relationships": (NO_PROJECTION, _ENTITY),
     "create_edges_if_absent": (PROJECTED, ""),
