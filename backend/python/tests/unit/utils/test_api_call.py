@@ -358,10 +358,14 @@ def test_a_one_gib_verified_download_keeps_memory_flat_and_checks_length_and_sha
             site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
             port = site._server.sockets[0].getsockname()[1]
             os.environ["PIPESHUB_DOWNLOAD_TMPDIR"] = {str(tmp_path)!r}
-            before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            def hwm():  # the peak resident size of this process, in KiB (VmHWM; ru_maxrss would include what an earlier import used)
+                for line in open("/proc/self/status"):
+                    if line.startswith("VmHWM:"):
+                        return int(line.split()[1])
+            before = hwm()
             f = await api_call.download_verified(f"http://127.0.0.1:{{port}}/ok", "t")
             size = f.seek(0, 2); f.close()
-            grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+            grown_mib = (hwm() - before) / 1024
             print("GROWN_MIB", round(grown_mib, 1), "SIZE", size, flush=True)
             for path in ("/bad",):
                 try:
@@ -378,3 +382,63 @@ def test_a_one_gib_verified_download_keeps_memory_flat_and_checks_length_and_sha
     assert f"SIZE {1 << 30}" in out.stdout and "REFUSED /bad" in out.stdout
     assert grown < 120, f"peak RSS grew {grown} MiB for a 1 GiB body"
     assert not list(tmp_path.iterdir())  # the spool file is gone once closed
+
+
+def test_the_spool_folder_is_private_and_a_full_disk_is_one_clear_error_not_three_downloads(tmp_path, monkeypatch):
+    import asyncio
+    import errno
+    import os
+    import stat
+    import tempfile
+
+    from aiohttp import web
+
+    from app.utils import api_call
+
+    data = tmp_path / "data"
+    monkeypatch.delenv("PIPESHUB_DOWNLOAD_TMPDIR", raising=False)
+    monkeypatch.setenv("PIPESHUB_DATA_DIR", str(data))
+    old = os.umask(0)  # the mode must not depend on the process's umask
+    try:
+        folder = api_call._spool_dir()
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+
+    body = b"x" * (3 * 1024 * 1024)
+    import hashlib
+
+    async def run():
+        async def h(request):
+            return web.Response(body=body, headers={"X-Content-SHA256": hashlib.sha256(body).hexdigest()})
+
+        app = web.Application()
+        app.router.add_get("/b", h)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        calls = []
+        real = tempfile.SpooledTemporaryFile
+
+        class Full:
+            def __init__(self, *a, **k):
+                self.f = real(*a, **k)
+
+            def write(self, data):
+                calls.append(1)
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+
+        monkeypatch.setattr(api_call.tempfile, "SpooledTemporaryFile", Full)
+        try:
+            with pytest.raises(api_call.SpoolFullError):
+                await api_call.make_api_call(f"http://127.0.0.1:{port}/b", "t", max_bytes=10_000_000)
+        finally:
+            await runner.cleanup()
+        return len(calls)
+
+    assert asyncio.run(run()) == 1  # one attempt: a full disk is not a transport failure to try again three times

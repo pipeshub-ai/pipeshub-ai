@@ -387,6 +387,10 @@ async def test_a_repair_that_cannot_be_done_keeps_the_path_and_its_record_and_as
     assert d.upload == ["a.py"]  # and the client is asked for it again
     push(world, **{"a.py": "x = 1\n"})
     assert world.snapshot_row(world.generation(), "a.py")[0] == sha("x = 1\n") and world._object(sha("x = 1\n")).read_text() == "x = 1\n"
+    assert "a.py" in world.resend_paths()  # the record may have been truncated or failed: it is sent again once the client's bytes are in
+    await c.run_sync()
+    assert graph.records["a.py"].external_revision_id.startswith(sha("x = 1\n")) and "+" in graph.records["a.py"].external_revision_id
+    assert world.resend_paths() == set()
 
 
 async def test_a_repaired_object_makes_the_next_sync_send_its_record_again(world, monkeypatch):
