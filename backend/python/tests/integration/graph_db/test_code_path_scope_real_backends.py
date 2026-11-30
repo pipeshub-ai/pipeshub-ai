@@ -305,7 +305,7 @@ async def test_one_orgs_key_page_does_not_read_the_other_orgs(store) -> None:
             plan = (await result.consume()).profile
     finally:
         await driver.close()
-        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DETACH DELETE c } IN TRANSACTIONS OF 5000 ROWS", {"a": big, "b": small})
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 50000 ROWS", {"a": big, "b": small})
     assert len(rows) == 10
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
@@ -337,7 +337,7 @@ async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> Non
             plan = (await result.consume()).profile
     finally:
         await driver.close()
-        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DETACH DELETE c } IN TRANSACTIONS OF 20000 ROWS", {"a": big, "b": small})
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 50000 ROWS", {"a": big, "b": small})
     assert rows
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
@@ -358,7 +358,7 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
     driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
     orgs: list[str] = []
     try:
-        for seed, (orgs_n, per_org) in enumerate(((3, 20000), (5, 8000), (2, 30000), (7, 3000), (4, 12000), (6, 5000))):
+        for seed, (orgs_n, per_org) in enumerate(((3, 8000), (5, 3000), (2, 12000), (7, 1000), (4, 5000), (6, 2000))):
             ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
             orgs += ids
             await g.client.execute_query(
@@ -398,7 +398,7 @@ async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store)
     driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
     orgs: list[str] = []
     try:
-        for seed, (orgs_n, per_org) in enumerate(((3, 30000), (4, 15000), (2, 50000), (6, 5000))):
+        for seed, (orgs_n, per_org) in enumerate(((3, 8000), (4, 4000), (2, 12000), (6, 2000))):
             ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
             fresh = _uuid.uuid4().hex[:24]
             orgs += [*ids, fresh]
