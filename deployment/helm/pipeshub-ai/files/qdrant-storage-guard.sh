@@ -37,9 +37,11 @@ step_hint() {
   refuse "$1 Upgrade the storage one minor release at a time: ./install.sh --upgrade on Docker Compose (a hot-reload stack: \"Qdrant storage upgrades\" in deployment/docker-compose/ADVANCED_DEPLOYMENT.md), or the steps in \"Upgrading Qdrant\" in the Helm chart README."
 }
 
+# A component of ten digits or more is refused: shell arithmetic on it overflows, and a failed comparison would read as
+# "not older" and let the open go ahead.
 is_release() {
   case "$1" in
-    "" | *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+    "" | *[!0-9.]* | .* | *. | *..* | *.*.*.* | *[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) return 1 ;;
     *.*) return 0 ;;
   esac
   return 1

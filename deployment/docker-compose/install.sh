@@ -4215,11 +4215,12 @@ upgrade_qdrant_storage_locked() {
   # Without a record on the volume: what the operator says opened it (PIPESHUB_QDRANT_STORAGE_VERSION, which the
   # guard reads too), then what this installer last recorded in .env.
   if [[ -z "$from" ]]; then
-    from="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
+    # Unquoted, as Compose and the guard read it: PIPESHUB_QDRANT_STORAGE_VERSION="1.19.2" names 1.19.2.
+    from="$(env_unquoted PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
     from_src="PIPESHUB_QDRANT_STORAGE_VERSION"
   fi
   if [[ -z "$from" ]]; then
-    from="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+    from="$(env_unquoted QDRANT_STORAGE_VERSION "")"
     from_src="QDRANT_STORAGE_VERSION in ${ENV_FILE}"
   fi
   if [[ -z "$from" && -n "$ran" ]]; then
@@ -4231,13 +4232,16 @@ upgrade_qdrant_storage_locked() {
     # so does one that opened it and was then killed. A wrong guess either way opens storage with the wrong release.
     die "No record of the Qdrant release that last opened ${volume}, and this project's Qdrant container (${unproven}, $(cut -d' ' -f1-2 <<<"$state")) shows no run that opened it. Set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} to the release that last opened it (docker logs of that container say which) and run install.sh again. Nothing was changed."
   fi
+  local guessed=false
   if [[ -z "$from" ]]; then
     from="$QDRANT_UNRECORDED_VERSION"
     from_src="the release PipesHub shipped before it recorded one"
+    guessed=true
     warn "No record of the Qdrant release that last opened ${volume}; taking ${from}, the one PipesHub shipped."
     warn "If it was a different release, set PIPESHUB_QDRANT_STORAGE_VERSION in ${ENV_FILE} and run install.sh again."
   fi
-  from_minor="$(qdrant_minor "$from")"
+  # `|| from_minor=""`: under set -e a failing assignment would end the installer before the message below.
+  from_minor="$(qdrant_minor "$from")" || from_minor=""
   [[ -n "$from_minor" ]] || die "${from_src} names ${from}, which is not a Qdrant release (for example 1.15.5)."
   if [[ -n "$ran" ]] && (( $(qdrant_minor "$ran") < from_minor )); then
     warn "This project's Qdrant container runs ${ran}, older than ${from}, the release that last opened ${volume}."
@@ -4256,7 +4260,9 @@ upgrade_qdrant_storage_locked() {
   fi
   # 1.16 is the release that moves the storage off RocksDB, after /readyz already answers; only run_qdrant_step waits
   # for that, so a volume on 1.16 is walked even when the pinned release is the next minor.
-  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && (( from_minor != 16 || target_minor == 16 )); then
+  # A guessed source (no record, no setting, no container to tell) is opened by the walk before anything trusts it: the
+  # shortcut would write it down as the release that opened the volume without ever opening it.
+  if (( target_minor - from_minor <= 1 )) && [[ -z "$pending" ]] && ! $guessed && (( from_minor != 16 || target_minor == 16 )); then
     # The guard in the qdrant command refuses a volume with collections and no record, and the next minor after a start
     # that never finished; give it the release found here, which is what the operator or PipesHub says opened it.
     if [[ "$from_src" != "the volume's record" ]]; then
@@ -4356,7 +4362,9 @@ upgrade_qdrant_storage_locked() {
     from="${base_from:-$from}"
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
   else
-    before="$(qdrant_probe_counts)"
+    # Stopped before the message: set -e on a bare assignment would leave the probe running on the volume, silently.
+    before="$(qdrant_probe_counts)" \
+      || { stop_qdrant_probe; die "Qdrant ${from} opened ${volume} but did not answer every point count; nothing was upgraded. Run install.sh again."; }
     qdrant_volume_write "$volume" "$image" "$QDRANT_BASELINE" "${from}"$'\n'"${before}" \
       || die "Could not record ${volume}'s point counts before upgrading it; nothing was upgraded. Run install.sh again."
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
@@ -4375,7 +4383,8 @@ upgrade_qdrant_storage_locked() {
       run_qdrant_step "$volume" "$step" \
         || die "Qdrant ${step} did not open ${volume} within ${QDRANT_STEP_READY_SECS}s. The volume records ${step}; run install.sh again to resume from it${backup:+, or restore ${backup}}."
     fi
-    after="$(qdrant_probe_counts)"
+    after="$(qdrant_probe_counts)" \
+      || { stop_qdrant_probe; die "Qdrant ${step} opened ${volume} but did not answer every point count. The volume records ${step}; run install.sh again to resume from it${backup:+, or restore ${backup}}."; }
     stop_qdrant_probe
     if [[ "$after" == "$before" ]]; then
       success "Qdrant storage opened by ${step}: $(printf '%s\n' "$after" | grep -c . || true) collections, point counts unchanged."

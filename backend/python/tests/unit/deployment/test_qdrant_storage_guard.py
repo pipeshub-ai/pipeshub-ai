@@ -277,11 +277,20 @@ def test_the_override_names_the_release_of_an_unmarked_volume(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(("override", "reason"), [("1.15.5", "one minor release at a time"),
-                                                  ("latest", "not a Qdrant release")])
+                                                  ("latest", "not a Qdrant release"),
+                                                  # Too large for shell arithmetic: a failed comparison is no "not older".
+                                                  ("1.20.99999999999999999999", "not a Qdrant release"),
+                                                  ("1.20.1234567890", "not a Qdrant release")])
 def test_the_override_is_still_checked(tmp_path: Path, override: str, reason: str) -> None:
     out, storage = _guard(tmp_path, "1.20.2", env={"PIPESHUB_QDRANT_STORAGE_VERSION": override})
     assert out.returncode == 78 and reason in out.stderr
     assert _recorded(storage) is None
+
+
+def test_a_nine_digit_component_is_still_a_release(tmp_path: Path) -> None:
+    out, storage = _guard(tmp_path, "1.20.2", env={"PIPESHUB_QDRANT_STORAGE_VERSION": "1.19.123456789"})
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage) == "1.20.2"
 
 
 def test_the_override_does_not_replace_a_record(tmp_path: Path) -> None:
@@ -796,6 +805,23 @@ def _settled(storage: Path, seconds: float = 15) -> bool:
     return False
 
 
+def _scan_running(storage: Path, seconds: float = 15) -> bool:
+    """Whether a background drain scan holds the drain lock, waiting for it to take it (it starts after the probe has
+    answered, so a single look could come before it). The wait only guards a hang."""
+    import fcntl
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with open(storage / DRAIN_LOCK, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+        time.sleep(0.05)
+    return False
+
+
 def _drain_recorded(storage: Path, release: str = "1.16.3", seconds: float = 15) -> bool:
     """Whether the background scan has recorded ``release``'s drain within ``seconds``."""
     deadline = time.monotonic() + seconds
@@ -806,12 +832,13 @@ def _drain_recorded(storage: Path, release: str = "1.16.3", seconds: float = 15)
     return False
 
 
-def _slow(tmp_path: Path, tool: str, seconds: float) -> dict[str, str]:
-    """A PATH whose ``tool`` sleeps ``seconds`` before each run: a large volume whose scan outlasts the probe's timeout."""
-    bin_dir = tmp_path / f"slow-{tool}"
+def _gated(tmp_path: Path, tool: str, gate: Path) -> dict[str, str]:
+    """A PATH whose ``tool`` waits until ``gate`` exists before each run: a scan that cannot finish until the test
+    lets it, so whether the probe waited for it is shown by order, not by timing the probe."""
+    bin_dir = tmp_path / f"gated-{tool}"
     bin_dir.mkdir(exist_ok=True)
     wrapper = bin_dir / tool
-    wrapper.write_text(f'#!/bin/sh\nsleep {seconds}\nexec {shutil.which(tool)} "$@"\n')
+    wrapper.write_text(f'#!/bin/sh\nwhile [ ! -e "{gate}" ]; do sleep 0.05; done\nexec {shutil.which(tool)} "$@"\n')
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
     return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
@@ -842,15 +869,19 @@ def test_a_scan_slower_than_the_probe_finishes_in_the_background_and_the_pod_bec
     (storage / MARKER).write_text("1.16.3\n")
     (storage / OPENED).write_text("1.15.5\n")
     ready = _Readyz(200)
+    gate = tmp_path / "scan-may-finish"
     try:
-        slow = _slow(tmp_path, "find", 2)
-        started = time.monotonic()
-        first = _record_opened(storage, ready.port, **slow)
-        assert first.returncode != 0 and time.monotonic() - started < 1.5  # did not wait for the scan
+        first = _record_opened(storage, ready.port, **_gated(tmp_path, "find", gate))
+        # The scan cannot finish before the gate exists, so a probe that answered did not wait for it.
+        assert not gate.exists() and first.returncode != 0
         assert _recorded(storage, DRAINED) is None
+        assert _scan_running(storage) and not gate.exists()  # the scan runs on, waiting for the gate
+        assert _recorded(storage, DRAINED) is None
+        gate.touch()
         assert _drain_recorded(storage)
         out = _record_opened(storage, ready.port)
     finally:
+        gate.touch()  # never leave a scan waiting on it
         ready.close()
     assert _recorded(storage, DRAINED) == "1.16.3"
     assert out.returncode == 0, out.stderr
