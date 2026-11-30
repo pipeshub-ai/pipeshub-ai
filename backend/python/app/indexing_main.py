@@ -814,6 +814,9 @@ async def recover_in_progress_records(
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
 
+        # Copies attached while the live schema could not take the owed markers (a rolling update) carry none: once it can, mark them owed.
+        await _repair_unmarked_copies(app_container, graph_provider, logger, org_ids)
+
         # The Force reindex requests whose event was lost, whatever status their record is in: the status cannot say.
         for org_id in org_ids:
             try:
@@ -2115,6 +2118,37 @@ async def _republish_refresh_intents(
 
 def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
+
+
+async def _repair_unmarked_copies(
+    app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, org_ids: Sequence[str]
+) -> None:
+    """The owed-copy repair (``modules/pipeline/owed_repair.py``) for each organisation, a bounded slice per recovery pass; one organisation's
+    failure does not stop the later ones."""
+    from app.modules.pipeline.owed_repair import (
+        ConfigPlaceStore,
+        repair_unmarked_copies,
+    )
+    from app.services.featureflag.platform_settings import (
+        is_named_entity_extraction_enabled,
+    )
+
+    places = ConfigPlaceStore(app_container.config_service(), logger)
+    try:
+        entities_owed = await is_named_entity_extraction_enabled(app_container.config_service())
+    except Exception as exc:
+        logger.warning("The owed-copy repair is off this pass: the named-entity setting could not be read (%s)", type(exc).__name__)
+        return
+    for org_id in org_ids:
+        try:
+            with for_org(org_id, job="owed_copy_repair"):
+                outcome = await repair_unmarked_copies(
+                    graph_provider, org_id, places, entities_owed=entities_owed, now_ms=get_epoch_timestamp_in_ms()
+                )
+            if outcome.marked:
+                logger.info("owed_copy_repair org=%s marked=%d scanned=%d done=%s", org_id, outcome.marked, outcome.scanned, outcome.done)
+        except Exception as exc:
+            _org_pass_failed(logger, "owed_copy_repair", org_id, exc)
 
 
 async def _republish_stranded_records(

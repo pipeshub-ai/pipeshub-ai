@@ -1648,3 +1648,74 @@ async def test_the_entities_legacy_settle_is_fenced_too(world, monkeypatch: pyte
     with for_org(org, job="dup-test"):
         assert await provider.get_named_entities_for_record(copy) == [], "none of the twin's mentions were written"
     assert (await _get(provider, copy))[ENTITIES_OWED] is True, "and the copy stays owed"
+
+
+# ---- a copy attached while the live schema could not take the owed markers ---------------------------------------------------------------
+
+
+class _MemoryPlaces:
+    def __init__(self) -> None:
+        self.place: Any = None
+
+    async def load(self, org_id: str) -> Any:
+        from app.modules.pipeline.owed_repair import RepairPlace
+
+        return self.place or RepairPlace()
+
+    async def save(self, org_id: str, place: Any) -> None:
+        self.place = place
+
+
+async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(world) -> None:
+    """The copy is attached while its twin's classification is still to run, in the shape ``copy_enrichment_fields`` gives a store whose
+    schema lacks the markers (COMPLETED, nothing owed). The upgrade finishes: one pass marks it owed, the follower flow waits for the twin,
+    and when the twin's classification ends the copy has its edges and its outcome, searchable all along."""
+    from app.modules.pipeline.owed_repair import repair_unmarked_copies
+    from app.services.graph_db.interface.graph_db_provider import copy_enrichment_fields
+
+    provider, run = world
+    org = f"org-window-{run}"
+    twin, copy = f"twin-{run}", f"copy-{run}"
+    await _twin(provider, twin, org, extractionStatus="QUEUED")
+    window_shape = copy_enrichment_fields("COMPLETED", {"extractionStatus": "QUEUED", "contentRev": REV}, 1, entities_owed=True, owed_markers=False)
+    assert window_shape == {"extractionStatus": "COMPLETED"}
+    await _put(provider, _record(copy, org, indexingStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{org}", hasIndexedCopy=True, **window_shape))
+    places = _MemoryPlaces()
+    rig = _LegacyRig(provider, org)
+
+    async def repair() -> Any:
+        with for_org(org, job="dup-test"):
+            return await repair_unmarked_copies(provider, org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+
+    first = await repair()
+    assert first.marked == 1 and first.done
+    marked = await _get(provider, copy)
+    assert marked[CLASSIFY_OWED] is True and marked["extractionStatus"] == "NOT_STARTED" and marked["indexingStatus"] == "COMPLETED"
+
+    await rig.sweep_pass()
+    waiting = await _get(provider, copy)
+    assert waiting[CLASSIFY_OWED] is True and waiting["extractionStatus"] == "NOT_STARTED", "the twin's classification has not ended: the copy waits"
+
+    topic = await _give_topic(provider, org, run, twin)
+    with for_org(org, job="dup-test"):
+        assert await provider.update_node(twin, RECORDS, {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5})
+    await rig.sweep_pass()
+    filled = await _get(provider, copy)
+    assert (filled["extractionStatus"], filled["indexingStatus"]) == ("COMPLETED", "COMPLETED")
+    assert filled.get("lastExtractionTimestamp") and _present(filled, CLASSIFY_OWED, CLASSIFY_DUE) == []
+    assert await _topics_of(provider, copy) == [topic], "the copy ends with the twin's edges"
+    again = await repair()
+    assert (again.marked, again.done) == (0, True), "a second pass has nothing to do"
+
+
+async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(world) -> None:
+    from app.modules.pipeline.owed_repair import repair_unmarked_copies
+
+    provider, run = world
+    org = f"org-window2-{run}"
+    await _put(provider, _record(f"lone-{run}", org, indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=f"vr-{org}"))
+    with for_org(org, job="dup-test"):
+        result = await repair_unmarked_copies(provider, org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000))  # type: ignore[arg-type]
+    assert result.marked == 0 and result.done
+    lone = await _get(provider, f"lone-{run}")
+    assert lone["extractionStatus"] == "COMPLETED" and _present(lone, CLASSIFY_OWED, ENTITIES_OWED) == []

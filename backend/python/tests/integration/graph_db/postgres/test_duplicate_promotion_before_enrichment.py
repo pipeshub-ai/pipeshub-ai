@@ -1042,3 +1042,55 @@ async def test_the_entities_legacy_settle_is_fenced_too(w: World, monkeypatch: p
     assert moved
     assert await w.p.get_named_entities_for_record("copy") == [], "none of the twin's mentions were written"
     assert (await w.get("copy"))[MARKER["entities"]] is True
+
+
+# ---- a copy attached while the live schema could not take the owed markers ---------------------------------------------------------------
+
+
+class _MemoryPlaces:
+    def __init__(self) -> None:
+        self.place: Any = None
+
+    async def load(self, org_id: str) -> Any:
+        from app.modules.pipeline.owed_repair import RepairPlace
+
+        return self.place or RepairPlace()
+
+    async def save(self, org_id: str, place: Any) -> None:
+        self.place = place
+
+
+async def test_a_copy_attached_in_the_upgrade_window_is_marked_owed_and_filled_once_the_schema_takes_the_markers(w: World) -> None:
+    from app.modules.pipeline.owed_repair import repair_unmarked_copies
+    from app.services.graph_db.interface.graph_db_provider import copy_enrichment_fields
+
+    await w.record("twin", indexingStatus="COMPLETED", extractionStatus="QUEUED", virtualRecordId=VRID, contentRev=REV)
+    shape = copy_enrichment_fields("COMPLETED", {"extractionStatus": "QUEUED", "contentRev": REV}, 1, entities_owed=True, owed_markers=False)
+    await w.record("copy", indexingStatus="COMPLETED", contentRev=REV, virtualRecordId=VRID, hasIndexedCopy=True, **shape)
+    places, rig = _MemoryPlaces(), _Rig(w)
+
+    first = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+    assert first.marked == 1 and first.done
+    marked = await w.get("copy")
+    assert marked[MARKER["classify"]] is True and marked["extractionStatus"] == "NOT_STARTED" and marked["indexingStatus"] == "COMPLETED"
+    await rig.sweep_pass()
+    assert (await w.get("copy"))["extractionStatus"] == "NOT_STARTED", "the twin's classification has not ended: the copy waits"
+
+    topic = await _give_topic(w, "twin")
+    assert await w.p.update_node("twin", "records", {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": 5})
+    await rig.sweep_pass()
+    filled = await w.get("copy")
+    assert (filled["extractionStatus"], filled["indexingStatus"]) == ("COMPLETED", "COMPLETED") and filled.get("lastExtractionTimestamp") and _no_marker(filled)
+    assert await _topics_of(w, "copy") == [topic]
+    again = await repair_unmarked_copies(w.p, w.org, places, entities_owed=False, now_ms=int(time.time() * 1000))
+    assert (again.marked, again.done) == (0, True)
+
+
+async def test_the_repair_leaves_records_with_no_enrichment_to_take_alone(w: World) -> None:
+    from app.modules.pipeline.owed_repair import repair_unmarked_copies
+
+    await w.record("lone", indexingStatus="COMPLETED", extractionStatus="COMPLETED", contentRev=REV, virtualRecordId=VRID)
+    result = await repair_unmarked_copies(w.p, w.org, _MemoryPlaces(), entities_owed=True, now_ms=int(time.time() * 1000))
+    assert result.marked == 0 and result.done
+    lone = await w.get("lone")
+    assert lone["extractionStatus"] == "COMPLETED" and _no_marker(lone)
