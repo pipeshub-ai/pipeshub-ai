@@ -597,3 +597,14 @@ async def test_a_failed_name_lookup_is_logged_by_type_without_the_provider_text(
         logging.WARNING, "EntityAccessError", "RateLimitError", None,
     )
     assert_text_free(caplog.records, *SENTINELS)
+
+
+def test_every_record_names_the_listing_tool_the_model_is_offered() -> None:
+    result = _result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e", "Acme")])
+    linking = Linking(results=[result], timed_out=False, verifier_called=False, names={"e": "Acme"})
+    scope = RecordScope(per_name=[NameRecords("Acme", ["r1"], True)], record_ids=["r1"], virtual_record_ids=["v1"])
+    legacy = entity_search.render_preamble(linking, scope, match_all=False, notes=[])
+    merged = entity_search.render_preamble(linking, scope, match_all=False, notes=[], record_query=True)
+    assert 'knowledgegraph__find_records_by_entity(entity_id="e", entity_type="named_entity")' in legacy
+    assert 'knowledgegraph__find_records(where=[{"entity": {"type": "named_entity", "id": "e"}}])' in merged
+    assert "find_records_by_entity" not in merged
