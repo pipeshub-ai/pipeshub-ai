@@ -691,6 +691,7 @@ class IdentityMixin(PgBase):
                   WHERE e.from_coll IN ('users', 'person') AND e.type = 'USER'
                 UNION SELECT e.from_coll, e.from_id, e.to_id, e.ekey, m.from_coll || '/' || m.from_id FROM e
                   JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.to_coll = e.from_coll AND m.to_id = e.from_id AND m.doc->>'type' = 'USER'
+                  JOIN graph.nodes mg ON mg.org_id = $1 AND mg.coll = e.from_coll AND mg.id = e.from_id
                   JOIN graph.edges u ON u.org_id = $1 AND u.coll = 'userAppRelation' AND u.from_coll = m.from_coll AND u.from_id = m.from_id
                     AND u.to_coll = 'apps' AND u.to_id = e.app AND u.doc->>'isExternalUser' = 'true'
                   WHERE e.from_coll IN ('groups', 'roles', 'teams')),
@@ -715,7 +716,8 @@ class IdentityMixin(PgBase):
                 FROM e CROSS JOIN LATERAL jsonb_array_elements_text(e.kept) AS k(v) WHERE e.app IS NOT NULL)
             SELECT DISTINCT x.pc, x.pid, x.app FROM x
             WHERE (x.pc = x.from_coll AND x.pid = x.from_id)
-               OR EXISTS (SELECT 1 FROM graph.edges m WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = x.pc AND m.from_id = x.pid
+               OR EXISTS (SELECT 1 FROM graph.edges m JOIN graph.nodes mg ON mg.org_id = m.org_id AND mg.coll = m.to_coll AND mg.id = m.to_id
+                          WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = x.pc AND m.from_id = x.pid
                             AND m.to_coll = x.from_coll AND m.to_id = x.from_id AND m.doc->>'type' = 'USER')
             ORDER BY 1, 2, 3""", org, list(record_ids)), transaction, write=True)
         return [(r["pc"], r["pid"], r["app"]) for r in rows]

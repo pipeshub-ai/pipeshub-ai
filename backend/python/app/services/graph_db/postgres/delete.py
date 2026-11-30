@@ -360,7 +360,7 @@ class DeleteMixin(PgBase):
 
     async def _refuse_without_delete_role(self, record_id: str, record: dict, user_id: str, transaction: str | None) -> dict | None:
         """A refusal unless the user holds a deleting role on the record (granted to them or to a source account they are linked to in the record's connector, or to
-        a group, role or team either holds a USER permission on, as the access check reads membership); a role that cannot be read refuses."""
+        a group, role or team that still exists and that either holds a USER permission on, as the access check reads membership); a role that cannot be read refuses."""
         user = await self.get_user_by_user_id(user_id)
         if not user:
             return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
@@ -375,7 +375,8 @@ class DeleteMixin(PgBase):
               AND ((EXISTS (SELECT 1 FROM pr WHERE pr.coll = p.from_coll AND pr.id = p.from_id) AND p.doc->>'type' = 'USER')
                 OR (p.from_coll IN ('groups', 'roles', 'teams') AND EXISTS (SELECT 1 FROM graph.edges b JOIN pr ON pr.coll = b.from_coll AND pr.id = b.from_id
                     WHERE b.org_id = $1 AND b.coll = 'permission' AND b.to_coll = p.from_coll AND b.to_id = p.from_id
-                    AND b.doc->>'type' = 'USER')))""", current_org_id(), record_id, user_key, record.get("connectorId") or "", transaction=transaction)
+                    AND b.doc->>'type' = 'USER')
+                  AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id)))""", current_org_id(), record_id, user_key, record.get("connectorId") or "", transaction=transaction)
         allowed = _DELETE_ROLES.get(record.get("connectorName", ""), _DEFAULT_DELETE_ROLES)
         if not any(r["role"] in allowed for r in rows):
             return {"success": False, "code": 403, "reason": "User lacks permission to delete this record"}

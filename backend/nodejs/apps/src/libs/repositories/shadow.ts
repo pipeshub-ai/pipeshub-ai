@@ -182,6 +182,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'memberIdsOfTypes',
   'pageByConnector',
   'pageFlatEnvelopes',
+  'resolveAgentClaimOrg',
   'resolveClient',
   'resolveCodeOrg',
   'resolveDeviceOrg',
