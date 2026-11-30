@@ -264,3 +264,31 @@ async def test_below_the_threshold_no_handle_and_the_same_bytes(spool, serve) ->
     assert handles == []
     assert seen["args"] == () and seen["kwargs"] == {}
     assert seen["buffer"] == b"x" * size
+
+
+async def test_a_pushed_record_large_enough_to_spool_reaches_its_blocks_reader_as_the_bytes(spool) -> None:  # noqa: F811
+    """A pushed record's revision is bound from the bytes it downloaded (``_downloaded_revision``), and its values are
+    accepted only under that revision. A spooled push is not a file-reading route: the reader gets the file's bytes,
+    exactly, so the revision binding holds for a large push as for a small one."""
+    from app.modules.pipeline.fingerprint import content_revision
+
+    doc = json.dumps({"blocks": [{"index": 0, "type": "text", "data": "x" * 200_000}], "block_groups": [],
+                      "pushOrigin": True}).encode()
+    handle = handle_of(spool, doc)
+    ep, _logger, processor, graph = _make_event_processor()
+    graph.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+    seen: list[object] = []
+
+    async def process_blocks(**kwargs: Any) -> AsyncIterator[PipelineEvent]:  # noqa: ANN401
+        seen.append(kwargs["blocks_data"])
+        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="rec-1"))
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="rec-1"))
+
+    processor.process_blocks = process_blocks
+    event = _make_event_payload(extension="blocks", mime_type="application/blocks", buffer=None)
+    with patch.object(ep, "_find_duplicate_records", AsyncMock(return_value=[])):
+        events = await _drain(ep.on_event(event, spool_handle=handle))
+    assert [e.event for e in events][-1] == IndexingEvent.INDEXING_COMPLETE
+    assert len(seen) == 1 and isinstance(seen[0], bytes) and seen[0] == doc
+    assert content_revision(seen[0]) == content_revision(doc)
+    handle.release()

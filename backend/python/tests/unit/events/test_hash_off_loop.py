@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-import time
+import threading
 import tracemalloc
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,43 +22,40 @@ from tests.unit.events.test_events import (
 from tests.unit.events.test_spooled_input_parity import CASES, handle_of
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
-BIG = 192 * 1024 * 1024
 
+async def test_hashing_a_spooled_record_does_not_block_the_loop(spool, monkeypatch) -> None:  # noqa: F811
+    """A handshake, not a timing ratio: the first hash of the record blocks its thread until a callback that the
+    event loop runs releases it. If the hash ran on the loop's own thread the callback could never run while it
+    waits, so the wait would time out. Holds on any CPU speed.
+    Kills: hashing the file on the event loop (``spool.hash_file`` / ``content_revision_of_file`` called directly)."""
+    handle = handle_of(spool, os.urandom(4096))
+    loop = asyncio.get_running_loop()
+    main_thread = threading.get_ident()
+    released = threading.Event()
+    seen: dict[str, object] = {}
+    real_hash_path = sp.hash_path
 
-async def lag_probe(stop: asyncio.Event) -> list[float]:
-    """How late a 5 ms timer fires: a loop that is blocked shows it."""
-    lags: list[float] = []
-    while not stop.is_set():
-        t0 = time.perf_counter()
-        await asyncio.sleep(0.005)
-        lags.append(time.perf_counter() - t0 - 0.005)
-    return lags
+    def loop_callback() -> None:
+        seen["callback_ran_during_hash"] = True
+        released.set()
 
+    def hash_path(path, factory=hashlib.sha256) -> str:
+        if "thread" not in seen:  # the first hash of the event only
+            seen["thread"] = threading.get_ident()
+            loop.call_soon_threadsafe(loop_callback)
+            seen["released"] = released.wait(5)  # a deadline: a blocked loop fails here instead of hanging
+        return real_hash_path(path, factory)
 
-async def test_hashing_a_spooled_record_does_not_block_the_loop(spool) -> None:  # noqa: F811
-    handle = spool.open_handle(BIG)
-    os.truncate(handle.path, BIG)  # 192 MiB of zeros, sparse
-    handle.size = BIG
-    handle.close_writer()
-    # Cost of one hash of this file, for scale: the loop must stay free for far less than this.
-    t0 = time.perf_counter()
-    sp.hash_path(handle.path, hashlib.sha256)
-    one_hash = time.perf_counter() - t0
-    assert one_hash > 0.15, "the file is too small for this host to show a blocked loop"
+    monkeypatch.setattr(sp, "hash_path", hash_path)
 
     ep, _l, processor, graph = _make_event_processor()
     graph.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
     event = _make_event_payload(extension="docx", mime_type=CASES["docx"][1], buffer=None)
     processor.process_docx_document = MagicMock(side_effect=_mock_processor_gen)
-    stop = asyncio.Event()
-    probe = asyncio.create_task(lag_probe(stop))
-    await asyncio.sleep(0.05)
     with patch.object(ep, "_find_duplicate_records", AsyncMock(return_value=[])):
         await _drain(ep.on_event(event, spool_handle=handle))
-    stop.set()
-    lags = sorted(await probe)
-    assert len(lags) > 10  # the probe ran while the event worked
-    assert lags[-1] < one_hash / 3, f"the loop stalled {lags[-1]:.3f}s; one hash of the file takes {one_hash:.3f}s"
+    assert seen.get("thread") not in (None, main_thread), "the hash did not run in a worker thread"
+    assert seen.get("released") is True and seen.get("callback_ran_during_hash") is True, "the loop was blocked"
 
 
 async def test_the_hashes_equal_those_of_the_bytes(spool) -> None:  # noqa: F811
