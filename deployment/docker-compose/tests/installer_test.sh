@@ -1911,6 +1911,8 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   done
   qdrant_url_segment 'bad\xescape' >/dev/null && fail "an escape JSON has not is refused" || pass "an escape JSON has not is refused"
   qdrant_url_segment 'lone\ud83d' >/dev/null && fail "and so is a lone surrogate" || pass "and so is a lone surrogate"
+  qdrant_url_segment 'lone\udc00' >/dev/null && fail "and a lone low surrogate" || pass "and a lone low surrogate"
+  qdrant_url_segment 'swapped\ude00\ud83d' >/dev/null && fail "and a pair in the wrong order" || pass "and a pair in the wrong order"
   : >"$ARGS"
   QDRANT_STEP_READY_SECS=3; QDRANT_PROBE_REQUEST_SECS=30
   start=$SECONDS; : >"$SLEEPS"
