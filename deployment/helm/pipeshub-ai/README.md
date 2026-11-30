@@ -414,7 +414,8 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
       ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
     esac
     undrained=""
-    for i in $(seq 0 $(( replicas - 1 ))); do
+    # Arithmetic, not $(seq ...): a command substitution that fails or prints too few numbers checks too few pods.
+    for (( i = 0; i < replicas; i++ )); do
       kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
         '[ "$(head -n 1 /qdrant/storage/.pipeshub-qdrant-drained 2>/dev/null)" = "$1" ]' _ "$release" \
         || undrained="$undrained $REL-qdrant-$i"

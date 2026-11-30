@@ -702,7 +702,7 @@ def test_the_chart_readme_loop_checks_every_pod_is_drained_before_1_17() -> None
     loop = _readme_loop()
     check = loop[loop.index('if [ "$minor" -eq 16 ]; then'):loop.index("done", loop.index('if [ "$minor" -eq 16 ]; then'))]
     assert loop.index('rollout status "statefulset/$REL-qdrant" --timeout=2h || break') < loop.index('if [ "$minor" -eq 16 ]')
-    assert "{.spec.replicas}" in check and 'seq 0 $(( replicas - 1 ))' in check
+    assert "{.spec.replicas}" in check and "for (( i = 0; i < replicas; i++ ))" in check
     assert 'exec "$REL-qdrant-$i" -c qdrant' in check and "/qdrant/storage/.pipeshub-qdrant-drained" in check
     tail = loop[loop.index('if [ "$minor" -eq 16 ]'):]
     assert "break; }" in tail[:tail.index("fi\ndone") + 7]
@@ -990,12 +990,16 @@ def test_a_hung_drain_scan_is_ended_records_nothing_and_a_later_probe_scans_agai
     assert out.returncode == 0, out.stderr
 
 
-def _run_readme_loop(tmp_path: Path, replicas: str, *, drained: bool = True) -> list[str]:
+def _run_readme_loop(tmp_path: Path, replicas: str, *, drained: bool = True, broken_seq: bool = False) -> list[str]:
     """The chart README's upgrade loop, run from Qdrant 1.16 with stub kubectl and helm: the image tags helm was asked
-    to apply, in order. ``replicas`` is the shell the stub runs for the replica-count lookup."""
+    to apply, in order. ``replicas`` is the shell the stub runs for the replica-count lookup. Each pod the loop
+    checks is written to ``tmp_path/checked``. ``broken_seq`` puts a ``seq`` that fails silently on the PATH."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     applied = tmp_path / "applied"
+    if broken_seq:
+        (bin_dir / "seq").write_text("#!/bin/sh\nexit 1\n")
+        (bin_dir / "seq").chmod(0o755)
     (bin_dir / "helm").write_text(
         '#!/bin/sh\nfor a do case "$a" in qdrant.image.tag=*) echo "${a#*=}" >>"$APPLIED" ;; esac; done\n')
     (bin_dir / "kubectl").write_text(
@@ -1003,17 +1007,18 @@ def _run_readme_loop(tmp_path: Path, replicas: str, *, drained: bool = True) -> 
         f"  *.spec.replicas*) {replicas} ;;\n"
         "  *'.image}'*) echo qdrant/qdrant:v1.16.3-unprivileged ;;\n"
         "  *'rollout status'*) exit 0 ;;\n"
-        f"  *' exec '*) {'exit 0' if drained else 'exit 1'} ;;\n"
+        f"  *' exec '*) echo \"$4\" >>\"$CHECKED\"; {'exit 0' if drained else 'exit 1'} ;;\n"
         "esac\n")
     for stub in ("helm", "kubectl"):
         (bin_dir / stub).chmod(0o755)
     loop = _readme_loop().removeprefix("```bash")
     subprocess.run(["bash", "-c", loop], capture_output=True, text=True, timeout=60, check=False,
-                   env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "APPLIED": str(applied)})
+                   env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "APPLIED": str(applied),
+                        "CHECKED": str(tmp_path / "checked")})
     return applied.read_text().split() if applied.exists() else []
 
 
-@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("seq"), reason="the loop is bash with seq")
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
 @pytest.mark.parametrize("replicas", ["exit 1", "exit 0", "echo 0", "echo two"])
 def test_the_readme_loop_never_submits_1_17_when_the_replica_count_cannot_be_read(tmp_path: Path, replicas: str) -> None:
     """A failed or empty lookup would check no pod and let 1.17 through while a replica may still hold RocksDB data."""
@@ -1022,7 +1027,15 @@ def test_the_readme_loop_never_submits_1_17_when_the_replica_count_cannot_be_rea
     assert not any(tag.startswith("v1.17.") for tag in applied), applied
 
 
-@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("seq"), reason="the loop is bash with seq")
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
 def test_the_readme_loop_goes_on_to_1_17_once_every_pod_is_drained(tmp_path: Path) -> None:
     assert any(tag.startswith("v1.17.") for tag in _run_readme_loop(tmp_path, "echo 2"))
     assert not any(tag.startswith("v1.17.") for tag in _run_readme_loop(tmp_path / "x", "echo 2", drained=False))
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loop is bash")
+def test_the_readme_loop_checks_every_pod_without_relying_on_an_external_counter(tmp_path: Path) -> None:
+    """A pod enumeration that fails or comes up short would check too few pods and let 1.17 through."""
+    applied = _run_readme_loop(tmp_path, "echo 3", drained=False, broken_seq=True)
+    assert not any(tag.startswith("v1.17.") for tag in applied), applied
+    assert (tmp_path / "checked").read_text().split() == [f"pipeshub-ai-qdrant-{i}" for i in range(3)]
