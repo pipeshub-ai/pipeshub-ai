@@ -85,7 +85,7 @@ def package_facts(content: bytes, caps: PresentationCaps) -> int:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             infos = archive.infolist()
-    except (zipfile.BadZipFile, ValueError, OSError, EOFError) as exc:
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError, NotImplementedError) as exc:  # NotImplemented: a version
         raise PresentationRefused("malformed") from exc
     if len(infos) > caps.max_entries or sum(info.file_size for info in infos) > caps.max_uncompressed_bytes:
         raise PresentationRefused("too_complex")
@@ -112,34 +112,77 @@ def _directory_size(content: bytes) -> int | None:
     at = tail.rfind(b"PK\x05\x06")
     if at < 0 or len(tail) - at < 22:
         return None
-    if b"PK\x06\x07" in tail or b"PK\x06\x06" in tail:
+    # Where zipfile looks for the ZIP64 locator: just before the end record. The same bytes in a comment are text.
+    end_record = len(content) - len(tail) + at
+    if end_record >= 20 and content[end_record - 20:end_record - 16] == b"PK\x06\x07":
         return _MAX_DIRECTORY_BYTES + 1
     declared = int.from_bytes(tail[at + 12:at + 16], "little")
     start = int.from_bytes(tail[at + 16:at + 20], "little")
-    end = len(content) - len(tail) + at
-    return max(declared, end - start) if 0 <= start <= end else _MAX_DIRECTORY_BYTES + 1
+    return max(declared, end_record - start) if 0 <= start <= end_record else _MAX_DIRECTORY_BYTES + 1
 
 
 def _check_xml_parts(archive: zipfile.ZipFile) -> None:
     """Refuse a deck with an XML part that declares a DTD. OOXML never does: a part that does is damaged or an
     entity-expansion attack on the XML parser.
 
-    Reads each part only as far as its root element. A member that inflates past its declared size needs no pass of
-    its own: zipfile stops at the declared size and fails the CRC, and the declared sizes are bounded in
-    ``package_facts``.
+    The parts checked are the ones python-pptx parses as XML: by name (``.xml``, ``.rels``), and any other part whose
+    content type is XML, which python-pptx parses whatever it is called. Reads each part only as far as its root
+    element. A member that inflates past its declared size needs no pass of its own: zipfile stops at the declared
+    size and fails the CRC, and the declared sizes are bounded in ``package_facts``.
     """
-    for info in archive.infolist():
-        if info.is_dir() or not info.filename.endswith((".xml", ".rels")):
-            continue
-        try:
-            with archive.open(info) as member:
-                declared = _declares_dtd(member)
-        except MemoryError:
-            raise
-        except Exception as exc:  # zlib.error, BadZipFile, NotImplementedError (a compression method)
-            raise PresentationRefused("malformed") from exc
-        if declared:
-            raise PresentationRefused("malformed")
+    members = [info for info in archive.infolist() if not info.is_dir()]
+    by_name = [info for info in members if info.filename.endswith((".xml", ".rels"))]
+    for info in by_name:  # [Content_Types].xml among them, before it is parsed below
+        _refuse_a_dtd(archive, info)
+    try:
+        by_type = _xml_by_content_type(archive, [info.filename for info in members])
+    except MemoryError:
+        raise
+    except Exception as exc:  # an unreadable [Content_Types].xml
+        raise PresentationRefused("malformed") from exc
+    for info in members:
+        if info.filename in by_type and info not in by_name:
+            _refuse_a_dtd(archive, info)
+
+
+def _refuse_a_dtd(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
+    try:
+        with archive.open(info) as member:
+            declared = _declares_dtd(member)
+    except MemoryError:
+        raise
+    except Exception as exc:  # zlib.error, BadZipFile, NotImplementedError (a compression method)
+        raise PresentationRefused("malformed") from exc
+    if declared:
+        raise PresentationRefused("malformed")
+
+
+_CONTENT_TYPES_NS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+
+
+def _xml_by_content_type(archive: zipfile.ZipFile, names: list[str]) -> set[str]:
+    """The members whose content type, from ``[Content_Types].xml`` (an override, else the extension's default), is
+    XML. Part names are matched without case, as python-pptx matches them."""
+    from lxml import etree
+
+    try:
+        types = archive.read("[Content_Types].xml")
+    except KeyError:
+        return set()
+    root = etree.fromstring(types, etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False))
+    defaults = {
+        each.get("Extension", "").lower(): each.get("ContentType", "") for each in root.iter(f"{_CONTENT_TYPES_NS}Default")
+    }
+    overrides = {
+        each.get("PartName", "").lstrip("/").lower(): each.get("ContentType", "")
+        for each in root.iter(f"{_CONTENT_TYPES_NS}Override")
+    }
+
+    def content_type(name: str) -> str:
+        extension = name.rsplit(".", 1)[1].lower() if "." in name.rsplit("/", 1)[-1] else ""
+        return overrides.get(name.lower()) or defaults.get(extension, "")
+
+    return {name for name in names if content_type(name).lower().endswith("xml")}
 
 
 def _xml_encoding(head: bytes) -> str | None:
@@ -356,6 +399,8 @@ def _as_png(blob: bytes) -> bytes | None:
             out = io.BytesIO()
             image.convert("RGBA" if image.mode in ("RGBA", "LA", "P") else "RGB").save(out, "PNG")
             return out.getvalue()
+    except MemoryError:
+        raise
     except Exception:
         return None
 
@@ -410,13 +455,16 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
         _xy_chart(builder, slide, series)
         return
     names = [str(s.name or f"Series {i + 1}") for i, s in enumerate(series)]
-    values = [list(s.values) for s in series]
-    if not categories:
+    values = [_cached_points(s, "c:val") for s in series]
+    count = max(len(categories), *(_point_count(s, "c:val", v) for s, v in zip(series, values, strict=True)))
+    if not count:
         builder.text(slide, "Chart series: " + ", ".join(names))
         return
-    rows = [["Category", *names]]
-    for i, category in enumerate(categories):
-        rows.append([category, *(_number(v[i]) if i < len(v) else "" for v in values)])
+    # Without category labels the values still count: each row is named by its position.
+    rows = [["Category" if categories else "Point", *names]]
+    for i in range(count):
+        label = (categories[i] if i < len(categories) else "") if categories else str(i + 1)
+        rows.append([label, *(v.get(i, "") for v in values)])
     builder.table(slide, rows)
 
 
@@ -429,14 +477,18 @@ def _xy_chart(builder: _Builder, slide: int, series: list[Any]) -> None:
     rows = [["Series", "X", "Y", *(["Size"] if sized else [])]]
     for i, each in enumerate(series):
         name = str(each.name or f"Series {i + 1}")
-        xs = _cached_points(each, "c:xVal")
+        xs, ys = _cached_points(each, "c:xVal"), _cached_points(each, "c:yVal")
         sizes = _cached_points(each, "c:bubbleSize") if sized else {}
-        for index, y in enumerate(each.values):
-            rows.append([name, xs.get(index, ""), _number(y), *([sizes.get(index, "")] if sized else [])])
+        rows.extend(
+            [name, xs.get(index, ""), ys.get(index, ""), *([sizes.get(index, "")] if sized else [])]
+            for index in range(_point_count(each, "c:yVal", ys))
+        )
     builder.table(slide, rows)
 
 
 def _cached_points(series: Any, tag: str) -> dict[int, str]:  # noqa: ANN401 - a python-pptx series
+    """The series' cached values under *tag*, by point index, in one pass. python-pptx's own reader searches the
+    cache again for every point, which is quadratic in the points. A blank cell has no point and stays blank."""
     points: dict[int, str] = {}
     for point in series._element.xpath(f"./{tag}//c:pt"):
         values = point.xpath("./c:v")
@@ -446,6 +498,15 @@ def _cached_points(series: Any, tag: str) -> dict[int, str]:  # noqa: ANN401 - a
                 text = _number(float(text))
             points[int(point.get("idx", len(points)))] = text
     return points
+
+
+def _point_count(series: Any, tag: str, points: dict[int, str]) -> int:  # noqa: ANN401 - a python-pptx series
+    declared = series._element.xpath(f"./{tag}//c:ptCount/@val")
+    counted = max(points, default=-1) + 1
+    try:
+        return max(int(declared[0]), counted) if declared else counted
+    except ValueError:
+        return counted
 
 
 def _number(value: object) -> str:
