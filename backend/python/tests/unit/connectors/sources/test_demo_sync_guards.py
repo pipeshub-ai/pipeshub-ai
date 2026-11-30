@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import threading
@@ -124,3 +125,32 @@ async def test_loading_the_company_reads_and_renders_it_off_the_event_loop(
 
     assert on_loop == [False, False]
     assert fx["records"] and connector._bodies
+
+
+async def test_a_load_that_finishes_after_the_option_changed_does_not_replace_the_current_company(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release_default = threading.Event()
+    real = demo_connector._read_fixture
+
+    def gated(*, volume: bool) -> tuple[dict, dict]:
+        if not volume:
+            release_default.wait(timeout=30)
+        return real(volume=volume)
+
+    monkeypatch.setattr(demo_connector, "_read_fixture", gated)
+    connector = demo_connector.DemoConnector(
+        logging.getLogger("demo-guards"), MagicMock(), MagicMock(), MagicMock(), "demo-1",
+    )
+    stale = asyncio.ensure_future(connector._load_fixture())
+    await asyncio.sleep(0)
+    # The full company option is switched on while the default load is still running.
+    connector._volume, connector._fixture = True, None
+    full = await connector._load_fixture()
+    release_default.set()
+    await stale
+
+    assert connector._fixture is full
+    full_ids = set(demo_connector.render_bodies(full))
+    assert set(connector._bodies) == full_ids
+    assert len(full_ids) > len(demo_connector.render_bodies(load_fixture()))

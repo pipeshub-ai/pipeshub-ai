@@ -285,10 +285,13 @@ class DemoConnector(BaseConnector):
     # ------------------------------------------------------------------ fixture
 
     async def _load_fixture(self) -> dict[str, Any]:
-        if self._fixture is None:
+        while self._fixture is None:
             # Reading, validating and rendering the full company takes seconds; the event loop serves other work meanwhile.
-            fixture, bodies = await asyncio.to_thread(_read_fixture, volume=self._volume)
-            self._fixture, self._bodies = fixture, bodies
+            volume = self._volume
+            fixture, bodies = await asyncio.to_thread(_read_fixture, volume=volume)
+            # The option may have changed, or another load published, while this one ran: a stale company is dropped.
+            if volume == self._volume and self._fixture is None:
+                self._fixture, self._bodies = fixture, bodies
         return self._fixture
 
     async def _read_options(self) -> None:
