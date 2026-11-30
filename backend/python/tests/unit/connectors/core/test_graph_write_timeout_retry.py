@@ -63,19 +63,19 @@ def _syntax_error() -> Neo4jError:
     return Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message="bad query")
 
 
-def _neo4j() -> Neo4jProvider:
+def _neo4j(*, explicit_transactions: bool = True) -> Neo4jProvider:
     provider = Neo4jProvider(MagicMock(), MagicMock())
     provider.client = Neo4jClient(
         uri="bolt://localhost:7687", username="neo4j", password="pw", database="neo4j", logger=MagicMock(),
-        explicit_transactions=True,
+        explicit_transactions=explicit_transactions,
     )
     return provider
 
 
-def _store_over_neo4j(old: MagicMock | None = None) -> MagicMock:
+def _store_over_neo4j(old: MagicMock | None = None, *, explicit_transactions: bool = True) -> MagicMock:
     """A data store whose failures are classified by the real Neo4j provider."""
     store = MagicMock(spec=GraphDataStore)
-    neo4j = _neo4j()
+    neo4j = _neo4j(explicit_transactions=explicit_transactions)
     store.is_transient_error = MagicMock(side_effect=lambda e, **k: neo4j.is_transient_error(e, **k))
     store.is_transaction_timeout = MagicMock(side_effect=lambda e, **k: neo4j.is_transaction_timeout(e, **k))
     if old is not None:
@@ -84,9 +84,9 @@ def _store_over_neo4j(old: MagicMock | None = None) -> MagicMock:
     return store
 
 
-def _processor() -> DataSourceEntitiesProcessor:
+def _processor(*, explicit_transactions: bool = True) -> DataSourceEntitiesProcessor:
     proc = _make_processor()
-    proc.data_store_provider = _store_over_neo4j(proc.data_store_provider)
+    proc.data_store_provider = _store_over_neo4j(proc.data_store_provider, explicit_transactions=explicit_transactions)
     return proc
 
 
@@ -288,6 +288,58 @@ class TestOnNewRecords:
 
         assert seen == [True, True, True, False], "retried while the budget lasts, then an error"
 
+    async def test_a_slice_is_retried_where_transactions_are_off_by_default(self) -> None:
+        """With NEO4J_EXPLICIT_TRANSACTIONS=false a slice still asks for a real transaction, so its timeout rolled it
+        back whole. Classified against the store's default, it was not retried and the run failed."""
+        proc = _processor(explicit_transactions=False)
+        store = _Store(proc, t2=_timeout())
+        seen: list[bool] = []
+        write = proc._write_records_slice
+
+        async def recording(*args: object, **kwargs: object) -> object:
+            seen.append(will_retry(proc, _timeout()))
+            return await write(*args, **kwargs)
+
+        with _run() as stats, _no_waits() as waits, patch.object(proc, "_write_records_slice", side_effect=recording):
+            saved = await proc.on_new_records(_batch(150))
+
+        assert len(saved) == 150 and len(store.committed) == 150 and waits.call_count == 1
+        assert _records(stats) == {"new": 150}
+        assert seen[0] is True, "a handler inside the slice logs the timeout it will retry as a warning"
+
+    async def test_a_record_written_alone_after_a_schema_rejection_is_retried_on_a_timeout(self) -> None:
+        """t1 (3 records) is refused by the schema, so each is written alone: t2 commits, t3 is the bad record
+        (quarantined), t4 times out and is written again (t5). Before, that timeout escaped the fallback's loop and
+        failed the call with the run's budget unspent."""
+        proc = _processor()
+        records = _batch(3)
+        records[1][0].record_name = "bad"
+        store = _Store(proc, t4=_timeout())
+
+        with _run() as stats, _no_waits() as waits, patch.object(
+            proc, "_write_records_slice", wraps=proc._write_records_slice
+        ) as slices:
+            saved = await proc.on_new_records(records)
+
+        assert [len(c.args[0]) for c in slices.await_args_list] == [3, 1, 1, 1, 1]
+        assert store.opened == 5 and waits.call_count == 1
+        assert sorted(r.external_record_id for r in saved) == ["ext-0", "ext-2"]
+        assert sorted(store.committed) == ["ext-0", "ext-2"]
+        assert _records(stats) == {"new": 2, "failed": 1}
+
+    async def test_the_slice_size_is_kept_after_records_written_alone(self) -> None:
+        """A timeout on a record written alone does not shrink the slices after the refused one."""
+        proc = _processor()
+        records = _batch(250)
+        records[1][0].record_name = "bad"
+        _Store(proc, t4=_timeout())
+
+        with _run(), _no_waits(), patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            await proc.on_new_records(records)
+
+        sizes = [len(c.args[0]) for c in slices.await_args_list]
+        assert sizes[0] == 100 and sizes[1:102] == [1] * 101 and sizes[102:] == [100, 50]
+
     async def test_a_failure_that_is_not_a_timeout_is_not_retried(self) -> None:
         proc = _processor()
         store = _Store(proc, t2=_syntax_error())
@@ -304,6 +356,21 @@ class TestOnNewRecords:
         tx_store = MagicMock(explicit=False)
         assert proc._must_propagate(_timeout(), tx_store) is True
         assert proc._must_propagate(_syntax_error(), tx_store) is False
+
+
+@pytest.mark.parametrize(("explicit", "propagates"), [(True, True), (False, False)])
+async def test_a_group_membership_write_classifies_a_timeout_by_its_own_transaction(explicit: bool, propagates: bool) -> None:
+    """With NEO4J_EXPLICIT_TRANSACTIONS=false, a block that asked for a real transaction was rolled back by the timeout
+    and must let it through; an auto-commit one was not, and goes on as before."""
+    error = _timeout()
+    tx = graph_data_store.GraphTransactionStore(_neo4j(explicit_transactions=False), "txn-1", explicit=explicit)
+    tx.logger = MagicMock()
+    tx.get_user_by_source_id = AsyncMock(side_effect=error)
+    if propagates:
+        with pytest.raises(Neo4jError):
+            await tx.create_user_group_membership("u-1", "g-1", "conn-1")
+    else:
+        assert await tx.create_user_group_membership("u-1", "g-1", "conn-1") is False
 
 
 async def test_a_group_membership_write_lets_a_timeout_through() -> None:

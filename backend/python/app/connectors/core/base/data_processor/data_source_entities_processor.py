@@ -316,6 +316,9 @@ _DELETE_CONFLICT_ATTEMPTS = 3
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
 _RECORDS_PER_TRANSACTION = 100
+# A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
+# timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
+_SLICE_EXPLICIT = True
 
 
 class _DeleteFailed(Exception):
@@ -3660,7 +3663,7 @@ class DataSourceEntitiesProcessor:
         moved_virtual_record_ids: list[tuple[str, str | None]] = []
         title_changes: dict[str, Record] = {}
         pending_moves: list[PendingMove] = []
-        async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=True) as store:
+        async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=_SLICE_EXPLICIT) as store:
             tx_store = _BatchLookups(store)
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
@@ -3723,39 +3726,43 @@ class DataSourceEntitiesProcessor:
             size = _RECORDS_PER_TRANSACTION
             start = 0
             retried = False
+            # A slice the schema refused is written again one record per transaction up to here, through this
+            # loop, so a timeout on one of those records is retried as on any slice.
+            one_by_one_until = 0
             while start < len(records_with_permissions):
-                batch_slice = records_with_permissions[start:start + size]
+                slice_size = 1 if start < one_by_one_until else size
+                batch_slice = records_with_permissions[start:start + slice_size]
                 try:
-                    with retries_timeouts(), retried_transaction_timeout() if retried else contextlib.nullcontext():
-                        written = [await self._write_records_slice(batch_slice, narrowed_connectors, replace_permissions=replace_permissions)]
+                    with retries_timeouts(explicit=_SLICE_EXPLICIT), (
+                        retried_transaction_timeout() if retried else contextlib.nullcontext()
+                    ):
+                        written = await self._write_records_slice(
+                            batch_slice, narrowed_connectors, replace_permissions=replace_permissions,
+                        )
                     # Right after the commit: a step that can raise must not come between.
                     settled += len(batch_slice)
-                except SchemaValidationError:
+                except SchemaValidationError as e:
+                    if len(batch_slice) == 1:
+                        self._quarantine_record(batch_slice[0][0], e)
+                        settled += 1
+                        start += 1
+                        retried = False
+                        continue
                     # A permanent rejection must not hold the other records of the slice
                     # (or, through an unadvanced checkpoint, every later sync) hostage:
                     # redo the slice one record per transaction and quarantine the bad ones.
-                    written = []
-                    for item in batch_slice:
-                        try:
-                            one = await self._write_records_slice([item], narrowed_connectors, replace_permissions=replace_permissions)
-                        except SchemaValidationError as e:
-                            self._quarantine_record(item[0], e)
-                            settled += 1
-                            continue
-                        settled += 1
-                        # This record's transaction has committed: its post-commit work runs now,
-                        # before the next record is written, so an error on a later record (a
-                        # deadlock, say) cannot leave it unpublished with a re-run finding it unchanged.
-                        *written_slice, published = one
-                        saved.extend(written_slice[0])
-                        await self._after_slice_committed(*written_slice, published=published)
+                    one_by_one_until = start + len(batch_slice)
+                    retried = False
+                    continue
                 except Exception as e:
                     # The server rolled the slice back whole; the slices before it stay committed.
-                    if not is_timeout(self, e) or not take_timeout_retry():
+                    if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
                         raise
-                    size = (len(batch_slice) + 1) // 2
+                    if slice_size == size:
+                        size = (len(batch_slice) + 1) // 2
                     self.logger.warning(
-                        "Graph transaction timed out writing %d records; writing them again %d at a time", len(batch_slice), size,
+                        "Graph transaction timed out writing %d records; writing them again %d at a time",
+                        len(batch_slice), (len(batch_slice) + 1) // 2,
                     )
                     await wait_out_timeout()
                     retried = True
@@ -3765,9 +3772,9 @@ class DataSourceEntitiesProcessor:
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
-                for *written_slice, published in written:
-                    saved.extend(written_slice[0])
-                    await self._after_slice_committed(*written_slice, published=published)
+                *written_slice, published = written
+                saved.extend(written_slice[0])
+                await self._after_slice_committed(*written_slice, published=published)
             return saved
         except Exception as e:
             if not will_retry(self, e):

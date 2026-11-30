@@ -110,12 +110,15 @@ def retried_transaction_timeout() -> contextlib.AbstractContextManager[None]:
 
 
 @contextlib.contextmanager
-def retries_timeouts() -> Iterator[None]:
-    """Marks a block whose timed-out writes the caller writes again, so a handler inside it logs one as a warning."""
+def retries_timeouts(*, explicit: bool | None = None) -> Iterator[None]:
+    """Marks a block whose timed-out writes the caller writes again, so a handler inside it logs one as a warning.
+    *explicit* is what the block's transaction asked for, so the handler classifies its timeout as the caller does."""
     token = _RETRIES_TIMEOUTS.set(True)
+    explicit_token = _RETRIED_EXPLICIT.set(explicit)
     try:
         yield
     finally:
+        _RETRIED_EXPLICIT.reset(explicit_token)
         _RETRIES_TIMEOUTS.reset(token)
 
 
@@ -190,14 +193,16 @@ def _is_retryable(instance: object, exception: Exception) -> bool:
     return isinstance(store, DataStoreProvider) and store.is_transient_error(exception) is True
 
 
-def is_timeout(instance: object, exception: BaseException) -> bool:
+def is_timeout(instance: object, exception: BaseException, *, explicit: bool | None = None) -> bool:
     """Whether the instance's data store says this failure is a transaction that ran out of
     time and rolled back whole (``is_transaction_timeout``), and not a conflict, which keeps
-    its own budget."""
+    its own budget. *explicit* is what the failed block passed to ``transaction``: a block that
+    asked for a real transaction rolled back whole even where transactions are off by default."""
     store = getattr(instance, "data_store_provider", None)
     return (
         isinstance(store, DataStoreProvider) and isinstance(exception, Exception)
-        and not _is_retryable(instance, exception) and store.is_transaction_timeout(exception) is True
+        and not _is_retryable(instance, exception)
+        and store.is_transaction_timeout(exception, explicit=explicit) is True
     )
 
 
@@ -219,6 +224,8 @@ _ON_LAST_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
 # True inside a block whose caller writes a timed-out write again (the decorator with a timeout attempt left,
 # or on_new_records' slice loop); whether it does also depends on the run's budget.
 _RETRIES_TIMEOUTS: contextvars.ContextVar[bool] = contextvars.ContextVar("retries_graph_timeouts", default=False)
+# What the transaction of the innermost retries_timeouts block asked for; the decorator does not know its own.
+_RETRIED_EXPLICIT: contextvars.ContextVar[bool | None] = contextvars.ContextVar("retried_graph_explicit", default=None)
 
 
 def will_retry(instance: object, exception: Exception) -> bool:
@@ -228,7 +235,9 @@ def will_retry(instance: object, exception: Exception) -> bool:
     if _is_retryable(instance, exception):
         return not _ON_LAST_ATTEMPT.get()
     budget = current_timeout_budget()
-    return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(instance, exception)
+    return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
+        instance, exception, explicit=_RETRIED_EXPLICIT.get()
+    )
 
 
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
@@ -1120,7 +1129,7 @@ class GraphTransactionStore(TransactionStore):
         return self.graph_provider.is_transient_error(error)
 
     def is_transaction_timeout(self, error: BaseException) -> bool:
-        return self.graph_provider.is_transaction_timeout(error)
+        return self.graph_provider.is_transaction_timeout(error, explicit=self.explicit)
 
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None:
         key = await self.graph_provider.upsert_person_by_source_key(
@@ -1247,7 +1256,7 @@ class GraphTransactionStore(TransactionStore):
             return True
 
         except Exception as e:
-            if self.graph_provider.is_transient_error(e) is True or self.graph_provider.is_transaction_timeout(e) is True:
+            if self.graph_provider.is_transient_error(e) is True or self.is_transaction_timeout(e) is True:
                 raise  # the transaction is aborted; its owner runs it again
             if isinstance(e, GraphMemoryLimitError):
                 raise  # the transaction is aborted and sending it again fails the same way

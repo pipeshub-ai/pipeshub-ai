@@ -371,7 +371,8 @@ A write counts once its transaction commits; deletes count after theirs. Limits:
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
 new. A slice whose transaction timed out is not a whole-call retry: `on_new_records` writes that slice's records again in
 halves and keeps the halved size for the rest of the call, so only the records of slices that never committed count
-failed. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
+failed. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
+the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
 on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
 writes kept colliding with other writers past their retries. Work the run hands to `loop.run_in_executor` (which does not copy the context), or that a connector leaves running
 after `run_sync` returns, is not counted. On Neo4j with `NEO4J_EXPLICIT_TRANSACTIONS=false` the single-record updates
