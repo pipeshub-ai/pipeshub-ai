@@ -660,6 +660,28 @@ class TestBackfill:
         assert await svc.count_points("col", self._summary_filter()) == 0
         assert server.searched()
 
+    async def test_a_dense_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled_and_sends_no_hybrid(self) -> None:
+        """QA-G40-15 (R3): the FT.HYBRID path (a dense query) has its own guard, after `_require_indexed`."""
+        from app.services.vector_db.models import HybridSearchRequest
+
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling) as raised:
+            await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=[0.1, 0.2], text_query="x", filter=self._summary_filter(), limit=5)])
+        assert raised.value.index == "col_idx"
+        assert not any(c[0] == "FT.HYBRID" for c in server.calls)
+        assert not server.searched()
+
+    async def test_the_summary_scope_is_answered_while_another_field_is_being_filled(self) -> None:
+        """QA-G40-15 (R6): the guard asks for the fields the query names, not for a quiet index; `metadata_blockType` is complete."""
+        server = _Server(*self.FIELDS, "metadata_blockType")
+        svc = server.store()
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the idle index: blockType is recorded complete
+        await svc.create_index("col", "metadata.recordType", {"type": "keyword"})      # another field: a scan starts
+        assert server.scan_polls > 0
+        before = sum(c[0] == "FT.SEARCH" for c in server.calls)
+        assert await svc.count_points("col", self._summary_filter()) == 0
+        assert sum(c[0] == "FT.SEARCH" for c in server.calls) == before + 1
+
     async def test_a_search_that_does_not_use_the_field_is_still_not_held_back_during_the_scan(self) -> None:
         server, svc = await self._server_filling_block_type()
         assert await svc.count_points("col", self._block_filter()) == 0
