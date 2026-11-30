@@ -564,6 +564,18 @@ class TestBuildAuthStatusSection:
         assert "agent builder" in combined
         assert "Your actions" not in combined
 
+    def test_a_service_agent_run_as_the_caller_is_sent_to_the_agent_builder(self) -> None:
+        # The run stays the caller's (is_service_account False); the agent's own sign-in is still on the agent.
+        parts = []
+        _build_auth_status_section(
+            state={"is_service_account": False, "service_agent": True,
+                   "toolset_load_failures": {"slack": "not_authenticated"}},
+            parts=parts,
+        )
+        combined = "\n".join(parts)
+        assert "agent builder" in combined
+        assert "Your actions" not in combined
+
     def test_sorted_alphabetically(self):
         parts = []
         _build_auth_status_section(
