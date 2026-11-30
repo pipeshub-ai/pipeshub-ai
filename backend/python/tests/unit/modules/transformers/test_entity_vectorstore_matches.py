@@ -704,6 +704,8 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
     from app.utils.query_instruction import instruct_query
 
     store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops = {}, 0
     store._dense_embeddings = MagicMock()
     store._ensure_initialized = AsyncMock()
     store._query_vector_cache = OrderedDict({instruct_query(store._dense_embeddings, "acme"): ([1.0, 0.0], None)})

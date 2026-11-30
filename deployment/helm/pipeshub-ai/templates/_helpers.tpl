@@ -1506,6 +1506,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.distributedIndexingConcurrency | quote }}
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
+            - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
@@ -1896,6 +1905,37 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # in collections a different strategy would not resolve.
             - name: VECTOR_COLLECTION_STRATEGY
               value: {{ .Values.vectorDb.collectionStrategy | default "single" | quote }}
+            {{- /* The names Compose passes; an empty value stays unset so the code's default applies. */}}
+            {{- $vdb := .Values.vectorDb | default dict }}
+            {{- $vmem := $vdb.memory | default dict }}
+            {{- $vtune := $vdb.autotune | default dict }}
+            {{- $vectorEnv := dict
+                  "VECTOR_STORAGE_PRESET" $vdb.storagePreset
+                  "VECTOR_QUANTIZATION" $vdb.quantization
+                  "VECTOR_BINARY_ENCODING" $vdb.binaryEncoding
+                  "VECTOR_BINARY_QUERY_ENCODING" $vdb.binaryQueryEncoding
+                  "VECTOR_TURBO_BITS" $vdb.turboBits
+                  "VECTOR_MEMORY_ORIGINALS" $vmem.originals
+                  "VECTOR_MEMORY_QUANTIZED" $vmem.quantized
+                  "VECTOR_MEMORY_HNSW" $vmem.hnsw
+                  "VECTOR_MEMORY_PAYLOAD" $vmem.payload
+                  "VECTOR_MEMORY_PAYLOAD_INDEXES" $vmem.payloadIndexes
+                  "VECTOR_MEMORY_SPARSE_INDEX" $vmem.sparseIndex
+                  "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
+                  "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
+                  "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
+                  "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
+                  "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
+                  "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
+                  "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling }}
+            {{- range $name, $value := $vectorEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user

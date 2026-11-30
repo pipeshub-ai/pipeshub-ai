@@ -384,7 +384,10 @@ there.
 ```bash
 NS=pipeshub REL=pipeshub-ai
 FLAGS=(-f my-values.yaml)   # the -f files and --set values you install with
-running="$(kubectl -n "$NS" get statefulset "$REL-qdrant" \
+# A run stopped after helm upgrade but before its rollout finished has the next template applied already: wait for
+# it, so the release read below is the one the pods run, not one they have yet to reach.
+running="$(kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h >&2 &&
+  kubectl -n "$NS" get statefulset "$REL-qdrant" \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="qdrant")].image}')"
 from="$(printf '%s' "$running" | sed -n 's/.*:v\{0,1\}1\.\([0-9]*\)\..*/\1/p')"
 echo "running $running (minor ${from:?not a Qdrant 1.x tag})"
@@ -394,10 +397,34 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
             v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b \
             v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277; do
   minor="${step#v1.}"; minor="${minor%%.*}"
-  [ "$minor" -gt "$from" ] || continue
+  # From the minor already running: that release is applied again first, so every pod runs this chart's guard and
+  # readiness probe before any newer release is submitted.
+  [ "$minor" -ge "$from" ] || continue
   helm upgrade "$REL" deployment/helm/pipeshub-ai -n "$NS" "${FLAGS[@]}" \
     --set qdrant.image.tag="${step%@*}" --set qdrant.image.digest="${step#*@}" || break
   kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h || break
+  if [ "$minor" -eq 16 ]; then
+    # 1.17 opens only storage 1.16 has moved off RocksDB: every pod's volume must record that move before 1.17 is
+    # submitted, or one replica could reach 1.17 while another is refused.
+    release="${step#v}"; release="${release%%-*}"
+    # A failed or empty lookup would check no pod at all and let 1.17 through: stop unless it names a pod count.
+    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')" \
+      || { echo "could not read the Qdrant replica count; run this again" >&2; break; }
+    case "$replicas" in
+      ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
+    esac
+    # Counted in the shell, not with $(seq ...), whose failure or short output would leave pods unchecked; and 1.17
+    # goes ahead only if the number of pods checked is the replica count.
+    undrained=""; checked=0; i=0
+    while [ "$i" -lt "$replicas" ]; do
+      kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
+        '[ "$(head -n 1 /qdrant/storage/.pipeshub-qdrant-drained 2>/dev/null)" = "$1" ]' _ "$release" \
+        || undrained="$undrained $REL-qdrant-$i"
+      checked=$((checked + 1)); i=$((i + 1))
+    done
+    [ "$checked" -eq "$replicas" ] || { echo "checked $checked of $replicas Qdrant pods; run this again" >&2; break; }
+    [ -z "$undrained" ] || { echo "not yet moved off RocksDB:$undrained; wait for those pods to become ready, then run this again" >&2; break; }
+  fi
 done
 ```
 
@@ -408,8 +435,11 @@ release in between; it reads the server's version and uses only what that releas
 
 Take a volume snapshot of every Qdrant PVC first. Compare each collection's exact point count
 (`POST /collections/{name}/points/count` with `{"exact": true}` and the API key) before the first step and after
-the last; they should match. Do not stop on a difference at a step in between: 1.18.3 has counted fewer points
-than 1.17.1 and 1.19.2 on the same storage.
+the last; they should match. The counts are comparable only if nothing writes vectors in between, so keep the app
+stopped for the whole walk: add `--set replicaCount=0 --set autoscaling.enabled=false` to every step, scale it to
+0 before the first count (`kubectl scale deployment/<release> -n <namespace> --replicas=0`), and upgrade once more
+with your usual values after the last count. Do not stop on a difference at a step in between: 1.18.3 has counted
+fewer points than 1.17.1 and 1.19.2 on the same storage.
 
 Two checks keep a release from skipping a step:
 
@@ -425,7 +455,33 @@ Two checks keep a release from skipping a step:
   `--record-opened`, ready while `/readyz` answers 200) records in `/qdrant/storage/.pipeshub-qdrant-opened` the
   release that finished opening it. The probe writes the record before it reports the pod ready, so once
   `kubectl rollout status` returns, the release is recorded and the next step may start (except in recovery mode,
-  below, which reports ready and records nothing). The guard refuses an image older than the started release (an older patch
+  below, which reports ready and records nothing). Qdrant 1.16.3 answers `/readyz` before it has moved the storage
+  off RocksDB, which 1.17.1 needs finished, so on 1.16 the probe also waits until no segment holds RocksDB data (an
+  `.sst` file or a non-empty RocksDB log): the pod stays not ready, and the loop's `rollout status` waits, until then.
+  The probe scans only until it has recorded that, so a pod that is ready stays ready without scanning again. The record alone is not trusted for that move: when a
+  later release is to start on a volume at 1.16, the init container scans the volume itself and refuses while
+  RocksDB data remains, so a record written by an earlier chart's probe, or a loop rerun that finds the StatefulSet
+  already on 1.16 and goes straight to 1.17.1, cannot start 1.17 on storage 1.16 has not finished. Readiness on 1.16 requires a third record,
+  `/qdrant/storage/.pipeshub-qdrant-drained`, which only a successful scan by this chart's guard writes: an opened
+  record an older chart's probe wrote, without scanning, is not taken as proof of the move. The probe never scans
+  inline: it starts the scan beside itself and answers not ready until the scan has recorded the drain, so a volume that
+  takes longer to scan than `qdrant.readinessProbe.timeoutSeconds` still becomes ready once the scan ends. The loop above
+  checks that record on every pod before it submits 1.17.1. If a 1.17.1 start is refused anyway (a pod in
+  `Init:CrashLoopBackOff` whose guard log names RocksDB, for example after an upgrade outside the loop), go back to
+  1.16.3. The StatefulSet then names 1.17.1, so the chart's upgrade check would refuse the step back: turn it off for
+  that one upgrade, then run the loop again:
+
+  ```bash
+  helm upgrade "$REL" deployment/helm/pipeshub-ai -n "$NS" "${FLAGS[@]}" \
+    --set qdrant.image.tag=v1.16.3-unprivileged \
+    --set qdrant.image.digest=sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92 \
+    --set qdrant.storageGuard.checkRunningImage=false
+  ```
+
+  A pod whose volume Qdrant 1.17.1 has already opened is never taken back: its guard refuses 1.16.3 on a volume that
+  records a newer release, and the loop's drain check keeps any pod from reaching 1.17.1 while another still needs 1.16.
+
+  The guard refuses an image older than the started release (an older patch
   included), more than one minor newer, or one minor newer than a release that started and never became ready
   (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
   `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,
@@ -461,16 +517,27 @@ From 1.19 Qdrant reads its on-disk structures through io_uring (`QDRANT__STORAGE
 runtime's default seccomp profile usually refuses the io_uring calls, and Qdrant then reads through mmap without a
 log line; under `hardened` the pod runs that default profile. To allow io_uring:
 
+> [!WARNING]
+> The chart's io_uring profiles are for nodes running **Linux 5.1 or later only**. The OCI format cannot make a rule
+> depend on the kernel version, so the profiles hold Docker's per-kernel rules as they apply from 5.1 up, including
+> `ptrace`, `process_vm_readv` and `process_vm_writev`. Docker allows these only on kernels where `ptrace` cannot
+> bypass seccomp. **The chart does not check the node's kernel.** Before you set `qdrant.ioUring.localhostProfile`,
+> make sure Qdrant can be scheduled only on 5.1+ nodes (with `qdrant.nodeSelector` on a node label, or an admission
+> policy). On an older node, keep the runtime's default profile.
+
 1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
    `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
-   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, under the kubelet's
+   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, which must run
+   Linux 5.1 or later (where io_uring exists), under the kubelet's
    seccomp root: usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. Do not copy Compose's
    `deployment/docker-compose/seccomp/qdrant-io-uring.json` instead: it is in Docker's format, whose
    per-capability and per-architecture conditions containerd drops, so it would allow every call they gate. A node
    image or DaemonSet that lays down files, or the
    [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), can do it; the
    chart does not, since writing to the node takes a privileged pod. `deployment/helm/tests/seccomp_oci.py`
-   regenerates the chart's files from Compose's.
+   regenerates the chart's files from Compose's. The OCI format has no kernel condition, so the files hold Docker's
+   per-kernel rules as they apply from 5.1 up (`ptrace` and `process_vm_*` are allowed, as Docker allows them from
+   4.8); on an older kernel keep the runtime's default profile.
 2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root). A
    `qdrant.securityContext.seccompProfile` of your own wins over it: remove that, or make it `type: Localhost` with
    this `localhostProfile` yourself.
@@ -481,6 +548,20 @@ pin Qdrant to prepared nodes with `qdrant.nodeSelector` if not every node has it
 io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); neither this profile nor `Unconfined`
 changes that.
 `docs/deployment/vector-db-sizing.md` ("Disk and io_uring") shows how to check that Qdrant uses it.
+
+### Vector storage settings
+
+`vectorDb.*` sets the layout, autotune and traffic variables Compose passes to the app (`VECTOR_STORAGE_PRESET`,
+`VECTOR_QUANTIZATION`, `VECTOR_MEMORY_*`, `VECTOR_STORAGE_AUTOTUNE*`, `VECTOR_*_CONCURRENCY`,
+`QDRANT_OVERSAMPLING` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
+code's default applies, and this release's defaults differ from the last one's in two ways, even if you set nothing:
+a collection created on Qdrant 1.19 or later gets the balanced layout (TurboQuant 2-bit pinned, HNSW cached) instead
+of int8, and the autotuner (`vectorDb.autotune.mode`, `auto` by default) may move an existing collection to a lighter
+layout, one step at a time, when the memory report says Qdrant is short of memory. Existing collections are otherwise
+not rewritten. Set `vectorDb.autotune.mode: plan` to only log what it would do, or set a layout to fix your own (the
+autotuner never overrides it); `docs/deployment/upgrading-vector-storage.md` has the details. Size `qdrant.resources.limits.memory`
+from `docs/deployment/vector-db-sizing.md`; the chart passes it to the app as `QDRANT_MEMORY_LIMIT`, which the
+memory report and the layout autotuner (`docs/deployment/vector-storage-autotune.md`) compare the index with.
 
 ## Secret Management Modes
 

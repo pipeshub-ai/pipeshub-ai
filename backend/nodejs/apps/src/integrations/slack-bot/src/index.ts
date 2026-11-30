@@ -88,9 +88,11 @@ import {
   resolveSlackErrorMessage,
   resolveSlackErrorMessageAsync,
   parseSSEEvents,
+  finalTurnRow,
   buildChatStreamUrl,
   resolveSlackBotForEvent,
   resolveThreadId,
+  slackClientMessageId,
   sendUserFacingSlackErrorMessage,
   slackCallerDisplayName,
   isIgnoredSlackMessage,
@@ -277,9 +279,7 @@ receiver.router.post("slack/command", (req: Request, res: Response) => {
 
 export { removeContinuousDuplicateMarkdownLinks };
 
-/** Who the bot answers as, once admitted (ADR-SLACKID-01). `email` is the linked PipesHub account's own address,
- * or, for a workspace member with no link, a stand-in made of their Slack ids (only a service-account agent answers
- * them). */
+/** Who the bot answers as, once admitted (ADR-SLACKID-01). `email` is the linked PipesHub account's own address. */
 type AdmittedSlackCaller = SlackActor;
 
 /** The organisation the bot serves is the edition's answer (`./edition`); a bot that serves none answers nobody. */
@@ -572,6 +572,7 @@ async function processSlackMessage(
       url,
       {
         query,
+        clientMessageId: slackClientMessageId(typedMessage),
         chatMode: currentAgentId? "quick" : "agent",
         // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
         // decides from the org's rollout, and a thread that began on the classic loop stays there.
@@ -1274,6 +1275,16 @@ async function processSlackMessage(
       return;
     }
 
+    const finalRow = finalTurnRow(conversationData.messages);
+    if (finalRow?.messageType === 'error') {
+      // A failed turn streams its error text as answer text; replace that copy so it shows once.
+      await deleteStreamMessages();
+      await sendOrUpdateNonStreamMessage(
+        resolveSlackErrorMessage(finalRow.content),
+      );
+      return;
+    }
+    // The turn's last row is not an error, so the newest answer is this turn's.
     const botResponse = newestBotResponse(conversationData.messages);
     if (!botResponse) {
       const invalidResponseMessage =
