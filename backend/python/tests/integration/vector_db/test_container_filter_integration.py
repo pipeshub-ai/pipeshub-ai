@@ -14,8 +14,6 @@ Requires: docker compose -f deployment/docker-compose/integration/docker-compose
 Run: pytest tests/integration/vector_db/test_container_filter_integration.py -m integration --timeout=120
 """
 
-import asyncio
-
 import pytest
 
 from app.services.vector_db.models import HybridSearchRequest, VectorPoint
