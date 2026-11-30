@@ -573,6 +573,14 @@ services:
       - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
       - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
       - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
+      # GitHub code sync over git smart HTTP (per-file REST is the fallback). GITHUB_FULL_SYNC_CONTENT_SOURCE: auto
+      # (default) uses git when it is cheaper and falls back to REST on any failure; api turns git off. The cache of fetched
+      # repositories and its scratch indexes live in the data volume, so they survive a restart and are shared by the
+      # replicas that mount it. PIPESHUB_CONNECTOR_CACHE_MAX_BYTES caps the cache (empty: the volume's free space).
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=${GITHUB_FULL_SYNC_CONTENT_SOURCE:-auto}
+      - PIPESHUB_CONNECTOR_CACHE_DIR=${PIPESHUB_CONNECTOR_CACHE_DIR:-/data/pipeshub/connector-cache}
+      - PIPESHUB_CONNECTOR_SCRATCH_DIR=${PIPESHUB_CONNECTOR_SCRATCH_DIR:-/data/pipeshub/connector-scratch}
+      - PIPESHUB_CONNECTOR_CACHE_MAX_BYTES=${PIPESHUB_CONNECTOR_CACHE_MAX_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}

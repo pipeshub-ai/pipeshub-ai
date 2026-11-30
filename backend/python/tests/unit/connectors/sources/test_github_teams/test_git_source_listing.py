@@ -738,3 +738,42 @@ async def test_off_loop_waits_for_the_worker_inside_next_before_it_closes_the_st
     with pytest.raises(asyncio.CancelledError):
         await task
     assert events == ["killed", "worker returned", "closed"], events
+
+
+def _pack_and_object_counts(version: Path) -> tuple[int, int]:
+    packs = len(list((version / "objects" / "pack").glob("*.pack")))
+    in_pack = int(next(line.split()[1] for line in git(version, "count-objects", "-v").splitlines() if line.startswith("in-pack:")))
+    return packs, in_pack
+
+
+def test_the_listing_repository_does_not_grow_with_the_number_of_syncs(tmp_path: Path) -> None:
+    """Review cycle 5, High: every sync adds a pack to the copy it was seeded from; nothing compacted it, so 30 syncs held 30
+    packs and every old tree for ever, and each sync's copy and fsck grew with the history. The refresh now compacts the staging copy
+    once its pack count passes what the head's size warrants: the pack count stays logarithmic in the objects held and the
+    objects held stay near the head's own."""
+    files = {b"a.txt": b"a"} | {b"d%d/f%d.txt" % (i % 40, i): b"x%d" % i for i in range(400)}
+    src, head = make_source(tmp_path, files)
+    repo = listing_repo(tmp_path, LocalRunner(src))
+    run(repo.refresh(KEY, head, stop=Stop()))
+    base_packs, base_objects = _pack_and_object_counts(repo.current(KEY))
+    worst_packs = worst_objects = 0
+    seen_objects: list[int] = []
+    for i in range(30):
+        (src / f"d{i % 40}" / f"f{i}.txt").write_text(f"changed {i}\n")  # one tree and one blob change per sync
+        git(src, "add", "-A")
+        git(src, "commit", "-q", "-m", f"c{i}")
+        before_head = git(repo.current(KEY), "rev-parse", SYNCED_REF)
+        run(repo.refresh(KEY, git(src, "rev-parse", "HEAD"), stop=Stop()))
+        assert subprocess.run(["git", "-C", str(repo.current(KEY)), "cat-file", "-e", f"{before_head}^{{tree}}"], env=ENV).returncode == 0, (
+            "the head the last sync listed was compacted away: the next delta would lose its base"
+        )
+        packs, objects = _pack_and_object_counts(repo.current(KEY))
+        worst_packs = max(worst_packs, packs)
+        worst_objects = max(worst_objects, objects)
+        seen_objects.append(objects)
+    assert worst_packs <= 8, f"{worst_packs} packs after 30 syncs"
+    # a fetch of the head brings its trees again, so a few packs hold a few copies; without compaction 30 syncs hold 30 of them
+    assert worst_objects <= 6 * base_objects, f"{worst_objects} objects at most over 30 syncs, the head has about {base_objects}"
+    assert min(seen_objects[10:]) <= base_objects + 10, f"the copy was never compacted down to the head's objects: {seen_objects}"
+    # the compacted copy is still a complete listing
+    assert any(True for _ in repo.list_tree(ListingResult(repo.current(KEY), git(src, "rev-parse", "HEAD"), False, 0)))

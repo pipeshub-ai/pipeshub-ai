@@ -294,6 +294,7 @@ class ListingRepo:
             if result.failure is not None:
                 raise ListingError(result.failure)
             await self._run_git(work, "update-ref", SYNCED_REF, head_sha)
+            await self._compact(work, head_sha, self._synced(current) if current is not None else None)
             await self._run_git(work, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
             # B-1: a copy that is not complete (every tree the head names present) is a failed fetch, never published.
             await self._fsck(work)
@@ -311,6 +312,50 @@ class ListingRepo:
         # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
+
+    async def _compact(self, work: Path, head_sha: str, previous: str | None) -> None:
+        """Every sync adds one pack to the copy it was seeded from and housekeeping is off, so without this the copy holds a
+        pack per sync and every tree of every earlier head, and each sync's copy, fsck and tree walk grow with the history instead
+        of the head. Once the packs outnumber what the objects held warrant (two plus half the bit length of their count, read from
+        the index sizes: no git run to decide), the objects the head reaches are written as one new promisor pack and the old packs
+        go: the cost is one pass over the head's trees every few syncs, never one per sync. (``repack -a -d`` is not used: it keeps
+        the objects of earlier shallow heads, which the shallow file still names.)"""
+        pack_dir = work / "objects" / "pack"
+        try:
+            sizes = [entry.stat().st_size for entry in os.scandir(pack_dir) if entry.name.endswith(".idx")]
+        except OSError:
+            return
+        # an index file is a 1,072 byte header and trailer plus 28 bytes per object
+        objects = sum(max(0, size - 1072) // 28 for size in sizes)
+        if len(sizes) <= 2 + objects.bit_length() // 2:
+            return
+        env = git_cli.git_env(self.home, reads=True)
+        # The head, and the head the last sync listed: the next sync's delta is a ``diff-tree`` between that one and the new head.
+        keep = [head_sha] if previous in (None, head_sha) else [head_sha, previous]
+        for tips in (keep, keep[:1]):
+            reach = await run_git(
+                [*read_config(work), "--git-dir", str(work), "rev-list", "--objects", "--no-object-names", "--filter=blob:none",
+                 "--missing=allow-any", *tips],
+                env=env, fsize_bytes=None, git_bin=self.git_bin,
+            )
+            if reach.returncode == 0:
+                break
+        if reach.returncode:
+            raise ListingError(git_cli.classify_failure(reach.stderr, reach.returncode))
+        packed = await run_git(
+            [*read_config(work), "--git-dir", str(work), "pack-objects", "-q", str(pack_dir / "pack")],
+            env=env, stdin=reach.stdout, fsize_bytes=None, git_bin=self.git_bin,
+        )
+        name = packed.stdout.decode("ascii", "replace").strip()
+        if packed.returncode or not _SHA_RE.fullmatch(name):
+            raise ListingError(git_cli.GitFailure("other", "compact"))
+        (pack_dir / f"pack-{name}.promisor").write_bytes(b"")  # the blobs the trees name are not here, as in the fetch
+        for entry in list(os.scandir(pack_dir)):
+            if entry.name.startswith("pack-") and not entry.name.startswith(f"pack-{name}."):
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
+        with contextlib.suppress(OSError):
+            (work / "shallow").write_text("".join(f"{tip}\n" for tip in tips), "ascii")  # the earlier heads are gone with their objects
 
     async def _fsck(self, work: Path) -> None:
         """The staging copy's objects and their connectivity under the cache's one fsck policy: the tolerated messages

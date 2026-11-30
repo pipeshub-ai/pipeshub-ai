@@ -703,6 +703,15 @@ class ReposSync:
 
         deletes, adds, extra_renames = await self._reconcile_sha_moves(repo, deletes, adds)
         renames = renames + extra_renames
+        if git_delta is not None and deletes and adds:
+            # The listing holds no blobs, so git sees an exact move (the same blob, paired above) but not a move with an edit:
+            # that is a delete and an add. The remaining pairs are asked of Compare, which detects renames from the content, so
+            # the record keeps its id (and its links and citations) as it does on the Compare path.
+            edited = await self._renames_from_compare(repo, from_sha, to_sha, deletes, adds)
+            for old_path, new_path, _sha in edited:
+                deletes.pop(old_path, None)
+                adds.pop(new_path, None)
+            renames = renames + edited
         if extra_renames:
             self.logger.info(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
@@ -774,6 +783,23 @@ class ReposSync:
         if not res.success or res.data is None or getattr(res.data, "truncated", False):
             return None
         return {el.path: el.sha for el in (res.data.tree or []) if el.path and el.type == "blob"}
+
+    async def _renames_from_compare(
+        self, repo: GhObject, from_sha: str, to_sha: str, deletes: dict[str, str], adds: dict[str, str]
+    ) -> list[tuple[str, str, str]]:
+        """The renames Compare reports between the two commits whose old path is one of ``deletes`` and whose new path is one
+        of ``adds`` (a git tree diff cannot tell a move with an edit from a delete and an add). Nothing when Compare fails or
+        its answer is not the full delta: the pair then stays a delete and an add, which is correct, only not id-preserving."""
+        c = self.c
+        try:
+            res = await c.runtime.ds_call(c.data_source.compare_commits, repo.owner.login, repo.name, from_sha, to_sha)
+        except Exception as exc:
+            self.logger.warning("compare for renames failed for %s: %s", repo.full_name, type(exc).__name__)
+            return []
+        if not getattr(res, "success", False) or res.data is None or self._untrusted_compare_reason(res.data):
+            return []
+        renames = self._classify_compare_files(list(getattr(res.data, "files", None) or []))[3]
+        return [(old, new, sha or adds[new]) for old, new, sha in renames if old in deletes and new in adds]
 
     def _classify_compare_files(
         self, files: list[Any]

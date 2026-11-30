@@ -12,6 +12,7 @@ import random
 import shutil
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -1103,3 +1104,45 @@ async def test_delta_content_answers_stopped_when_the_stop_arrives_during_the_co
     monkeypatch.setattr(g, "_gate", stopped)
     blob = git("rev-parse", "HEAD:" + git("ls-tree", "-r", "--name-only", "HEAD", cwd=rig.source.seed).split("\n")[0], cwd=rig.source.seed).strip()
     assert await g.delta_content(rig.source.repo(), {"f.py": blob}, rig.source.head()) is git_sync.STOPPED
+
+
+async def test_a_rename_with_an_edit_on_the_git_delta_path_keeps_the_record(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review cycle 5: the listing holds no blobs, so a tree diff reports a move with an edit as a delete and an add and the record
+    would get a new id. Compare's rename for that exact pair is applied as a rename (the id is kept); a delete and an add that
+    Compare does not call a rename stay a delete and an add."""
+    repos, _ = rig.repos()
+    new_sha = "d" * 40
+
+    async def git_delta(self: object, repo: object, a: str, b: str) -> object:
+        return {"b.py": "e" * 40, "gone.py": "f" * 40}, {"b2.py": new_sha, "fresh.py": "1" * 40}, {}
+
+    async def no_content(self: object, repo: object, upserts: object, head: str) -> None:
+        return None
+
+    renamed = SimpleNamespace(status="renamed", filename="b2.py", previous_filename="b.py", sha=new_sha)
+    rig.rest.return_value = SimpleNamespace(success=True, error=None, data=SimpleNamespace(status="ahead", files=[renamed], total_commits=1))
+    deleted: list[list[str]] = []
+    moved: list[object] = []
+
+    async def delete(repo: object, paths: list[str]) -> None:
+        deleted.append(sorted(paths))
+
+    async def apply_renames(repo: object, renames: list[tuple[str, str, str]], head: str) -> bool:
+        moved.extend(renames)
+        return True
+
+    async def upsert(*a: object, **k: object) -> bool:
+        return True
+
+    async def reconcile(repo: object, deletes: dict[str, str], adds: dict[str, str]) -> tuple[dict[str, str], dict[str, str], list[object]]:
+        return deletes, adds, []
+
+    monkeypatch.setattr(git_sync.GitSync, "delta", git_delta)
+    monkeypatch.setattr(git_sync.GitSync, "delta_content", no_content)
+    for name, fn in (("_delete_code_files_by_paths", delete), ("_apply_code_renames", apply_renames), ("_upsert_code_files", upsert), ("_reconcile_sha_moves", reconcile)):
+        monkeypatch.setattr(repos, name, fn)
+    repos._cleanup_emptied_folders = AsyncMock()  # type: ignore[method-assign]
+    repos._update_checkpoint = AsyncMock()  # type: ignore[method-assign]
+    await repos._incremental_sync(rig.source.repo(), "a" * 40, rig.source.head())
+    assert moved == [("b.py", "b2.py", new_sha)], moved
+    assert deleted == [["gone.py"]], f"the renamed file's record was deleted: {deleted}"
