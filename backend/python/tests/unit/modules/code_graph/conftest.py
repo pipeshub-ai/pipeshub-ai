@@ -21,36 +21,29 @@ GROUP_ID = "repo1"
 
 
 class _Blocks(dict):
-    """The blocks, with a count of the changes made to which keys it holds, so a lookup by record can be indexed (a repo's whole
-    projection asked for every record in turn, each a scan of every block: quadratic)."""
+    """The blocks, with the keys of each record kept beside them as they are set and removed, so a lookup by record is not a scan
+    of every block (a repo's whole projection asked for every record in turn: quadratic). Kept as it goes, not built on first use,
+    so a test that measures memory around a build does not see an index appear in it."""
 
-    version = 0
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_record: dict = {}
 
     def __setitem__(self, key, value) -> None:
-        if key not in self:
-            self.version += 1
+        old = dict.get(self, key)
+        if old is not None and old.get("recordId") != value.get("recordId"):
+            self.by_record.get(old.get("recordId"), {}).pop(key, None)
+        self.by_record.setdefault(value.get("recordId"), {})[key] = None
         super().__setitem__(key, value)
 
     def __delitem__(self, key) -> None:
-        self.version += 1
+        self.by_record.get(self[key].get("recordId"), {}).pop(key, None)
         super().__delitem__(key)
 
     def pop(self, key, *default) -> object:
-        self.version += 1
+        if key in self:
+            self.by_record.get(self[key].get("recordId"), {}).pop(key, None)
         return super().pop(key, *default)
-
-    def clear(self) -> None:
-        self.version += 1
-        super().clear()
-
-    def update(self, *a, **k) -> None:
-        self.version += 1
-        super().update(*a, **k)
-
-    def setdefault(self, key, default=None) -> object:
-        if key not in self:
-            self.version += 1
-        return super().setdefault(key, default)
 
 
 class FakeGraphProvider:
@@ -182,13 +175,7 @@ class FakeGraphProvider:
         fields = [f for f in return_fields or ("name", "kind") if f != "_key"]
         candidates = self.blocks.items()
         if "recordId" in filters and isinstance(self.blocks, _Blocks):
-            by_record = getattr(self, "_by_record", None)
-            if by_record is None or by_record[0] != self.blocks.version:
-                grouped: dict = {}
-                for key, doc in self.blocks.items():
-                    grouped.setdefault(doc.get("recordId"), []).append(key)
-                by_record = self._by_record = (self.blocks.version, grouped)
-            candidates = [(key, self.blocks[key]) for key in by_record[1].get(filters["recordId"], ()) if key in self.blocks]
+            candidates = [(key, self.blocks[key]) for key in self.blocks.by_record.get(filters["recordId"], ())]
         return [
             {"_key": key, **{f: doc.get(f) for f in fields}}
             for key, doc in candidates
