@@ -49,6 +49,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("events/events.py", "EventProcessor._put_back_kept_record"): "puts back the revision, and its markers with it",
     ("events/processor.py", "Processor._release_skipped_content"): "a release request, no record write",
     ("indexing_main.py", "recover_in_progress_records.process_single_record"): "an event payload",
+    ("migrations/local_repo_browse_migration.py", "_membership_events"): "an event payload",
     ("modules/indexing/page_limit.py", "apply_keep"): "a match condition",
     ("modules/indexing/pdf_page_limit_audit.py", "_note"): "a match condition",
     ("modules/transformers/graphdb.py", "GraphDBTransformer.apply"): "the record's own vrid, unchanged",
