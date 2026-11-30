@@ -702,7 +702,7 @@ class TestBackfill:
 
     async def test_an_aggregate_cursor_is_closed_when_the_check_after_it_fails(self) -> None:
         """The caller never sees the reply of a refused read, so the cursor it opened is closed here and not left to its idle timeout."""
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         server.finish_scan()
         assert await svc.count_points("col", self._summary_filter()) == 0      # the guard's proof is recorded
         serve = svc.client.execute_command.side_effect
@@ -720,7 +720,7 @@ class TestBackfill:
 
         svc.client.execute_command.side_effect = failing_after_the_aggregate
         with pytest.raises(ConnectionError):
-            await svc._ft_query("FT.AGGREGATE", "col_idx", "@metadata_orgId:{o}@metadata_blockType:{text}", "WITHCURSOR", "COUNT", "10")
+            await svc._ft_query("FT.AGGREGATE", "col_idx", "@metadata_orgId:{o}@metadata_unitKind:{symbol}", "WITHCURSOR", "COUNT", "10")
         deleted = [c.args for c in svc.client.execute_command.call_args_list if c.args[0] == "FT.CURSOR"]
         assert deleted == [("FT.CURSOR", "DEL", "col_idx", 77)]
 
