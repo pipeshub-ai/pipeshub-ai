@@ -40,12 +40,12 @@
                   >
                     <div>
                       {{#if keyStartsLater}}
-                      {{#if keyStartsAfterGrace}}
+                      {{#if keyIncludesSync}}
                       The license key installed on this {{productName}} installation starts on
                       <strong>{{keyOn}}</strong>, after the upgrade grace ends.
                       {{else}}
                       The license key installed on this {{productName}} installation, starting on
-                      <strong>{{keyOn}}</strong>, does not include permission sync.
+                      <strong>{{keyOn}}</strong>, does not include copying access from sources.
                       {{/if}}
                       {{else if keyEnded}}
                       The license key on this {{productName}} installation ended on
@@ -61,7 +61,7 @@
                     <div>
                       {{#if keyStartsLater}}
                       After that, each of them is limited to the person who created it until a key
-                      that includes permission sync is in force. Nothing is deleted.
+                      that includes copying access from sources is in force. Nothing is deleted.
                       {{else}}
                       After that, without a license key, each of them is limited to the person who
                       created it until a key is installed. Nothing is deleted.
