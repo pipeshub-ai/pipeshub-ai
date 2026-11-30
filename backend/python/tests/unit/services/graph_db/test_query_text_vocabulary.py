@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,6 +23,9 @@ import pytest
 from app.services.graph_db.common.query_shape import MAX_HOPS, clamp_hops
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import query_vocabulary
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_no_value_is_interpolated_into_cypher_text() -> None:
@@ -48,6 +51,8 @@ def test_fragments_not_yet_in_the_listing_are_reported_not_failed() -> None:
         ("page_size", "MATCH (n) RETURN n, ", "hard"),
         ("limit", "LIMIT ", "hard"),
         ("label", "MATCH (n:", "soft"),
+        ("filters.user_id", "MATCH (n) WHERE n.id = ", "hard"),  # the attribute names a value
+        ("self.label", "MATCH (n:", "soft"),
         ("' AND r.orgId = $org_id' if org_filtered else ''", "MATCH (r) WHERE r.x = 1", "soft"),  # one of two texts
         ("' AND r.id = ' + user_id", "MATCH (r) WHERE r.x = 1", "hard"),
         ("hint", "MATCH (n) USING INDEX ", "soft"),
@@ -160,3 +165,25 @@ async def test_the_statement_text_does_not_depend_on_the_values_it_is_asked_abou
         sets.append(texts)
     assert sets[0], f"{name} sent no statement: the call is not reaching the client seam"
     assert sets[0] == sets[1] == sets[2], f"{name}: the text changes with the values"
+
+
+@pytest.mark.parametrize(
+    ("body", "clamped"),
+    [
+        ("depth = clamp_hops(depth)", True),
+        ("depth = clamp_hops(depth)\n    depth += extra", False),  # a later write can make the bound anything
+        ("depth: int = clamp_hops(depth)", True),
+        ("depth = clamp_hops(depth)\n    depth: int = depth + extra", False),
+        ("depth = 3", True),
+    ],
+)
+def test_every_write_to_a_path_bound_must_be_bounded(body: str, clamped: bool, tmp_path: Path) -> None:
+    src = f'def f(depth, extra):\n    {body}\n    return f"MATCH (a)-[*1..{{depth}}]->(b) RETURN b"\n'
+    (tmp_path / "q.py").write_text(src)
+    names = (query_vocabulary.FILES, query_vocabulary.ROOT)
+    try:
+        query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], tmp_path
+        found = query_vocabulary.violations()
+    finally:
+        query_vocabulary.FILES, query_vocabulary.ROOT = names
+    assert (not found) is clamped, found

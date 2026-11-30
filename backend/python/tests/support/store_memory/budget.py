@@ -62,6 +62,7 @@ HEAP_PERCENT_OF_AVAILABLE = 50
 HEAP_CEILING = 31 * GIB  # above this the JVM loses compressed object pointers
 HEAP_FLOOR = 1280 * MIB
 TX_POOL_PERCENT_OF_HEAP = 30
+TX_POOL_MIN = 10 * MIB  # Neo4j 5.26 takes 0 (no limit) or at least 10 MiB for the global transaction pool
 PAGE_CACHE_FLOOR = 64 * MIB
 TX_CAP_DIVISOR = 2  # one statement may take at most this share of the pool: a heavy one is refused, the store keeps running
 DEFAULT_MEMORY_SHARE_PERCENT = 25  # of the host, when the container has no limit and this is not Kubernetes
@@ -70,7 +71,7 @@ DEFAULT_MEMORY_SHARE_PERCENT = 25  # of the host, when the container has no limi
 # iB or B, or B alone.
 # The same pattern as SIZE_PATTERN in deployment/docker-compose/neo4j/memory-entrypoint.sh and the Helm chart's neo4jSizePattern.
 SIZE_PATTERN = r"^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$"
-SHARE_PATTERN = r"^([01]|[01]?\.[0-9]+|[01]\.[0-9]+)$"
+SHARE_PATTERN = r"^(1(\.0+)?|0?\.[0-9]+|0\.?)$"
 _SIZE = re.compile(SIZE_PATTERN)
 _SHARE = re.compile(SHARE_PATTERN)
 _UNIT_BYTES = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
@@ -141,6 +142,17 @@ def parse_size_mib(text: str, *, allow_zero: bool = False) -> int:
     if mib > MAX_SIZE_MIB:
         raise BudgetError(f"the memory size {text!r} is above 1 PiB")
     return mib
+
+
+_JVM_SIZE = re.compile(r"^[0-9]{1,12}[kKmMgG]?$")
+
+
+def parse_jvm_size_mib(text: str) -> int:
+    """A size in the JVM's own syntax (whole numbers, optionally k, m or g: no decimals, no iB) in whole MiB. The wrapper forwards the text
+    to the JVM unchanged, and HotSpot refuses ``1.5g``, so it must not be budgeted as if it worked."""
+    if not _JVM_SIZE.fullmatch(text or ""):
+        raise BudgetError(f"the JVM flag value {text!r} is not a size the JVM reads: use whole numbers with k, m or g (for example 256m)")
+    return parse_size_mib(text)
 
 
 def parse_share_percent(text: str) -> int:
@@ -275,7 +287,9 @@ def derive(
     if limit < l_min:
         warnings.append(f"{limit} MiB is below the {l_min} MiB needed to derive a {HEAP_FLOOR} MiB heap; the sizes you set are used as given")
     if cache < PAGE_CACHE_FLOOR:
-        raise BudgetError(f"the page cache would be {cache} MiB, below {PAGE_CACHE_FLOOR} MiB: lower the heap or raise the memory limit")
+        if overrides.page_cache is None:  # a derived cache below the floor is refused; one the operator pinned is theirs (Neo4j sets no minimum)
+            raise BudgetError(f"the page cache would be {cache} MiB, below {PAGE_CACHE_FLOOR} MiB: lower the heap or raise the memory limit")
+        warnings.append(f"the page cache is {cache} MiB, below the {PAGE_CACHE_FLOOR} MiB this module derives as the smallest useful one; it was set by the operator")
     if heap + cache + reserve + direct > limit:
         warnings.append(
             f"heap {heap} + page cache {cache} + native {reserve} + direct {direct} MiB exceed the {limit} MiB limit: "
@@ -285,5 +299,7 @@ def derive(
     if heap_initial > heap:
         raise BudgetError(f"the initial heap ({heap_initial} MiB) is above the maximum heap ({heap} MiB)")
     tx_pool = overrides.tx_pool if overrides.tx_pool is not None else _tx_pool(heap)
+    if tx_pool != 0 and tx_pool < TX_POOL_MIN:
+        raise BudgetError(f"the transaction pool is {tx_pool} MiB: Neo4j needs 0 (no limit) or at least {TX_POOL_MIN} MiB")
     tx_cap = overrides.tx_cap if overrides.tx_cap is not None else tx_pool // TX_CAP_DIVISOR
     return Budget(limit, reserve, direct, heap_initial, heap, cache, tx_pool, tx_cap, tuple(warnings), cpus)

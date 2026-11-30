@@ -22,7 +22,7 @@ for cpus in "${cpus_list[@]}"; do
     -e NEO4J_server_jvm_additional="-XX:ActiveProcessorCount=$cpus -XX:NativeMemoryTracking=summary" \
     -v "$WRAPPER:/pipeshub/memory-entrypoint.sh:ro" --entrypoint tini neo4j:5.26.0 -g -- /pipeshub/memory-entrypoint.sh neo4j >/dev/null
   for _ in $(seq 1 90); do docker exec "$name" wget -q --spider http://localhost:7474 2>/dev/null && break; sleep 2; done
-  "${PYTHON:-python3}" - "$port" "$cpus" <<'PY'
+  "${PYTHON:-python3}" - "$port" "$cpus" <<'PY' || { echo "FAIL cpus=$cpus: the concurrent readers did not run cleanly" >&2; rc=1; }
 import sys, threading, time
 from neo4j import GraphDatabase
 port, cpus = sys.argv[1], int(sys.argv[2])
@@ -31,15 +31,31 @@ with drv.session() as s:
     for b in range(15):  # each statement stays within the per-transaction cap
         s.run("UNWIND range($lo, $lo + 9999) AS i CREATE (:R {id: i, g: i % 500, name: 'n' + toString(i)})", lo=b * 10000 + 1).consume()
 stop = time.time() + 90
+reads, errors, refused = [0], [], [0]
+lock = threading.Lock()
 def work(k):
-    with drv.session() as s:
-        while time.time() < stop:
-            try:
-                s.run("MATCH (a:R) WHERE a.g = $g WITH a ORDER BY a.name RETURN count(a), collect(a.id)[..100]", g=(k * 7) % 500).consume()
-            except Exception:
-                pass
+    try:
+        with drv.session() as s:
+            while time.time() < stop:
+                try:
+                    s.run("MATCH (a:R) WHERE a.g = $g WITH a ORDER BY a.name RETURN count(a), collect(a.id)[..100]", g=(k * 7) % 500).consume()
+                    with lock:
+                        reads[0] += 1
+                except Exception as exc:  # the pool's refusal of a heavy statement is expected here; anything else is not
+                    with lock:
+                        if "memory" in str(exc).lower() and "threshold" in str(exc).lower() or "MemoryLimitExceeded" in str(exc):
+                            refused[0] += 1
+                        else:
+                            errors.append(f"{type(exc).__name__}: {str(exc)[:100]}")
+    except Exception as exc:  # the reader could not even connect
+        with lock:
+            errors.append(f"{type(exc).__name__}: {str(exc)[:100]}")
 ts = [threading.Thread(target=work, args=(k,)) for k in range(24)]
 [t.start() for t in ts]; [t.join() for t in ts]
+print(f"READERS reads={reads[0]} refused={refused[0]} errors={len(errors)}", flush=True)
+if errors or reads[0] == 0:
+    print(f"FAIL the concurrent readers did not run cleanly: {errors[:3]}", file=sys.stderr)
+    sys.exit(1)
 PY
   pid=$(docker exec "$name" sh -c 'pgrep -f org.neo4j | head -1')
   nmt=$(docker exec -u neo4j "$name" jcmd "$pid" VM.native_memory summary scale=MB)

@@ -59,22 +59,39 @@ def _walk(tree: ast.AST) -> Iterator[tuple[ast.AST, ast.AST | None]]:
     yield from go(tree, None)
 
 
+_UNBOUNDED = ast.parse("unbounded()", mode="eval").body  # stands for a write whose result nothing proves bounded
+
+
 def _assignments(fn: ast.AST | None, name: str) -> list[ast.expr]:
-    return [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)] if fn else []
+    """Every write to ``name`` in ``fn``: plain and annotated assignments (their value), and an augmented assignment (``name += x``),
+    whose result is not bounded by anything the checker can see."""
+    if fn is None:
+        return []
+    found: list[ast.expr] = []
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets):
+            found.append(n.value)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == name and n.value is not None:
+            found.append(n.value)
+        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
+            found.append(_UNBOUNDED)
+    return found
 
 
-def _is_clamped(fn: ast.AST | None, expr: ast.expr) -> bool:
+def _is_clamped(fn: ast.AST | None, expr: ast.expr, _seen: frozenset[str] = frozenset()) -> bool:
     if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
         return True
     if isinstance(expr, ast.BinOp):
-        return _is_clamped(fn, expr.left) and _is_clamped(fn, expr.right)
+        return _is_clamped(fn, expr.left, _seen) and _is_clamped(fn, expr.right, _seen)
     if isinstance(expr, ast.Call) and getattr(expr.func, "id", "") == "clamp_hops":
         return True
     if isinstance(expr, ast.Name):
         if CONSTANT.match(expr.id):
             return True
+        if expr.id in _seen:  # ``depth = depth + x``: a name defined by itself is not bounded by that
+            return False
         found = _assignments(fn, expr.id)
-        return bool(found) and all(_is_clamped(fn, v) for v in found)
+        return bool(found) and all(_is_clamped(fn, v, _seen | {expr.id}) for v in found)
     return CONSTANT.match(ast.unparse(expr)) is not None
 
 
@@ -103,6 +120,8 @@ def _value_like(expr: str) -> bool:
     def names(node: ast.AST) -> Iterator[str]:
         if isinstance(node, ast.Name):
             yield node.id
+        elif isinstance(node, ast.Attribute):
+            yield node.attr  # ``filters.user_id`` names a value by its attribute
         for field, child in ast.iter_fields(node):
             if isinstance(node, ast.IfExp) and field == "test":
                 continue

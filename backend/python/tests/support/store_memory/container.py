@@ -90,7 +90,8 @@ def probe(
         found = False
         # The container's own group must have a limit file before an ancestor's counts (a path that does not resolve would
         # otherwise read "max" from some parent and size the store from the host).
-        resolved = rel == "/" or (directory / "memory.max").exists()
+        # (and it must be READABLE: a leaf limit that cannot be read is unknown, whatever an ancestor says)
+        resolved = rel == "/" or (_read(directory / "memory.max") is not None)
         while resolved:
             text = _read(directory / "memory.max")
             if text is not None:
@@ -142,20 +143,29 @@ def cpus(
             quota, _, period = text.partition(" ")
             take(_quota_cpus(quota, period.strip() or "100000"))
 
-    if (cgroup_root / "cpu.max").exists():
-        v2(cgroup_root)
-    elif (cgroup_root / "cgroup.controllers").exists():
+    if (cgroup_root / "cpu.max").exists() or (cgroup_root / "cgroup.controllers").exists():
         rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
         directory = cgroup_root / rel.lstrip("/")
-        while rel and (directory == cgroup_root or cgroup_root in directory.parents):
-            v2(directory)
+        if not rel.strip("/") or not directory.is_dir():
+            directory = cgroup_root  # the mount root is the container's group (private namespace), or the path does not resolve
+        while directory == cgroup_root or cgroup_root in directory.parents:
+            v2(directory)  # a quota is enforced hierarchically: the process's own group and every ancestor's
             if directory == cgroup_root:
                 break
             directory = directory.parent
     else:
+        lines = [ln.split(":", 2) for ln in (_read(proc_cgroup) or "").splitlines() if len(ln.split(":", 2)) == 3]
         for sub in ("cpu", "cpu,cpuacct"):
             base = cgroup_root / sub
             if (base / "cpu.cfs_quota_us").exists():
-                take(_quota_cpus(_read(base / "cpu.cfs_quota_us"), _read(base / "cpu.cfs_period_us")))
+                rel = next((ln[2] for ln in lines if set(sub.split(",")) <= set(ln[1].split(","))), "")
+                directory = base / rel.lstrip("/")
+                if not rel.strip("/") or not (directory / "cpu.cfs_quota_us").exists():
+                    directory = base
+                while directory == base or base in directory.parents:
+                    take(_quota_cpus(_read(directory / "cpu.cfs_quota_us"), _read(directory / "cpu.cfs_period_us")))
+                    if directory == base:
+                        break
+                    directory = directory.parent
                 break
     return best

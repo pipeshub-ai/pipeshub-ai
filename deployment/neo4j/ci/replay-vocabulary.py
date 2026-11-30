@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 from neo4j import GraphDatabase
+from neo4j.exceptions import ClientError, DriverError, ServiceUnavailable, SessionExpired
 
 
 def sh(*args: str) -> str:
@@ -50,6 +51,21 @@ def pool_kib(session) -> int:  # noqa: ANN001
     return int(float(m.group(1)) * {"B": 1 / 1024, "KiB": 1, "MiB": 1024, "GiB": 1024 * 1024, None: 1 / 1024}[m.group(2)]) if m else -1
 
 
+def replay(session, texts: list[str]) -> tuple[int, list[str]]:  # noqa: ANN001
+    """EXPLAIN every text once. Returns (texts the planner refused, texts the replay could not send). A refusal is a server answer about the
+    text itself (a client error: it needs parameters, the label does not exist yet); a lost connection or a driver error says nothing about the
+    text, so the replay did not cover it and the caller must fail rather than measure a smaller vocabulary."""
+    refused, lost = 0, []
+    for text in texts:
+        try:
+            session.run("EXPLAIN " + text).consume()
+        except ClientError:
+            refused += 1
+        except (ServiceUnavailable, SessionExpired, DriverError, OSError) as exc:
+            lost.append(f"{type(exc).__name__}: {text[:80]!r}")
+    return refused, lost
+
+
 def main() -> int:
     logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)  # one warning per missing label or parameter would fill the log
     uri, path, container, rounds = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -61,12 +77,10 @@ def main() -> int:
     with GraphDatabase.driver(uri, auth=("neo4j", "ensure-it-pass")) as driver, driver.session() as session:
         for r in range(1, rounds + 1):
             rnd.shuffle(texts)
-            refused = 0
-            for text in texts:
-                try:
-                    session.run("EXPLAIN " + text).consume()
-                except Exception:  # noqa: BLE001 - a text that needs parameters the planner wants is still parsed
-                    refused += 1
+            refused, lost = replay(session, texts)
+            if lost:
+                print(f"FAIL round {r}: {len(lost)} of {len(texts)} texts were not replayed (the connection failed): {lost[:3]}", flush=True)
+                return 1
             series.append(measure(container, outdir, r))
             print(f"round {r}: live_kib={series[-1][0]} live={series[-1][0] // 1024}MiB antlr={series[-1][2]}MiB refused={refused}", flush=True)
         # What the rule in heap_rule.py is given: the heap and the pool of THIS store, read from it.

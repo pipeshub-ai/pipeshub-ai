@@ -1993,11 +1993,11 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- end -}}
 {{- range $key := list "NEO4J_server_jvm_additional" -}}
 {{- range $tok := regexSplit "\\s+" (toString (get $env $key | default "")) -1 -}}
-{{- if regexMatch "(^|=)(-X(mx|ms)|-XX:(MaxHeapSize|InitialHeapSize|MaxRAM))" $tok -}}
+{{- if regexMatch "^(server\\.jvm\\.additional=)?(-X(mx|ms)|-XX:(MaxHeapSize|InitialHeapSize|MaxRAM))" $tok -}}
 {{- fail (printf "neo4j.env.%s sets %q: Neo4j appends its own -Xmx and -Xms last, so this would be ignored. Size the heap with neo4j.env.NEO4J_server_memory_heap_max__size and ..._heap_initial__size" $key $tok) -}}
 {{- end -}}
-{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $tok) (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (trimPrefix "-XX:MaxDirectMemorySize=" $tok))) -}}
-{{- fail (printf "neo4j.env.%s: %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key $tok) -}}
+{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $tok) (not (regexMatch "^[0-9]{1,12}[kKmMgG]?$" (trimPrefix "-XX:MaxDirectMemorySize=" $tok))) -}}
+{{- fail (printf "neo4j.env.%s: %q is not a size the JVM reads (whole numbers with k, m or g: 256m; no decimals, no iB)" $key $tok) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

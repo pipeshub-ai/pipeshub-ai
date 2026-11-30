@@ -19,13 +19,13 @@ set -eu
 JVM_BASE=120 CODE_CACHE=192 METASPACE=256 GC_PERCENT=5 THREAD_NATIVE=4 GC_THREADS_MAX=8 COMPILER_THREADS_MAX=4 FREE_PERCENT=10
 DIRECT_PERCENT=5 DIRECT_MIN=64 DIRECT_MAX=512
 HEAP_PERCENT=50 HEAP_CEILING=31744 HEAP_FLOOR=1280
-CACHE_FLOOR=64 TX_PERCENT=30 TX_CAP_DIVISOR=2
+CACHE_FLOOR=64 TX_PERCENT=30 TX_CAP_DIVISOR=2 TX_POOL_MIN=10
 UNLIMITED_FLOOR=4611686018427387904  # a cgroup limit at or above 2^62 is "no limit"
 # A Neo4j size: at most 12 digits (so no product below can wrap 64 bits) and an optional unit: k, m, g or t in either case,
 # optionally followed by iB or B, or B alone. Same pattern as budget.py SIZE_PATTERN and the Helm chart's neo4jSizePattern.
 SIZE_PATTERN='^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$'
 # NEO4J_MEMORY_SHARE: 0 < share <= 1 written as a decimal.
-SHARE_PATTERN='^([01]|[01]?\.[0-9]+|[01]\.[0-9]+)$'
+SHARE_PATTERN='^(1(\.0+)?|0?\.[0-9]+|0\.?)$'
 
 MAX_SIZE_MIB=1073741824
 die() { echo "neo4j memory: $*" >&2; exit 1; }
@@ -143,18 +143,32 @@ cpu_file() { # cpu_file DIR: apply DIR/cpu.max
   set -- $(cat "$1/cpu.max")
   take_cpus "$(quota_cpus "${1:-}" "${2:-100000}")"
 }
-if [ -r "$cg/cpu.max" ]; then cpu_file "$cg"
-elif [ -r "$cg/cgroup.controllers" ]; then
-  cdir="$cg$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)"
+# cpu_walk DIR TOP: apply the cpu.max of DIR and of every ancestor up to TOP (a quota is enforced hierarchically)
+cpu_walk() {
+  cdir=$1
   while :; do
     cpu_file "$cdir"
-    [ "$cdir" != "$cg" ] && [ -n "${cdir%/*}" ] || break
+    [ "$cdir" != "$2" ] && [ -n "${cdir%/*}" ] || break
     cdir=${cdir%/*}
   done
+}
+if [ -r "$cg/cpu.max" ] || [ -r "$cg/cgroup.controllers" ]; then
+  # The process's own group when /proc/self/cgroup names one below the mount (a host namespace, or a child group), else the mount root.
+  crel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
+  cdir="$cg$crel"
+  { [ -n "$crel" ] && [ "$crel" != / ] && [ -d "$cdir" ]; } || cdir=$cg
+  cpu_walk "$cdir" "$cg"
 else
   for sub in cpu "cpu,cpuacct"; do
     if [ -r "$cg/$sub/cpu.cfs_quota_us" ]; then
-      take_cpus "$(quota_cpus "$(tr -d ' \n' < "$cg/$sub/cpu.cfs_quota_us")" "$(tr -d ' \n' < "$cg/$sub/cpu.cfs_period_us" 2>/dev/null)")"
+      crel=$(awk -F: -v want="$sub" '{ n = split($2, a, ","); m = split(want, b, ","); ok = 1; for (j = 1; j <= m; j++) { f = 0; for (i = 1; i <= n; i++) if (a[i] == b[j]) f = 1; if (!f) ok = 0 } if (ok) { print $3; exit } }' "$proc_cg" 2>/dev/null)
+      cdir="$cg/$sub$crel"
+      { [ -n "$crel" ] && [ "$crel" != / ] && [ -r "$cdir/cpu.cfs_quota_us" ]; } || cdir="$cg/$sub"
+      while :; do
+        [ ! -r "$cdir/cpu.cfs_quota_us" ] || take_cpus "$(quota_cpus "$(tr -d ' \n' < "$cdir/cpu.cfs_quota_us")" "$(tr -d ' \n' < "$cdir/cpu.cfs_period_us" 2>/dev/null)")"
+        [ "$cdir" != "$cg/$sub" ] && [ -n "${cdir%/*}" ] || break
+        cdir=${cdir%/*}
+      done
       break
     fi
   done
@@ -166,15 +180,23 @@ fi
 o_direct= o_par= o_conc= o_comp= o_code= o_meta=
 [ -z "${JAVA_OPTS:-}" ] || die "JAVA_OPTS is set: Neo4j then drops its own JVM options, including the heap derived here. Put JVM flags in NEO4J_server_jvm_additional instead."
 set -f
+# jvm_size_mib TEXT: a size in the JVM's own syntax (digits, optionally k, m or g: no decimals, no iB), whole MiB. The wrapper forwards the text
+# unchanged, and HotSpot refuses 1.5g, so a decimal here would be budgeted as 1536 MiB and then stop the JVM.
+jvm_size_mib() {
+  printf %s "$1" | grep -Eq '^[0-9]{1,12}[kKmMgG]?$' || die "the JVM flag value '$1' is not a size the JVM reads: use whole numbers with k, m or g (for example 256m)"
+  size_mib "$1"
+}
 for tok in ${NEO4J_server_jvm_additional:-}; do
-  case $tok in
-    *-Xmx*|*-Xms*|*-XX:MaxHeapSize=*|*-XX:InitialHeapSize=*|*-XX:MaxRAM*) die "NEO4J_server_jvm_additional sets '$tok': Neo4j appends its own -Xmx and -Xms last, so it would be ignored. Size the heap with NEO4J_server_memory_heap_max__size and NEO4J_server_memory_heap_initial__size." ;;
-    *-XX:MaxDirectMemorySize=*) o_direct=$(size_mib "${tok##*MaxDirectMemorySize=}") ;;
-    *-XX:ReservedCodeCacheSize=*) o_code=$(size_mib "${tok##*ReservedCodeCacheSize=}") ;;
-    *-XX:MaxMetaspaceSize=*) o_meta=$(size_mib "${tok##*MaxMetaspaceSize=}") ;;
-    *-XX:ParallelGCThreads=*) o_par=${tok##*ParallelGCThreads=} ;;
-    *-XX:ConcGCThreads=*) o_conc=${tok##*ConcGCThreads=} ;;
-    *-XX:CICompilerCount=*) o_comp=${tok##*CICompilerCount=} ;;
+  # An option is a word that STARTS with the flag (after an optional server.jvm.additional=), not one that mentions it in a property's value.
+  t=${tok#server.jvm.additional=}
+  case $t in
+    -Xmx*|-Xms*|-XX:MaxHeapSize=*|-XX:InitialHeapSize=*|-XX:MaxRAM*) die "NEO4J_server_jvm_additional sets '$tok': Neo4j appends its own -Xmx and -Xms last, so it would be ignored. Size the heap with NEO4J_server_memory_heap_max__size and NEO4J_server_memory_heap_initial__size." ;;
+    -XX:MaxDirectMemorySize=*) o_direct=$(jvm_size_mib "${t#-XX:MaxDirectMemorySize=}") ;;
+    -XX:ReservedCodeCacheSize=*) o_code=$(jvm_size_mib "${t#-XX:ReservedCodeCacheSize=}") ;;
+    -XX:MaxMetaspaceSize=*) o_meta=$(jvm_size_mib "${t#-XX:MaxMetaspaceSize=}") ;;
+    -XX:ParallelGCThreads=*) o_par=${t#-XX:ParallelGCThreads=} ;;
+    -XX:ConcGCThreads=*) o_conc=${t#-XX:ConcGCThreads=} ;;
+    -XX:CICompilerCount=*) o_comp=${t#-XX:CICompilerCount=} ;;
   esac
 done
 set +f
@@ -196,6 +218,7 @@ if [ "$KNOWN" = 0 ]; then
   [ -n "${NEO4J_server_memory_heap_max__size:-}${NEO4J_dbms_memory_heap_max__size:-}" ] && [ -n "${NEO4J_server_memory_pagecache_size:-}${NEO4J_dbms_memory_pagecache_size:-}" ] || die "$NOT_KNOWN_MSG"
   limit=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "$meminfo" 2>/dev/null || true)
   [ -n "$limit" ] || die "$NOT_KNOWN_MSG"
+  echo "neo4j memory: the container's memory limit could not be read; the sizes you set are used as given and ${limit}m (the host's memory) is used only where a number is needed. They are not checked against the container's limit." >&2
 elif [ -z "$limit" ]; then
   [ -z "${KUBERNETES_SERVICE_HOST:-}" ] || die "the Neo4j pod has no memory limit: set resources.limits.memory (the store sizes its heap and page cache from it, and an unbounded pod is killed by the node under pressure)"
   host_kb=$(awk '/^MemTotal:/ {print $2}' "$meminfo" 2>/dev/null || true)
@@ -251,11 +274,15 @@ fi
 if [ "$limit" -lt "$l_min" ]; then
   echo "neo4j memory: WARNING ${limit} MiB is below the ${l_min} MiB the wrapper needs to derive a ${HEAP_FLOOR} MiB heap; the sizes you set are used as given" >&2
 fi
-[ "$cache" -ge $CACHE_FLOOR ] || die "the page cache would be ${cache} MiB, below ${CACHE_FLOOR} MiB: lower the heap or raise the memory limit"
+if [ "$cache" -lt $CACHE_FLOOR ]; then
+  # A derived cache below the floor is refused; one the operator pinned is theirs (Neo4j sets no minimum).
+  [ -n "$o_cache" ] || die "the page cache would be ${cache} MiB, below ${CACHE_FLOOR} MiB: lower the heap or raise the memory limit"
+  echo "neo4j memory: WARNING the page cache is ${cache} MiB, below the ${CACHE_FLOOR} MiB this wrapper derives as the smallest useful one; it was set by NEO4J_server_memory_pagecache_size" >&2
+fi
 initial=${o_initial:-$heap}
 [ "$initial" -le "$heap" ] || die "the initial heap (${initial} MiB) is above the maximum heap (${heap} MiB)"
 tx_pool=$((heap * TX_PERCENT / 100))
-if [ $((heap + cache + reserve + direct)) -gt "$limit" ]; then
+if [ "$KNOWN" = 1 ] && [ $((heap + cache + reserve + direct)) -gt "$limit" ]; then
   echo "neo4j memory: WARNING heap ${heap} + page cache ${cache} + native ${reserve} + direct ${direct} MiB exceed the ${limit} MiB limit: the container can be killed for memory" >&2
 fi
 
@@ -266,12 +293,13 @@ unset NEO4J_dbms_memory_heap_initial__size NEO4J_dbms_memory_heap_max__size NEO4
 jvm_additional=${NEO4J_server_jvm_additional:-}
 jvm_flags=
 add_flag() { # add_flag FLAG: append it unless the operator's value has it
-  case " $jvm_additional " in *"$2"*) return ;; esac
+  # present only as a whole option (a word that starts with it), not as text inside another option's value
+  case " $jvm_additional " in *" $2"*|*" server.jvm.additional=$2"*|*" ${3:-$2}"*|*" server.jvm.additional=${3:-$2}"*) return ;; esac
   jvm_flags="$jvm_flags $1"
   if [ -n "$jvm_additional" ]; then jvm_additional="$jvm_additional$NL""server.jvm.additional=$1"; else jvm_additional=$1; fi
 }
 add_flag "-XX:MaxDirectMemorySize=${direct}m" "-XX:MaxDirectMemorySize="
-add_flag "-XX:+ExitOnOutOfMemoryError" "ExitOnOutOfMemoryError"
+add_flag "-XX:+ExitOnOutOfMemoryError" "-XX:+ExitOnOutOfMemoryError" "-XX:-ExitOnOutOfMemoryError"
 add_flag "-XX:ReservedCodeCacheSize=${CODE_CACHE}m" "-XX:ReservedCodeCacheSize="
 add_flag "-XX:MaxMetaspaceSize=${METASPACE}m" "-XX:MaxMetaspaceSize="
 add_flag "-XX:ParallelGCThreads=${par}" "-XX:ParallelGCThreads="
@@ -281,6 +309,8 @@ java_opts=${jvm_flags# }
 
 # The transaction pool is derived too, unless the operator set it (NEO4J_dbms_memory_transaction_total_max).
 [ -z "${NEO4J_dbms_memory_transaction_total_max:-}" ] || tx_pool=$(size_mib "$NEO4J_dbms_memory_transaction_total_max" zero_ok)
+# Neo4j 5.26 accepts 0 (no limit) or at least 10 MiB for the global pool, and refuses to start otherwise (a pinned heap can derive less).
+[ "$tx_pool" -eq 0 ] || [ "$tx_pool" -ge $TX_POOL_MIN ] || die "the transaction pool is ${tx_pool} MiB: Neo4j needs 0 (no limit) or at least ${TX_POOL_MIN} MiB"
 
 # One statement may take at most this much of the pool, so a heavy one is refused (MemoryLimitExceeded) while the rest of the
 # pool, and the server, keep working: with -XX:+ExitOnOutOfMemoryError a heap OOM would restart the store for everyone.
@@ -290,7 +320,7 @@ export NEO4J_server_memory_heap_initial__size="${initial}m" NEO4J_server_memory_
   NEO4J_server_memory_pagecache_size="${cache}m" NEO4J_dbms_memory_transaction_total_max="${tx_pool}m" \
   NEO4J_db_memory_transaction_max="${tx_cap}m" NEO4J_server_jvm_additional="$jvm_additional"
 
-echo "neo4j memory: limit ${limit}m -> heap ${initial}m..${heap}m, page cache ${cache}m, direct ${direct}m, transactions ${tx_pool}m (${tx_cap}m each)" >&2
+echo "neo4j memory: $([ "$KNOWN" = 1 ] && echo limit || echo "host memory (container limit unknown)") ${limit}m -> heap ${initial}m..${heap}m, page cache ${cache}m, direct ${direct}m, transactions ${tx_pool}m (${tx_cap}m each)" >&2
 if [ "${PIPESHUB_NEO4J_MEMORY_DRY_RUN:-}" = 1 ]; then
   printf 'limit=%s\ncpus=%s\ngc_threads=%s\nreserve=%s\ndirect=%s\nheap_initial=%s\nheap_max=%s\npage_cache=%s\ntx_pool=%s\ntx_cap=%s\njvm_flags=%s\nl_min=%s\n' \
     "$limit" "$cpus" "$par" "$reserve" "$direct" "$initial" "$heap" "$cache" "$tx_pool" "$tx_cap" "$java_opts" "$l_min"

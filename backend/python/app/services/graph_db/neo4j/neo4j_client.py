@@ -129,7 +129,7 @@ def _memory_limit_error(operation: str, size: int) -> GraphMemoryLimitError:
     so a caller that logs and goes on cannot hide it."""
     message = (
         f"{operation} of {size:,} rows exceeded the graph server's transaction memory pool; "
-        "it was rolled back and is not retried. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) "
+        "it was rolled back and is not retried. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max "
         "or write fewer rows at once"
     )
     return GraphMemoryLimitError(message, operation=operation, size=size)

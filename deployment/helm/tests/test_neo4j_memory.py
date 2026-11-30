@@ -116,11 +116,16 @@ class Neo4jMemory(unittest.TestCase):
         self.assertEqual(in_chart, int(re.search(r"^l_min=(\d+)", out, re.M).group(1)))
 
     def test_cap_pool_and_direct_memory_values_are_checked_at_render_time(self) -> None:
-        for name, value in (("NEO4J_db_memory_transaction_max", "lots"), ("NEO4J_dbms_memory_transaction_total_max", "3e9"),
-                            ("NEO4J_server_jvm_additional", "-XX:MaxDirectMemorySize=lots")):
+        for name, value in (("NEO4J_db_memory_transaction_max", "lots"), ("NEO4J_dbms_memory_transaction_total_max", "3e9")):
             proc = render("--set-string", f"neo4j.env.{name}={value}")
             self.assertNotEqual(proc.returncode, 0, name)
             self.assertIn("is not a size Neo4j accepts", proc.stderr, name)
+        for value in ("-XX:MaxDirectMemorySize=lots", "-XX:MaxDirectMemorySize=1.5g", "-XX:MaxDirectMemorySize=2GiB"):
+            proc = render("--set-string", f"neo4j.env.NEO4J_server_jvm_additional={value}")
+            self.assertNotEqual(proc.returncode, 0, value)
+            self.assertIn("is not a size", proc.stderr, value)
+        # a property whose VALUE mentions a heap flag is not a heap flag
+        self.assertEqual(render("--set-string", "neo4j.env.NEO4J_server_jvm_additional=-Dlabel=-Xmx1g").returncode, 0)
         for name, value in (("NEO4J_db_memory_transaction_max", "200m"), ("NEO4J_server_jvm_additional", "-Dx=y -XX:MaxDirectMemorySize=256m"),
                             ("NEO4J_db_memory_transaction_max", "0"), ("NEO4J_dbms_memory_transaction_total_max", "1.5g")):
             self.assertEqual(render("--set-string", f"neo4j.env.{name}={value}").returncode, 0, name)

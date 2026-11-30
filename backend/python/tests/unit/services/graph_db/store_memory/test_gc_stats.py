@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from typing import Any
 
 CI = next(p for p in Path(__file__).resolve().parents if (p / "deployment/neo4j/ci/gc_stats.py").exists()) / "deployment/neo4j/ci"
 _spec = importlib.util.spec_from_file_location("gc_stats", CI / "gc_stats.py")
@@ -136,3 +137,34 @@ def test_a_missing_gc_reading_fails_the_step_instead_of_reading_as_zero() -> Non
     out, _ = _run_telemetry("2.5", "110.0", gct0="1.5", up0="100.0")
     assert "fail=0 gcpm=100" in out, out
     assert "no GC telemetry" in _run_telemetry("2.5", "110.0", gct0="", up0="100.0")[0]
+
+
+def _replay_module() -> Any:  # noqa: ANN401
+    spec = importlib.util.spec_from_file_location("replay_vocabulary", CI / "replay-vocabulary.py")
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules["replay_vocabulary"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def test_a_replay_that_loses_its_connection_fails_instead_of_measuring_a_smaller_vocabulary() -> None:
+    from neo4j.exceptions import CypherSyntaxError, ServiceUnavailable, SessionExpired
+
+    class Session:
+        def __init__(self, outcomes: list[Exception | None]) -> None:
+            self.outcomes = outcomes
+
+        def run(self, text: str) -> "Session":
+            outcome = self.outcomes.pop(0)
+            if outcome is not None:
+                raise outcome
+            return self
+
+        def consume(self) -> None:
+            return None
+
+    replay = _replay_module().replay
+    refused, lost = replay(Session([None, CypherSyntaxError("needs a parameter"), None]), ["a", "b", "c"])
+    assert (refused, lost) == (1, [])  # an answer about the text is a refusal and the text still reached the planner
+    refused, lost = replay(Session([None, ServiceUnavailable("gone"), SessionExpired("expired")]), ["a", "b", "c"])
+    assert refused == 0 and len(lost) == 2 and "'b'" in lost[0]

@@ -17,6 +17,7 @@ from tests.support.store_memory.budget import (
     Overrides,
     derive,
 )
+from tests.support.store_memory.container import cpus as probe_cpus
 from tests.support.store_memory.container import probe
 
 WRAPPER = next(p for p in Path(__file__).resolve().parents if (p / "deployment/docker-compose/neo4j/memory-entrypoint.sh").exists()) / "deployment/docker-compose/neo4j/memory-entrypoint.sh"
@@ -172,14 +173,15 @@ def overrides_from(env: dict[str, str]) -> Overrides:
         return None
 
     direct = code = meta = par = conc = comp = None
-    for token in env.get("NEO4J_server_jvm_additional", "").split():
+    for word in env.get("NEO4J_server_jvm_additional", "").split():
+        token = word.removeprefix("server.jvm.additional=")
         value = token.split("=", 1)[1] if "=" in token else ""
         if token.startswith("-XX:MaxDirectMemorySize="):
-            direct = b.parse_size_mib(value)
+            direct = b.parse_jvm_size_mib(value)
         elif token.startswith("-XX:ReservedCodeCacheSize="):
-            code = b.parse_size_mib(value)
+            code = b.parse_jvm_size_mib(value)
         elif token.startswith("-XX:MaxMetaspaceSize="):
-            meta = b.parse_size_mib(value)
+            meta = b.parse_jvm_size_mib(value)
         elif token.startswith("-XX:ParallelGCThreads="):
             par = int(value)
         elif token.startswith("-XX:ConcGCThreads="):
@@ -201,8 +203,11 @@ def assert_same(root: Path, env: dict[str, str], note: str) -> None:
     """The wrapper and the typed reference either both refuse or both derive the same sizes."""
     proc = run_wrapper(root, env)
     try:
-        share = b.parse_share_percent(env["NEO4J_MEMORY_SHARE"]) if env.get("NEO4J_MEMORY_SHARE") else b.DEFAULT_MEMORY_SHARE_PERCENT
-        want = derive(probe(root, env, root / "meminfo", root / "proc_cgroup"), overrides_from(env), share_percent=share)
+        memory = probe(root, env, root / "meminfo", root / "proc_cgroup")
+        # The host share is read only for a container with no limit outside Kubernetes: a finite limit ignores a bad share.
+        uses_share = memory.determined and memory.limit_bytes is None and not memory.kubernetes
+        share = b.parse_share_percent(env["NEO4J_MEMORY_SHARE"]) if uses_share and env.get("NEO4J_MEMORY_SHARE") else b.DEFAULT_MEMORY_SHARE_PERCENT
+        want = derive(memory, overrides_from(env), share_percent=share)
     except BudgetError:
         assert proc.returncode == 1 and not proc.stdout, f"{note}: the wrapper accepted what the reference refuses: {proc.stdout!r}"
         return
@@ -335,7 +340,7 @@ def test_the_native_reserve_follows_the_cpus_the_container_may_use(tmp_path: Pat
     root = cpu_root(tmp_path, cpu_max)
     got = settings_of(run_wrapper(root, {"PIPESHUB_NPROC": str(nproc)}))
     quota = None if cpu_max is None or cpu_max.startswith("max") else -(-int(cpu_max.split()[0]) // 100000)
-    from tests.support.store_memory.container import cpus as probe_cpus
+
 
     cpus = probe_cpus(root, root / "proc_cgroup", nproc)
     assert cpus == max(1, min(nproc, quota or nproc))
@@ -363,7 +368,7 @@ def test_every_native_term_is_held_by_a_jvm_flag() -> None:
 def test_cpu_quota_in_the_hosts_namespace_takes_the_smallest_of_the_chain(tmp_path: Path) -> None:
     root = write(tmp_path, {"cgroup.controllers": "cpu memory\n", "a/memory.max": str(8192 * MIB) + "\n", "a/cpu.max": "400000 100000\n",
                             "a/b/memory.max": str(8192 * MIB) + "\n", "a/b/cpu.max": "200000 100000\n", "proc_cgroup": "0::/a/b\n"})
-    from tests.support.store_memory.container import cpus as probe_cpus
+
 
     assert probe_cpus(root, root / "proc_cgroup", 64) == 2
     assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "2"
@@ -371,7 +376,7 @@ def test_cpu_quota_in_the_hosts_namespace_takes_the_smallest_of_the_chain(tmp_pa
 
 def test_cpu_quota_v1(tmp_path: Path) -> None:
     root = write(tmp_path, {"memory/memory.limit_in_bytes": str(8192 * MIB) + "\n", "cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"})
-    from tests.support.store_memory.container import cpus as probe_cpus
+
 
     assert probe_cpus(root, root / "proc_cgroup", 64) == 3
     assert settings_of(run_wrapper(root, {"PIPESHUB_NPROC": "64"}))["cpus"] == "3"
@@ -543,3 +548,93 @@ def test_a_process_in_a_child_group_is_held_by_the_childs_limit(tmp_path: Path) 
     assert settings_of(run_wrapper(at_root))["limit"] == "6144" == str(reference(at_root).limit)
     unresolved = write(tmp_path / "d", {"memory.max": str(6144 * MIB), "proc_cgroup": "0::/nowhere\n"})  # a path that does not resolve: the mount root stands
     assert settings_of(run_wrapper(unresolved))["limit"] == "6144" == str(reference(unresolved).limit)
+
+
+@pytest.mark.parametrize("share", ["1.001", "1.5", "2", "1.", "-1", "0", "0.0", "abc"])
+def test_a_host_share_above_one_is_refused_before_rounding(tmp_path: Path, share: str) -> None:
+    root = write(tmp_path, {"memory.max": "max"})
+    proc = run_wrapper(root, {"NEO4J_MEMORY_SHARE": share})
+    assert proc.returncode == 1 and "NEO4J_MEMORY_SHARE" in proc.stderr, share
+    with pytest.raises(BudgetError):
+        b.parse_share_percent(share)
+    for fine, percent in (("1", 100), ("1.0", 100), ("0.5", 50), (".25", 25)):
+        assert b.parse_share_percent(fine) == percent
+        assert run_wrapper(root, {"NEO4J_MEMORY_SHARE": fine}).returncode == 0, fine
+
+
+def test_a_share_is_ignored_when_the_container_has_a_limit(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    assert_same(root, {"NEO4J_MEMORY_SHARE": "2"}, "finite limit, share 2")
+    assert run_wrapper(root, {"NEO4J_MEMORY_SHARE": "2"}).returncode == 0
+
+
+@pytest.mark.parametrize("pool", ["5m", "9m", "1m"])
+def test_a_global_transaction_pool_below_ten_mib_is_refused_but_zero_is_not(tmp_path: Path, pool: str) -> None:
+    """Neo4j 5.26 refuses a nonzero dbms.memory.transaction.total.max below 10 MiB at start."""
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    assert_same(root, {"NEO4J_dbms_memory_transaction_total_max": pool}, pool)
+    assert run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": pool}).returncode == 1
+    assert run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": "10m"}).returncode == 0
+    assert run_wrapper(root, {"NEO4J_dbms_memory_transaction_total_max": "0"}).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["-XX:MaxDirectMemorySize=1.5g", "-XX:ReservedCodeCacheSize=192.5m", "-XX:MaxMetaspaceSize=0.5g", "-XX:MaxDirectMemorySize=1GiB", "-XX:MaxDirectMemorySize=2gb"],
+)
+def test_a_jvm_size_is_in_the_jvms_syntax_not_neo4js(tmp_path: Path, flag: str) -> None:
+    """The flag is forwarded unchanged and HotSpot reads whole numbers with k, m or g: budgeting 1.5g as 1536 MiB would then stop the JVM."""
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    assert_same(root, {"NEO4J_server_jvm_additional": flag}, flag)
+    assert run_wrapper(root, {"NEO4J_server_jvm_additional": flag}).returncode == 1
+    assert run_wrapper(root, {"NEO4J_server_jvm_additional": "-XX:MaxDirectMemorySize=256m"}).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "starts"),
+    [
+        ("-Dlabel=-Xmx1g", True),  # a property whose VALUE looks like a heap flag
+        ("-Dnote=-XX:MaxDirectMemorySize=2g", True),
+        ("-Xmx1g", False),
+        ("server.jvm.additional=-Xmx1g", False),
+        ("-XX:MaxRAMPercentage=50", False),
+    ],
+)
+def test_jvm_options_are_matched_by_their_start(tmp_path: Path, extra: str, starts: bool) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    proc = run_wrapper(root, {"NEO4J_server_jvm_additional": extra})
+    assert (proc.returncode == 0) is starts, proc.stderr
+    if starts:
+        # the derived direct-memory flag is still added: the property did not set it
+        assert "-XX:MaxDirectMemorySize=307m" in settings_of(proc)["jvm_flags"]
+
+
+def test_a_pinned_page_cache_below_the_floor_warns(tmp_path: Path) -> None:
+    root = write(tmp_path, {"memory.max": str(6144 * MIB)})
+    proc = run_wrapper(root, {"NEO4J_server_memory_pagecache_size": "32m"})
+    assert proc.returncode == 0 and "WARNING" in proc.stderr and settings_of(proc)["page_cache"] == "32"
+    assert_same(root, {"NEO4J_server_memory_pagecache_size": "32m"}, "pinned small cache")
+    assert run_wrapper(root, {"NEO4J_server_memory_heap_max__size": "6000m"}).returncode == 1  # a derived cache below the floor is still refused
+
+
+def test_a_child_groups_cpu_quota_counts_in_both_cgroup_versions(tmp_path: Path) -> None:
+    v2 = write(tmp_path, {"memory.max": str(6144 * MIB), "cpu.max": "max 100000", "app/cpu.max": "200000 100000", "proc_cgroup": "0::/app\n"})
+    assert settings_of(run_wrapper(v2, {"PIPESHUB_NPROC": "8"}))["cpus"] == "2" == str(probe_cpus(v2, v2 / "proc_cgroup", 8))
+    v1 = write(tmp_path / "v1", {"memory/memory.limit_in_bytes": str(6144 * MIB), "cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000",
+                                 "cpu/docker/abc/cpu.cfs_quota_us": "200000", "cpu/docker/abc/cpu.cfs_period_us": "100000",
+                                 "proc_cgroup": "4:cpu,cpuacct:/docker/abc\n3:memory:/docker/abc\n"})
+    assert settings_of(run_wrapper(v1, {"PIPESHUB_NPROC": "8"}))["cpus"] == "2" == str(probe_cpus(v1, v1 / "proc_cgroup", 8))
+    root_only = write(tmp_path / "r", {"memory.max": str(6144 * MIB), "cpu.max": "300000 100000", "proc_cgroup": "0::/\n"})
+    assert settings_of(run_wrapper(root_only, {"PIPESHUB_NPROC": "8"}))["cpus"] == "3" == str(probe_cpus(root_only, root_only / "proc_cgroup", 8))
+
+
+def test_the_reference_probe_does_not_trust_an_ancestor_when_the_leaf_limit_is_unreadable(tmp_path: Path) -> None:
+    """A leaf memory.max that exists but cannot be read is an unknown limit, whatever the parent says."""
+    root = tmp_path / "cg"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "cgroup.controllers").write_text("memory\n")
+    (root / "a" / "memory.max").write_text("max\n")  # an ancestor that says "no limit"
+    (root / "a" / "b" / "memory.max").mkdir()  # the leaf's limit exists but cannot be read
+    (root / "proc_cgroup").write_text("0::/a/b\n")
+    (root / "meminfo").write_text("MemTotal:       33554432 kB\n")
+    assert probe(root, {}, root / "meminfo", root / "proc_cgroup").determined is False
