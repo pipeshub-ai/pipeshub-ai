@@ -17,6 +17,8 @@ import { hashOpaqueToken } from '../../../../src/libs/repositories/oauth-token/t
 import { ASSERTION_TYP } from '../../../../src/modules/oauth_provider/constants/agent-auth.constants';
 import { InvalidGrantError } from '../../../../src/libs/errors/oauth.errors';
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger';
+import { getCurrentOrgId, runWithOrgContext, makeOrgContext } from '../../../../src/libs/context/orgContext';
+import { setIdentityLookup } from '../../../../src/libs/repositories/identity-lookup';
 
 const ISSUER = 'https://pipeshub.test';
 const SECRET = 'test-secret-key-for-signing-tokens-at-least-32-bytes';
@@ -643,7 +645,7 @@ describe('AgentRegistrationService', () => {
 
     it('refuses a wrong typ, a wrong aud, a wrong iss, a bad signature and an expired one', async () => {
       await consumed();
-      expect(tokens.verifyAgentAssertion(forge({}))).to.match(/^reg_/); // the forgery is good but for the one defect each case adds
+      expect(tokens.verifyAgentAssertion(forge({})).registrationId).to.match(/^reg_/); // the forgery is good but for the one defect each case adds
       await expectFail(
         service.jwtBearerGrant(forge({}, { typ: 'JWT' })),
         'invalid_grant',
@@ -688,11 +690,11 @@ describe('AgentRegistrationService', () => {
 
     it('refuses an unclaimed registration and an unknown one', async () => {
       const r = await register();
-      const { assertion } = tokens.signAgentAssertion(r.registration_id);
+      const { assertion } = tokens.signAgentAssertion(r.registration_id, USER.orgId);
       await expectFail(service.jwtBearerGrant(assertion), 'invalid_grant');
       await expectFail(
         service.jwtBearerGrant(
-          tokens.signAgentAssertion('reg_' + 'f'.repeat(24)).assertion,
+          tokens.signAgentAssertion('reg_' + 'f'.repeat(24), USER.orgId).assertion,
         ),
         'invalid_grant',
       );
@@ -814,6 +816,105 @@ describe('AgentRegistrationService', () => {
       await service.revokeForUser(id, USER);
       expect([...repo.rows.values()][0]!.status).to.equal('revoked');
       expect(logger.info.lastCall.args).to.deep.equal(['registration.revoked', { registration_id: id, user_id: USER.userId }]);
+    });
+  });
+
+  // PostgreSQL stores a registration in one org: every call that has no session runs as the org that holds it, found from the
+  // claim token or named by a token this service signed; the claim page brings the registration into the signed-in person's org.
+  describe('on PostgreSQL, the org each call runs as', () => {
+    const HOME = USER.orgId; // the person took the registration into their org, so it is the org that holds it
+    let saved: string | undefined;
+    let seen: Array<[string, string | undefined]>;
+    let lookup: { resolveAgentClaimOrg: sinon.SinonStub; adoptAgentClaim: sinon.SinonStub; resolveToken: sinon.SinonStub };
+    const asUser = <T>(fn: () => Promise<T>) =>
+      runWithOrgContext(makeOrgContext({ orgId: USER.orgId, userId: USER.userId, kind: 'user', source: 'test' }), fn);
+
+    beforeEach(() => {
+      saved = process.env.DOC_STORE;
+      process.env.DOC_STORE = 'postgres';
+      seen = [];
+      for (const m of ['findAgentRegistrationById', 'findAgentRegistrationByClaimHash', 'startAgentClaimAttempt', 'recordAgentPoll',
+        'consumeAgentRegistration', 'revokeAgentRegistration', 'revokeAccessByHash'] as const) {
+        const real = (repo as any)[m].bind(repo);
+        (repo as any)[m] = (...a: unknown[]) => {
+          seen.push([m, getCurrentOrgId()]);
+          return real(...a);
+        };
+      }
+      lookup = {
+        resolveAgentClaimOrg: sinon.stub().resolves(HOME),
+        adoptAgentClaim: sinon.stub().resolves(),
+        resolveToken: sinon.stub().callsFake(async () => ({ _id: 't', orgId: HOME, clientId: 'pipeshub-agent', scopes: ['org:read'] })),
+      };
+      setIdentityLookup(lookup as any);
+    });
+    afterEach(() => {
+      if (saved === undefined) delete process.env.DOC_STORE;
+      else process.env.DOC_STORE = saved;
+      setIdentityLookup();
+    });
+    const orgsOf = (m: string) => seen.filter(([n]) => n === m).map(([, o]) => o);
+
+    it('the claim page brings the registration of its link, for the signed-in email, into the person’s org first', async () => {
+      const r = await register();
+      const token = attemptToken(r.claim.verification_uri);
+      await asUser(() => service.getClaimContext(token, USER));
+      expect(lookup.adoptAgentClaim.calledOnceWithExactly(token, USER.email)).to.equal(true);
+    });
+
+    it('a claim, its polls and its grant run as the org that holds the claim token; the assertion names that org', async () => {
+      const r = await claimed();
+      await service.startClaim(r.claim_token, 'ada@example.com').catch(() => undefined);
+      const out = await service.claimGrant(r.claim_token);
+      expect(lookup.resolveAgentClaimOrg.alwaysCalledWithExactly(r.claim_token)).to.equal(true);
+      expect(orgsOf('findAgentRegistrationByClaimHash')).to.deep.equal([HOME, HOME]);
+      expect(orgsOf('consumeAgentRegistration')).to.deep.equal([HOME]);
+      expect(tokens.verifyAgentAssertion(out.identity_assertion!)).to.deep.equal({ registrationId: r.registration_id, orgId: USER.orgId });
+    });
+
+    it('a claim token no org holds runs as before and is refused', async () => {
+      lookup.resolveAgentClaimOrg.resolves(null);
+      await expectFail(service.claimGrant('clm_unknown'), 'expired_token');
+      expect(orgsOf('findAgentRegistrationByClaimHash')).to.deep.equal([undefined]);
+    });
+
+    it('jwt-bearer reads the registration as the org its assertion names', async () => {
+      const r = await claimed();
+      const out = await service.claimGrant(r.claim_token);
+      seen = [];
+      await service.jwtBearerGrant(out.identity_assertion!);
+      expect(orgsOf('findAgentRegistrationById')).to.deep.equal([USER.orgId]);
+    });
+
+    it('revocation with no session runs as the org the assertion or the access token names', async () => {
+      const r = await claimed();
+      const out = await service.claimGrant(r.claim_token);
+      const access = jwt.sign(
+        { iss: ISSUER, scope: 'org:read', client_id: 'pipeshub-agent', agent_registration_id: r.registration_id, orgId: HOME },
+        SECRET,
+        { algorithm: 'HS256', expiresIn: 60 },
+      );
+      seen = [];
+      expect(await tokens.revokeAgentToken(access)).to.equal(true);
+      expect(orgsOf('revokeAccessByHash')).to.deep.equal([HOME]);
+      expect(orgsOf('revokeAgentRegistration')).to.deep.equal([HOME]);
+      seen = [];
+      expect(await tokens.revokeAgentToken(out.identity_assertion!)).to.equal(true);
+      expect(orgsOf('revokeAgentRegistration')).to.deep.equal([USER.orgId]);
+    });
+
+    it('a bearer check reads the registration as the org that holds the access token', async () => {
+      const r = await claimed();
+      await service.claimGrant(r.claim_token);
+      const access = jwt.sign(
+        { iss: ISSUER, scope: 'org:read', client_id: 'pipeshub-agent', agent_registration_id: r.registration_id, userId: USER.userId, orgId: USER.orgId },
+        SECRET,
+        { algorithm: 'HS256', expiresIn: 60 },
+      );
+      seen = [];
+      sinon.stub(tokens as any, 'touchLastUsed').resolves();
+      await tokens.verifyAccessToken(access);
+      expect(orgsOf('findAgentRegistrationById')).to.deep.equal([HOME]);
     });
   });
 });
