@@ -256,3 +256,14 @@ async def test_a_connector_of_no_org_is_read_with_the_org_in_the_seek_and_its_ot
         )
     counting = {c.args[1]: c.kwargs["count_foreign"] for c in graph.get_waiting_record_page.await_args_list}
     assert counting == {"legacy": False, "own": True}
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_refuses_the_cross_org_app_scan_has_no_unowned_connector_and_is_not_an_error() -> None:
+    from app.core.org_context import SystemContextNotAllowed
+    from app.indexing_main import unowned_connector_ids
+
+    graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[])
+    graph.get_documents_paginated = AsyncMock(side_effect=SystemContextNotAllowed("refused"))
+    assert await unowned_connector_ids(graph, [], 100) == []

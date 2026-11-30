@@ -1946,14 +1946,17 @@ async def unowned_connector_ids(graph_provider: IGraphDBProvider, org_ids: Seque
             owned.update(await org_connector_ids(graph_provider, org_id, page_size))
     every: set[str] = set()
     after_key = ""
-    with system("recovery_apps"):
-        while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
-            )
-            every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
-            if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
-                break
+    try:
+        with system("recovery_apps"):
+            while True:
+                page = await graph_provider.get_documents_paginated(
+                    CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
+                )
+                every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+                if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+                    break
+    except SystemContextNotAllowed:
+        return []      # a store that refuses the cross-org scan (PostgreSQL) has no app that belongs to no org
     return sorted(every - owned)
 
 
