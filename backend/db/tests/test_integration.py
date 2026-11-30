@@ -1107,6 +1107,8 @@ KV_MATRIX = [
     *[("indexing", k, True, True) for k in ("/migrations/pdf_page_limit_audit", "/migrations/pdf_page_limit_audit_cursor",
                                             "/migrations/pdf_page_limit_audit_reruns")],      # the PDF page limit audit (platform_0013)
     ("kv", "/migrations/pdf_page_limit_audit", False, False), ("query", "/migrations/pdf_page_limit_audit", True, False),
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaim", True, True),         # the autotuner's rebuild claim (platform_0016)
+    ("indexing", "/services/vectorStorage/autotune/rebuildClaimx", False, False), ("kv", "/services/vectorStorage/autotune/rebuildClaim", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
@@ -1136,7 +1138,7 @@ KV_MATRIX = [
                                                                  "/services/agentHarness/workerCredential", "/services/agentHarness/roleCredentials/scrape",
                                                                  "/services/agentHarness/components/egressProxy", "/services/agentHarness/approvals",
                                                                  "/services/controlPlane/credentials/o1/i1/u1", "/services/controlPlane/bindings/o1/b1")],
-    # the record index (platform_0016): the catalog is written by connectors and read by query and indexing; the backfill
+    # the record index (platform_0017): the catalog is written by connectors and read by query and indexing; the backfill
     # checkpoints are indexing's; kv touches neither
     ("connectors", "/services/recordIndex/catalog/o1/jira-1", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1", True, False),
     ("indexing", "/services/recordIndex/catalog/o1/jira-1", True, False), ("indexing", "/services/recordIndex/backfill/o1/jira-1", True, True),
@@ -1431,11 +1433,11 @@ def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_opera
     assert r.returncode == 0 and mode() is False and "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
 
 
-def test_platform_0016_downgrades_to_the_matrix_of_platform_0015_and_upgrades_again(kv_db):
+def test_platform_0017_downgrades_to_the_matrix_of_platform_0016_and_upgrades_again(kv_db):
     cluster, name = kv_db
     url = cluster.url(name, MIGRATE)
     page, checkpoint = "/services/recordIndex/catalog/o1/jira-1/00000", "/services/recordIndex/backfill/o1/jira-1"
-    assert run_migrate(url, "downgrade", "platform_0015", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    assert run_migrate(url, "downgrade", "platform_0016", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
     with _as(cluster, name, "connectors") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -1443,8 +1445,10 @@ def test_platform_0016_downgrades_to_the_matrix_of_platform_0015_and_upgrades_ag
     with _as(cluster, name, "indexing") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute(UPSERT, (checkpoint,))
-    with _as(cluster, name, "indexing") as c:                                    # platform_0013's PDF audit grant is kept
+    with _as(cluster, name, "indexing") as c:                                    # platform_0013's and platform_0016's grants are kept
         c.execute(UPSERT, ("/migrations/pdf_page_limit_audit",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/vectorStorage/autotune/rebuildClaim",))
         c.rollback()
     _set_mode(cluster, name, False)
     assert run_migrate(url).returncode == 0

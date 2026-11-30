@@ -19,7 +19,6 @@ import pytest
 from app.services.vector_db.models import HybridSearchRequest, VectorPoint
 from tests.integration.vector_db.conftest import make_collection
 from tests.integration.vector_db.helpers import (
-    DIM,
     make_collection_config,
     make_dense,
     point_id,
@@ -77,6 +76,10 @@ class _ContainerFilterTests:
     async def _upsert(self, vector_service, col, points) -> None:
         await vector_service.upsert_points(col, points, **self.upsert_kwargs)
 
+    async def _searchable_after_membership_sync(self, vector_service, col, found) -> set[str]:
+        """What the search finds once the membership sync's payload write is visible. A store that indexes synchronously needs no wait."""
+        return await found()
+
     async def _seeded(self, vector_service, col):
         await vector_service.create_collection(col, make_collection_config())
         await self._upsert(
@@ -120,6 +123,45 @@ class _ContainerFilterTests:
             )
             assert found == {"by-connector", "by-group", "by-direct"}
         finally:
+            await vector_service.delete_collection(col)
+
+    async def test_a_file_listed_in_a_second_group_is_found_by_a_search_scoped_to_it_after_the_membership_sync(self, vector_service) -> None:
+        """The local repository browse migration lists a code file under the root group and has its membership refreshed: the event it
+        sends makes ``sync_vector_membership`` recompute the arrays from the graph and merge them onto the points (a payload write,
+        nothing embedded). Until then a search scoped to the root group does not find the file; after, it does, on every store."""
+        from unittest.mock import AsyncMock
+
+        from app.config.constants.arangodb import CollectionNames
+        from app.core import org_context
+        from app.services.vector_db.collection_locator import StaticCollectionLocator
+        from app.services.vector_db.membership import sync_vector_membership
+
+        col = make_collection(vector_service.get_service_name())
+        graph = AsyncMock()
+        graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
+        graph.get_document = AsyncMock(return_value={"connectorId": "conn-A", "recordGroupId": "rg-repo"})
+        groups = CollectionNames.RECORD_GROUPS.value
+        graph.get_edges_from_node = AsyncMock(return_value=[{"_to": f"{groups}/rg-repo"}, {"_to": f"{groups}/rg-root"}])
+        token = org_context.push(org_context.OrgContext(ORG, None, "job", "job:test", "-"))
+        try:
+            await vector_service.create_collection(col, make_collection_config())
+            await self._upsert(vector_service, col, [
+                _point(_id("listed"), "v-listed", connector_ids=["conn-A"], record_group_ids=["rg-repo"]),
+                _point(_id("other"), "v-other", connector_ids=["conn-A"], record_group_ids=["rg-repo"]),
+            ])
+            flt = await vector_service.filter_collection(must={"orgId": ORG}, should={"recordGroupIds": ["rg-root"]})
+            assert await self._search(vector_service, col, flt) == set(), "the premise: the point is in the repository group alone"
+
+            await sync_vector_membership(vector_service, StaticCollectionLocator([col]), graph, "v-listed", None)
+
+            # only the record whose membership was refreshed; OpenSearch makes a payload write searchable on its next refresh, so poll
+            async def found() -> set[str]:
+                return await self._search(vector_service, col, flt) or set()
+
+            seen = await self._searchable_after_membership_sync(vector_service, col, found)
+            assert seen == {"listed"}
+        finally:
+            org_context.pop(token)
             await vector_service.delete_collection(col)
 
     async def test_each_clause_admits_on_its_own(self, vector_service):
@@ -193,6 +235,12 @@ class TestOpenSearchContainerFilter(_ContainerFilterTests):
     # The index is created with refresh_interval=30s, so a write is not
     # searchable on return unless the caller asks for it.
     upsert_kwargs = {"refresh": True}
+
+    async def _searchable_after_membership_sync(self, vector_service, col, found) -> set[str]:
+        # The membership sync's payload write is searchable on the index's next refresh, which is 30 s away (``refresh_interval``): waiting for
+        # it raced a 30 s poll. The test refreshes the index itself, so the write is visible when it looks.
+        await vector_service.client.indices.refresh(index=col)
+        return await found()
 
     @pytest.fixture
     async def vector_service(self, opensearch_service):

@@ -226,6 +226,17 @@ class IVectorDBService(ABC):
     ) -> None:
         raise NotImplementedError
 
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """Which of ``fields`` (name → the schema ``create_index`` takes) the collection already indexes as asked.
+
+        None when the provider cannot tell, and the caller then creates every field. Creating an index that is
+        there is not free on every store (on Qdrant it is a write that waits behind the optimizer), so a provider
+        that can read its schema answers here. Concrete so a provider that cannot still starts.
+        """
+        return None
+
     # ------------------------------------------------------------------
     # Filter construction
     # ------------------------------------------------------------------

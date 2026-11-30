@@ -67,7 +67,7 @@ Pages a connector's records by key; per page reads record documents, record quer
 deletes those of deleted records. The checkpoint (`/services/recordIndex/backfill/<org>/<connector>`) moves only after the
 index reports both writes `completed`. A checkpoint that cannot be read stops the run instead of starting it over. Run it in
 the indexing service's environment: with key-value access enforced (`PG_KV_ACCESS`, the default) the indexing role reads
-the catalog and reads and writes the checkpoints, and the connectors role writes the catalog (`platform_0016`,
+the catalog and reads and writes the checkpoints, and the connectors role writes the catalog (`platform_0017`,
 `backend/db/README.md`).
 
 It runs only when an operator runs it, on purpose: nothing reads the index yet, so a background build would take CPU,

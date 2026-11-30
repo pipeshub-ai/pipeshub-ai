@@ -6,7 +6,7 @@
 --   /services/recordIndex/backfill/<org>/<connector>  the record index backfill's checkpoint, read and written by the backfill, which
 --       runs in the indexing service's environment (python -m app.scripts.record_index_backfill)
 -- Reads by connectors and query need nothing new: they read every key but the Node API's own. kv neither reads nor writes either.
--- This replaces platform.kv_may with platform_0013's definition (the PDF page limit audit's keys) plus those three grants; nothing else changes.
+-- This replaces platform.kv_may with platform_0016's definition (the autotuner's rebuild claim) plus those three grants; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -47,6 +47,7 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/platform/artifactRollout/membership/') OR pg_catalog.starts_with(p_key, '/services/entityCleanup/')
       OR pg_catalog.starts_with(p_key, '/migrations/class_units_backfill/') OR p_key = '/services/indexing/spendGuard/hmacKey'
       OR pg_catalog.starts_with(p_key, '/migrations/pdf_page_limit_audit')
+      OR p_key = '/services/vectorStorage/autotune/rebuildClaim'
       OR pg_catalog.starts_with(p_key, '/services/recordIndex/backfill/')
       OR (NOT p_write AND (pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR
         p_key IN ('/services/secretKeys', '/services/endpoints', '/services/storage', '/services/arangodb', '/services/kafka', '/services/redis',

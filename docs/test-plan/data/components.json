@@ -695,6 +695,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/session-route-scopes.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing-shadow.test.ts",
@@ -1939,6 +1940,9 @@
       "source": [
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/turn-memories-controller.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts",
         "backend/python/harness_core/memories/**",
@@ -1952,9 +1956,12 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
+        "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*"
       ]
@@ -2640,6 +2647,8 @@
         "backend/python/harness_core/testing/contracts/model_accounts.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/model-prices-release.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/coding-engine-service.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/engine-setup.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/engine-readiness-route.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/coding-engines.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/coding-engines.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/coding-engine-preferences/mongo.ts",
@@ -2672,6 +2681,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/engpick-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/engine-setup*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/coding-engine-preferences*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/coding-engine-preferences-contract.ts",
         "backend/python/tests/unit/harness_core/access/**",
@@ -3644,6 +3654,7 @@
         "backend/python/tests/unit/harness/sandbox_broker/test_sbxleak_docker.py",
         "backend/python/tests/unit/harness/sandbox_broker/sbxleak_inner.py",
         "backend/python/tests/unit/harness_core/test_bindings_scope.py",
+        "backend/python/tests/unit/harness_core/test_clock.py",
         "backend/python/tests/unit/harness_core/test_failpoints.py",
         "backend/python/tests/cohesion/test_c27_one_record_access_fake.py",
         "backend/python/tests/harness_replay/test_world_fixture.py",

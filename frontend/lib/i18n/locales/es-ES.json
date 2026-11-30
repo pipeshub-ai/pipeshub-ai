@@ -75,8 +75,6 @@
       "historyTooLarge": "Esta conversación es demasiado larga para continuar. Inicia un chat nuevo para seguir.",
       "engineUnavailable": "El motor de programación de este agente no puede ejecutarse ahora en esta instalación. Consulta a tu administrador.",
       "engineProfileUntrusted": "El motor de código de este agente no está firmado para este despliegue, así que no puede ejecutarse aquí. Pregunta a tu administrador.",
-      "engineSandboxMissing": "Los motores de código necesitan el complemento de sandbox, que no está instalado en este despliegue. Consulta a tu administrador.",
-      "engineRunsOff": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "configUnavailable": "No se pudo cargar la configuración de tu organización, así que no se inició nada. Vuelve a enviar tu mensaje en un momento.",
       "placement": "Este agente no puede ejecutarse en este servidor para tu organización. Consulta a tu administrador.",
       "accountMissing": "La cuenta de modelo de este agente no está configurada aquí. Pide a tu administrador que configure un modelo para este motor en Modelos de IA y vuelve a enviar.",
@@ -118,7 +116,6 @@
       "sandboxUnavailable": "No había ningún sandbox libre para esta tarea, así que no se hizo nada. Inténtalo de nuevo en unos minutos; si sigue ocurriendo, consulta a tu administrador.",
       "storeUnavailable": "No se pudo acceder al almacenamiento de archivos durante varios minutos, así que esta tarea se detuvo. Inténtalo de nuevo en unos minutos; si sigue ocurriendo, consulta a tu administrador.",
       "eventFlood": "El motor de programación envió muchas más actualizaciones de las que admite una tarea, así que se detuvo. Envía tu mensaje de nuevo; si sigue ocurriendo, consulta a tu administrador.",
-      "gvisorUnavailable": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor. Pide a tu administrador que lo instale — guía de instalación: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
       "engineToolsUnreachable": "El motor de código no pudo conectar con las herramientas de PipesHub, así que esta tarea se detuvo antes de terminar. Vuelve a enviar tu mensaje; si sigue ocurriendo, consulta a tu administrador.",
       "egressVolumeExceeded": "Esta tarea transfirió más datos de los que una tarea puede transferir en este servidor, así que se detuvo. Pide una tarea más pequeña o pregunta a tu administrador por el límite.",
       "secretBlocked": "PipesHub bloqueó una solicitud de esta tarea porque parecía contener un secreto (una clave de API o un token de acceso), así que la tarea se detuvo. Quita el secreto de tu mensaje o tus archivos y vuelve a enviarlo.",
@@ -132,7 +129,8 @@
       "operatorStoppedEgress": "Tu administrador ha desactivado el acceso a internet de los entornos aislados de código, así que esta tarea se ha detenido. Vuelve a enviar tu mensaje; el asistente responderá sin el motor de código.",
       "imageUntrusted": "La imagen de sandbox de este agente no está firmada con una clave en la que confíe este servidor, así que no se inició nada. Consulta con tu administrador.",
       "outOfMemory": "Esta tarea se quedó sin memoria y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
-      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código."
+      "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
+      "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA."
     },
     "toolFailure": {
       "unavailable": "No se pudo conectar con {{tool}}.",
@@ -2972,7 +2970,8 @@
         "aiAccounts": "Cuentas de IA",
         "schedules": "Programaciones",
         "memories": "Recuerdos",
-        "aiSettings": "Ajustes de IA"
+        "aiSettings": "Ajustes de IA",
+        "agentActivity": "Actividad de agentes"
       }
     },
     "actions": {
@@ -6120,6 +6119,29 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
+    },
+    "agentActivity": {
+      "title": "Actividad de agentes",
+      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
+      "filterKind": "Tipo de token",
+      "filterStatus": "Estado",
+      "allKinds": "Todos los tipos de token",
+      "allStatuses": "Todos los estados",
+      "kindPat": "Token de acceso personal",
+      "kindOauth": "Aplicación OAuth",
+      "kindDelegated": "Token de servicio",
+      "columnUser": "Usuario",
+      "columnToken": "Token",
+      "columnRequest": "Solicitud",
+      "columnStatus": "Estado",
+      "columnTime": "Hora",
+      "scopeDenied": "Falta un ámbito",
+      "rolledUp": "{{calls}} llamadas",
+      "loadMore": "Cargar más",
+      "retry": "Reintentar",
+      "loadError": "No se pudo cargar la actividad de agentes.",
+      "emptyTitle": "Aún no hay llamadas",
+      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
@@ -6151,7 +6173,7 @@
     "createdBy": "Creado por",
     "agentNamePlaceholder": "p. ej. Bot de soporte, Asistente de investigación",
     "serviceAgentBadge": "Agente de servicio",
-    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de quien lo creó, por lo que todos los que lo usan ven resultados de lo que esa persona puede leer.",
+    "serviceAgentBadgeTooltip": "Este agente de servicio usa sus propias credenciales de conjunto de herramientas. Busca en el conocimiento con el acceso de la cuenta de servicio a la que está vinculado, o con el de quien lo creó si no está vinculado, por lo que todos los que lo usan ven los mismos resultados.",
     "convertToServiceAgentTooltip": "Permanente: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con el acceso de quien lo creó. No se puede deshacer.",
     "convertToServiceAgentTooltipNewAgent": "Crea este agente como agente de servicio: conjuntos de herramientas a nivel de agente, compartido con toda la organización y búsqueda de conocimiento con tu acceso.",
     "convertToServiceAgentTooltipNoOrg": "Permanente: conjuntos de herramientas a nivel de agente y búsqueda de conocimiento con el acceso de quien lo creó. Use el botón Compartir para controlar quién puede acceder. No se puede deshacer.",
@@ -6304,6 +6326,8 @@
     "notAuthenticatedReason": "no autenticado",
     "manageAgentCredentialsTooltip": "Administrar credenciales del agente para este conjunto de herramientas",
     "setAgentCredentialsTooltip": "Establecer credenciales del agente para este conjunto de herramientas",
+    "setAgentMcpCredentialsTooltip": "Establecer credenciales del agente para este servidor MCP",
+    "manageAgentMcpCredentialsTooltip": "Administrar credenciales del agente para este servidor MCP",
     "notConfiguredTooltip": "No configurado (solo listado del registro)",
     "configureToolsetTooltip": "Configurar conjunto de herramientas",
     "authenticateToolsetTooltip": "Autenticar este conjunto de herramientas",
@@ -7946,8 +7970,7 @@
       },
       "notInstalledHow": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. No es un ajuste: quien administra tu servidor de PipesHub lo instala con {{command}} y después se puede elegir aquí.",
       "notInstalledClaudeCode": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. Necesita Claude Code {{version}}, compilado a partir de tu propio binario de claude: consulta {{command}}.",
-      "runsOffAdmin": "Los motores de código están desactivados en este servidor. Define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
-      "runsOffMember": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
+      "runsOffAdmin": "Los motores de código están desactivados en este servidor. En Docker Compose, ejecuta ./install.sh --enable-engines. Si no, define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
       "isolation": {
         "required": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor —",
         "guide": "guía de instalación",
@@ -7955,7 +7978,66 @@
         "noSyscallFilter": "Los motores de código se ejecutan en gVisor sin su propio filtro de llamadas al sistema: una capa de defensa menos.",
         "syscallFilterGuide": "cómo activarlo"
       },
-      "orgDescription": "El motor al que los chats en modo Agente pasan el trabajo con código y archivos cuando una persona no ha elegido otro."
+      "orgDescription": "El motor al que los chats en modo Agente pasan el trabajo con código y archivos cuando una persona no ha elegido otro.",
+      "setup": {
+        "title": "Configuración de motores",
+        "count": "{{ok}} de {{total}} listas",
+        "ready": "Los motores de código están listos: {{engines}}",
+        "showChecks": "Mostrar comprobaciones",
+        "hideChecks": "Ocultar comprobaciones",
+        "recheck": "Volver a comprobar",
+        "rechecking": "Comprobando…",
+        "recheckFailed": "No se han podido volver a ejecutar las comprobaciones. Inténtalo de nuevo en un momento.",
+        "state": {
+          "ok": "Correcta",
+          "action_needed": "Requiere acción",
+          "unknown": "No se ha podido comprobar"
+        },
+        "names": {
+          "engine_sandbox": "Sandbox de motores",
+          "engine_runs": "Ejecución de motores",
+          "isolation": "Aislamiento del sandbox",
+          "images": "Imágenes de motores",
+          "models": "Acceso a modelos",
+          "labs": "Labs: Agent harness"
+        },
+        "missing": {
+          "engine_sandbox": "Este servidor no tiene sandbox de motores.",
+          "engine_runs": "Ningún worker de este servidor ejecuta motores de código.",
+          "isolation": "No está instalado el runtime de sandbox que necesitan estos motores: {{engines}}.",
+          "images": "No instalados o sin firma para este servidor: {{engines}}.",
+          "models": "Ninguno de los modelos de IA de tu organización puede usarse con: {{engines}}.",
+          "labs": "Agent harness está desactivado en Labs."
+        },
+        "unknown": "No se ha podido comprobar ahora. No es un fallo; vuelve a comprobar para intentarlo de nuevo.",
+        "copyCommand": "Copiar comando",
+        "copied": "Comando copiado",
+        "copyFailed": "No se ha podido copiar el comando. Selecciónalo y cópialo tú.",
+        "addModel": "Añadir modelo",
+        "turnOn": "Activar",
+        "openPage": "Abrir",
+        "readGuide": "Leer la guía",
+        "adminNotReady": "Los motores de código aún no están configurados.",
+        "finishSetup": "Terminar la configuración en Ajustes de IA",
+        "notSetUpReason": "Aún sin configurar"
+      },
+      "cards": {
+        "title": "Motores",
+        "ready": "Listo",
+        "needsSetup": "Requiere configuración",
+        "offForOrg": "Desactivado en tu organización",
+        "version": "Versión {{version}}",
+        "needs": "Requiere: {{checks}}",
+        "claudeCodeByo": "Claude Code se ejecuta con tu propio binario de claude: su imagen se compila en tu servidor a partir del binario que aportas.",
+        "adminGuide": "Guía de administración",
+        "unavailableGroup": "No disponibles en este servidor",
+        "unavailableHelp": "Estos motores no tienen un perfil firmado para este servidor, así que no pueden ejecutarse aquí."
+      },
+      "banner": {
+        "notReady": "Los motores de código aún no están listos.",
+        "openChecklist": "Abrir la lista de configuración",
+        "dismiss": "Descartar"
+      }
     },
     "org": {
       "title": "Ajustes de IA de la organización",
@@ -8385,6 +8467,7 @@
   },
   "memoryChip": {
     "saved": "Guardado en tus recuerdos",
+    "waiting": "Pendiente de tu revisión",
     "review": "Revisar"
   },
   "activityPanel": {
