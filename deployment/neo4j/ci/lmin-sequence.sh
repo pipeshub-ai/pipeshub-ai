@@ -141,19 +141,23 @@ pool_load() { # <container> <port>
 phase_measure() {
   local step union="$HIST/query-texts-production-all.jsonl"
   : > "$union"
+  local ok_steps=""
   for step in $STEPS; do
-    python3 -I - "$HIST/query-texts-$step.jsonl.origins" "$HIST/query-texts-production-$step.jsonl" <<'PY'
+    # A stale output from an earlier run must never stand in for this run's texts: remove it first, and leave the step out when it cannot be rebuilt.
+    rm -f "$HIST/query-texts-production-$step.jsonl"
+    if python3 -I - "$HIST/query-texts-$step.jsonl.origins" "$HIST/query-texts-production-$step.jsonl" <<'PY'
 import json, sys
-try:
-    rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
-except OSError:
-    rows = []
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]  # a missing or malformed capture fails here
 open(sys.argv[2], "w", encoding="utf-8").write("".join(json.dumps(r["text"]) + "\n" for r in rows if r["app"]))
 PY
-    cat "$HIST/query-texts-production-$step.jsonl" >> "$union"
+    then
+      cat "$HIST/query-texts-production-$step.jsonl" >> "$union"; ok_steps="$ok_steps $step"
+    else
+      rm -f "$HIST/query-texts-production-$step.jsonl"; echo "FAIL $step: its recorded Cypher texts are missing or malformed; the step is left out of the replay"; fail=1
+    fi
   done
-  for step in $STEPS; do measure_one "$step" "$HIST/query-texts-production-$step.jsonl"; done
-  measure_one all "$union"
+  for step in $ok_steps; do measure_one "$step" "$HIST/query-texts-production-$step.jsonl"; done
+  [ -n "$ok_steps" ] && measure_one all "$union"
 }
 
 case $PHASE in suites|both) phase_suites ;; esac

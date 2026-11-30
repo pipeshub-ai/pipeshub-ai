@@ -98,7 +98,7 @@ if [ -r "$cg/memory.max" ]; then                                   # cgroup v2, 
   # ancestors' limits too; the mount root's alone would size the store for the larger limit.
   rel=$(sed -n 's/^0:://p' "$proc_cg" 2>/dev/null | head -1)
   dir="$cg$rel"
-  if [ -n "$rel" ] && [ "$rel" != / ] && [ -r "$dir/memory.max" ]; then
+  if [ -n "$rel" ] && [ "$rel" != / ] && [ -d "$dir" ]; then
     while [ "$dir" != "$cg" ] && [ -n "${dir%/*}" ]; do
       [ ! -r "$dir/memory.max" ] || limit=$(min_mib "$limit" "$(bytes_mib "$(tr -d ' \n' < "$dir/memory.max")")")
       dir=${dir%/*}
@@ -109,7 +109,8 @@ elif [ -r "$cg/cgroup.controllers" ]; then                         # cgroup v2, 
   dir="$cg$rel"; found=0
   # The container's own group must have a limit file before an ancestor's counts: a path that does not resolve (nested or mismatched
   # mounts) would otherwise read "max" from some parent and size the store from the host.
-  [ "$rel" = / ] || [ -r "$dir/memory.max" ] || dir=
+  # A group that exists but has no memory.max of its own inherits its ancestors' limits; one whose memory.max exists and cannot be read is unknown.
+  [ "$rel" = / ] || { [ -d "$dir" ] && { [ -r "$dir/memory.max" ] || [ ! -e "$dir/memory.max" ]; }; } || dir=
   while [ -n "$dir" ]; do
     if [ -r "$dir/memory.max" ]; then found=1; limit=$(min_mib "$limit" "$(bytes_mib "$(tr -d ' \n' < "$dir/memory.max")")"); fi
     [ "$dir" != "$cg" ] && [ -n "${dir%/*}" ] || break

@@ -78,7 +78,7 @@ def probe(
         # A process in a child group of that namespace (``0::/child``) is held by the tighter of the child's and its ancestors' limits too.
         rel = next((ln[3:] for ln in (_read(proc_cgroup) or "").splitlines() if ln.startswith("0::")), "")
         directory = cgroup_root / rel.lstrip("/")
-        if rel.strip("/") and (directory / "memory.max").exists():
+        if rel.strip("/") and directory.is_dir():  # the group exists; it may have no memory.max of its own and inherit an ancestor's limit
             while directory != cgroup_root and cgroup_root in directory.parents:
                 limit = _min(limit, _limit(_read(directory / "memory.max")))
                 directory = directory.parent
@@ -90,8 +90,10 @@ def probe(
         found = False
         # The container's own group must have a limit file before an ancestor's counts (a path that does not resolve would
         # otherwise read "max" from some parent and size the store from the host).
-        # (and it must be READABLE: a leaf limit that cannot be read is unknown, whatever an ancestor says)
-        resolved = rel == "/" or (_read(directory / "memory.max") is not None)
+        # A group that exists but has no memory.max of its own inherits its ancestors' limits; one whose memory.max exists and cannot be read
+        # is unknown, whatever an ancestor says.
+        leaf = directory / "memory.max"
+        resolved = rel == "/" or (directory.is_dir() and (_read(leaf) is not None or not leaf.exists()))
         while resolved:
             text = _read(directory / "memory.max")
             if text is not None:

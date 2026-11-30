@@ -168,3 +168,18 @@ def test_a_replay_that_loses_its_connection_fails_instead_of_measuring_a_smaller
     assert (refused, lost) == (1, [])  # an answer about the text is a refusal and the text still reached the planner
     refused, lost = replay(Session([None, ServiceUnavailable("gone"), SessionExpired("expired")]), ["a", "b", "c"])
     assert refused == 0 and len(lost) == 2 and "'b'" in lost[0]
+
+
+def test_a_malformed_text_capture_fails_the_extraction_and_leaves_no_stale_file(tmp_path: Path) -> None:
+    import subprocess
+
+    start = SCRIPT.index("<<'PY'\n", SCRIPT.index("query-texts-production-$step.jsonl\" <<'PY'")) + len("<<'PY'\n")
+    code = SCRIPT[start : SCRIPT.index("\nPY\n", start)]
+    good, bad, out = tmp_path / "good.origins", tmp_path / "bad.origins", tmp_path / "out.jsonl"
+    good.write_text('{"text": "MATCH (n) RETURN n", "app": ["x.y"], "test": ""}\n{"text": "RETURN 1", "app": [], "test": "t"}\n')
+    bad.write_text('{"text": "MATCH (n) RETURN n", "app": ["x.y"]}\n{"text": "tru')  # an interrupted capture
+    out.write_text('"STALE"\n')
+    assert subprocess.run(["python3", "-I", "-c", code, str(good), str(out)], check=False).returncode == 0
+    assert out.read_text() == '"MATCH (n) RETURN n"\n'
+    assert subprocess.run(["python3", "-I", "-c", code, str(bad), str(out)], check=False).returncode != 0
+    assert "rm -f \"$HIST/query-texts-production-$step.jsonl\"" in SCRIPT  # the stale file is removed before every extraction

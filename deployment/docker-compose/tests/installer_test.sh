@@ -177,7 +177,9 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   export RELEASE_JSON='{"tag_name":"v9.9.9"}'
   export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
   export PIPESHUB_DIR="$work/pipeshub"
-  PATH="$bindir:$PATH" bash "$work/install.sh" >/dev/null 2>&1 || true
+  ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  check_exact "the install reaches the inner installer (exit status)" "$ec" "0"
+  check "and the inner installer ran" "$out" "INNER_RAN"
   # A missing bind-mount source is created by Compose as a root-owned directory, and Neo4j's entrypoint (the memory wrapper)
   # then fails with "is a directory" and restarts for ever.
   [[ -f "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "Neo4j's memory wrapper is downloaded beside the compose file" \
@@ -192,10 +194,13 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   bad="$(grep -nE '^[[:space:]]*-[[:space:]]+\.\./' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" || true)"
   check_exact "no bind-mount source leaves the compose directory" "$bad" ""
 
-  export PIPESHUB_DIR="$work/missing"
+  export PIPESHUB_DIR="$work/missing"; : >"$CURL_LOG"
   ec=0; out="$(FAIL_URL=neo4j/memory-entrypoint.sh PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
   [[ "$ec" -ne 0 ]] && pass "a wrapper the compose file names but the release lacks stops the install" \
     || fail "a wrapper the compose file names but the release lacks stops the install"
+  check "the refusal names the wrapper" "$out" "Failed to download neo4j/memory-entrypoint.sh, which docker-compose.yml needs"
+  check "the wrapper was the file requested" "$(cat "$CURL_LOG")" "neo4j/memory-entrypoint.sh"
+  check_exact "and the installer did not run" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
 echo "== Root wrapper: PIPESHUB_REF override wins =="

@@ -533,9 +533,16 @@ def test_only_a_one_turns_the_dry_run_on(tmp_path: Path) -> None:
     """Any other value (0, false, empty) must not make the container exit before starting Neo4j."""
     root = write(tmp_path, {"memory.max": str(6144 * MIB)})
     assert run_wrapper(root, {"PIPESHUB_NEO4J_MEMORY_DRY_RUN": "1"}).stdout
-    for off in ("0", "false"):
-        proc = run_wrapper(root, {"PIPESHUB_NEO4J_MEMORY_DRY_RUN": off})
-        assert not proc.stdout, off  # not a dry run: it goes on to exec the stock entrypoint (absent here), printing no settings
+    stub = tmp_path / "stock-entrypoint.sh"
+    stub.write_text("#!/bin/sh\necho STOCK_ENTRYPOINT_RAN\n", encoding="utf-8")
+    stub.chmod(0o755)
+    copy = tmp_path / "memory-entrypoint.sh"
+    copy.write_text(WRAPPER.read_text(encoding="utf-8").replace("/startup/docker-entrypoint.sh", str(stub)), encoding="utf-8")
+    for off in ("0", "false", ""):
+        env = {"PATH": os.environ["PATH"], "PIPESHUB_CGROUP_ROOT": str(root), "PIPESHUB_MEMINFO": str(root / "meminfo"), "PIPESHUB_PROC_CGROUP": str(root / "proc_cgroup"),
+               "PIPESHUB_NPROC": "8", "PIPESHUB_NEO4J_MEMORY_DRY_RUN": off}
+        proc = subprocess.run(["/bin/sh", str(copy), "neo4j"], env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0 and "STOCK_ENTRYPOINT_RAN" in proc.stdout and "heap_max=" not in proc.stdout, (off, proc.stdout, proc.stderr)
 
 
 def test_a_process_in_a_child_group_is_held_by_the_childs_limit(tmp_path: Path) -> None:
@@ -638,3 +645,24 @@ def test_the_reference_probe_does_not_trust_an_ancestor_when_the_leaf_limit_is_u
     (root / "proc_cgroup").write_text("0::/a/b\n")
     (root / "meminfo").write_text("MemTotal:       33554432 kB\n")
     assert probe(root, {}, root / "meminfo", root / "proc_cgroup").determined is False
+
+
+def test_a_group_without_its_own_limit_inherits_its_ancestors(tmp_path: Path) -> None:
+    """/app/memory.max is 4 GiB and /app/inner has no memory.max: a process in /app/inner is held by 4 GiB, on a private mount (root 8 GiB)
+    and on a host mount alike. A path that does not resolve is still unknown."""
+    private = write(tmp_path, {"memory.max": str(8192 * MIB), "app/memory.max": str(4096 * MIB), "app/inner/.keep": "", "proc_cgroup": "0::/app/inner\n"})
+    assert settings_of(run_wrapper(private))["limit"] == "4096" == str(reference(private).limit)
+    host = tmp_path / "host"
+    (host / "app" / "inner").mkdir(parents=True)
+    (host / "cgroup.controllers").write_text("memory\n")
+    (host / "app" / "memory.max").write_text(str(4096 * MIB))
+    (host / "proc_cgroup").write_text("0::/app/inner\n")
+    (host / "meminfo").write_text("MemTotal:       33554432 kB\n")
+    assert settings_of(run_wrapper(host))["limit"] == "4096" == str(reference(host).limit)
+    (host / "proc_cgroup").write_text("0::/nowhere\n")  # does not resolve: unknown, fail closed
+    assert run_wrapper(host).returncode == 1
+    assert reference_unknown(host)
+
+
+def reference_unknown(root: Path) -> bool:
+    return probe(root, {}, root / "meminfo", root / "proc_cgroup").determined is False

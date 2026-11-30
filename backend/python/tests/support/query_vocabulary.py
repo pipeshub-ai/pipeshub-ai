@@ -1,23 +1,28 @@
 """What goes into the text of a Cypher statement, found by walking the source.
 
 The Neo4j parser keeps cache entries per distinct statement text for the life of the process, and no setting bounds them, so the
-set of texts PipesHub can send has to be small and closed: values travel as parameters; only identifiers from closed sets and
-path-length bounds (which Cypher cannot parameterise, and which are clamped) are written into the text.
+set of texts PipesHub can send has to be small and closed: values travel as parameters; only text from a closed set (a literal, a
+constant, a label or hint chosen between constants) and path-length bounds (which Cypher cannot parameterise, and which are
+clamped) are written into the text.
 
-``violations()`` checks every interpolation in every query-looking f-string of the graph store modules. These are the ones that
-open the set, and they fail the build:
-  quoted      a value inside quotes (``= '{x}'``) is a literal in the text: always a violation unless it is a constant
-  path bound  a number in a path length (``*1..{n}``, ``{1,{n}}``) must be a constant or a name every assignment of which, in that
-              function, is ``clamp_hops(...)`` or a constant
-  paging      a value after SKIP, LIMIT or OFFSET
-  value-like  an expression that names a value (an id, an email, a limit, a count...) is not a fragment: pass it as a parameter,
-              unless it is listed in ``query_vocabulary.json`` after review
-Every other interpolation (a label, an index hint, a fragment a ``_cypher_*`` helper builds) is a fragment from a closed set. It does
-not fail the build: ``unreviewed()`` lists the ones not yet in ``query_vocabulary.json`` and the test reports them as a warning. What
-bounds the set in the end is measured, not reviewed: the dynamic test sends the same call with other values and compares the
-texts, and the nightly replays the texts product code really sends and holds the heap to what they cost. A fragment list that fails
-every pull request which adds a label, in whichever order the pull requests land, only moves that review to the wrong time.
-``python -m tests.support.query_vocabulary --regenerate`` rewrites the list from the current source (review the diff).
+``violations()`` finds every place where text is built into a statement: an interpolation in a query-looking f-string, an argument of
+``"...".format(...)`` or ``"..." % ...`` on one, and a name or call concatenated (``+``) onto one. Each written-in expression must have a
+PROVABLY CLOSED provenance, or it is a violation:
+
+  * a literal, or an UPPER_CASE constant (``Collection.APPS.value``);
+  * a conditional between closed branches (``" AND x" if flag else ""``: the test does not matter, there are two texts);
+  * a local name every assignment of which is closed;
+  * a parameter of the enclosing function when EVERY call site in the application passes a closed argument (or the default is closed,
+    where the call leaves it out). A parameter nothing in the application calls is unknown, so it is not closed;
+  * a call of a function defined in the application whose every ``return`` is closed (its parameters resolved the same way), of
+    ``clamp_hops`` (a bounded number), or a string method (``.join``, ``.lower`` ...) of closed text;
+  * a lookup in a closed container, a closed comprehension, ``for x in <closed>``.
+
+Anything else (an id, a limit, an attribute of a request, a name nothing proves) is a violation, whatever it is called. Paging after
+SKIP/LIMIT/OFFSET and path lengths have their own messages. What the analysis cannot see is reported, not trusted: a function reached
+only through ``getattr`` or a dispatch table has no visible call sites, so its parameters are not closed. A line that is closed for a
+reason this analysis cannot prove carries ``# vocabulary: closed (<reason>)`` on the line of the expression or the line before it: the
+reason is read in review, beside the code, and moves with it.
 """
 
 from __future__ import annotations
@@ -26,27 +31,35 @@ import ast
 import json
 import re
 import sys
+from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 ROOT = Path(__file__).resolve().parents[2] / "app" / "services" / "graph_db"
+APP = Path(__file__).resolve().parents[2] / "app"
 LISTING = Path(__file__).with_name("query_vocabulary.json")
 FILES = [
     "neo4j/neo4j_provider.py", "neo4j/kh_scope.py", "neo4j/permission_scopes.py", "neo4j/permission_stamps.py",
     "entity_index_queries.py", "vector_membership_queries.py", "../../modules/named_entities/graph_ops.py",
 ]
 CYPHERISH = re.compile(r"\b(MATCH|RETURN|MERGE|UNWIND|CREATE|DELETE|WHERE|SET|ORDER BY|AND|CALL|OPTIONAL|SKIP|LIMIT|OFFSET)\b")
-QUOTED = re.compile(r"['\"]$")
-PATH_BOUND = re.compile(r"(\*\d*\.\.|\{\d*,|\.\.)$")
-# Names that say "this is data": a statement text containing one per request is a new text per request.
-VALUE_NAME = re.compile(r"(^|_)(id|ids|email|emails|name|names|value|values|limit|offset|skip|size|count|page|batch|depth|hops|ts|timestamp|key|keys|user|org|query|text|term)($|_)", re.I)
+PATH_BOUND = re.compile(r"(\*\d*\.\.|\{\d*,|\.\.|\*)$")
 PAGING = re.compile(r"\b(SKIP|LIMIT|OFFSET)\s+$")
 CONSTANT = re.compile(r"^(self\.|cls\.)?_*[A-Z][A-Z0-9_]*(\.[A-Z_][A-Z0-9_]*)*(\.value)?$|^(Collection|Neo4j)[A-Za-z]*\.[A-Z_]+(\.value)?$")
-# Open: that function is being rewritten elsewhere; not listed, tracked by a strict xfail.
+PRAGMA = re.compile(r"#\s*vocabulary:\s*closed\b")
+# Open: that function is being rewritten elsewhere; not checked, tracked by a strict xfail.
 OPEN_FOR_NQ = {"get_records_by_status"}
+# Calls whose result is closed by construction: a number bounded to a small range.
+BOUNDED_CALLS = {"clamp_hops"}
+# String methods that map closed text to closed text (an argument must be closed too).
+STR_METHODS = {"join", "lower", "upper", "strip", "lstrip", "rstrip", "replace", "format", "removeprefix", "removesuffix", "title", "casefold"}
+# Builtins that map closed values to closed values.
+PURE_CALLS = {"str", "sorted", "tuple", "list", "set", "frozenset", "dict", "len", "min", "max", "repr", "reversed", "zip", "enumerate", "range"}
+
+_MAX_DEPTH = 40
 
 
 def _walk(tree: ast.AST) -> Iterator[tuple[ast.AST, ast.AST | None]]:
@@ -59,127 +72,418 @@ def _walk(tree: ast.AST) -> Iterator[tuple[ast.AST, ast.AST | None]]:
     yield from go(tree, None)
 
 
-_UNBOUNDED = ast.parse("unbounded()", mode="eval").body  # stands for a write whose result nothing proves bounded
+# ---- the application's source, read once -------------------------------------------------------------------------------------------
 
 
-def _assignments(fn: ast.AST | None, name: str) -> list[ast.expr]:
-    """Every write to ``name`` in ``fn``: plain and annotated assignments (their value), and an augmented assignment (``name += x``),
-    whose result is not bounded by anything the checker can see."""
-    if fn is None:
-        return []
-    found: list[ast.expr] = []
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets):
-            found.append(n.value)
-        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == name and n.value is not None:
-            found.append(n.value)
-        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
-            found.append(_UNBOUNDED)
+@cache
+def _texts() -> dict[Path, str]:
+    return {p: p.read_text(encoding="utf-8-sig", errors="replace") for p in sorted(APP.rglob("*.py"))}
+
+
+def _text(path: Path) -> str:
+    return _texts().get(path) or path.read_text(encoding="utf-8-sig")
+
+
+@cache
+def _app_tree(path: Path) -> ast.Module | None:
+    try:
+        return ast.parse(_text(path))
+    except SyntaxError:
+        return None
+
+
+def _tree(path: Path) -> ast.Module | None:
+    """The parsed file: kept for the application's files, read fresh for any other (a test's own source changes under one path)."""
+    if path in _texts():
+        return _app_tree(path)
+    try:
+        return ast.parse(_text(path))
+    except SyntaxError:
+        return None
+
+
+@cache
+def _app_call_index(path: Path) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
+    return _build_index(_tree(path))
+
+
+def _build_index(tree: ast.Module | None) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
+    index: dict[str, list[tuple[ast.Call, ast.AST | None]]] = {}
+    for node, fn in _walk(tree) if tree is not None else ():
+        if isinstance(node, ast.Call):
+            called = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            if called:
+                index.setdefault(called, []).append((node, fn))
+    return index
+
+
+def _call_index(path: Path) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
+    """Every call in a file, by the name of the function or method called (a call through ``getattr`` is not seen)."""
+    return _app_call_index(path) if path in _texts() else _build_index(_tree(path))
+
+
+@cache
+def _search_paths() -> list[Path]:
+    """The files whose calls and definitions can prove a parameter or a helper closed: the graph store modules and what they call."""
+    scanned = [(ROOT / name).resolve() for name in FILES]
+    return list(dict.fromkeys([*scanned, *sorted(ROOT.rglob("*.py")), *sorted((APP / "modules" / "named_entities").rglob("*.py"))]))
+
+
+@cache
+def _calls_of(name: str) -> list[tuple[ast.Call, ast.AST | None, Path]]:
+    """Every call of a function or method called ``name`` in the application."""
+    return [(call, fn, path) for path in _search_paths() if name in _text(path) for call, fn in _call_index(path).get(name, [])]
+
+
+@cache
+def _def_paths() -> dict[str, list[Path]]:
+    """Function name -> the application files that define it (one pass over the text, no parsing)."""
+    index: dict[str, list[Path]] = {}
+    for path, text in _texts().items():
+        for m in re.finditer(r"^\s*(?:async\s+)?def\s+(\w+)\(", text, re.M):
+            index.setdefault(m.group(1), []).append(path)
+    return index
+
+
+@cache
+def _defs_of(name: str) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = []
+    for path in dict.fromkeys([*_def_paths().get(name, []), *(p for p in _search_paths() if f"def {name}(" in _text(p))]):
+        tree = _tree(path)
+        if tree is not None:
+            found.extend((n, path) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
     return found
 
 
-def _is_clamped(fn: ast.AST | None, expr: ast.expr, _seen: frozenset[str] = frozenset()) -> bool:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+# ---- the closed-provenance analysis -------------------------------------------------------------------------------------------------
+
+
+@cache
+def _enclosing(tree: ast.Module) -> dict[int, ast.AST | None]:
+    """function node (by id) -> the function it is defined in (None for a top-level one or a method)."""
+    parents: dict[int, ast.AST | None] = {}
+
+    def go(node: ast.AST, current: ast.AST | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                parents[id(child)] = current
+                go(child, child)
+            else:
+                go(child, current)
+
+    go(tree, None)
+    return parents
+
+
+class _Scope:
+    """Where an expression is read: the file's tree, its enclosing function (None at module level) and what is already assumed closed."""
+
+    def __init__(self, tree: ast.Module, fn: ast.AST | None, assumed: frozenset[str] = frozenset()) -> None:
+        self.tree, self.fn, self.assumed = tree, fn, assumed
+
+    def with_assumed(self, names: set[str]) -> _Scope:
+        return _Scope(self.tree, self.fn, self.assumed | frozenset(names))
+
+    def outer(self) -> _Scope | None:
+        """The scope of the function this one is defined in (a closure reads the names of its enclosing function)."""
+        if self.fn is None:
+            return None
+        parent = _enclosing(self.tree).get(id(self.fn))
+        return _Scope(self.tree, parent, self.assumed) if parent is not None else None
+
+
+def _targets(target: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+
+
+def _writes(scope_node: ast.AST | None, name: str) -> list[ast.AST | None]:
+    """The expressions assigned to ``name`` in a function or module body: None stands for a write nothing here can prove closed."""
+    if scope_node is None:
+        return []
+    out: list[ast.AST | None] = []
+    body = scope_node.body if isinstance(scope_node, ast.Module) else scope_node
+    for n in ast.walk(body if not isinstance(body, list) else ast.Module(body=body, type_ignores=[])):
+        if isinstance(n, ast.Assign) and any(name in _targets(t) for t in n.targets):
+            simple = any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
+            out.append(n.value if simple else None)
+        elif isinstance(n, ast.AnnAssign) and name in _targets(n.target):
+            out.append(n.value if isinstance(n.target, ast.Name) and n.value is not None else None)
+        elif isinstance(n, ast.AugAssign) and name in _targets(n.target):
+            out.append(ast.BinOp(left=n.target, op=n.op, right=n.value))  # ``x += y``: closed when x and y are
+        elif isinstance(n, ast.NamedExpr) and name in _targets(n.target):
+            out.append(n.value)
+        elif isinstance(n, (ast.For, ast.AsyncFor)) and name in _targets(n.target):
+            out.append(ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.iter], keywords=[]))
+        elif isinstance(n, ast.comprehension) and name in _targets(n.target):
+            out.append(ast.Call(func=ast.Name(id="__iter_of__", ctx=ast.Load()), args=[n.iter], keywords=[]))
+        elif isinstance(n, (ast.With, ast.AsyncWith)) and any(i.optional_vars is not None and name in _targets(i.optional_vars) for i in n.items):
+            out.append(None)
+        elif isinstance(n, ast.ExceptHandler) and n.name == name:
+            out.append(None)
+    return out
+
+
+def _params(fn: ast.AST | None) -> list[str]:
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    a = fn.args
+    return [x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)] + ([a.vararg.arg] if a.vararg else []) + ([a.kwarg.arg] if a.kwarg else [])
+
+
+def _closed(expr: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: int = 0) -> bool:  # noqa: C901, PLR0911, PLR0912
+    """Whether ``expr`` can only take values from a closed set, by the rules in the module docstring."""
+    if expr is None or depth > _MAX_DEPTH:
+        return False
+
+    def go(e: ast.AST | None, s: _Scope = scope) -> bool:
+        return _closed(e, s, seen, depth + 1)
+
+    if isinstance(expr, ast.Constant):
         return True
+    if isinstance(expr, ast.JoinedStr):
+        return all(go(v) for v in expr.values)
+    if isinstance(expr, ast.FormattedValue):
+        return go(expr.value) and (expr.format_spec is None or go(expr.format_spec))
+    if isinstance(expr, ast.IfExp):
+        return go(expr.body) and go(expr.orelse)  # the test only chooses between two closed texts
+    if isinstance(expr, ast.BoolOp):
+        return all(go(v) for v in expr.values)
     if isinstance(expr, ast.BinOp):
-        return _is_clamped(fn, expr.left, _seen) and _is_clamped(fn, expr.right, _seen)
-    if isinstance(expr, ast.Call) and getattr(expr.func, "id", "") == "clamp_hops":
-        return True
-    if isinstance(expr, ast.Name):
-        if CONSTANT.match(expr.id):
+        return go(expr.left) and go(expr.right)
+    if isinstance(expr, ast.UnaryOp):
+        return go(expr.operand)
+    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
+        return all(go(e) for e in expr.elts)
+    if isinstance(expr, ast.Dict):
+        return all(go(k) for k in expr.keys if k is not None) and all(go(v) for v in expr.values)
+    if isinstance(expr, ast.Subscript):
+        return go(expr.value)  # a lookup in a closed container returns one of its (closed) members
+    if isinstance(expr, ast.Starred):
+        return go(expr.value)
+    if isinstance(expr, (ast.ListComp, ast.GeneratorExp, ast.SetComp)):
+        names: set[str] = set()
+        inner = scope
+        for gen in expr.generators:
+            if not go(gen.iter, inner):
+                return False
+            names |= _targets(gen.target)
+            inner = inner.with_assumed(names)
+        return go(expr.elt, inner)
+    if isinstance(expr, ast.Attribute):
+        text = ast.unparse(expr)
+        if CONSTANT.match(text):
             return True
-        if expr.id in _seen:  # ``depth = depth + x``: a name defined by itself is not bounded by that
+        return expr.attr in ("value", "name") and go(expr.value)  # ``Kind.X.value`` is covered above; ``<closed>.value`` stays closed
+    if isinstance(expr, ast.Name):
+        return _closed_name(expr.id, scope, seen, depth)
+    if isinstance(expr, ast.Call):
+        return _closed_call(expr, scope, seen, depth)
+    return False
+
+
+def _closed_name(name: str, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    if name in scope.assumed or CONSTANT.match(name) or name in ("None", "True", "False"):
+        return True
+    key = ("name", id(scope.fn), name)
+    if key in seen:
+        return False  # defined by itself (``x = x + y``): nothing outside proves it
+    seen = seen | {key}
+    in_fn = _writes(scope.fn, name)
+    if in_fn:
+        return all(_closed_write(w, scope, seen, depth) for w in in_fn)
+    if name in _params(scope.fn):
+        return _closed_param(scope.fn, name, seen, depth)
+    outer = scope.outer()
+    if outer is not None:  # a closure: the name belongs to the function around it
+        return _closed_name(name, outer, seen, depth)
+    module = _writes(scope.tree, name)  # a module-level name
+    return bool(module) and all(_closed_write(w, _Scope(scope.tree, None, scope.assumed), seen, depth) for w in module)
+
+
+def _closed_write(value: ast.AST | None, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "__iter_of__":
+        return _closed(value.args[0], scope, seen, depth + 1)  # ``for x in <closed>``: every x is a member
+    return _closed(value, scope, seen, depth + 1)
+
+
+def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: int) -> bool:
+    """A parameter is closed when every call of the function in the application passes a closed argument for it."""
+    assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    args = fn.args
+    positional = [a.arg for a in (*args.posonlyargs, *args.args)]
+    if args.vararg and args.vararg.arg == name or args.kwarg and args.kwarg.arg == name:
+        return False
+    # the default, where a call leaves the argument out
+    defaults: dict[str, ast.AST | None] = {}
+    for param, default in zip(reversed(positional), reversed(args.defaults), strict=False):
+        defaults[param] = default
+    for param, kw_default in zip((a.arg for a in args.kwonlyargs), args.kw_defaults, strict=True):
+        defaults[param] = kw_default
+    calls = _calls_of(fn.name)
+    if not calls:
+        return False
+    for call, caller, path in calls:
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
-        found = _assignments(fn, expr.id)
-        return bool(found) and all(_is_clamped(fn, v, _seen | {expr.id}) for v in found)
-    return CONSTANT.match(ast.unparse(expr)) is not None
+        offset = 1 if positional and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute) else 0
+        passed: ast.AST | None = None
+        if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
+            passed = call.args[positional.index(name) - offset]
+        else:
+            passed = next((k.value for k in call.keywords if k.arg == name), None)
+        scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
+        if passed is not None:
+            if not _closed(passed, scope, seen, depth + 1):
+                return False
+        elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
+            return False
+    return True
 
 
-def interpolations(path: Path) -> Iterator[tuple[int, str, str, str, str, ast.AST | None]]:
-    """(line, function name, expression, text before, text after, function node) for each value in a query-looking f-string."""
-    for node, fn in _walk(ast.parse(path.read_text())):
-        if not isinstance(node, ast.JoinedStr):
-            continue
-        text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
-        if not CYPHERISH.search(text):
-            continue
-        for i, v in enumerate(node.values):
-            if isinstance(v, ast.FormattedValue):
-                before = node.values[i - 1].value if i and isinstance(node.values[i - 1], ast.Constant) else ""
-                after = node.values[i + 1].value if i + 1 < len(node.values) and isinstance(node.values[i + 1], ast.Constant) else ""
-                yield v.lineno, (fn.name if fn else ""), ast.unparse(v.value), before, after, fn
+def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
+    func = call.func
+    name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+    if name in BOUNDED_CALLS:
+        return True
+    all_args = [*call.args, *(k.value for k in call.keywords)]
+    if isinstance(func, ast.Attribute) and name in STR_METHODS:
+        return _closed(func.value, scope, seen, depth + 1) and all(_closed(a, scope, seen, depth + 1) for a in all_args)
+    if isinstance(func, ast.Name) and name in PURE_CALLS:
+        return all(_closed(a, scope, seen, depth + 1) for a in all_args)
+    if isinstance(func, ast.Name) and name == "__iter_of__":
+        return _closed(call.args[0], scope, seen, depth + 1)
+    key = ("call", name)
+    if key in seen or not name:
+        return False
+    defs = _defs_of(name)
+    if not defs:
+        return False
+    if all(APP / "config" / "constants" in path.parents for _fn, path in defs):
+        # a mapping helper from the constants package (``collection_to_label``): one output per input, so closed when its arguments are
+        return all(_closed(a, scope, seen, depth + 1) for a in all_args)
+    for fn, path in defs:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Return) and node.value is not None and not _closed(node.value, _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), fn), seen | {key}, depth + 1):
+                return False
+    return True
+
+
+# ---- the statements ------------------------------------------------------------------------------------------------------------------
+
+
+def _has_pragma(lines: list[str], lineno: int) -> bool:
+    return any(0 <= i < len(lines) and PRAGMA.search(lines[i]) for i in (lineno - 1, lineno - 2))
+
+
+def _cypherish(node: ast.AST) -> bool:
+    text = "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}" for v in node.values) if isinstance(node, ast.JoinedStr) \
+        else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+    return bool(CYPHERISH.search(text))
+
+
+def _text_before(parts: list[ast.AST], i: int) -> str:
+    prev = parts[i - 1] if i else None
+    return prev.value if isinstance(prev, ast.Constant) and isinstance(prev.value, str) else ""
+
+
+def _written_in(tree: ast.Module) -> Iterator[tuple[ast.expr, str, ast.AST | None]]:
+    """(expression, the text just before it, its function) for everything written into a query-looking string."""
+    for node, fn in _walk(tree):
+        if isinstance(node, ast.JoinedStr) and _cypherish(node):
+            for i, v in enumerate(node.values):
+                if isinstance(v, ast.FormattedValue):
+                    yield v.value, _text_before(node.values, i), fn
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" and _cypherish(node.func.value):
+            for a in [*node.args, *(k.value for k in node.keywords)]:
+                yield a, "", fn
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and _cypherish(node.left):
+            yield node.right, "", fn
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for side, other in ((node.left, node.right), (node.right, node.left)):
+                if isinstance(side, ast.Constant) and _cypherish(side) and not (isinstance(other, ast.Constant)):
+                    yield other, side.value if side is node.left else "", fn
+
+
+def interpolations(path: Path) -> Iterator[tuple[int, str, str, str, ast.AST | None]]:
+    """(line, function name, expression text, text before, function node) for each value written into a query-looking string."""
+    for expr, before, fn in _written_in(ast.parse(path.read_text())):
+        yield expr.lineno, (fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""), ast.unparse(expr), before, fn
+
+
+def _segment(source: str, expr: ast.expr) -> str:
+    """The expression as written in the file: stable across Python versions, unlike ``ast.unparse``."""
+    return " ".join((ast.get_source_segment(source, expr) or ast.unparse(expr)).split())
 
 
 def listing() -> dict[str, dict[str, list[str]]]:
     return json.loads(LISTING.read_text())
 
 
-def _value_like(expr: str) -> bool:
-    """Whether the expression names a value: a variable or call argument, not an attribute of a constant (``X.value``) and not the
-    condition that chooses between two fragments (``' AND x' if flag else ''`` is one of two texts whatever ``flag`` is)."""
-    def names(node: ast.AST) -> Iterator[str]:
-        if isinstance(node, ast.Name):
-            yield node.id
-        elif isinstance(node, ast.Attribute):
-            yield node.attr  # ``filters.user_id`` names a value by its attribute
-        for field, child in ast.iter_fields(node):
-            if isinstance(node, ast.IfExp) and field == "test":
+@cache
+def _unproven_in(files: tuple[str, ...], root: Path) -> list[tuple[str, ast.expr, str, str, str]]:
+    """(file, expression, text before, function name, expression as written) for every written-in expression not provably closed."""
+    found: list[tuple[str, ast.expr, str, str, str]] = []
+    for name in files:
+        path = root / name
+        source = path.read_text()
+        tree = ast.parse(source)
+        lines = source.splitlines()
+        for expr, before, fn in _written_in(tree):
+            fn_name = fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
+            if fn_name in OPEN_FOR_NQ or _has_pragma(lines, expr.lineno) or _closed(expr, _Scope(tree, fn), frozenset()):
                 continue
-            for item in child if isinstance(child, list) else [child]:
-                if isinstance(item, ast.AST):
-                    yield from names(item)
-
-    return any(VALUE_NAME.search(n) for n in names(ast.parse(expr, mode="eval").body))
-
-
-def _findings(*, hard: bool) -> list[str]:
-    known = listing()
-    found: list[str] = []
-    for name in FILES:
-        for line, fn_name, expr, before, _after, fn in interpolations(ROOT / name):
-            if fn_name in OPEN_FOR_NQ:
-                continue
-            where = f"{name}:{line} ({fn_name}) {{{expr}}}"
-            node = ast.parse(expr, mode="eval").body
-            listed = expr in known.get(name, {}).get(fn_name, [])
-            if PAGING.search(before) and not CONSTANT.match(expr):
-                kind, why = "hard", "a value after SKIP/LIMIT/OFFSET: pass it as a parameter"
-            elif PATH_BOUND.search(before) and not PAGING.search(before):
-                if _is_clamped(fn, node):
-                    continue
-                kind, why = "hard", "a path length that is not a constant or clamp_hops(...) in this function"
-            elif QUOTED.search(before) and not CONSTANT.match(expr):
-                kind, why = "hard", "a value inside quotes is a literal in the text: pass it as a parameter"
-            elif CONSTANT.match(expr) or listed:
-                continue
-            elif _value_like(expr):
-                kind, why = "hard", "names a value (an id, a limit, a count...): pass it as a parameter, or review it and list it in tests/support/query_vocabulary.json"
-            else:
-                kind, why = "soft", "a fragment or identifier not listed in tests/support/query_vocabulary.json (a closed set? then list it with --regenerate)"
-            if (kind == "hard") == hard:
-                found.append(f"{where}: {why}")
+            found.append((name, expr, before, fn_name, _segment(source, expr)))
     return found
 
 
+def reset() -> None:
+    """Forget what was read and derived (a test that points ROOT and FILES at other files calls this before and after)."""
+    for fn in (_search_paths, _calls_of, _defs_of, _enclosing):  # the application's own files stay parsed
+        fn.cache_clear()
+
+
+def _unproven() -> list[tuple[str, ast.expr, str, str, str]]:
+    return _unproven_in(tuple(FILES), ROOT)
+
+
 def violations() -> list[str]:
-    """The interpolations that open the set of statement texts."""
-    return _findings(hard=True)
+    """Every expression written into statement text that nothing proves closed and that no review has accepted.
+
+    The review record (``query_vocabulary.json``, keyed by file, function and the expression as written) holds what the analysis cannot
+    prove and a reviewer found closed by the way callers use it (a collection name checked by the schema validator, a label from a
+    mapping). A value that is neither proved nor listed fails, whatever it is called."""
+    known = listing()
+    found: list[str] = []
+    for name, expr, before, fn_name, written in _unproven():
+        if written in known.get(name, {}).get(fn_name, []):
+            continue
+        where = f"{name}:{expr.lineno} ({fn_name}) {{{written}}}"
+        if PAGING.search(before):
+            why = "a value after SKIP/LIMIT/OFFSET: pass it as a parameter"
+        elif PATH_BOUND.search(before):
+            why = "a path length that is not a constant or clamp_hops(...)"
+        else:
+            why = ("its values are not provably a closed set: pass a value as a parameter. Text that is a closed choice comes from "
+                   "constants, a conditional between them, a parameter every caller passes a constant for, or a helper that returns such text; "
+                   "otherwise a reviewer lists it (python -m tests.support.query_vocabulary --regenerate) or marks it `# vocabulary: closed (<reason>)`")
+        found.append(f"{where}: {why}")
+    return found
 
 
-def unreviewed() -> list[str]:
-    """Fragments that are not in the listing yet (reported, not failed)."""
-    return _findings(hard=False)
+def stale() -> list[tuple[str, str, str]]:
+    """Listed entries that nothing needs any more (proved closed now, or gone): the list is a review record, not a pile."""
+    needed = {(n, f, w) for n, _e, _b, f, w in _unproven()}
+    return [(n, f, w) for n, fns in listing().items() for f, exprs in fns.items() for w in exprs if (n, f, w) not in needed]
 
 
 def regenerate() -> None:
     out: dict[str, dict[str, list[str]]] = {}
-    for name in FILES:
-        for _line, fn_name, expr, before, _after, _fn in interpolations(ROOT / name):
-            if fn_name in OPEN_FOR_NQ or PAGING.search(before) or PATH_BOUND.search(before) or CONSTANT.match(expr) or before.endswith(("'", '"')):
-                continue
-            out.setdefault(name, {}).setdefault(fn_name, [])
-            if expr not in out[name][fn_name]:
-                out[name][fn_name].append(expr)
+    for name, _expr, before, fn_name, written in _unproven():
+        if PAGING.search(before) or PATH_BOUND.search(before):
+            continue  # these are never accepted by review: fix the code
+        out.setdefault(name, {}).setdefault(fn_name, [])
+        if written not in out[name][fn_name]:
+            out[name][fn_name].append(written)
     LISTING.write_text(json.dumps({k: {f: sorted(v) for f, v in sorted(fs.items())} for k, fs in sorted(out.items())}, indent=1) + "\n")
 
 
@@ -187,4 +491,4 @@ if __name__ == "__main__":
     if "--regenerate" in sys.argv:
         regenerate()
     else:
-        print("\n".join(violations() + ["(unreviewed) " + u for u in unreviewed()]) or "ok")
+        print("\n".join(violations()) or "ok")

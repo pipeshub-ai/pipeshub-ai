@@ -14,7 +14,6 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 from __future__ import annotations
 
 import contextlib
-import warnings
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.mark.timeout(300)  # the analysis reads the graph store modules and what they call: about 30 s the first time
 def test_no_value_is_interpolated_into_cypher_text() -> None:
     found = query_vocabulary.violations()
     assert not found, (
@@ -37,63 +37,80 @@ def test_no_value_is_interpolated_into_cypher_text() -> None:
     )
 
 
-def test_fragments_not_yet_in_the_listing_are_reported_not_failed() -> None:
-    unreviewed = query_vocabulary.unreviewed()
-    if unreviewed:
-        warnings.warn("Cypher fragments not in tests/support/query_vocabulary.json (review, then --regenerate):\n" + "\n".join(unreviewed), stacklevel=1)
+def _violations_of(source: str, tmp_path: Path) -> list[str]:
+    (tmp_path / "q.py").write_text(source)
+    saved = (query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING)
+    query_vocabulary.reset()
+    try:
+        query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], tmp_path
+        query_vocabulary.LISTING = tmp_path / "none.json"
+        (tmp_path / "none.json").write_text("{}")
+        return query_vocabulary.violations()
+    finally:
+        query_vocabulary.FILES, query_vocabulary.ROOT, query_vocabulary.LISTING = saved
+        query_vocabulary.reset()
 
 
-@pytest.mark.parametrize(
-    ("expr", "before", "kind"),
-    [
-        ("user_id", "WHERE n.id = ", "hard"),  # a value that is not quoted and not paged is still a value
-        ("email", "AND u.email = ", "hard"),
-        ("page_size", "MATCH (n) RETURN n, ", "hard"),
-        ("limit", "LIMIT ", "hard"),
-        ("label", "MATCH (n:", "soft"),
-        ("filters.user_id", "MATCH (n) WHERE n.id = ", "hard"),  # the attribute names a value
-        ("self.label", "MATCH (n:", "soft"),
-        ("' AND r.orgId = $org_id' if org_filtered else ''", "MATCH (r) WHERE r.x = 1", "soft"),  # one of two texts
-        ("' AND r.id = ' + user_id", "MATCH (r) WHERE r.x = 1", "hard"),
-        ("hint", "MATCH (n) USING INDEX ", "soft"),
-        ("_cypher_waiting_state('n', status)", "SET ", "soft"),
-        ("NEO4J_LABEL", "MATCH (n:", None),  # a constant
-        ("name", "WHERE n.k = '", "hard"),  # quoted, whatever it is called
-    ],
-)
-def test_the_classes_of_interpolation(expr: str, before: str, kind: str | None) -> None:
-    src = f'def f(label, hint, status, user_id, email, page_size, limit, name):\n    return f"{before}{{{expr}}}"\n'
-    import ast
-    import tempfile
-    from pathlib import Path
+# Statement texts that grow with every request value. Each must fail the build whatever the names are called (the first fourteen are the ones
+# an independent review found passing a rule that judged by names).
+GROWING = {
+    "since": 'def f(since):\n    return f"MATCH (r:Records) WHERE r.updatedAtTimestamp > {since} RETURN r"\n',
+    "rid": 'def f(rid):\n    return f"MATCH (r:Records) WHERE r.id = {rid!r} RETURN r"\n',
+    "cutoff": 'def f(cutoff):\n    return f"MATCH (r) WHERE r.score >= {cutoff} RETURN r"\n',
+    "fragment": 'def f(org_id):\n    clause = f"r.orgId = \'{org_id}\'"\n    return f"MATCH (r) WHERE {clause} RETURN r"\n',
+    "limit_call": 'def f(n):\n    return f"MATCH (r) RETURN r LIMIT toInteger({n})"\n',
+    "skip_plus": 'def f(n):\n    return f"MATCH (r) RETURN r SKIP {n} + 0"\n',
+    "exact_len": 'def f(d):\n    return f"MATCH p=(a)-[*{d}]->(b) RETURN p"\n',
+    "qpp_exact": 'def f(d):\n    return f"MATCH (a) (()-[:R]->()){{{d}}} (b) RETURN b"\n',
+    "lower_bound": 'def f(lo):\n    return f"MATCH p=(a)-[*{lo}..5]->(b) RETURN p"\n',
+    "in_list": 'def f(csv):\n    return f"MATCH (r) WHERE r.id IN [{csv}] RETURN r"\n',
+    "alias": 'def f(user_id):\n    u = user_id\n    return f"MATCH (r) WHERE r.id = {u} RETURN r"\n',
+    "format": 'def f(user_id):\n    return "MATCH (r) WHERE r.id = \'{}\' RETURN r".format(user_id)\n',
+    "concat": 'def f(user_id):\n    return "MATCH (r) WHERE r.id = \'" + user_id + "\' RETURN r"\n',
+    "attr_bound": 'def f(self):\n    return f"MATCH p=(a)-[*1..{self.depth}]->(b) RETURN p"\n',
+    "percent": 'def f(user_id):\n    return "MATCH (r) WHERE r.id = \'%s\' RETURN r" % user_id\n',
+    "filters_attr": 'def f(filters):\n    return f"MATCH (n) WHERE n.id = {filters.user_id} RETURN n"\n',
+    "a_caller_passes_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return f(user_id)\n',
+    "one_caller_in_two_is_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(x):\n    f("Record")\n    return f(x)\n',
+    "augmented": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    depth += extra\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
+    "self_defined": 'def f(x):\n    y = y + x\n    return f"MATCH (n:{y}) RETURN n"\n',
+}
 
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "q.py"
-        path.write_text(src)
-        names = (query_vocabulary.FILES, query_vocabulary.ROOT)
-        try:
-            query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], Path(d)
-            hard, soft = query_vocabulary.violations(), query_vocabulary.unreviewed()
-        finally:
-            query_vocabulary.FILES, query_vocabulary.ROOT = names
-    assert ast.parse(src)
-    assert (bool(hard), bool(soft)) == {"hard": (True, False), "soft": (False, True), None: (False, False)}[kind]
+CLOSED = {
+    "literal_and_constant": 'LABEL = "Record"\n\ndef f():\n    return f"MATCH (n:{LABEL}) RETURN n"\n',
+    "conditional_between_constants": 'def f(flag):\n    cond = " AND n.x = 1" if flag else ""\n    return f"MATCH (n) WHERE true {cond} RETURN n"\n',
+    "parameter_every_caller_passes_a_constant": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g():\n    f("Record")\n    return f("App")\n',
+    "parameter_default": 'def f(label="Record"):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g():\n    return f()\n',
+    "helper_returning_closed_text": 'def closed_hint_for_test(kind):\n    return "USING INDEX n:Record(id)" if kind else ""\n\ndef f(kind):\n    return f"MATCH (n:Record) {closed_hint_for_test(kind)} RETURN n"\n',
+    "a_closed_loop": 'def f():\n    return [f"MATCH (n:{label}) RETURN n" for label in ("A", "B")]\n',
+    "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
+    "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
+    "an_explained_pragma": 'def f(label):\n    # vocabulary: closed (a label from the schema, checked by the validator)\n    return f"MATCH (n:{label}) RETURN n"\n',
+}
 
 
-def test_the_listing_has_no_stale_entries() -> None:
-    """A listed expression that no longer exists in the source is reported: the list is a review record, not a pile (a warning:
-    another pull request may remove the code a listed entry was for)."""
-    present = {(n, fn, e) for n in query_vocabulary.FILES for _l, fn, e, _b, _a, _f in query_vocabulary.interpolations(query_vocabulary.ROOT / n)}
-    stale = [(n, fn, e) for n, fns in query_vocabulary.listing().items() for fn, exprs in fns.items() for e in exprs if (n, fn, e) not in present]
-    if stale:
-        warnings.warn(f"stale entries in tests/support/query_vocabulary.json: {stale[:10]}", stacklevel=1)
+@pytest.mark.parametrize("name", sorted(GROWING))
+def test_text_that_grows_with_a_value_fails_the_build(name: str, tmp_path: Path) -> None:
+    assert _violations_of(GROWING[name], tmp_path), f"{name}: a value is written into the text and nothing stops it"
+
+
+@pytest.mark.parametrize("name", sorted(CLOSED))
+def test_text_from_a_closed_set_passes_by_proof(name: str, tmp_path: Path) -> None:
+    assert _violations_of(CLOSED[name], tmp_path) == []
+
+
+@pytest.mark.timeout(300)
+def test_every_entry_of_the_review_record_is_still_needed() -> None:
+    """The record holds what the analysis cannot prove. An entry the analysis now proves, or one whose code is gone, is dropped."""
+    stale = query_vocabulary.stale()
+    assert not stale, f"drop these from tests/support/query_vocabulary.json (python -m tests.support.query_vocabulary --regenerate): {stale[:10]}"
 
 
 @pytest.mark.xfail(strict=True, reason="open: get_records_by_status is being rewritten elsewhere")
 def test_get_records_by_status_pages_with_parameters() -> None:
     open_sites = [
         (line, fn)
-        for line, fn, _e, before, _a, _f in query_vocabulary.interpolations(query_vocabulary.ROOT / "neo4j/neo4j_provider.py")
+        for line, fn, _e, before, _f in query_vocabulary.interpolations(query_vocabulary.ROOT / "neo4j/neo4j_provider.py")
         if fn in query_vocabulary.OPEN_FOR_NQ and query_vocabulary.PAGING.search(before)
     ]
     assert not open_sites, open_sites
@@ -179,11 +196,4 @@ async def test_the_statement_text_does_not_depend_on_the_values_it_is_asked_abou
 )
 def test_every_write_to_a_path_bound_must_be_bounded(body: str, clamped: bool, tmp_path: Path) -> None:
     src = f'def f(depth, extra):\n    {body}\n    return f"MATCH (a)-[*1..{{depth}}]->(b) RETURN b"\n'
-    (tmp_path / "q.py").write_text(src)
-    names = (query_vocabulary.FILES, query_vocabulary.ROOT)
-    try:
-        query_vocabulary.FILES, query_vocabulary.ROOT = ["q.py"], tmp_path
-        found = query_vocabulary.violations()
-    finally:
-        query_vocabulary.FILES, query_vocabulary.ROOT = names
-    assert (not found) is clamped, found
+    assert (not _violations_of(src, tmp_path)) is clamped
