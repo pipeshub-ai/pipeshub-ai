@@ -695,6 +695,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/session-route-scopes.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/cpd10-routing-shadow.test.ts",
