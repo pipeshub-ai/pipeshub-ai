@@ -9407,12 +9407,13 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             CALL {
                 WITH u
                 MATCH (u)-[:USER_APP_RELATION]->(app:App)
+                WHERE u.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
                 WITH u
                 MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app:App)
-                // Only a team and an app of the request's organization count
-                WHERE team.orgId = $org_id AND app.orgId = $org_id
+                // Only a team of the request's organization counts, and an app stamped with it or unstamped and linked to it alone
+                WHERE team.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
                 WITH u
@@ -9425,9 +9426,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 WHERE app.orgId = $org_id AND team.orgId = $org_id
                 RETURN app
                 UNION
-                WITH principals
+                WITH u, principals
                 UNWIND principals AS principal
                 MATCH (app:App {id: principal.connectorId})
+                WHERE u.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
             }
             WITH app
@@ -9526,7 +9528,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         RETURN u.id AS user_key, apps, record_group_ids
         """.replace("__INHERIT_DEPTH__", str(CONTAINER_INHERIT_MAX_DEPTH)).replace(
-            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp"))
+            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace(
+            "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
         rows = await self.client.execute_query(
             query,
             parameters={
@@ -15317,10 +15320,6 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             # First check user permissions (includes team-based access), in the request's org, else the org of the user node
             org = request_org()
-            if not org:
-                rows = await self.client.execute_query(
-                    "MATCH (u:User {id: $user_id}) RETURN u.orgId AS org LIMIT 1", parameters={"user_id": user_id}, txn_id=transaction)
-                org = rows[0].get("org") if rows else None
             user_role = await self.get_user_kb_permission(kb_id, user_id, transaction, org_id=org)
 
             # Get the KB and folders
@@ -26813,20 +26812,23 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             query = """
             MATCH (u:User {id: $user_key})
             WHERE u.orgId = $org_id
+            // an app is of the organisation when stamped with it, or unstamped and linked to it alone by the org relation
             OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(app1:App)
-            WHERE app1.orgId = $org_id
-            // Only a team of the app's own organization counts, and the user's own organization is the app's
+            WHERE __APP1_IN_ORG__
+            // Only a team of the request's organisation counts, with the user and the app of it
             OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app2:App)
-            WHERE team.orgId = $org_id AND team.orgId = app2.orgId AND u.orgId = app2.orgId
+            WHERE team.orgId = $org_id AND u.orgId = $org_id AND __APP2_IN_ORG__
             // Connectors the user authenticated as another source account
             OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(:User)
             OPTIONAL MATCH (app3:App {id: linked.connectorId})
-            WHERE app3.orgId = $org_id
+            WHERE __APP3_IN_ORG__
             WITH collect(DISTINCT app1) + collect(DISTINCT app2) + collect(DISTINCT app3) AS app_list
             UNWIND app_list AS app
             WITH app WHERE app IS NOT NULL AND coalesce(app.isHidden, false) = false
             RETURN DISTINCT app.id AS app_id
-            """
+            """.replace("__APP1_IN_ORG__", cypher_app_in_org("app1", "$org_id")
+                ).replace("__APP2_IN_ORG__", cypher_app_in_org("app2", "$org_id")
+                ).replace("__APP3_IN_ORG__", cypher_app_in_org("app3", "$org_id"))
             results = await self.client.execute_query(
                 query,
                 parameters={"user_key": user_key, "org_id": org},

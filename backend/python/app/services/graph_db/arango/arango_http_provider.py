@@ -17315,10 +17315,6 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         try:
             # In the request's org, else the org of the user node
             org = request_org()
-            if not org:
-                rows = await self.execute_query(
-                    f'RETURN DOCUMENT("{CollectionNames.USERS.value}", @user_id).orgId', bind_vars={"user_id": user_id}, transaction=transaction)
-                org = rows[0] if rows else None
             user_role = await self.get_user_kb_permission(kb_id, user_id, transaction=transaction, org_id=org)
             query = """
             FOR kb IN @@apps_collection
@@ -24558,7 +24554,8 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 f"""
                 // the user is of the organisation too (as the Neo4j twin's first match): a user of another one reaches nothing here
                 LET user_in_org = DOCUMENT(@user_from).orgId == @org_id
-                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER user_in_org AND app.orgId == @org_id RETURN app)
+                // an app is of the organisation when stamped with it, or unstamped and linked to it alone by the org relation
+                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER user_in_org AND {aql_app_in_org("app", "@org_id")} RETURN app)
                 LET via_team = (
                     FOR perm IN {CollectionNames.PERMISSION.value}
                         FILTER perm._from == @user_from AND perm.type == "USER"
@@ -24567,9 +24564,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                         LET org_team_doc = DOCUMENT(perm._to)
                         LET org_user_doc = DOCUMENT(@user_from)
                         FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
-                            // Only a team of the app's own organization counts, and the user's is the app's
-                            FILTER app.orgId != null AND org_team_doc.orgId == app.orgId AND org_user_doc.orgId == app.orgId
-                            FILTER org_team_doc.orgId == @org_id
+                            // Only a team of the request's organisation counts, with the user and the app of it
+                            FILTER {aql_team_of_org("org_team_doc", "@org_id")} AND org_user_doc.orgId == @org_id
+                            FILTER {aql_app_in_org("app", "@org_id")}
                             RETURN app
                 )
                 // Connectors the user authenticated as another source account
@@ -24577,7 +24574,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                         FILTER link._from == @user_from
                         LET app = DOCUMENT("{CollectionNames.APPS.value}", link.connectorId)
-                        FILTER user_in_org AND app != null AND app.orgId == @org_id
+                        FILTER user_in_org AND app != null AND {aql_app_in_org("app", "@org_id")}
                         RETURN app
                 )
                 FOR app IN UNION_DISTINCT(direct, via_team, linked)
@@ -27862,13 +27859,14 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
         LET direct_apps = (
             FOR app IN 1..1 OUTBOUND user_from {user_app_relation}
+                FILTER userDoc.orgId == @org_id AND {aql_app_in_org("app", "@org_id")}
                 RETURN app
         )
 
         LET team_apps = (
             FOR team_id IN user_team_ids
                 FOR app IN 1..1 OUTBOUND team_id {user_app_relation}
-                    FILTER app.orgId == @org_id
+                    FILTER {aql_app_in_org("app", "@org_id")}
                     RETURN app
         )
 
@@ -27895,7 +27893,7 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         LET linked_apps = (
             FOR link IN links
                 LET app = DOCUMENT(CONCAT("{apps}/", link.connectorId))
-                FILTER app != null
+                FILTER app != null AND userDoc.orgId == @org_id AND {aql_app_in_org("app", "@org_id")}
                 RETURN app
         )
 
