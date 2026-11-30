@@ -26985,8 +26985,10 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 return results[0]["result"]
             # No row: a node with no path to it reads as READER with no capability (as it always has), a node that is not of
             # the request's org, or does not exist, as no role at all.
-            in_org = bool(parent_id) and bool(await self.client.execute_query(
-                "MATCH (n) WHERE n.id = $id AND n.orgId = $org_id AND (n:Record OR n:RecordGroup OR n:App) RETURN 1 AS found LIMIT 1",
+            # Only the label the parent_type names is probed: the same id on another kind of node is another node.
+            probe_label = {"record": "Record", "recordGroup": "RecordGroup", "app": "App"}.get(graph_type) if parent_id else None
+            in_org = probe_label is not None and bool(await self.client.execute_query(
+                f"MATCH (n:{probe_label} {{id: $id}}) WHERE n.orgId = $org_id RETURN 1 AS found LIMIT 1",
                 parameters={"id": parent_id, "org_id": org_id}, txn_id=transaction))
             return {
                 "role": "READER" if in_org else None,

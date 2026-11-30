@@ -120,6 +120,7 @@ jobs:
             tests/integration/graph_permissions/test_empty_org_kb_ids.py
             tests/integration/graph_permissions/test_world_drop_leaves_nothing.py
             tests/integration/graph_permissions/test_connector_page_item_role.py
+            tests/integration/graph_permissions/test_kh_context_colliding_keys_org_isolation.py
             -m integration
           )
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/isolation.collected" "${sel[@]}"

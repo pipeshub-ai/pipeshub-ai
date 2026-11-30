@@ -24752,10 +24752,15 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             self.logger.debug(f"get_knowledge_hub_context_permissions finished in {elapsed * 1000} ms (empty)")
             # No row: a node with no path to it reads as READER with no capability (as it always has), a node that is not of
             # the request's org, or does not exist, as no role at all.
-            in_org = bool(node_key) and bool(await self.http_client.execute_aql(
-                f'FOR c IN ["{CollectionNames.RECORDS.value}", "{CollectionNames.RECORD_GROUPS.value}", "{CollectionNames.APPS.value}"] '
-                'LET d = DOCUMENT(c, @key) FILTER d != null AND d.orgId == @org_id LIMIT 1 RETURN 1',
-                bind_vars={"key": node_key, "org_id": org_id}, txn_id=transaction))
+            # Only the collection the parent_type names is probed: the same key in another collection is another node.
+            probe_collection = {
+                "record": CollectionNames.RECORDS.value,
+                "recordGroup": CollectionNames.RECORD_GROUPS.value,
+                "app": CollectionNames.APPS.value,
+            }.get(graph_type) if parent_id else None
+            in_org = probe_collection is not None and bool(node_key) and bool(await self.http_client.execute_aql(
+                'LET d = DOCUMENT(@collection, @key) FILTER d != null AND d.orgId == @org_id LIMIT 1 RETURN 1',
+                bind_vars={"collection": probe_collection, "key": node_key, "org_id": org_id}, txn_id=transaction))
             return {
                 "role": "READER" if in_org else None,
                 "canUpload": False,
