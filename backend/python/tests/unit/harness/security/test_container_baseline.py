@@ -707,11 +707,18 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "KILL without" in stop_signal_gaps({**app, "init": False})[0]
 
 
+def _runs_under_a_wrapper_that_execs(given: object, command: list[str]) -> bool:
+    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process."""
+    return (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
+            and given[2].rstrip().endswith('exec "$$@"'))
+
+
 def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
     found = {}
     for name, svc in services.items():
         command = IMAGE_EARLY_EXIT.get(_image_repo(_image_ref(svc)))
-        if command is not None and (svc.get("init") is not True or svc.get("command") != command):
+        if command is not None and (svc.get("init") is not True or (
+                svc.get("command") != command and not _runs_under_a_wrapper_that_execs(svc.get("command"), command))):
             found[name] = f"runs the image's command as PID 1; run {command} under init: true"
     return found
 
@@ -719,6 +726,10 @@ def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
 def test_no_shipped_service_runs_a_command_that_exits_before_its_server() -> None:
     assert _early_exit_gaps(_services(COMPOSE_DIR / "docker-compose.yml")) == {}
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.15.5"}}) != {}
+    wrapped = ["bash", "-c", 'check\n[ "$$#" -eq 0 ] || exec "$$@"\n', "guard", "./qdrant"]
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True, "command": wrapped}}) == {}
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                        "command": [*wrapped[:4], "./entrypoint.sh"]}}) != {}
 
 
 def _local_image(ref: str) -> dict[str, Any] | None:
