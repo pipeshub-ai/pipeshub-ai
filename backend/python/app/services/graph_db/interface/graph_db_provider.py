@@ -2496,6 +2496,27 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list['Record']:
+        """The live MESSAGE records of one Slack channel or thread group whose span
+        lies inside ``[start_ms, end_ms]``: ``sourceCreatedAtTimestamp >= start_ms``
+        and ``sourceLastModifiedTimestamp <= end_ms``. A record missing either time
+        does not state its span and is not returned. Base records, oldest first.
+
+        Raises:
+            GraphQueryError: The records could not be read. The Slack connector
+                deletes what this returns and a later read no longer holds, so a
+                failed read must not answer "none".
+        """
+        pass
+
+    @abstractmethod
     async def get_record_by_external_revision_id(
         self,
         connector_id: str,

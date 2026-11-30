@@ -225,6 +225,9 @@ class ConcreteTransactionStore(TransactionStore):
     async def find_slack_burst_record_by_ts(self, connector_id, channel_id, ts):
         return None
 
+    async def get_slack_message_records_in_span(self, connector_id, external_group_id, start_ms, end_ms) -> list:
+        return []
+
     async def get_user_by_user_id(self, user_id, *, raise_on_error=False, org_id=None) -> None:
         return None
 

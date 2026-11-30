@@ -6584,6 +6584,43 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="find_slack_burst_record_by_ts")
             return None
 
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list[Record]:
+        query = f"""
+            FOR r IN {CollectionNames.RECORDS.value}
+                FILTER r.connectorId == @connector_id
+                AND    r.externalGroupId == @group_id
+                AND    r.recordType == @message_type
+                AND    {aql_live_record("r")}
+                AND    r.sourceCreatedAtTimestamp != null
+                AND    r.sourceLastModifiedTimestamp != null
+                AND    r.sourceCreatedAtTimestamp >= @start_ms
+                AND    r.sourceLastModifiedTimestamp <= @end_ms
+                SORT r.sourceCreatedAtTimestamp, r._key
+                RETURN r
+        """
+        try:
+            results = await self.http_client.execute_aql(
+                query,
+                bind_vars={
+                    "connector_id": connector_id,
+                    "group_id": external_group_id,
+                    "message_type": RecordType.MESSAGE.value,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                },
+                txn_id=transaction,
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not list the Slack message records of a span") from e
+        return [Record.from_arango_base_record(self._translate_node_from_arango(doc)) for doc in results or []]
+
     async def get_record_path(
         self,
         record_id: str,

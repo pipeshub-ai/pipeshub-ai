@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from app.models.entities import MessageRecord, RecordType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from app.models.entities import Record
 
@@ -60,6 +60,35 @@ def burst_revision(messages: Sequence[dict[str, Any]]) -> str:
     messages is indexed again."""
     all_ts = "|".join(sorted(m.get("ts", "") for m in messages))
     return hashlib.md5(all_ts.encode()).hexdigest()[:8]
+
+
+def is_tombstone(msg: dict[str, Any]) -> bool:
+    """A deleted message that Slack still lists because its thread has replies. Slack
+    does not document this subtype: it is read only to leave the message out of the
+    records, never to delete anything else."""
+    return msg.get("subtype") == "tombstone"
+
+
+def live_messages(msgs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages a record may hold: not deleted."""
+    return [m for m in msgs if not is_tombstone(m)]
+
+
+def reconcile_window_start(
+    msgs: Sequence[dict[str, Any]], oldest: str | None, gap_seconds: float,
+) -> str | None:
+    """The ts of the first message read after ``oldest`` that starts a burst for sure:
+    the first one more than ``gap_seconds`` after the message before it (or after
+    ``oldest``). The messages before it may continue a burst that started before the
+    read, so a reconcile leaves them and their records alone. None when there is none."""
+    stamps = sorted(float(m["ts"]) for m in msgs if m.get("ts"))
+    previous = float(oldest) if oldest else None
+    by_value = {float(m["ts"]): m["ts"] for m in msgs if m.get("ts")}
+    for value in stamps:
+        if previous is None or value - previous > gap_seconds:
+            return by_value[value]
+        previous = value
+    return None
 
 
 def saved_records(
@@ -203,6 +232,7 @@ class SlackRegroupMixin:
 
     async def _delete_regrouped_records(
         self, external_ids: Iterable[str], external_record_group_id: str, unsaved: Iterable[str] = (),
+        *, before_delete: Callable[[Record], Awaitable[None]] | None = None,
     ) -> None:
         """Delete the stored message records under these ids in this group (a channel or a
         thread). Call it only after the records now holding their messages were saved, with
@@ -212,7 +242,9 @@ class SlackRegroupMixin:
         one that spans an ``unsaved`` message, or does not say its span, is kept. A failed
         lookup or delete keeps the record, and a full sync in progress then unlinks nothing.
         A single's id is its bare ts, which is unique
-        only within a channel, so a record of another group is never deleted."""
+        only within a channel, so a record of another group is never deleted.
+        ``before_delete`` runs on each record about to be deleted; if it raises, the
+        record is kept."""
         unsaved_ms = [_ts_ms(ts) for ts in unsaved]
         processor = self.data_entities_processor
         for external_id in external_ids:
@@ -233,6 +265,8 @@ class SlackRegroupMixin:
                         f"Kept message record {external_id}: a message it may hold has no saved record"
                     )
                     continue
+                if before_delete is not None:
+                    await before_delete(stored)
                 await processor.on_record_deleted(stored.id)
                 self.logger.info(
                     f"Deleted message record {external_id}: its messages are now in another record"

@@ -510,6 +510,7 @@ EXERCISED_HERE: dict[str, str] = {
     "get_file_record_by_id": "test_point_reads_return_the_trash_with_its_state",
     "filter_nodes_with_permission_role": "test_location_trail_stops_at_a_trashed_folder",
     "get_organization_record_reach": "test_organization_record_reach",
+    "get_slack_message_records_in_span": "test_slack_message_records_in_span",
 }
 
 
@@ -758,6 +759,27 @@ async def test_issue_sites(world: _World) -> None:
         await g.batch_upsert_nodes([node], CollectionNames.RECORDS.value)
 
     assert await g.get_issue_sites(world.org_id, [Connectors.JIRA.value]) == ["https://live.example"]
+
+
+async def test_slack_message_records_in_span(world: _World) -> None:
+    """The Slack reconcile deletes what this lists, so a trashed message is never listed."""
+    g = world.graph
+    group = f"C-{world.connector_id}"
+    for name, trashed in (("live", False), ("trashed", True)):
+        message_id = f"message-{name}-{uuid.uuid4().hex[:8]}"
+        world.ids[f"message_{name}"] = message_id
+        node = _file(world, "live", trashed=False).to_arango_base_record()
+        node.update(
+            id=message_id, _key=message_id, recordType=RecordType.MESSAGE.value,
+            connectorName=Connectors.SLACK_WORKSPACE.value, externalGroupId=group,
+            externalRecordId=f"ext-{message_id}", sourceCreatedAtTimestamp=1_000,
+            sourceLastModifiedTimestamp=2_000, isDeleted=trashed,
+        )
+        await g.batch_upsert_nodes([node], CollectionNames.RECORDS.value)
+
+    got = await g.get_slack_message_records_in_span(world.connector_id, group, 0, 3_000)
+
+    assert [r.id for r in got] == [world.ids["message_live"]]
 
 
 async def test_entity_candidate_records(world: _World) -> None:

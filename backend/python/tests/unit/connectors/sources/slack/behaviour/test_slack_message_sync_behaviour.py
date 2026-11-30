@@ -16,13 +16,17 @@ from slack_behaviour_fakes import (
 from slack_behaviour_setup import (
     ALICE,
     BOB,
+    BOT,
     GENERAL,
     SECRET,
+    boolean_filter,
     standard_workspace,
+    workspace_config,
     workspace_connector,
 )
 
-from app.models.entities import MessageRecord, RecordGroupType
+from app.connectors.sources.slack.common.bursts import channel_burst_id, thread_burst_id
+from app.models.entities import MessageRecord, RecordGroupType, RecordType
 
 
 def channel_records(store, channel: str) -> list[MessageRecord]:
@@ -456,3 +460,277 @@ class TestPartialFailures:
         assert channel_records(store, SECRET) == []
         assert checkpoints.value(f"slack_messages/{SECRET}") is None
         assert block_ts(channel_records(store, GENERAL)) == [general_ts]
+
+
+class TestDeletedMessages:
+    """Slack's history and replies leave a deleted message out, so the next sync reads the
+    last day of each channel again and drops the records of what is no longer there."""
+
+    async def test_a_deleted_message_loses_its_record_on_the_next_sync(self, workspace, store, checkpoints) -> None:
+        kept, deleted = ts_minutes_ago(120), ts_minutes_ago(60)
+        workspace.post(GENERAL, kept, ALICE, "stays")
+        workspace.post(GENERAL, deleted, BOB, "regretted")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        assert deleted in store.records
+
+        workspace.delete(GENERAL, deleted)
+        await connector.run_sync()
+
+        assert deleted not in store.records
+        assert block_ts(channel_records(store, GENERAL)) == [kept]
+
+    async def test_a_burst_that_lost_a_middle_message_is_written_again_under_its_id(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        stamps = [ts_minutes_ago(m) for m in (30, 29, 28)]
+        for ts in stamps:
+            workspace.post(GENERAL, ts, ALICE, f"chat {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        burst_id = channel_burst_id(GENERAL, stamps[0])
+        revision = store.records[burst_id].external_revision_id
+
+        workspace.delete(GENERAL, stamps[1])
+        await connector.run_sync()
+
+        (record,) = channel_records(store, GENERAL)
+        assert record.external_record_id == burst_id
+        assert block_ts([record]) == [stamps[0], stamps[2]]
+        assert record.external_revision_id != revision
+
+    async def test_a_burst_that_lost_its_first_message_is_stored_under_the_next_ones_id(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        stamps = [ts_minutes_ago(m) for m in (30, 29, 28)]
+        for ts in stamps:
+            workspace.post(GENERAL, ts, ALICE, f"chat {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, stamps[0])
+        await connector.run_sync()
+
+        (record,) = channel_records(store, GENERAL)
+        assert record.external_record_id == channel_burst_id(GENERAL, stamps[1])
+        assert block_ts([record]) == stamps[1:]
+        assert channel_burst_id(GENERAL, stamps[0]) not in store.records
+
+    async def test_a_burst_reaching_back_before_the_last_day_is_kept_whole(self, workspace, store, checkpoints) -> None:
+        # The day the next sync reads again starts between these two: their burst begins before it.
+        straddling = [ts_minutes_ago(24 * 60 + 1), ts_minutes_ago(24 * 60 - 2)]
+        deleted = ts_minutes_ago(60)
+        for ts in [*straddling, deleted]:
+            workspace.post(GENERAL, ts, ALICE, f"note {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, deleted)
+        await connector.run_sync()
+
+        (record,) = channel_records(store, GENERAL)
+        assert record.external_record_id == channel_burst_id(GENERAL, straddling[0])
+        assert block_ts([record]) == straddling
+        assert all(n == 1 for n in store.message_ts_count().values())
+
+    async def test_nothing_is_deleted_while_a_page_of_the_last_day_fails(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        workspace.post(GENERAL, ts_minutes_ago(120), ALICE, "stays")
+        workspace.post(GENERAL, deleted, BOB, "regretted")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        workspace.delete(GENERAL, deleted)
+        workspace.fail(
+            "conversations.history", SlackError("internal_error"), times=None,
+            when=lambda params: "latest" in params,
+        )
+
+        await connector.run_sync()
+        assert deleted in store.records
+
+        workspace._faults.clear()
+        await connector.run_sync()
+        assert deleted not in store.records
+
+    async def test_nothing_is_deleted_while_slack_limits_the_history(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        workspace.post(GENERAL, ts_minutes_ago(120), ALICE, "stays")
+        workspace.post(GENERAL, deleted, BOB, "regretted")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        workspace.delete(GENERAL, deleted)
+        workspace.history_limited = True
+
+        await connector.run_sync()
+        assert deleted in store.records
+
+        workspace.history_limited = False
+        await connector.run_sync()
+        assert deleted not in store.records
+
+    async def test_nothing_is_deleted_while_the_stored_records_cannot_be_read(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        workspace.post(GENERAL, ts_minutes_ago(120), ALICE, "stays")
+        workspace.post(GENERAL, deleted, BOB, "regretted")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        workspace.delete(GENERAL, deleted)
+        read_span = store.get_slack_message_records_in_span
+
+        async def unreadable(*_args: object) -> list:
+            raise RuntimeError("graph down")
+
+        store.get_slack_message_records_in_span = unreadable
+        await connector.run_sync()
+        assert deleted in store.records
+
+        store.get_slack_message_records_in_span = read_span
+        await connector.run_sync()
+        assert deleted not in store.records
+
+    async def test_a_deleted_reply_loses_its_thread_record(self, workspace, store, checkpoints) -> None:
+        parent = ts_minutes_ago(120)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        replies = [ts_minutes_ago(m) for m in (110, 100, 90)]
+        for ts in replies:
+            workspace.reply(GENERAL, parent, ts, BOB, f"answer {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        gone_id = thread_burst_id(GENERAL, parent, replies[1])
+        assert gone_id in store.records
+
+        # Not the latest reply: only the thread's reply count tells.
+        workspace.delete(GENERAL, replies[1], thread_ts=parent)
+        await connector.run_sync()
+
+        assert gone_id not in store.records
+        assert sorted(block_ts(thread_records(store, GENERAL, parent))) == sorted([parent, replies[0], replies[2]])
+
+    async def test_a_deleted_reply_is_seen_when_the_channel_read_lists_its_parent_again(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        parent = ts_minutes_ago(120)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        replies = [ts_minutes_ago(m) for m in (110, 100, 90)]
+        for ts in replies:
+            workspace.reply(GENERAL, parent, ts, BOB, f"answer {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        gone_id = thread_burst_id(GENERAL, parent, replies[1])
+        assert gone_id in store.records
+
+        # The channel read starts over (its checkpoint is gone), so it lists the parent and
+        # reads the thread before the last-day scan does: that read must not store the
+        # smaller reply count without dropping the deleted reply, or the scan never looks.
+        workspace.delete(GENERAL, replies[1], thread_ts=parent)
+        for key in [k for k in checkpoints.sync_points if k.endswith(f"slack_messages/{GENERAL}")]:
+            del checkpoints.sync_points[key]
+        await connector.run_sync()
+
+        assert gone_id not in store.records
+        assert sorted(block_ts(thread_records(store, GENERAL, parent))) == sorted([parent, replies[0], replies[2]])
+
+    async def test_a_deleted_parent_leaves_its_replies_and_takes_its_text(self, workspace, store, checkpoints) -> None:
+        parent = ts_minutes_ago(120)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        replies = [ts_minutes_ago(m) for m in (110, 100)]
+        for ts in replies:
+            workspace.reply(GENERAL, parent, ts, BOB, f"answer {ts}")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, parent)
+        await connector.run_sync()
+
+        assert parent not in store.message_ts_count()
+        assert sorted(block_ts(thread_records(store, GENERAL, parent))) == sorted(replies)
+        assert not any("was deleted" in (r.content or "") for r in store.messages())
+
+    async def test_a_new_message_whose_parent_was_deleted_before_the_sync_is_not_stored_as_text(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        parent = ts_minutes_ago(30)
+        workspace.post(GENERAL, parent, ALICE, "question")
+        reply = ts_minutes_ago(20)
+        workspace.reply(GENERAL, parent, reply, BOB, "answer")
+        workspace.delete(GENERAL, parent)
+
+        await connector.run_sync()
+
+        assert block_ts(thread_records(store, GENERAL, parent)) == [reply]
+        assert channel_records(store, GENERAL) == []
+
+    async def test_a_file_of_a_deleted_message_is_kept_while_slack_keeps_it(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        fd = workspace.add_file("F0KEEP", "shared.pdf")
+        workspace.post(GENERAL, deleted, ALICE, "see attached", files=[fd])
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, deleted)
+        await connector.run_sync()
+
+        assert deleted not in store.records
+        assert "F0KEEP" in store.records
+
+    async def test_a_file_slack_deleted_goes_with_its_message(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        fd = workspace.add_file("F0GONE", "gone.pdf")
+        workspace.post(GENERAL, deleted, ALICE, "see attached", files=[fd])
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, deleted)
+        workspace.files["F0GONE"]["is_deleted"] = True
+        await connector.run_sync()
+
+        assert deleted not in store.records
+        assert "F0GONE" not in store.records
+
+    async def test_a_file_is_kept_when_slack_cannot_say_whether_it_is_deleted(self, workspace, store, checkpoints) -> None:
+        deleted = ts_minutes_ago(60)
+        fd = workspace.add_file("F0UNSURE", "unsure.pdf")
+        workspace.post(GENERAL, deleted, ALICE, "see attached", files=[fd])
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        workspace.delete(GENERAL, deleted)
+        workspace.fail("files.info", SlackError("internal_error"), times=None)
+        await connector.run_sync()
+
+        assert deleted not in store.records
+        assert "F0UNSURE" in store.records
+
+    async def test_a_link_of_a_deleted_message_goes_with_it_unless_another_message_pastes_it(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        deleted = ts_minutes_ago(60)
+        workspace.post(GENERAL, ts_minutes_ago(120), BOB, "also https://shared.example/doc")
+        workspace.post(GENERAL, deleted, ALICE, "see https://gone.example/page and https://shared.example/doc")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        links = {r.weburl: r for r in store.records.values() if r.record_type == RecordType.LINK}
+        assert set(links) == {"https://gone.example/page", "https://shared.example/doc"}
+
+        workspace.delete(GENERAL, deleted)
+        await connector.run_sync()
+
+        remaining = {r.weburl for r in store.records.values() if r.record_type == RecordType.LINK}
+        assert remaining == {"https://shared.example/doc"}
+
+    async def test_a_bot_message_no_longer_indexed_is_not_taken_for_deleted(self, workspace, store, checkpoints) -> None:
+        bot_ts, deleted = ts_minutes_ago(120), ts_minutes_ago(60)
+        workspace.post(GENERAL, bot_ts, BOT, "deploy done", bot_id="B0BOT")
+        workspace.post(GENERAL, deleted, ALICE, "regretted")
+        connector, config = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        assert bot_ts in store.records
+
+        config.config = workspace_config(filters={"indexing": {"values": {"bot_messages": boolean_filter(False)}}})
+        workspace.delete(GENERAL, deleted)
+        await connector.run_sync()
+
+        assert deleted not in store.records
+        assert bot_ts in store.records

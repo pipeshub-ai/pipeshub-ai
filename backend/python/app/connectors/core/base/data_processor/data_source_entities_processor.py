@@ -6672,6 +6672,17 @@ class DataSourceEntitiesProcessor:
             return record
         return await graph.get_record_by_id(record.id)
 
+    async def get_slack_message_records_in_span(
+        self, connector_id: str, external_group_id: str, start_ms: int, end_ms: int,
+    ) -> list[Record]:
+        """The live message records of a Slack channel or thread group whose span lies
+        inside ``[start_ms, end_ms]``. Raises when they cannot be read: the caller
+        deletes the ones a later read of Slack no longer holds."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_slack_message_records_in_span(
+                connector_id, external_group_id, start_ms, end_ms,
+            )
+
     async def get_records_by_parent(
         self,
         connector_id: str,

@@ -5201,6 +5201,45 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                                     op="find_slack_burst_record_by_ts")
             return None
 
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+        transaction: Optional[str] = None,
+    ) -> list[Record]:
+        query = f"""
+        MATCH (r:Record {{connectorId: $connector_id, externalGroupId: $group_id, recordType: $message_type}})
+        WHERE {cypher_live_record("r")}
+          AND r.sourceCreatedAtTimestamp IS NOT NULL
+          AND r.sourceLastModifiedTimestamp IS NOT NULL
+          AND r.sourceCreatedAtTimestamp >= $start_ms
+          AND r.sourceLastModifiedTimestamp <= $end_ms
+        RETURN r
+        ORDER BY r.sourceCreatedAtTimestamp, r.id
+        """
+        try:
+            results = await self.client.execute_query(
+                query,
+                parameters={
+                    "connector_id": connector_id,
+                    "group_id": external_group_id,
+                    "message_type": RecordTypes.MESSAGE.value,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                },
+                txn_id=transaction,
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not list the Slack message records of a span") from e
+        return [
+            Record.from_arango_base_record(
+                self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value)
+            )
+            for row in results or []
+        ]
+
     async def get_record_key_by_external_id(
         self,
         external_id: str,

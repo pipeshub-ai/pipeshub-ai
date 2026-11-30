@@ -695,6 +695,17 @@ class GraphTransactionStore(TransactionStore):
             connector_id, channel_id, ts, transaction=self.txn
         )
 
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        return await self.graph_provider.get_slack_message_records_in_span(
+            connector_id, external_group_id, start_ms, end_ms, transaction=self.txn
+        )
+
     async def get_file_record_by_id(self, id: str) -> Optional[FileRecord]:
         return await self.graph_provider.get_file_record_by_id(id, transaction=self.txn)
 

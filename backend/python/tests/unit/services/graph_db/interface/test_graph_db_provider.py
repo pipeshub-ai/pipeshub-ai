@@ -404,6 +404,7 @@ class TestAbstractMethodInventory:
         "get_org_apps",
         "find_duplicate_records",
         "find_slack_burst_record_by_ts",
+        "get_slack_message_records_in_span",
         "find_next_queued_duplicate",
         "update_queued_duplicates_status",
         "copy_document_relationships",
