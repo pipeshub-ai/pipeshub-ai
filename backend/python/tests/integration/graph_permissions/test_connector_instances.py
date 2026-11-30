@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.services.cache.interface import NoopAccessibleRecordsCache
 
 from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
 from .loaders import arango_shape, load_into_arango, load_into_neo4j
@@ -252,3 +253,56 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['company']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['mine']}") is not None
     assert await provider.check_record_access_with_details(person, org, f"r-{ids['theirs']}") is None
+
+
+class _PassThroughCache(NoopAccessibleRecordsCache):
+    """An enabled accessible-records cache that always computes: search takes its cached paths (on Neo4j, the
+    collections a person reaches are read apart from their records), and every answer is fresh."""
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("cache", ["live", "cached"])
+async def test_search_reads_the_collections_of_the_persons_node_in_the_request_org(
+    provider, neo4j_settings, arango_settings, cache: str,
+) -> None:
+    """One person has a user node in each of two orgs, the other org's stored first, and owns a collection in each; the org-A
+    node also holds a grant on a collection of org B. Search asked in org A returns the upload of org A's collection only,
+    with the accessible-records cache off and on."""
+    suffix = uuid.uuid4().hex[:8]
+    org, other = f"org-k-{suffix}", f"org-n-{suffix}"
+    person = f"p-{suffix}"
+    nodes = [
+        _node("User", f"there-{suffix}", orgId=other, userId=person, email=f"there-{suffix}@example.com", fullName="There"),
+        _node("User", f"here-{suffix}", orgId=org, userId=person, email=f"here-{suffix}@example.com", fullName="Here"),
+        _node("Organization", org, with_org=False, name="A", accountType="enterprise", isActive=True),
+        _node("Organization", other, with_org=False, name="B", accountType="enterprise", isActive=True),
+    ]
+    edges = [bt(f"here-{suffix}", org, entity_type="ORGANIZATION"), bt(f"there-{suffix}", other, entity_type="ORGANIZATION")]
+    for side, kb_org in (("here", org), ("there", other)):
+        kb, upload = f"kb-{side}-{suffix}", f"u-{side}-{suffix}"
+        nodes += [app(kb, kb, connector="KB", app_group="Collections", orgId=kb_org, vectorMembershipBackfilled=True),
+                  rec(upload, upload, connector_id=kb, orgId=kb_org, origin="UPLOAD", virtualRecordId=f"v-{upload}",
+                      indexingStatus="COMPLETED")]
+        edges += [perm(f"{side}-{suffix}", kb, role="OWNER"), bt(upload, kb)]
+    # A collection of org B that the org-A node holds a grant on: an edge across orgs no writer makes. Search in org A
+    # must still leave it out.
+    nodes += [app(f"kb-x-{suffix}", f"kb-x-{suffix}", connector="KB", app_group="Collections", orgId=other,
+                  vectorMembershipBackfilled=True),
+              rec(f"u-x-{suffix}", f"u-x-{suffix}", connector_id=f"kb-x-{suffix}", orgId=other, origin="UPLOAD",
+                  virtualRecordId=f"v-u-x-{suffix}", indexingStatus="COMPLETED")]
+    edges += [perm(f"here-{suffix}", f"kb-x-{suffix}", role="OWNER"), bt(f"u-x-{suffix}", f"kb-x-{suffix}")]
+    if provider.__class__.__name__.startswith("Arango"):
+        await load_into_arango(arango_settings, *arango_shape(nodes, edges))
+    else:
+        await load_into_neo4j(neo4j_settings, nodes, edges)
+
+    kept = getattr(provider, "accessible_records_cache", None)
+    provider.accessible_records_cache = _PassThroughCache() if cache == "cached" else None
+    try:
+        found = await provider.get_accessible_virtual_record_ids(person, org, raise_on_error=True)
+    finally:
+        provider.accessible_records_cache = kept
+    assert set(found) == {f"v-u-here-{suffix}"}
