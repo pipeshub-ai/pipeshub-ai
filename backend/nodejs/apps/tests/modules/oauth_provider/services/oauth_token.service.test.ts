@@ -829,14 +829,36 @@ describe('OAuthTokenService', () => {
         setIdentityLookup()
       })
 
-      it('revokes each kind as the org that holds the token', async () => {
+      it('revokes as the org that holds both tokens', async () => {
         setIdentityLookup({
           resolveToken: async () => ({ orgId: 'org-a' }),
-          resolveRefresh: async () => ({ orgId: 'org-b' }),
+          resolveRefresh: async () => ({ orgId: 'org-a' }),
         } as unknown as IdentityLookup)
 
         expect(await service.revokeToken('token', 'client-1')).to.be.true
-        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-b']])
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+
+      it("refuses another org's token: the revoke runs as the bound org and finds no row", async () => {
+        // The store matches a row only in its holder's org (org_id = the bound org), as the PostgreSQL repository does.
+        const holder = 'org-other'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+        } as unknown as OAuthTokenRepository)
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: holder }),
+          resolveRefresh: async () => ({ orgId: holder }),
+        } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.false
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
       })
 
       it('runs as before for a token no org holds', async () => {
