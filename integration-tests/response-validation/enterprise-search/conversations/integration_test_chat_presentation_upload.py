@@ -144,11 +144,9 @@ class TestChatPresentationUpload:
         self,
         pipeshub_client: PipeshubClient,
         conversations_client: ConversationsClient,
-        reasoning_multimodal_llm_model: SeededAIModel,
     ) -> None:
         self.client = pipeshub_client
         self.conversations = conversations_client
-        self.model = reasoning_multimodal_llm_model
         self.timeout = pipeshub_client.timeout_seconds
 
     def _upload_owned(self, name: str, mime: str, content: bytes) -> dict[str, Any]:
@@ -165,7 +163,10 @@ class TestChatPresentationUpload:
         self.conversations.delete(f"/attachments/{record_id}", timeout=self.timeout)
 
     @pytest.mark.parametrize("fmt", ["pptx", "ppt"])
-    def test_a_deck_s_notes_and_table_reach_the_model(self, fmt: str, decks: dict[str, tuple[str, str, bytes]]) -> None:
+    def test_a_deck_s_notes_and_table_reach_the_model(
+        self, fmt: str, decks: dict[str, tuple[str, str, bytes]], reasoning_multimodal_llm_model: SeededAIModel,
+    ) -> None:
+        model = reasoning_multimodal_llm_model
         name, mime, content = decks[fmt]
         attachment = self._upload_owned(name, mime, content)
         try:
@@ -181,8 +182,8 @@ class TestChatPresentationUpload:
                         "and what is the budget code for the North region? Quote both exactly."
                     ),
                     "chatMode": "quick",
-                    "modelKey": self.model.model_key,
-                    "modelName": self.model.model_name,
+                    "modelKey": model.model_key,
+                    "modelName": model.model_name,
                     "attachments": [attachment],
                 },
                 timeout=max(self.timeout, 300),
@@ -197,7 +198,9 @@ class TestChatPresentationUpload:
     @pytest.mark.parametrize("fmt", ["pptx", "ppt"])
     def test_a_second_user_cannot_delete_or_read_someone_else_s_deck(
         self, fmt: str, decks: dict[str, tuple[str, str, bytes]], second_user: SecondUser,
+        reasoning_multimodal_llm_model: SeededAIModel,
     ) -> None:
+        model = reasoning_multimodal_llm_model
         name, mime, content = decks[fmt]
         attachment = self._upload_owned(name, mime, content)
         try:
@@ -213,8 +216,8 @@ class TestChatPresentationUpload:
                 json={
                     "query": "What project codename do the speaker notes of the attached presentation give?",
                     "chatMode": "quick",
-                    "modelKey": self.model.model_key,
-                    "modelName": self.model.model_name,
+                    "modelKey": model.model_key,
+                    "modelName": model.model_name,
                     "attachments": [attachment],
                 },
                 timeout=max(second_user.timeout, 300),
@@ -247,21 +250,33 @@ class TestChatPresentationUpload:
         )
         took = time.monotonic() - started
         deck.join(timeout=180)
+        large_resp = result.get("resp")
         try:
             assert other.status_code == 200, other.text[:500]
             assert took < OTHER_UPLOAD_BOUND_S, f"a CSV upload took {took:.1f}s while a deck was read"
+            assert large_resp is not None and large_resp.status_code == 200, getattr(large_resp, "text", "")[:500]
+            assert _json(large_resp)["attachments"][0]["parseMode"] == "presentation"
         finally:
-            for body, owner in ((_json(other), second_user), (_json(result["resp"]) if "resp" in result else {}, None)):
-                for item in body.get("attachments") or []:
-                    if owner is None:
-                        self._delete_owned(item["recordId"])
-                    else:
-                        requests.delete(
-                            f"{owner.base_url}/api/v1/conversations/attachments/{item['recordId']}",
-                            headers=owner.headers, timeout=owner.timeout,
-                        )
-        assert result["resp"].status_code == 200, result["resp"].text[:500]
-        assert _json(result["resp"])["attachments"][0]["parseMode"] == "presentation"
+            self._cleanup(other, owner=second_user)
+            self._cleanup(large_resp, owner=None)
+
+    def _cleanup(self, resp: requests.Response | None, owner: SecondUser | None) -> None:
+        """Best effort: a cleanup failure must not hide the test's own."""
+        try:
+            items = resp.json().get("attachments") or [] if resp is not None and resp.status_code == 200 else []
+        except ValueError:
+            return
+        for item in items:
+            try:
+                if owner is None:
+                    self._delete_owned(item["recordId"])
+                else:
+                    requests.delete(
+                        f"{owner.base_url}/api/v1/conversations/attachments/{item['recordId']}",
+                        headers=owner.headers, timeout=owner.timeout,
+                    )
+            except Exception:  # noqa: BLE001, S112 - cleanup only
+                continue
 
     def test_a_deck_over_25_mb_is_refused_before_it_reaches_the_query_service(self) -> None:
         resp = self.conversations.post(

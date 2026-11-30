@@ -879,9 +879,20 @@ export const CHAT_ATTACHMENT_MAX_REQUEST_BYTES =
 /** The multipart framing and the conversationId field, on top of the files. */
 export const CHAT_ATTACHMENT_FIELDS_BYTES = 1024 * 1024;
 
-export const chatAttachmentMaxBytes = (mimeType: string): number =>
-  CHAT_ATTACHMENT_MAX_BYTES[mimeType.toLowerCase()] ??
-  CHAT_ATTACHMENT_DEFAULT_MAX_BYTES;
+export const chatAttachmentMaxBytes = (mimeType: string): number => {
+  // The internal route forwards the type as sent, so an alias is looked up by its canonical type.
+  const declared = mimeType.trim().toLowerCase();
+  const canonical = Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    declared,
+  )
+    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
+    : declared;
+  return (
+    (canonical && CHAT_ATTACHMENT_MAX_BYTES[canonical]) ||
+    CHAT_ATTACHMENT_DEFAULT_MAX_BYTES
+  );
+};
 
 /**
  * Refuses a file over its type's cap, or an upload over the total, from the bytes multer received (never the size a
@@ -970,6 +981,7 @@ export const uploadChatAttachments =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    let clientGone: AbortSignal | undefined;
     try {
       const files = (req.files as Express.Multer.File[]) || [];
       if (!Array.isArray(files) || files.length === 0) {
@@ -1009,6 +1021,7 @@ export const uploadChatAttachments =
         })),
       };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1021,7 +1034,7 @@ export const uploadChatAttachments =
         // slow first attempt leaves duplicates the user never sees.
         maxAttempts: 1,
         // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
-        signal: abortOnClientClose(res),
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
@@ -1035,6 +1048,8 @@ export const uploadChatAttachments =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments'));
     }
   };
@@ -1089,6 +1104,7 @@ export const uploadChatAttachmentsInternal =
     res: Response,
     next: NextFunction,
   ) => {
+    let clientGone: AbortSignal | undefined;
     try {
       await hydrateScopedRequestAsUser(req, appConfig, keyValueStoreService);
 
@@ -1121,6 +1137,7 @@ export const uploadChatAttachmentsInternal =
 
       const aiPayload = { conversationId, attachments, isServiceAgent };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1132,7 +1149,7 @@ export const uploadChatAttachmentsInternal =
         // Not retried, for the same reason as uploadChatAttachments.
         maxAttempts: 1,
         // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
-        signal: abortOnClientClose(res),
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
@@ -1149,6 +1166,8 @@ export const uploadChatAttachmentsInternal =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments (Internal)'));
     }
   };

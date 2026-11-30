@@ -43,6 +43,9 @@ def test_the_composer_accepts_every_registry_chat_type_by_mime_and_extension() -
         assert f"'{ft.mimes[0]}'" in source, ft.mimes[0]
         for ext in ft.extensions:
             assert f"'{ext}'" in source, ext
+    caps = {ft.chat_max_bytes for ft in file_types.chat_attachment_types()}
+    assert caps == {25 * 1024 * 1024}
+    assert "PRESENTATION_MAX_BYTES = 25 * 1024 * 1024" in source
 
 
 def test_both_upload_operations_in_the_spec_list_every_registry_chat_type() -> None:

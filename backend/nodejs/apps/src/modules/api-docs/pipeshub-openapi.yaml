@@ -52096,7 +52096,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
+          description: |
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). More than 50 MiB in all, or more than 10
+            files, is refused while the body is read. A file over its type's cap (25 MiB for a presentation,
+            5 MiB otherwise) is refused by the handler before anything is forwarded (`<name> is larger than
+            the <n> MB a file attached to a message can be. ...`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time
@@ -60548,7 +60556,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
+          description: |
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). More than 50 MiB in all, or more than 10
+            files, is refused while the body is read. A file over its type's cap (25 MiB for a presentation,
+            5 MiB otherwise) is refused by the handler before anything is forwarded (`<name> is larger than
+            the <n> MB a file attached to a message can be. ...`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time

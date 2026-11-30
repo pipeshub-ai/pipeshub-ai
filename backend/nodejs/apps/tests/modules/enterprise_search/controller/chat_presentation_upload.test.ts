@@ -146,8 +146,8 @@ describe('chat attachments: PowerPoint decks', () => {
         signal = init.signal
         res.emit('close')
         return new Promise((_resolve, reject) => {
-          if (init.signal.aborted) reject(init.signal.reason)
-          init.signal.addEventListener('abort', () => reject(init.signal.reason))
+          if (init.signal.aborted) reject(init.signal.reason as Error)
+          init.signal.addEventListener('abort', () => reject(init.signal.reason as Error))
         })
       })
       const next = sinon.stub()
@@ -192,5 +192,42 @@ describe('chat attachments: PowerPoint decks', () => {
   it('lets multer through a 25 MB file, and a request no larger than the total', () => {
     expect(CHAT_ATTACHMENT_UPLOAD_MAX_BYTES).to.equal(25 * MIB)
     expect(CHAT_ATTACHMENT_MAX_REQUEST_BYTES).to.equal(50 * MIB)
+  })
+})
+
+describe('chat attachments: caps by canonical type', () => {
+  afterEach(() => sinon.restore())
+
+  it('lets an alias-labelled deck through the internal route at the deck cap', async () => {
+    registerAppUpstreams(APP_CONFIG)
+    let sent = false
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(() => {
+      sent = true
+      return Promise.resolve({ statusCode: 200, data: {} } as any)
+    })
+    const next = sinon.stub()
+
+    await uploadChatAttachmentsInternal(APP_CONFIG)(
+      request([file('old.ppt', 'application/x-mspowerpoint', 20 * MIB)]), response(), next,
+    )
+
+    expect(next.called).to.be.false
+    expect(sent).to.be.true
+    upstream.registerUpstreams({})
+  })
+
+  it('does not report an upload the client abandoned as an error', async () => {
+    registerAppUpstreams(APP_CONFIG)
+    const res = response()
+    sinon.stub(upstream, 'upstreamFetch').callsFake((_url: any, init: any) => {
+      res.emit('close')
+      return Promise.reject(init.signal.reason as Error)
+    })
+    const next = sinon.stub()
+
+    await uploadChatAttachments(APP_CONFIG)(request([file('deck.pptx', PPTX)]), res, next)
+
+    expect(next.called).to.be.false
+    upstream.registerUpstreams({})
   })
 })
