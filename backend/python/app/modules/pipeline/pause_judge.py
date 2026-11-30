@@ -23,6 +23,7 @@ from app.modules.pipeline.pause_budget import (
     PER_RUN_SENDS,
     PauseDecision,
     PauseLimits,
+    PauseNote,
     PauseState,
     Verdict,
     backoff_delay,
@@ -186,7 +187,8 @@ class PauseJudge:
             verdict = budget_spent(prior, await self._now(), ledger, limits)
         if verdict is None:
             return None
-        return verdict, fail_reason(verdict, prior, limits)
+        # The wake that crosses the wall is refused here, before it runs: only the stored note still says what it waited for.
+        return verdict, fail_reason(verdict, prior, limits, waited_for=prior.waited_for or None)
 
     async def release(self, job: StageJob, *, attempt: int) -> None:
         """The revision completed or was skipped as ``attempt``: its run gives up its reservation. The budget itself is the
@@ -218,19 +220,24 @@ class PauseJudge:
             return ""
         return (hold or {}).get("episode", "")
 
-    async def judge(self, job: StageJob, result: StageResult, *, attempt: int = 0) -> Judgement | None:
-        """The verdict of one PAUSED outcome of run ``attempt``; None when the budget cannot be read (the job just pauses)."""
+    async def judge(
+        self, job: StageJob, result: StageResult, *, attempt: int = 0, fingerprint: str = ""
+    ) -> Judgement | None:
+        """The verdict of one PAUSED outcome of run ``attempt``; None when the budget cannot be read (the job just pauses).
+        The outcome's note is stored with its counts: what it waited for, and its output, valid for ``fingerprint``."""
         try:
-            return await self._judge(job, result, attempt)
+            return await self._judge(job, result, attempt, fingerprint)
         except (PauseStoreUnavailable, FleetBreakerUnavailable) as exc:
             self._logger.warning("pause budget of %s not updated: %s", job.state_key, exc)
             return None
 
-    async def _judge(self, job: StageJob, result: StageResult, attempt: int) -> Judgement:
+    async def _judge(self, job: StageJob, result: StageResult, attempt: int, fingerprint: str) -> Judgement:
         now = await self._now()
         scope = f"{result.provider_pk}:{result.size_class}" if result.provider_pk and result.size_class else ""
         # Read only to pick the ledger a new budget starts from; the counts are added atomically below.
         prior = await self._store.get(job.budget_key)
+        # An output is only worth keeping with the fingerprint that says when it is still valid.
+        kept = (result.output or "") if fingerprint else ""
         counts = outcome_counts(
             sent=result.sent, trial=result.trial, chargeable=result.chargeable, requests=result.requests,
             charged=result.charged,
@@ -247,10 +254,12 @@ class PauseJudge:
             ledger_at_since=await self._ledger(prior.scope if prior and prior.scope else scope),
             scope=scope,
             scope_ledger=await self._ledger(scope),
+            note=PauseNote(waited_for=result.waited_for or "", kept_fingerprint=fingerprint if kept else "", kept_output=kept),
         )
         limits = await self.limits()
         decide_kwargs = {
             "now_ms": now, "ledger_now": await self._ledger(state.scope), "limits": limits, "provider": result.provider_label,
+            "waited_for": result.waited_for,
         }
         decision = decide(state, **decide_kwargs)
         redrive: tuple[str, ...] = ()

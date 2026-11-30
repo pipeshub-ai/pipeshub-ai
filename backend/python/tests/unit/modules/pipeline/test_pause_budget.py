@@ -180,6 +180,17 @@ def test_a_budget_spent_is_judged_before_the_job_runs_again() -> None:
     assert not is_parked(PauseState(since_ms=T0, charged=3, sends=3), OPT_IN)
 
 
+def test_a_wall_failure_names_what_the_job_waited_for() -> None:
+    prior = PauseState(since_ms=T0)
+    late = T0 + 25 * HOUR_MS
+    store = pause_verdict(prior, sent=False, trial=False, chargeable=False, now_ms=late, ledger_now=0,
+                          waited_for="vector or graph database")
+    assert store.verdict is Verdict.FAIL_WALL
+    assert store.reason.startswith("The vector or graph database was unavailable for 24 h")
+    model = pause_verdict(prior, sent=False, trial=False, chargeable=False, now_ms=late, ledger_now=0, provider="openai")
+    assert model.reason.startswith("The model provider (openai) was unavailable for 24 h")
+
+
 def test_limits_come_from_the_environment_and_ignore_nonsense(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STAGE_PAUSE_SENDS", "2")
     monkeypatch.setenv("STAGE_PAUSE_WALL_SECONDS", "3600")

@@ -1,7 +1,8 @@
 """The pause budget's state of each stage job, in Redis (``messaging:pause:{<budget key>}``: the content's, per organisation and stage, see ``StageJob.budget_key``).
 
 A hash of ``since_ms``, ``charged``, ``sends``, ``trials``, ``epochs``, ``due_ms`` and ``ledger_at_since`` (see
-``pause_budget``). It is not a field of the record or of the stage state (the record node stays closed),
+``pause_budget``), plus the last PAUSED outcome's note (``waited_for``, ``kept_fingerprint``, ``kept_output``;
+``PauseNote``), each absent when empty. It is not a field of the record or of the stage state (the record node stays closed),
 it expires 8 days after its last write (longer than the 24 h wall), and only a forced redrive (or the redrive
 of a provider hold, for the budgets it owes) starts it over: a COMPLETED / SKIPPED settle releases only its own
 run's reservation, and an automatic re-dispatch keeps the budget, so content whose budget is spent cannot
@@ -24,7 +25,7 @@ import asyncio
 from enum import IntEnum
 from typing import Any
 
-from app.modules.pipeline.pause_budget import PauseState
+from app.modules.pipeline.pause_budget import PauseNote, PauseState
 from app.services.llm_gateway.fleet_breaker import OWED_TTL_SECONDS, owed_key_name
 from app.services.llm_gateway.fleet_redis import FleetRedis, get_fleet_redis
 
@@ -50,7 +51,9 @@ local function create(key, since, ledger, scope)
 end
 """
 
-# KEYS: budget, runs, fence  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run, state key
+# KEYS: budget, runs, fence  ARGV: attempt, sends, charged, trials, since_ms, ledger_at_since, scope, scope_ledger, ttl, create, run, state key,
+#   noted, waited_for, kept_fingerprint, kept_output
+# With ``noted`` '1' (a PAUSED outcome) the note replaces the last one, an empty field removed, in the same script as the counts.
 # A run whose attempt a forced reset has fenced off (its state was reset after it was claimed) commits nothing.
 # (``attempt`` orders the writers of a budget; ``run`` is the id of the reservation to release: unique per run, so runs of
 # two records that share a budget never share a field.)
@@ -79,6 +82,12 @@ redis.call('HINCRBY', key, 'charged', tonumber(ARGV[3]))
 redis.call('HINCRBY', key, 'trials', tonumber(ARGV[4]))
 local attempt = tonumber(redis.call('HGET', key, 'attempt') or '0') or 0
 if tonumber(ARGV[1]) > attempt then redis.call('HSET', key, 'attempt', ARGV[1]) end
+if ARGV[13] == '1' then
+  local noted = {'waited_for', 'kept_fingerprint', 'kept_output'}
+  for i, field in ipairs(noted) do
+    if ARGV[13 + i] == '' then redis.call('HDEL', key, field) else redis.call('HSET', key, field, ARGV[13 + i]) end
+  end
+end
 if redis.call('HGET', key, 'final') ~= '1' then redis.call('EXPIRE', key, tonumber(ARGV[9])) end
 return redis.call('HGETALL', key)
 """
@@ -284,6 +293,9 @@ class PauseStore:
                 due_ms=int(fields.get("due_ms", 0)),
                 final=fields.get("final") == "1",
                 gen=fields.get("gen", ""),
+                waited_for=fields.get("waited_for", ""),
+                kept_fingerprint=fields.get("kept_fingerprint", ""),
+                kept_output=fields.get("kept_output", ""),
             )
         except (KeyError, ValueError):
             # A hash that is not ours: treat it as unreadable rather than as a fresh budget.
@@ -324,14 +336,17 @@ class PauseStore:
         create: bool = True,
         run: str | None = None,
         fence: str = "",
+        note: PauseNote | None = None,
     ) -> PauseState | None:
         """Commit one run's counts atomically and release its reservation (``_COMMIT``). With ``create`` (a PAUSED
         outcome) a missing budget starts at ``since_ms``; otherwise one is created only when the run spent anything.
-        Returns the budget after, or None when there is none."""
+        ``note`` replaces the last pause's note; None leaves it. Returns the budget after, or None when there is none."""
         key = self._key(state_key)
+        noted = note or PauseNote()
         raw = await self._eval(
             _COMMIT, [key, self._runs_key(state_key), self._fence_key(state_key)], attempt, sends, charged, trials, since_ms, ledger_at_since, scope,
             scope_ledger, PAUSE_TTL_SECONDS, "1" if create else "0", run or str(attempt), fence,
+            "0" if note is None else "1", noted.waited_for, noted.kept_fingerprint, noted.kept_output,
         )
         state = self._state(raw, key)
         if state is None and create:
@@ -352,6 +367,15 @@ class PauseStore:
             "epochs": state.epochs,
             "due_ms": state.due_ms,
         }
+        mapping.update({
+            field: value
+            for field, value in (
+                ("waited_for", state.waited_for),
+                ("kept_fingerprint", state.kept_fingerprint),
+                ("kept_output", state.kept_output),
+            )
+            if value
+        })
 
         async def write() -> None:
             await client.hset(key, mapping=mapping)
