@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app import edition
 from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
@@ -782,12 +781,6 @@ async def _checked_service_account_binding(
     return await _resolve_service_account_binding(
         asked, graph_provider, caller_org_id,
     )
-
-
-def _runs_on_service_identity(agent: dict[str, Any]) -> bool:
-    """Whether a run of this agent acts as its service account (its identity and connections), not as the person asking:
-    a service-account agent, unless this build runs every agent as the caller (``edition.AGENTS_RUN_AS_THE_CALLER``)."""
-    return bool(agent.get("isServiceAccount", False)) and not edition.AGENTS_RUN_AS_THE_CALLER
 
 
 async def _enrich_user_info_for_service_account_agent_chat(
@@ -4108,13 +4101,12 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 @router.get(
     "/{agent_id}/run-definition",
     # The stream's own rule (main #4220): the universal agent with conversation:chat, a named one with agent:execute.
-    # The Slack bot's service token too, unless this build runs every agent as the identified person asking.
     dependencies=[
         Depends(
             require_scopes(
                 OAuthScopes.AGENT_EXECUTE,
                 OAuthScopes.CONVERSATION_CHAT,
-                service_scopes=() if edition.AGENTS_RUN_AS_THE_CALLER else (TokenScopes.CONVERSATION_CREATE,),
+                service_scopes=(TokenScopes.CONVERSATION_CREATE,),
             )
         ),
         Depends(require_agent_execute_for_named_agents),
@@ -4174,19 +4166,13 @@ async def get_agent_run_definition(
         user_doc: dict[str, Any] = {}
         # Whose own skills the run is offered when the agent assigns none (FIX-SKILLS): a service account has none.
         viewers: tuple[str | None, ...] = ()
-        as_service = _runs_on_service_identity(agent)
         if agent.get("isServiceAccount", False):
-            # No share is checked for a service-account agent, whoever it runs as: its org is, in either mode.
             await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
-        if as_service:
-            pass
         elif is_service_token(getattr(request.state, "user", None)) or user_context["isServiceAccount"]:
             raise AgentNotFoundError(agent_id)
         else:
             user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
-            if not agent.get("isServiceAccount", False) and not await graph_provider.check_agent_permission(
-                agent_id, user_doc["_key"], org_key
-            ):
+            if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
                 raise AgentNotFoundError(agent_id)
             viewers = (user_context["userId"], user_doc.get("_key"))
 
@@ -4222,7 +4208,7 @@ async def get_agent_run_definition(
             failures: list[dict[str, Any]] = []
             live, answered = await _live_mcp_listing(
                 servers, config_service, user_context, user_doc, services["logger"],
-                agent_id=agent_id, is_service_account=as_service,
+                agent_id=agent_id, is_service_account=bool(agent.get("isServiceAccount", False)),
                 failures=failures,
             )
             return McpListing(live, answered, failures)
@@ -5534,13 +5520,12 @@ async def _resolve_mcp_server_configs(
 
 @router.post(
     "/{agent_id}/chat/stream",
-    # As the run definition's: no service token starts a run in a build that runs every agent as the person asking.
     dependencies=[
         Depends(
             require_scopes(
                 OAuthScopes.AGENT_EXECUTE,
                 OAuthScopes.CONVERSATION_CHAT,
-                service_scopes=() if edition.AGENTS_RUN_AS_THE_CALLER else (TokenScopes.CONVERSATION_CREATE,),
+                service_scopes=(TokenScopes.CONVERSATION_CREATE,),
             )
         ),
         Depends(require_agent_execute_for_named_agents),
@@ -5666,7 +5651,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             )
             if not agent:
                 raise AgentNotFoundError(agent_id)
-            is_service_account = _runs_on_service_identity(agent)
+            is_service_account = agent.get("isServiceAccount", False)
             artifact_owner_user_id = None
 
             if is_service_account:
@@ -5689,13 +5674,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # Standard user path: look up the user document and verify permissions.
                 user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], logger)
                 enriched_user_info = await _enrich_user_info(user_context, user_doc)
-                if agent.get("isServiceAccount", False):
-                    # Run as the caller in this build: no share is checked, so its org is, as the service identity's
-                    # branch checks it (_enrich_user_info_for_service_account_agent_chat)
-                    await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
-                if (resolved is not None and resolved.access_run) or agent.get("isServiceAccount", False):
-                    # Node's agent directory holds a current "may run" for this caller (CPD-10); a service-account agent
-                    # is the org's, as on the harness path (tool_environment)
+                if resolved is not None and resolved.access_run:
+                    # Node's agent directory holds a current "may run" for this caller (CPD-10).
                     perm = {"can_edit": False, "can_share": False, "role": "viewer"}
                 else:
                     perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
@@ -5854,7 +5834,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # 5. The lookup key comes from authenticated request context (user) or agent key
                 # ============================================================================
 
-                is_service_account = _runs_on_service_identity(agent)
+                is_service_account = bool(agent.get("isServiceAccount", False))
                 executing_user_id = user_context["userId"]
                 # For service account agents, credentials are keyed by agentKey not userId
                 credential_lookup_id = agent_id if is_service_account else executing_user_id

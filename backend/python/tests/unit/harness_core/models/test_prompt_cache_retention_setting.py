@@ -1,9 +1,10 @@
-"""PIPESHUB_PROMPT_CACHE_RETENTION: unset, the build's default retention; a value the provider does not document stops
-every service that makes model calls at start, instead of failing each chat; a principal narrows a cache scope's
-routing key."""
+"""PIPESHUB_PROMPT_CACHE_RETENTION: unset, the build's default retention; a value the provider does not document is
+warned about once at start and the default is sent in its place, so no service stops over it; a principal narrows a
+cache scope's routing key."""
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 
 import pytest
@@ -43,10 +44,9 @@ def test_a_documented_value_is_sent_as_the_provider_spells_it(
     assert PromptCacheSettings.from_env().openai_retention == sent
 
 
-def test_an_undocumented_value_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_undocumented_value_sends_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ENV, "1h")
-    with pytest.raises(ValueError, match="PIPESHUB_PROMPT_CACHE_RETENTION='1h' is not supported"):
-        PromptCacheSettings.from_env()
+    assert PromptCacheSettings.from_env().openai_retention == PROMPT_CACHE_RETENTION_DEFAULT
 
 
 def test_a_scope_with_a_principal_keys_the_cache_by_it() -> None:
@@ -57,14 +57,18 @@ def test_a_scope_with_a_principal_keys_the_cache_by_it() -> None:
     assert CacheScope("org-1", "conv-1", principal_id="user:u1").key(8) != CacheScope("org-1", "conv-1").key(8)
 
 
-def test_the_start_up_check_refuses_an_undocumented_value_and_passes_a_documented_one(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_start_up_check_warns_about_an_undocumented_value_and_does_not_stop(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setenv(ENV, "forever")
-    with pytest.raises(ValueError, match="Leave it unset, set it to off, or to one of: 24h, in_memory"):
+    with caplog.at_level(logging.WARNING, logger="harness_core.models.transports.prompt_cache"):
         check_prompt_cache_settings()
+    assert "Leave it unset, set it to off, or to one of: 24h, in_memory" in caplog.text
+    caplog.clear()
     monkeypatch.setenv(ENV, "24h")
-    check_prompt_cache_settings()
+    with caplog.at_level(logging.WARNING, logger="harness_core.models.transports.prompt_cache"):
+        check_prompt_cache_settings()
+    assert caplog.text == ""
 
 
 APP = Path(__file__).resolve().parents[4] / "app"

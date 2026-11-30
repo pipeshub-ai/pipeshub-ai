@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import re
 import threading
@@ -99,12 +100,10 @@ class PromptCacheSettings:
         ttl = (os.getenv("PIPESHUB_PROMPT_CACHE_TTL", "").strip() or "5m").lower()
         # Blank is unset, as every setting read from the environment here (app.utils.env_flags.env_flag_set): the
         # build's default. "off" or "none" sends none.
-        retention = (os.getenv("PIPESHUB_PROMPT_CACHE_RETENTION") or "").strip() or PROMPT_CACHE_RETENTION_DEFAULT or ""
+        retention = _retention_setting() or PROMPT_CACHE_RETENTION_DEFAULT or ""
         if retention.lower() not in {"", "off", "none", *RETENTION_VALUES}:
-            raise ValueError(
-                f"PIPESHUB_PROMPT_CACHE_RETENTION={retention!r} is not supported. Leave it unset, set it to off, "
-                f"or to one of: {', '.join(sorted(RETENTION_VALUES))}."
-            )
+            # check_prompt_cache_settings warns once at start; each request then sends the default.
+            retention = PROMPT_CACHE_RETENTION_DEFAULT or ""
         return cls(
             enabled=os.getenv("PIPESHUB_PROMPT_CACHE", "True").strip().lower() == "true",
             anthropic_ttl=ttl if ttl in ANTHROPIC_TTLS else "5m",
@@ -117,11 +116,21 @@ class PromptCacheSettings:
         return anthropic_breakpoint(self.anthropic_ttl)
 
 
+def _retention_setting() -> str:
+    return (os.getenv("PIPESHUB_PROMPT_CACHE_RETENTION") or "").strip()
+
+
 def check_prompt_cache_settings() -> None:
-    """Refuse to start on a PIPESHUB_PROMPT_CACHE_RETENTION this build does not send (raises ``ValueError`` naming the
-    allowed values). Every service main that makes model calls runs it at load, so a bad value stops the process
-    instead of failing each chat; ``from_env`` keeps the same check for any other reader."""
-    PromptCacheSettings.from_env()
+    """Warn at start about a PIPESHUB_PROMPT_CACHE_RETENTION this build does not send, naming the allowed values. Every
+    service main that makes model calls runs it at load. The service still starts: ``from_env`` sends the build's
+    default in its place, and a service whose models never take the value is not stopped by it."""
+    retention = _retention_setting()
+    if retention.lower() not in {"", "off", "none", *RETENTION_VALUES}:
+        logging.getLogger(__name__).warning(
+            "PIPESHUB_PROMPT_CACHE_RETENTION=%r is not supported; using the default (%s). Leave it unset, set it to "
+            "off, or to one of: %s.",
+            retention, PROMPT_CACHE_RETENTION_DEFAULT or "none", ", ".join(sorted(RETENTION_VALUES)),
+        )
 
 
 @dataclass(frozen=True)

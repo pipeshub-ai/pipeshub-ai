@@ -48,26 +48,6 @@ def parser_identity_writers_extra() -> dict[tuple[str, str], str]:
     return {}
 
 
-def agents_run_as_the_caller() -> bool:
-    """Whether every agent run, a service-account agent's included, is the identified person asking: no service
-    token starts one, and its tools list and run with that person's own credentials (``app.edition``)."""
-    from app import edition
-
-    return edition.AGENTS_RUN_AS_THE_CALLER
-
-
-async def verify_loop_caller(user: dict[str, object]) -> None:
-    """What an agent-loop route verifies of the person asking before the loop runs, for a driver that calls the
-    route handler or the loop below the route (``tests/harness_replay/legacy_driver.py``,
-    ``tests/contracts/golden_support.py``). Here nothing."""
-
-
-def golden_contract_patches() -> tuple[tuple[str, object], ...]:
-    """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
-    scenario, for a rule this build adds that the shared goldens do not record. Here none."""
-    return ()
-
-
 def shipped_compose_files_extra() -> tuple[str, ...]:
     """Compose files in ``deployment/docker-compose/`` this build ships besides the shared ones, held to the shipped
     baseline (``tests/unit/harness/security/test_container_baseline.py``). Here none."""
@@ -115,4 +95,29 @@ def builtin_pack_digests_extra() -> dict[str, dict[str, str]]:
     """Released versions of the built-in skill packs this build ships besides the shared record
     (``tests/unit/agents/agent_loop/skills/fixtures/builtin_pack_digests.json``), ``{pack: {version: digest}}``.
     Here none."""
+    return {}
+
+
+def agents_run_as_the_caller() -> bool:
+    """Whether every agent run, a service-account agent's included, is the identified person asking: no service
+    token starts one, and its tools list and run with that person's own credentials. Here not: a service-account
+    agent runs as its creator, bounded by the person asking."""
+    return False
+
+
+async def verify_loop_caller(user: dict[str, object]) -> None:
+    """What an agent-loop route verifies of the person asking before the loop runs, for a driver that calls the
+    route handler or the loop below the route (``tests/harness_replay/legacy_driver.py``,
+    ``tests/contracts/golden_support.py``). Here nothing."""
+
+
+def golden_contract_patches() -> tuple[tuple[str, object], ...]:
+    """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
+    scenario, for a rule this build adds that the shared goldens do not record. Here none."""
+    return ()
+
+
+def agent_context_extras(*, owner_key: str) -> dict[str, object]:
+    """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
+    whose owner is ``owner_key``. Here none."""
     return {}

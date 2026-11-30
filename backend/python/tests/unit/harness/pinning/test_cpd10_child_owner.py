@@ -84,7 +84,7 @@ class ChildRig:
         control = ControlPlane(services, ManualClock())
         services.config.put(PLATFORM_SETTINGS_KEY, {"featureFlags": {**RIG_PLATFORM_FLAGS, "ENABLE_SKILLS": True}})
         elsewhere = services.graph.get_document
-        # The agent's owner, who shares the skill through it: an assignment holds while its owner can still see it.
+        # The agent's owner, who shares the skill through it, as a stored agent names its creator.
         owners = {(CollectionNames.AGENT_INSTANCES.value, w.AGENT), (CollectionNames.USERS.value, OWNER)}
         _ = await skills.batch_upsert_nodes(
             [{"_key": w.AGENT, "orgId": w.ORG, "createdBy": OWNER}], CollectionNames.AGENT_INSTANCES.value

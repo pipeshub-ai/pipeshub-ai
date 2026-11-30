@@ -16,7 +16,6 @@ from app.agents.run_definition import build_run_definition
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
 from tests.support.agent_versions import versions_beside
 from tests.support.bound_org import bind_test_org
-from tests.support.edition_defaults import agents_run_as_the_caller
 from tests.support.mcp_tool_admission import (  # noqa: F401 - the fixtures, used by name
     mcp_approvals_open,
     mcp_approvals_required,
@@ -224,14 +223,8 @@ class TestRunDefinitionRouteScopes:
 
     @pytest.mark.asyncio
     async def test_the_slack_service_token_is_admitted_and_no_other(self) -> None:
-        # SF-6: the Slack bot admits service-account agent runs; the route decides which agents. A build whose
-        # agents run only as the identified person refuses every service token here.
-        if agents_run_as_the_caller():
-            with pytest.raises(HTTPException) as refused:
-                await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), _SLACK_SERVICE_TOKEN)
-            assert refused.value.status_code == 403
-        else:
-            await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), _SLACK_SERVICE_TOKEN)
+        # SF-6: the Slack bot admits service-account agent runs; the route decides which agents.
+        await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), _SLACK_SERVICE_TOKEN)
         other = {**_SLACK_SERVICE_TOKEN, "scopes": ["fetch:config"]}
         with pytest.raises(HTTPException) as refused:
             await _run_scope_checks(_route("/{agent_id}/run-definition", "GET"), other)
@@ -315,13 +308,6 @@ class TestRunDefinitionRoute:
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
              patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock) as user_doc, \
              enrich, actions, mcp:
-            if agents_run_as_the_caller():
-                # a build that runs every agent as the identified person asking: no service identity starts a run
-                with pytest.raises(HTTPException) as refused:
-                    await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
-                assert refused.value.status_code == 404
-                user_doc.assert_not_awaited()
-                return
             response = await get_agent_run_definition(_request(_SLACK_SERVICE_TOKEN), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
         # The synthetic Slack identity has no user document and no share, as in legacy.
@@ -359,9 +345,7 @@ class TestRunDefinitionRoute:
         services = _services(None, _service_account_agent())
         services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
         enrich, actions, mcp = _defining()
-        # where every agent runs as the person asking, it runs on their user document
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
-             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
              enrich, actions, mcp:
             response = await get_agent_run_definition(_request(), "agent-1")
         assert json.loads(response.body)["definition"]["agentKey"] == "agent-1"
@@ -377,50 +361,6 @@ class TestRunDefinitionRoute:
             with pytest.raises(HTTPException) as failed:
                 await get_agent_run_definition(_request(), "agent-1")
         assert failed.value.status_code == 500
-
-
-class TestServiceAccountAgentInEitherMode:
-    """``edition.AGENTS_RUN_AS_THE_CALLER`` off and on: a service-account agent of another org is never run, and with the
-    switch on the definition is the caller's (their skills offered, MCP listed as them)."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("as_the_caller", [False, True])
-    async def test_a_service_account_agent_of_another_org_is_not_found(self, monkeypatch: pytest.MonkeyPatch,
-                                                                       as_the_caller: bool) -> None:
-        from app import edition
-        from app.api.routes.agent import get_agent_run_definition
-
-        monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", as_the_caller)
-        services = _services(None, _service_account_agent())
-        services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-2"})
-        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
-             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
-            with pytest.raises(HTTPException) as refused:
-                await get_agent_run_definition(_request(), "agent-1")
-        assert refused.value.status_code == 404
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("as_the_caller", "viewers"), [(False, ()), (True, ("u1", "uk1"))])
-    async def test_whose_skills_a_service_account_agent_is_offered(self, monkeypatch: pytest.MonkeyPatch,
-                                                                   as_the_caller: bool, viewers: tuple[str, ...]) -> None:
-        from app import edition
-        from app.api.routes.agent import get_agent_run_definition
-
-        monkeypatch.setattr(edition, "AGENTS_RUN_AS_THE_CALLER", as_the_caller)
-        services = _services(None, _service_account_agent())
-        services["graph_provider"].get_document = AsyncMock(return_value={"orgId": "org-1"})
-        offered: list[tuple[str | None, ...]] = []
-
-        async def offer(definition: Any, _graph: Any, _org: str, who: tuple[str | None, ...], **_kw: Any) -> Any:  # noqa: ANN401
-            offered.append(who)
-            return definition
-        enrich, actions, mcp = _defining()
-        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
-             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
-             patch("app.agents.run_definition.with_offered_skills", new=offer), enrich, actions, mcp:
-            await get_agent_run_definition(_request(), "agent-1")
-        assert offered == [viewers]
-        services["graph_provider"].check_agent_permission.assert_not_awaited()      # the org's agent: its org was checked
 
 
 class TestEngineAgentDefinition:
@@ -481,12 +421,6 @@ class TestRunDefinitionOwner:
 _LIVE_DIGEST = "sha256:" + "d" * 64
 
 
-def _listed_as(*, service_account: bool) -> dict[str, bool]:
-    """The listing's credential kwarg: a service-account agent lists with its own credentials only where it runs as
-    itself; where every agent runs as the caller the route says so (``False``)."""
-    return {"is_service_account": service_account and not agents_run_as_the_caller()}
-
-
 class TestHubOffSavedAgentPins:
     """WP84-FU-1: with the MCP hub off a saved agent's MCP tools are pinned at admission to the listing its server
     gives the run's credential owner now, as the assistant's are, so the claim withholds a tool whose schema changed
@@ -517,12 +451,12 @@ class TestHubOffSavedAgentPins:
         [server] = definition["mcpServers"]
         assert [(t["name"], t["descriptorDigest"]) for t in server["tools"]] == [("list_prs", _LIVE_DIGEST)]
         listing.assert_awaited_once()
-        assert listing.await_args.kwargs == {"agent_id": "agent-1", "failures": [], **_listed_as(service_account=False)}
+        assert listing.await_args.kwargs == {"agent_id": "agent-1", "is_service_account": False, "failures": []}
 
     @pytest.mark.asyncio
     async def test_hub_off_a_service_account_agent_lists_with_the_agents_own_credentials(self) -> None:
         _, listing = await self._define(_service_account_agent(), hub=False)
-        assert listing.await_args.kwargs == {"agent_id": "agent-1", "failures": [], **_listed_as(service_account=True)}
+        assert listing.await_args.kwargs == {"agent_id": "agent-1", "is_service_account": True, "failures": []}
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("mcp_approvals_open")
