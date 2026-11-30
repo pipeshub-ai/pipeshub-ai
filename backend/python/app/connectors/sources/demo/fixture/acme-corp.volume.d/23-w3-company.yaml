@@ -860,7 +860,7 @@ records:
     body: |
       Candidate: Elif Kaya. Round: hiring manager (30 min).
 
-      Problem solving 3 · Craft 3 · Collaboration 3 · Ownership 4 → **hire**.
+      Problem solving 3 · Craft 2 · Collaboration 3 · Ownership 4 → **hire**.
 
       Good instincts on escalation. Wants a path into technical account management in a
       year, which we can offer. Waiting on the troubleshooting round before deciding.
@@ -1222,7 +1222,7 @@ records:
 
       ## Outcomes
       - **Strong hire:** no score below 3.
-      - **Hire:** average of 3 or more with at most one 2.
+      - **Hire:** not a strong hire, with an average of 3 or more and at most one 2.
       - **No hire:** anything else.
 
       ## Process
