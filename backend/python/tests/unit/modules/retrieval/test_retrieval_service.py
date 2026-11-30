@@ -1709,7 +1709,7 @@ class TestSearchWithFilters:
     @pytest.mark.asyncio
     async def test_a_hit_whose_file_is_looked_up_keeps_its_rank_among_equal_scores(
         self, retrieval_service, mock_graph_provider
-    ):
+    ) -> None:
         """Equal scores keep the search's order even when the first hit's file is fetched after the others: the
         passages and the records both list it first."""
         mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr-a": "rec-a", "vr-b": "rec-b"}
