@@ -11,6 +11,7 @@ import pytest
 
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
+from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import KEY, connector, push, sha
 
@@ -33,6 +34,15 @@ def summary(graph):
 
 
 async def sync(monkeypatch, snapshots: bool):
+    """One sync, with the mirror's own .gitignore turned on (a pushed repository's sync leaves it off, the client having applied it), so that the two
+    walks are compared on the rules too."""
+    real = LocalRepoConnector._load_config
+
+    async def with_ignore_rules(self):
+        await real(self)
+        self.use_gitignore = True
+
+    monkeypatch.setattr(LocalRepoConnector, "_load_config", with_ignore_rules)
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1" if snapshots else "0")
     c, graph = connector()
     await c.run_sync()
@@ -247,19 +257,21 @@ async def test_a_damaged_object_of_the_right_size_is_never_indexed_as_the_rows_b
     assert graph.records["a.py"].external_revision_id.startswith(sha("x = 1\n"))  # a repaired file's record is sent with a revision that is new
 
 
-async def test_damaged_ignore_rules_of_the_right_size_fail_the_listing_and_are_never_applied(world, monkeypatch):
-    push(world, **{".gitignore": "zz.tmp\n", "a.py": "x = 1\n", "b.py": "y = 2\n"})
+def test_damaged_ignore_rules_of_the_right_size_are_never_read_as_the_rows_bytes_and_are_made_again(world):
+    """A pushed repository's sync does not apply the mirror's .gitignore today; the reader still checks what it reads, so a setting that turns it on
+    cannot make ignore rules out of bytes that are not the row's."""
+    push(world, **{".gitignore": "zz.tmp\n", "sub/.gitignore": "yy.tmp\n", "a.py": "x = 1\n"})
+    g = world.generation()
+    reader = LocalRepoConnector._read_ignore_file
+    assert reader(world, g, "") == "zz.tmp\n" and reader(world, g, "sub") == "yy.tmp\n" and reader(world, g, "other") is None
     obj = world._object(sha("zz.tmp\n"))
     obj.unlink()
     obj.write_text("*.py\n#\n")  # same size, other bytes: it would hide every tracked file
-    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
-    c, graph = connector()
     with pytest.raises(scan.WalkFailed):
-        await c.run_sync()
-    assert graph.records == {} and not graph.deleted and not obj.exists()  # nothing indexed, nothing retired, the bad object taken away
+        reader(world, g, "")
+    assert not obj.exists()  # taken away, so it is not read again
     world.repair_objects()  # made again from the tree file after its sha is checked
-    await c.run_sync()
-    assert set(graph.records) >= {"a.py", "b.py"}
+    assert reader(world, g, "") == "zz.tmp\n"
 
 
 async def test_a_damaged_object_is_not_served_to_the_indexer(world, monkeypatch):
