@@ -2,9 +2,9 @@
 `SkillCandidateStore` backed by `IGraphDBProvider` — works unmodified
 against either `ArangoHTTPProvider` or `Neo4jProvider` since it only calls
 the generic, backend-agnostic surface of that interface (`get_document`,
-`batch_upsert_nodes`, `update_node`, `update_node_if_match`,
-`delete_nodes`/`delete_nodes_and_edges`, `batch_create_edges`,
-`delete_edges_from`, `get_nodes_by_filters`) — never
+`create_node_if_absent`, `update_node_if_match`, `update_node_fields_if_match`,
+`delete_node_if_match`, `batch_upsert_nodes`, `delete_nodes`, `batch_create_edges`,
+`batch_delete_edges`, `get_edges_from_node`, `get_nodes_by_filters`) — never
 `execute_query` (that method is explicitly database-specific: AQL for
 Arango, Cypher for Neo4j, so using it here would silently break whichever
 backend isn't the one currently deployed).
@@ -47,36 +47,71 @@ documents per org, not millions, so this stays cheap.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import logging
 import re
+import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.commands.render import CommandArgument, parse_arguments
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
     Skill,
+    SkillAlreadyExistsError,
     SkillCandidate,
     SkillConflictError,
     SkillFilter,
     SkillMetadata,
+    SkillNameReservedError,
+    SkillPermissionError,
+    SkillProvenance,
     SkillReferentialUsage,
     SkillSource,
     SkillStatus,
     SkillVersionInfo,
     matches_filter,
 )
-from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md, render_skill_md
+from app.agent_loop_lib.modules.providers.skills.loader import (
+    parse_skill_md,
+    render_skill_md,
+)
 from app.agent_loop_lib.modules.providers.skills.store import (
     SkillCandidateStore,
     SkillHistoryReader,
     SkillStore,
 )
 from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
+from app.agents.agent_loop.skills.builtin_seeder import SEED_IDENTITY
+from app.agents.agent_loop.skills.provenance import (
+    UNKNOWN_LABEL,
+    content_label,
+    join_wire,
+)
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import org_of
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterable, Mapping
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["GraphSkillStore"]
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "GraphSkillStore",
+    "SharedSkillRights",
+    "SkillLabels",
+    "SkillScope",
+    "SkillSharing",
+    "SkillVisibility",
+    "erase_org_skill_candidates",
+    "erase_session_learned_skills",
+    "erase_session_skill_candidates",
+    "erase_skill_author",
+]
 
 _SKILLS = CollectionNames.AGENT_SKILLS.value
 _VERSIONS = CollectionNames.AGENT_SKILL_VERSIONS.value
@@ -108,6 +143,123 @@ def _next_updated_at(existing: Any, now: int | None = None) -> int:
     clock = get_epoch_timestamp_in_ms() if now is None else now
     prev = int(existing or 0)
     return clock if clock > prev else prev + 1
+
+
+def _content_text(skill: Skill) -> str:
+    unversioned = skill.metadata.model_copy(update={"version": "", "created_at": None, "updated_at": None})
+    return render_skill_md(skill.model_copy(update={"metadata": unversioned}))
+
+
+def _command_arguments(doc: dict) -> list[CommandArgument]:
+    raw = doc.get("commandArguments")
+    return parse_arguments(json.loads(raw)) if isinstance(raw, str) and raw else []
+
+
+def _candidate_label(doc: dict) -> dict[str, Any] | None:
+    """A candidate's recorded label; present but unreadable reads as unknown (``{}``), never as none."""
+    raw = doc.get("label")
+    if raw is None:
+        return None
+    try:
+        label = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return {}
+    return label if isinstance(label, dict) else {}
+
+
+class SkillScope:
+    """Who a skill is shared with (SLASH1 D4): only its author, one team, or the whole org."""
+
+    PERSONAL = "personal"
+    TEAM = "team"
+    ORG = "org"
+    SHARED = frozenset({"team", "org"})
+
+
+# Storage columns a content edit carries forward unchanged: sharing is set by `share`, never by SKILL.md.
+_SHARING_FIELDS = ("scope", "teamId", "authorFormer")
+
+
+# What other writers keep on the skill document (an approval, the audit trail): a content edit replaces the whole
+# document, so it carries these forward.
+_KEPT_FIELDS = (
+    "approvedBy", "approvedAtTimestamp", "auditActions", "auditActorIds", "auditReasons", "auditTimestamps", "auditLog",
+)
+
+
+def _kept_columns(doc: Mapping[str, Any]) -> dict[str, Any]:
+    return {f: doc[f] for f in (*_SHARING_FIELDS, *_KEPT_FIELDS) if f in doc}
+
+
+def _label_columns(doc: Mapping[str, Any], change_note: str | None) -> dict[str, Any]:
+    """A new version's labels: the display name it keeps, and its own note (none: the last one's does not carry
+    over, so it is written empty: an upsert that merges would otherwise keep it). Neo4j holds no null property."""
+    columns: dict[str, Any] = {"changeNote": change_note or ""}
+    if doc.get("displayName"):
+        columns["displayName"] = doc["displayName"]
+    return columns
+
+
+@dataclass(frozen=True, slots=True)
+class SkillSharing:
+    """A stored skill's sharing: its scope, its team, and its author (``None`` once the author was erased, O3)."""
+
+    scope: str
+    team_id: str | None
+    author_id: str | None
+    author_former: bool
+
+    @classmethod
+    def of(cls, doc: Mapping[str, Any]) -> SkillSharing:
+        scope = doc.get("scope") if doc.get("scope") in SkillScope.SHARED else SkillScope.PERSONAL
+        return cls(
+            scope=scope,
+            team_id=doc.get("teamId") if scope == SkillScope.TEAM else None,
+            author_id=doc.get("createdBy"),
+            author_former=doc.get("authorFormer") is True,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SkillLabels:
+    """What people read about a stored skill beside its content (UI-B4): the name they see, and the note its author
+    gave the current version. Neither is content, so neither makes a version."""
+
+    display_name: str | None
+    change_note: str | None
+    # UI-ADOPT2: the user id of whoever approved the proposal it came from (null: it was not a proposal). Kept apart
+    # from `createdBy`, the learner who owns it, so an admin's approval never takes the skill.
+    approved_by: str | None = None
+
+    @classmethod
+    def of(cls, doc: Mapping[str, Any]) -> SkillLabels:
+        return cls(
+            display_name=doc.get("displayName") or None,
+            change_note=doc.get("changeNote") or None,
+            approved_by=doc.get("approvedBy") or None,
+        )
+
+
+MAX_DISPLAY_NAME = 120
+
+
+def _display_key(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+@dataclass(frozen=True, slots=True)
+class SharedSkillRights:
+    """Who manages a team or org skill: an org admin any of them, a team's owner their team's (CPD-11's roles)."""
+
+    org_admin: bool = False
+    owned_teams: frozenset[str] = frozenset()
+
+    def manages(self, scope: str, team_id: str | None) -> bool:
+        if scope == SkillScope.ORG:
+            return self.org_admin
+        if scope == SkillScope.TEAM:
+            return self.org_admin or (team_id is not None and team_id in self.owned_teams)
+        return False
 
 
 def _doc_id(doc: dict) -> str | None:
@@ -196,14 +348,27 @@ def edge_source_key(edge: dict[str, Any]) -> str:
     return (edge.get("_from") or "").split("/", 1)[-1]
 
 
+def _requires_bound_to(edge: Mapping[str, Any], skill: Mapping[str, Any]) -> bool:
+    """Whether a `requires` edge was written for this creation of the skill. Neo4j links only
+    to a node that exists; ArangoDB and PostgreSQL also keep an edge to a name nobody holds
+    yet, which would claim whatever skill is created under it later. An edge written before
+    edges carried `toGeneration` counts when it is not older than the creation."""
+    if "toGeneration" in edge:
+        return edge["toGeneration"] == skill.get("generation")
+    return int(edge.get("createdAtTimestamp") or 0) >= int(skill.get("createdAtTimestamp") or 0)
+
+
 async def collect_referential_usage(
     graph: "IGraphDBProvider",
     org_id: str,
     name: str,
+    *,
+    skill: Mapping[str, Any],
 ) -> SkillReferentialUsage:
-    """Who currently depends on this skill — `AGENT_HAS_SKILL` assignments
-    and `agentSkillRelation` `type == "requires"` edges. Shared by
-    `GraphSkillStore.get_referential_usage` and the REST usage helper."""
+    """Who currently depends on `skill`, the doc read under `name` — `AGENT_HAS_SKILL`
+    assignments and the `agentSkillRelation` `type == "requires"` edges written for that
+    creation — whoever may see them. Only `GraphSkillStore.get_referential_usage` calls it,
+    and narrows the result to what its caller may see."""
     skill_full_id = f"{_SKILLS}/{org_id}_{name}"
 
     agent_edges = await graph.get_edges_to_node(skill_full_id, _AGENT_HAS_SKILL)
@@ -220,12 +385,63 @@ async def collect_referential_usage(
     required_by_skills = sorted({
         edge_source_key(edge).removeprefix(f"{org_id}_")
         for edge in relation_edges
-        if edge.get("type") == "requires" and edge_source_key(edge)
+        if edge.get("type") == "requires" and edge_source_key(edge) and _requires_bound_to(edge, skill)
     })
     return SkillReferentialUsage(
         used_by_agents=used_by_agents,
         required_by_skills=required_by_skills,
     )
+
+
+def is_seeded_builtin(doc: Mapping[str, Any]) -> bool:
+    """A builtin written by the seeder. `source` alone proves nothing: it is
+    read from the SKILL.md frontmatter, which an importer supplies."""
+    return doc.get("source") == SkillSource.BUILTIN.value and doc.get("createdBy") == SEED_IDENTITY
+
+
+def _stored_source(doc: Mapping[str, Any]) -> SkillSource:
+    """A member's skill stored as builtin before the store refused that is an ordinary skill of its creator."""
+    source = SkillSource(doc.get("source") or "manual")
+    return SkillSource.MANUAL if source == SkillSource.BUILTIN and not is_seeded_builtin(doc) else source
+
+
+@dataclass(frozen=True, slots=True)
+class SkillVisibility:
+    """Which of an org's skills a reader sees: builtins always; a custom skill when one of ``viewers`` owns it, or
+    when it is ``shared`` with the reader, which today means assigned to the agent they run (an assignment links
+    only its editor's own skills). ``viewers=None`` reads every skill: only the builtin seeder and the reader of
+    content a run already pinned use it.
+
+    ``teams`` given (the REST API's reader, SLASH1 S4): org-scoped skills and those of these teams are seen too.
+    Unset (the run-time reader), a team or org skill is seen only by its author."""
+
+    viewers: frozenset[str] | None
+    shared: frozenset[str] = frozenset()
+    teams: frozenset[str] | None = None
+
+    @classmethod
+    def everyone(cls) -> SkillVisibility:
+        return cls(None)
+
+    @classmethod
+    def of(
+        cls, viewers: Iterable[str | None], shared: Iterable[str] = (), *, teams: Iterable[str] | None = None,
+    ) -> SkillVisibility:
+        """One principal can be stamped under several ids (the runtime writes its user id, the REST API and agent
+        assignment the graph user key), so all of them are the viewer."""
+        return cls(
+            frozenset(v for v in viewers if v), frozenset(shared), None if teams is None else frozenset(teams),
+        )
+
+    def allows(self, doc: Mapping[str, Any]) -> bool:
+        if self.viewers is None or is_seeded_builtin(doc):
+            return True
+        if doc.get("createdBy") in self.viewers or doc.get("name") in self.shared:
+            return True
+        if self.teams is None:
+            return False
+        sharing = SkillSharing.of(doc)
+        return sharing.scope == SkillScope.ORG or (sharing.scope == SkillScope.TEAM and sharing.team_id in self.teams)
 
 
 class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
@@ -236,31 +452,106 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         user_id: str,
         *,
         validator: SkillValidator | None = None,
-        visibility_scope: str | None = None,
+        visibility: SkillVisibility | None = None,
+        allow_builtin_writes: bool = False,
+        rights: SharedSkillRights | None = None,
+        provenance: Callable[[], SkillProvenance] | None = None,
+        is_admin: bool = False,
+        reserved_names: Callable[[], Collection[str]] | None = None,
     ) -> None:
-        """`visibility_scope`, when set, narrows every read to skills whose
-        `createdBy` matches it, EXCEPT builtin-sourced skills (`source ==
-        "builtin"`), which always stay org-visible regardless of scope —
-        see the plan's "Creator scoping" architecture decision. `None`
-        (the default, used by the agent runtime) preserves today's
-        behavior: every org-scoped skill is visible. The REST management
-        API passes the acting user's id here so `GET /skills` only ever
-        lists the caller's own skills, never a co-worker's."""
+        """`is_admin` is set only by a caller that has itself checked the acting
+        user's organization role (never from a request body). It lets the store
+        see every skill of the org, and change the availability of, or delete, a
+        skill the user did not create; never its content.
+        `reserved_names` lists names only the seeder may create."""
         self._graph = graph_provider
+        self._is_admin = is_admin
+        self._reserved_names = reserved_names
         self._org_id = org_id
         self._user_id = user_id
         self._validator = validator or SkillValidator()
-        self._visibility_scope = visibility_scope
+        # Unstated, a store reads as its acting user: an org-wide read must be asked for (CPS SK-4).
+        self._visibility = visibility or SkillVisibility.of([user_id])
+        self._allow_builtin_writes = allow_builtin_writes
+        self._rights = rights or SharedSkillRights()
+        # A run's store: every write is that run's model's, stamped with the run's label as it stands then.
+        self._provenance = provenance
 
     def _key(self, name: str) -> str:
         return f"{self._org_id}_{name}"
 
-    def _is_visible(self, doc: dict) -> bool:
-        if self._visibility_scope is None:
+    def _sees(self, doc: Mapping[str, Any]) -> bool:
+        """Visible to the reader, or a shared skill they govern (an org admin sees every team's commands)."""
+        if self._is_admin or self._visibility.allows(doc):
             return True
-        if doc.get("source") == SkillSource.BUILTIN.value:
-            return True
-        return doc.get("createdBy") == self._visibility_scope
+        sharing = SkillSharing.of(doc)
+        return sharing.scope in SkillScope.SHARED and self._rights.manages(sharing.scope, sharing.team_id)
+
+    def _check_writable(self, name: str, doc: Mapping[str, Any], *, moderation: bool = False) -> None:
+        """Raises for a skill the caller can see but may not change. Content, resources, versions and rollback:
+        whoever the skill's own rule names. `moderation` (availability and delete) also allows a vetted admin."""
+        if moderation and self._is_admin:
+            return
+        if is_seeded_builtin(doc):
+            if not self._allow_builtin_writes:
+                raise SkillPermissionError(name, "Built-in skills are read-only")
+            return
+        sharing = SkillSharing.of(doc)
+        if sharing.scope in SkillScope.SHARED:
+            # The role governs a shared skill, not authorship: its author's own agent cannot edit it either.
+            if not self._rights.manages(sharing.scope, sharing.team_id):
+                raise SkillPermissionError(name)
+        elif doc.get("createdBy") != self._user_id:
+            raise SkillPermissionError(name)
+
+    async def _get_writable_doc(self, name: str, *, moderation: bool = False) -> dict | None:
+        """The doc to write to, or None when there is none the caller can see.
+
+        Every write that follows is one conditional call bound to this doc with
+        `_bound_to`, never a write by key: the doc can be deleted and the name
+        created again by someone else between this read and the write."""
+        doc = await self._get_org_doc(name)
+        if doc is not None:
+            self._check_writable(name, doc, moderation=moderation)
+        return doc
+
+    @staticmethod
+    def _bound_to(doc: Mapping[str, Any]) -> dict[str, Any]:
+        """The expectation that holds only for the doc that was read: its creation (a
+        doc stored before generations existed has none, and `None` matches only such a
+        doc) and its last write."""
+        return {"generation": doc.get("generation"), "updatedAtTimestamp": doc.get("updatedAtTimestamp")}
+
+    async def _missed(self, name: str, read: Mapping[str, Any]) -> SkillConflictError:
+        """The error for a conditional write that did not land. The current version is
+        reported only while the name still holds the creation that was read; another
+        creation, or none, says nothing about what holds the name now."""
+        current = await self._get_unscoped_org_doc(name)
+        if current is None or current.get("generation") != read.get("generation"):
+            return SkillConflictError(name, current_updated_at=0)
+        return SkillConflictError(
+            name,
+            current_updated_at=int(current.get("updatedAtTimestamp") or 0),
+            current_version=current.get("version"),
+        )
+
+    async def _update_fields(self, name: str, read: Mapping[str, Any], updates: dict[str, Any]) -> None:
+        if not await self._graph.update_node_fields_if_match(self._key(name), _SKILLS, updates, self._bound_to(read)):
+            raise await self._missed(name, read)
+
+    def _validate_source(self, skill: Skill) -> None:
+        if skill.metadata.source == SkillSource.BUILTIN and not self._allow_builtin_writes:
+            raise RegistryError("Only the built-in seeder can write built-in skills")
+
+    def _without_seeder_fields(self, skill: Skill) -> Skill:
+        """Only the seeder stores a builtin. Everyone else's skill loses the builtin
+        source and the pack fields that came in with its SKILL.md."""
+        if self._allow_builtin_writes:
+            return skill
+        source = SkillSource.MANUAL if skill.metadata.source == SkillSource.BUILTIN else skill.metadata.source
+        return skill.model_copy(update={"metadata": skill.metadata.model_copy(update={
+            "source": source, "pack_name": None, "pack_version": None,
+        })})
 
     # ---- internal doc <-> domain-model mapping -----------------------------
 
@@ -280,13 +571,16 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             related=list(doc.get("related") or []),
             requires=list(doc.get("requires") or []),
             status=SkillStatus(doc.get("status") or "active"),
-            source=SkillSource(doc.get("source") or "manual"),
+            source=_stored_source(doc),
             created_at=str(doc["createdAtTimestamp"]) if doc.get("createdAtTimestamp") is not None else None,
             updated_at=str(doc["updatedAtTimestamp"]) if doc.get("updatedAtTimestamp") is not None else None,
             deprecated_reason=doc.get("deprecatedReason"),
             replaced_by=doc.get("replacedBy"),
             pack_name=doc.get("packName"),
             pack_version=doc.get("packVersion"),
+            invocation_user=doc.get("invocationUser") is True,
+            invocation_model=doc.get("invocationModel") is not False,
+            arguments=_command_arguments(doc),
         )
 
     def _doc_to_skill(self, doc: dict) -> Skill:
@@ -323,6 +617,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         updated_at: int,
         updated_by: str | None = None,
         usage: dict[str, Any] | None = None,
+        generation: str | None = None,
     ) -> dict[str, Any]:
         """The single place a `Skill` becomes a document — `content` is
         ALWAYS re-rendered from `skill` here (never the caller's raw input
@@ -356,12 +651,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             "replacedBy": m.replaced_by,
             "packName": m.pack_name,
             "packVersion": m.pack_version,
+            # Flat: a Neo4j property holds no maps, so the arguments travel as JSON text.
+            "invocationUser": m.invocation_user,
+            "invocationModel": m.invocation_model,
+            "commandArguments": json.dumps([a.wire() for a in m.arguments]) if m.arguments else None,
             "createdBy": created_by,
             "updatedBy": updated_by,
             "createdAtTimestamp": created_at,
             "updatedAtTimestamp": updated_at,
         }
         doc.update(usage if usage is not None else _default_usage())
+        if generation:
+            doc["generation"] = generation
         return doc
 
     @staticmethod
@@ -378,11 +679,53 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return skill
         return skill.model_copy(update={"metadata": skill.metadata.model_copy(update=updates)})
 
-    async def _get_org_doc(self, name: str) -> dict | None:
-        doc = await self._graph.get_document(self._key(name), _SKILLS)
-        if doc is None or doc.get("orgId") != self._org_id:
-            return None
-        if not self._is_visible(doc):
+    def _stamped(
+        self, skill: Skill, existing: dict | None, provenance: SkillProvenance | None,
+    ) -> tuple[Skill, list[str]]:
+        """``skill`` with the label its content now carries, and the conversations it derives from. Labels only
+        rise: the stored skill's label, the one the content brings and the writing run's are joined, so neither
+        an edit nor a rollback sheds what a run put in (FOLLOWUPS1-1)."""
+        sessions = [str(s) for s in (existing or {}).get("sourceSessionIds") or []]
+        labels = [skill.metadata.label]
+        if existing is not None:
+            labels.append(self._stored_label(existing))
+        if provenance is not None:
+            labels.append(provenance.label if provenance.label is not None else dict(UNKNOWN_LABEL))
+            if provenance.session_id and provenance.session_id not in sessions:
+                sessions.append(provenance.session_id)
+        label = join_wire(labels)
+        if label != skill.metadata.label:
+            skill = skill.model_copy(update={"metadata": skill.metadata.model_copy(update={"label": label})})
+        return skill, sessions
+
+    def _stored_label(self, doc: dict) -> dict | None:
+        try:
+            stored = parse_skill_md(doc["content"], expected_name=doc.get("name"), validator=self._validator)
+        except Exception:
+            # Unparseable stored content cannot show it holds nothing a run wrote.
+            return dict(UNKNOWN_LABEL) if doc.get("source") == SkillSource.AGENT_CREATED.value else None
+        return content_label(stored.metadata)
+
+    def _stamped_columns(self, doc: dict) -> dict[str, Any]:
+        """A run's resource write changes no SKILL.md text, but its label and conversation go on the skill."""
+        provenance = self._write_provenance()
+        if provenance is None:
+            return {}
+        skill, sessions = self._stamped(self._doc_to_skill(doc), doc, provenance)
+        return {"content": render_skill_md(skill), "sourceSessionIds": sessions}
+
+    def _write_provenance(self) -> SkillProvenance | None:
+        return self._provenance() if self._provenance is not None else None
+
+    async def _get_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
+        doc = await self._get_unscoped_org_doc(name, transaction=transaction)
+        return doc if doc is not None and self._sees(doc) else None
+
+    async def _get_unscoped_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
+        """The org's doc for `name` whoever created it. Creates and deletes decide on this, never on
+        the visibility-scoped view: a skill the caller cannot see still holds the key."""
+        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction)
+        if doc is None or org_of(doc) != self._org_id:
             return None
         return doc
 
@@ -390,7 +733,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def list_skills(self, filter: SkillFilter | None = None) -> list[SkillMetadata]:
         docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
-        docs = [d for d in docs if self._is_visible(d)]
+        docs = [d for d in docs if self._sees(d)]
         metadatas = [self._doc_to_metadata(d) for d in docs]
         if filter is not None:
             metadatas = [m for m in metadatas if matches_filter(m, filter)]
@@ -416,8 +759,72 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return {}
         return _resources_from_doc(doc)
 
+    async def content_files(self, name: str, version: str | None = None) -> dict[str, str] | None:
+        """`SKILL.md` and resources of the current content, or of `version`
+        (current or archived), ignoring visibility scoping and deletion: a run
+        pinned the content when it was granted, and the version log keeps
+        what a deleted skill held. None for an unknown skill or version."""
+        current = await self._get_unscoped_org_doc(name)
+        if current is not None and version in (None, current.get("version") or "1.0.0"):
+            doc = current
+        elif version is None:
+            return None
+        else:
+            doc = await self._get_version_doc(name, version, current)
+        if doc is None:
+            return None
+        return {**_resources_from_doc(doc), "SKILL.md": doc.get("content") or ""}
+
+    async def content_versions(self, name: str) -> list[str]:
+        """Every version `content_files` can return, current first."""
+        current = await self._get_unscoped_org_doc(name)
+        versions: list[str] = []
+        if current is not None:
+            versions.append(current.get("version") or "1.0.0")
+        for doc in sorted(await self._version_docs(name, current), key=lambda d: int(d.get("createdAtTimestamp") or 0), reverse=True):
+            version = doc.get("version") or "0.0.0"
+            if version not in versions:
+                versions.append(version)
+        return versions
+
+    async def in_force(self, name: str, agent_key: str | None, viewers: Iterable[str | None] = ()) -> bool:
+        """Whether a run pinned to ``name`` may still use it: the skill exists and is not disabled, and it is still
+        offered to the run (``skills.offer``): a builtin, assigned to the run's agent, or the run's person's own
+        (``viewers``) while the agent assigns none. Deletion, disabling and unassignment narrow runs in flight (FB-11); an edit does not, since a
+        run reads its pinned content from history."""
+        key = self._key(name)
+        doc = await self._graph.get_document(key, _SKILLS)
+        if doc is None or org_of(doc) != self._org_id or doc.get("status") == SkillStatus.DISABLED.value:
+            return False
+        if agent_key is None or is_seeded_builtin(doc):
+            return True
+        edge = await self._graph.get_edge(
+            from_id=agent_key, from_collection=_AGENT_INSTANCES, to_id=key, to_collection=_SKILLS,
+            collection=_AGENT_HAS_SKILL,
+        )
+        if edge is not None:
+            return True
+        # The person's own skill is offered only while the agent assigns none: an assignment replaces them.
+        if doc.get("createdBy") not in {v for v in viewers if v}:
+            return False
+        return not await self._graph.get_edges_from_node(f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL)
+
     async def exists(self, name: str) -> bool:
         return await self._get_org_doc(name) is not None
+
+    async def get_status(self, name: str, *, transaction: str | None = None) -> str | None:
+        """The stored status of a skill the caller may see (a doc without one is active), or None.
+        Read inside `transaction` when the caller writes in one: the agent builder links skills
+        inside the agent's write."""
+        doc = await self._get_org_doc(name, transaction=transaction)
+        return (doc.get("status") or SkillStatus.ACTIVE.value) if doc is not None else None
+
+    async def hidden_reason(self, name: str, *, transaction: str | None = None) -> str:
+        """Why `get_status` answered None, for the log line only: "unknown" (no skill of this name in the
+        bound org) or "not_owned" (the org has one the caller may not see); "visible" when there is nothing to explain."""
+        if await self._get_org_doc(name, transaction=transaction) is not None:
+            return "visible"
+        return "unknown" if await self._get_unscoped_org_doc(name, transaction=transaction) is None else "not_owned"
 
     async def get_provenance(self, name: str) -> dict[str, Any] | None:
         """`{created_by, updated_by, pack_name, pack_version}` off the raw
@@ -436,6 +843,84 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             "pack_version": doc.get("packVersion"),
         }
 
+    async def sharing(self, name: str) -> SkillSharing | None:
+        doc = await self._get_org_doc(name)
+        return SkillSharing.of(doc) if doc is not None else None
+
+    async def sharings(self) -> dict[str, SkillSharing]:
+        """Every visible skill's sharing by name, in one read, for a listing."""
+        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        return {d["name"]: SkillSharing.of(d) for d in docs if self._sees(d)}
+
+    async def share(self, name: str, scope: str, team_id: str | None) -> SkillSharing:
+        """Publish a skill to a team or the org, or take it back to its author (SLASH1 D4 ``publish``). The caller
+        must manage the skill as it is now and the scope it goes to; only its author may take a shared skill back
+        to personal, since it becomes theirs alone."""
+        doc = await self._get_writable_doc(name)
+        if doc is None:
+            raise RegistryError(f"Skill {name!r} not found")
+        if is_seeded_builtin(doc):
+            raise SkillPermissionError(name, "Built-in skills are read-only")
+        if scope in SkillScope.SHARED:
+            if not self._rights.manages(scope, team_id):
+                raise SkillPermissionError(name)
+        elif doc.get("createdBy") != self._user_id:
+            raise SkillPermissionError(name)
+        columns = {
+            "scope": scope,
+            "teamId": team_id if scope == SkillScope.TEAM else None,
+            "updatedBy": self._user_id,
+            "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp")),
+        }
+        await self._update_fields(name, doc, columns)
+        return SkillSharing.of({**doc, **columns})
+
+    async def labels(self) -> dict[str, SkillLabels]:
+        """Every visible skill's labels by name, in one read, for a listing."""
+        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        return {d["name"]: SkillLabels.of(d) for d in docs if self._sees(d)}
+
+    async def label(self, name: str) -> SkillLabels | None:
+        doc = await self._get_org_doc(name)
+        return SkillLabels.of(doc) if doc is not None else None
+
+    async def rename(self, name: str, display_name: str | None, expected_updated_at: int | None = None) -> SkillLabels:
+        """Give a skill the name people see (UI-B4); ``None`` goes back to its id. Its ``name`` stays: agents,
+        installations, commands and history reach it by that, so nothing that names it changes. A name another skill
+        of the org shows (its display name or, without one, its id) is refused, whoever can see that skill."""
+        doc = await self._get_writable_doc(name)
+        if doc is None:
+            raise RegistryError(f"Skill {name!r} not found")
+        if is_seeded_builtin(doc):
+            raise SkillPermissionError(name, "Built-in skills are read-only")
+        wanted = " ".join((display_name or "").split()) or None
+        if wanted is not None and len(wanted) > MAX_DISPLAY_NAME:
+            raise RegistryError(f"A skill name is at most {MAX_DISPLAY_NAME} characters")
+        if wanted is not None:
+            key = _display_key(wanted)
+            for other in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}):
+                if other.get("name") == name:
+                    continue
+                if key in {_display_key(str(other.get("displayName") or "")), _display_key(str(other.get("name") or ""))}:
+                    raise RegistryError("Skill name is unavailable")
+        if (doc.get("displayName") or None) == wanted:
+            return SkillLabels.of(doc)
+        observed = int(doc.get("updatedAtTimestamp") or 0)
+        if expected_updated_at is not None and observed != expected_updated_at:
+            raise SkillConflictError(name, current_updated_at=observed, current_version=doc.get("version"))
+        merged = {
+            **{k: v for k, v in doc.items() if k != "displayName"},
+            **({"displayName": wanted} if wanted is not None else {}),
+            "updatedBy": self._user_id,
+            "updatedAtTimestamp": _next_updated_at(observed),
+        }
+        if not await self._graph.update_node_if_match(
+            self._key(name), _SKILLS, merged, "updatedAtTimestamp", observed,
+            expected={"generation": self._bound_to(doc)["generation"]},
+        ):
+            raise await self._missed(name, doc)
+        return SkillLabels.of(merged)
+
     # ---- SkillWriter ----------------------------------------------------
 
     def _validate_resources(self, resources: dict[str, str]) -> None:
@@ -445,24 +930,59 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def create_skill(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None,
+        resources: dict[str, str] | None = None, *, provenance: SkillProvenance | None = None,
+        change_note: str | None = None, approved_by: str | None = None,
     ) -> SkillMetadata:
-        if await self.exists(name):
-            raise RegistryError(f"Skill {name!r} already exists")
+        if not self._allow_builtin_writes and self._reserved_names is not None and name in self._reserved_names():
+            raise SkillNameReservedError(name)
+        if await self._graph.get_document(self._key(name), _SKILLS) is not None:
+            raise SkillAlreadyExistsError(name)
         skill = parse_skill_md(content, expected_name=name, validator=self._validator)
         self._validator.validate_skill(skill, expected_name=name)
+        self._validate_source(skill)
+        skill = self._without_seeder_fields(skill)
         skill = self._apply_category_defaults(skill, category, subcategory)
         resources = resources or {}
         self._validate_resources(resources)
+        skill, sessions = self._stamped(skill, None, provenance or self._write_provenance())
 
         now = get_epoch_timestamp_in_ms()
         doc = self._skill_to_doc(
             skill, resources=resources, created_by=self._user_id, created_at=now, updated_at=now,
+            generation=uuid.uuid4().hex,
         )
-        await self._graph.batch_upsert_nodes([doc], _SKILLS)
-        await self._create_owner_permission_edge(name, now)
-        await self._sync_relation_edges(name, skill.metadata, now)
+        if sessions:
+            doc["sourceSessionIds"] = sessions
+        if change_note:
+            doc["changeNote"] = change_note
+        if approved_by:
+            doc["approvedBy"] = approved_by
+            doc["approvedAtTimestamp"] = now
+        # One conditional insert: of two creators of a name, exactly one lands.
+        if not await self._graph.create_node_if_absent(self._key(name), _SKILLS, doc):
+            raise SkillAlreadyExistsError(name)
+        try:
+            await self._create_owner_permission_edge(name, now)
+            await self._sync_relation_edges(name, skill.metadata, now)
+        except Exception:
+            # A skill without its edges would hold the name with nothing to finish it: undo this creation (and any
+            # edge it got) so the create can be retried. A failed undo must not hide why the create failed.
+            undone = False
+            with contextlib.suppress(Exception):
+                undone = await self._graph.delete_node_if_match(self._key(name), _SKILLS, expected=self._bound_to(doc))
+            if not undone:
+                logger.error(
+                    "Skill %r was stored without its edges and could not be removed; an admin delete frees the name"
+                    " (a builtin gets its edges at the next builtin seeding instead)",
+                    name,
+                )
+            raise
         return skill.metadata
+
+    async def finish_relations(self, metadata: SkillMetadata) -> None:
+        """Rewrites the relation edges of the stored skill `metadata` describes. The builtin seeder calls it for a
+        builtin it already holds: a create whose edge write failed and whose undo failed too left it without them."""
+        await self._sync_relation_edges(metadata.name, metadata, get_epoch_timestamp_in_ms())
 
     async def update_skill(
         self,
@@ -471,8 +991,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         resources: dict[str, str] | None = None,
         expected_updated_at: int | None = None,
         status: SkillStatus | None = None,
+        change_note: str | None = None,
     ) -> SkillMetadata:
-        existing_doc = await self._get_org_doc(name)
+        existing_doc = await self._get_writable_doc(name)
         if existing_doc is None:
             raise RegistryError(f"Skill {name!r} not found")
         if (
@@ -486,11 +1007,22 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             )
         skill = parse_skill_md(content, expected_name=name, validator=self._validator)
         self._validator.validate_skill(skill, expected_name=name)
+        self._validate_source(skill)
+        skill = self._without_seeder_fields(skill)
         resolved_resources = _resources_from_doc(existing_doc) if resources is None else resources
         self._validate_resources(resolved_resources)
+        skill, sessions = self._stamped(skill, existing_doc, self._write_provenance())
+        if self._holds_content(existing_doc, skill, resolved_resources) and sessions == list(
+            existing_doc.get("sourceSessionIds") or []
+        ):
+            kept = await self._keep_content(name, existing_doc, status, expected_updated_at)
+            # The delete guard reads these edges: a skill this one requires that was created (or created again)
+            # since the last save gets its edge now, which no content change would otherwise write.
+            await self._sync_relation_edges(name, skill.metadata, get_epoch_timestamp_in_ms())
+            return kept
 
         now = _next_updated_at(existing_doc.get("updatedAtTimestamp"))
-        await self._snapshot_revision(existing_doc, now)
+        bound = await self._with_generation(existing_doc)
         bumped_metadata = skill.metadata.model_copy(update={"version": _bump_patch(existing_doc.get("version"))})
         skill = skill.model_copy(update={"metadata": bumped_metadata})
         doc = self._skill_to_doc(
@@ -501,13 +1033,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             updated_at=now,
             updated_by=self._user_id,
             usage=_extract_usage(existing_doc),
+            generation=bound["generation"],
         )
+        doc.update(_kept_columns(existing_doc))
+        doc.update(_label_columns(existing_doc, change_note))
+        if sessions:
+            doc["sourceSessionIds"] = sessions
         # Pack SKILL.md is always `active`; lifecycle (e.g. a builtin mute)
         # lives on the graph column, so overlay it on this same CAS write
         # rather than a follow-up `set_skill_status`.
         if status is not None:
             doc["status"] = status.value
-        await self._commit_skill_update(name, doc, expected_updated_at)
+        # Archived before the commit, so a commit that lands never loses the state it superseded; the row of a
+        # commit that does not land is the live version's, which no reader serves (`_version_docs`).
+        await self._snapshot_revision(bound, now)
+        await self._commit_skill_update(name, doc, expected_updated_at, read=existing_doc)
         await self._sync_relation_edges(name, skill.metadata, now)
         return skill.metadata
 
@@ -517,6 +1057,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         old_string: str,
         new_string: str,
         expected_updated_at: int | None = None,
+        change_note: str | None = None,
     ) -> bool:
         skill = await self.get_skill(name)
         if skill is None or skill.body.count(old_string) != 1:
@@ -527,61 +1068,106 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             name,
             render_skill_md(skill.model_copy(update={"body": new_body})),
             expected_updated_at=expected_updated_at,
+            change_note=change_note,
         )
         return True
 
-    async def delete_skill(self, name: str) -> bool:
-        if await self._get_org_doc(name) is None:
+    async def deletion_binding(self, name: str) -> dict[str, Any]:
+        """`_bound_to` of the org's skill under `name` (visibility is `delete_skill`'s to
+        apply; the binding never leaves the store). With none, a binding no stored skill
+        matches (every write stamps `updatedAtTimestamp`), so a name created after this
+        read is never deleted by the delete that follows."""
+        doc = await self._get_unscoped_org_doc(name)
+        return self._bound_to(doc) if doc is not None else {"generation": None, "updatedAtTimestamp": None}
+
+    async def delete_skill(self, name: str, *, expected: Mapping[str, Any] | None = None) -> bool:
+        """With `expected` (from `deletion_binding`), only the skill that read saw is
+        deleted: another one under the name by now is a conflict, whoever the caller is."""
+        # Compared with the org's doc whoever created it: a name created again by
+        # someone the caller cannot see is a conflict too (a create says as much).
+        doc = await self._get_unscoped_org_doc(name)
+        if doc is None:
             return False
+        if expected is not None and self._bound_to(doc) != dict(expected):
+            raise await self._missed(name, expected)
+        if not self._sees(doc):
+            return False
+        self._check_writable(name, doc, moderation=True)
         # Revision history in `agentSkillVersions` is intentionally left in
         # place after a hard-delete — it references this skill by
         # `skillKey`/`name`, not a live graph edge, and audit/compliance
         # value outlives the skill itself (same reasoning as an org's
-        # audit log surviving deletion of the thing it describes).
-        await self._graph.delete_nodes_and_edges([self._key(name)], _SKILLS)
+        # audit log surviving deletion of the thing it describes). The last
+        # content joins it, so runs pinned to it still resolve (P7.1).
+        await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())  # before the delete, as in `update_skill`
+        # The node goes with every edge touching it, agent assignments included.
+        if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
+            raise await self._missed(name, doc)
         return True
 
     async def get_referential_usage(self, name: str) -> SkillReferentialUsage:
-        return await collect_referential_usage(self._graph, self._org_id, name)
+        """Usage as this caller may see it. A skill the caller cannot see has none, as a
+        missing one. Agents the caller has no access to and skills it cannot see are only
+        counted: the delete guard needs them, the caller may not learn who they are.
+
+        The edges are read by name, so the result belongs to the skill that was checked
+        only while the name still holds that creation after the read."""
+        doc = await self._get_org_doc(name)
+        if doc is None:
+            return SkillReferentialUsage()
+        usage = await collect_referential_usage(self._graph, self._org_id, name, skill=doc)
+        current = await self._get_unscoped_org_doc(name)
+        if current is None or current.get("generation") != doc.get("generation"):
+            return SkillReferentialUsage()
+        agents = [agent for agent in usage.used_by_agents if await self._may_see_agent(agent["id"])]
+        skills = [skill for skill in usage.required_by_skills if await self._get_org_doc(skill) is not None]
+        return SkillReferentialUsage(
+            used_by_agents=agents,
+            required_by_skills=skills,
+            other_agent_count=len(usage.used_by_agents) - len(agents),
+            other_skill_count=len(usage.required_by_skills) - len(skills),
+        )
+
+    async def _may_see_agent(self, agent_id: str) -> bool:
+        """Whether the caller can open the agent, by the agent's own access rule as the
+        provider decides it for this org; it answers None when it cannot tell, so that is not shown."""
+        return await self._graph.check_agent_permission(agent_id, self._user_id, self._org_id) is not None
 
     async def detach_from_agents(self, name: str) -> None:
-        usage = await self.get_referential_usage(name)
-        if not usage.used_by_agents:
-            return
-        edges_to_delete = [
-            {
-                "from_id": agent["id"], "from_collection": _AGENT_INSTANCES,
-                "to_id": f"{self._org_id}_{name}", "to_collection": _SKILLS,
-            }
-            for agent in usage.used_by_agents
-        ]
-        await self._graph.batch_delete_edges(edges_to_delete, _AGENT_HAS_SKILL)
+        """Reads and writes nothing. The agent edges go with the skill in `delete_skill`,
+        whose one read is checked and whose one conditional delete is bound to it. A read
+        and a write here would be a second decision, on whatever skill holds the name by
+        then: an admin may moderate a skill created again in between, too."""
+        return
 
     async def write_resource(self, skill_name: str, path: str, content: str) -> bool:
         self._validator.validate_resource_path(path)
-        doc = await self._get_org_doc(skill_name)
+        doc = await self._get_writable_doc(skill_name)
         if doc is None:
             return False
         resources = _resources_from_doc(doc)
         resources[path] = content
         self._validator.validate_resource_budget(resources)
-        return await self._graph.update_node(
-            self._key(skill_name), _SKILLS,
-            {**_resources_to_fields(resources), "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-        )
+        await self._write_resources(skill_name, doc, resources)
+        return True
 
     async def remove_resource(self, skill_name: str, path: str) -> bool:
-        doc = await self._get_org_doc(skill_name)
+        doc = await self._get_writable_doc(skill_name)
         if doc is None:
             return False
         resources = _resources_from_doc(doc)
         if path not in resources:
             return False
         del resources[path]
-        return await self._graph.update_node(
-            self._key(skill_name), _SKILLS,
-            {**_resources_to_fields(resources), "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-        )
+        await self._write_resources(skill_name, doc, resources)
+        return True
+
+    async def _write_resources(self, name: str, read: dict, resources: dict[str, str]) -> None:
+        await self._update_fields(name, read, {
+            **_resources_to_fields(resources),
+            **self._stamped_columns(read),
+            "updatedAtTimestamp": _next_updated_at(read.get("updatedAtTimestamp")),
+        })
 
     async def deprecate_skill(self, name: str, reason: str, replaced_by: str | None = None) -> bool:
         skill = await self.get_skill(name)
@@ -608,33 +1194,31 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         that needs to change and no revision/semver bump to make.
 
         `from_status` is compare-and-swap: the write lands only if the
-        stored status still matches. `update_node_if_match` replaces the
-        whole document, so the CAS carries the read doc with status and
-        token overlaid — matching on `updatedAtTimestamp` so a concurrent
-        content edit cannot be clobbered by a mute."""
-        doc = await self._get_org_doc(name)
+        stored status still matches, and returns False when it does not.
+        Either way the write is bound to the doc the check read (its
+        generation and `updatedAtTimestamp`), so a concurrent content edit
+        is not clobbered by a mute and a skill created again under the name
+        is never touched; without `from_status` a miss raises a conflict."""
+        doc = await self._get_writable_doc(name, moderation=True)
         if doc is None:
             return False
-        if from_status is not None and doc.get("status") != from_status.value:
-            return False
-        observed = int(doc.get("updatedAtTimestamp") or 0)
-        next_ts = _next_updated_at(observed)
+        updates = {"status": status.value, "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp"))}
         if from_status is None:
-            return await self._graph.update_node(
-                self._key(name), _SKILLS,
-                {"status": status.value, "updatedAtTimestamp": next_ts},
-            )
-        merged = {**doc, "status": status.value, "updatedAtTimestamp": next_ts}
-        return await self._graph.update_node_if_match(
-            self._key(name), _SKILLS, merged, "updatedAtTimestamp", observed,
-        )
+            await self._update_fields(name, doc, updates)
+            return True
+        if doc.get("status") != from_status.value:
+            return False
+        expected = self._bound_to(doc)
+        expected["status"] = from_status.value
+        return await self._graph.update_node_fields_if_match(self._key(name), _SKILLS, updates, expected)
 
     # ---- SkillHistoryReader ----------------------------------------------
 
     async def list_versions(self, name: str) -> list[SkillVersionInfo]:
-        if await self._get_org_doc(name) is None:
+        current = await self._get_org_doc(name)
+        if current is None:
             return []
-        docs = await self._graph.get_nodes_by_filters(_VERSIONS, {"orgId": self._org_id, "name": name})
+        docs = await self._version_docs(name, current)
         versions = [
             SkillVersionInfo(
                 version=d.get("version") or "0.0.0",
@@ -642,32 +1226,43 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 created_at=str(d.get("createdAtTimestamp", "")),
                 summary=d.get("summary") or "",
             )
-            for d in docs
+            for d in {d.get("version"): d for d in reversed(docs)}.values()  # one per version: its latest state
         ]
         versions.sort(key=lambda v: v.created_at, reverse=True)
         return versions
 
     async def get_version(self, name: str, version: str) -> Skill | None:
-        if await self._get_org_doc(name) is None:
+        current = await self._get_org_doc(name)
+        if current is None:
             return None
-        archived = await self._get_version_doc(name, version)
+        archived = await self._get_version_doc(name, version, current)
         if archived is None:
             return None
         skill = parse_skill_md(archived["content"], expected_name=name, validator=self._validator)
         return skill.model_copy(update={"resources": _resource_listing(_resources_from_doc(archived))})
 
     async def rollback(self, name: str, version: str) -> SkillMetadata:
-        current_doc = await self._get_org_doc(name)
+        current_doc = await self._get_writable_doc(name)
         if current_doc is None:
             raise RegistryError(f"Skill {name!r} not found")
-        archived = await self._get_version_doc(name, version)
+        archived = await self._get_version_doc(name, version, current_doc)
         if archived is None:
             raise RegistryError(f"Version {version!r} of skill {name!r} not found")
 
-        now = get_epoch_timestamp_in_ms()
-        await self._snapshot_revision(current_doc, now)
-
         restored = parse_skill_md(archived["content"], expected_name=name, validator=self._validator)
+        restored = self._without_seeder_fields(restored)
+        # The archived text's own label too: a learned version from before labels is unknown, not unlabelled.
+        restored = restored.model_copy(
+            update={"metadata": restored.metadata.model_copy(update={"label": content_label(restored.metadata)})}
+        )
+        restored, sessions = self._stamped(restored, current_doc, self._write_provenance())
+        if self._holds_content(current_doc, restored, _resources_from_doc(archived)) and sessions == list(
+            current_doc.get("sourceSessionIds") or []
+        ):
+            return self._doc_to_metadata(current_doc)
+
+        now = _next_updated_at(current_doc.get("updatedAtTimestamp"))
+        bound = await self._with_generation(current_doc)
         # Rollback creates a NEW revision on top of the current one (never
         # reuses the archived version number) — history stays monotonic and
         # a second rollback can always distinguish "restored copy" from
@@ -682,8 +1277,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             updated_at=now,
             updated_by=self._user_id,
             usage=_extract_usage(current_doc),
+            generation=bound["generation"],
         )
-        await self._graph.batch_upsert_nodes([doc], _SKILLS)
+        doc.update(_kept_columns(current_doc))
+        doc.update(_label_columns(current_doc, f"Restored version {version}"))
+        if sessions:
+            doc["sourceSessionIds"] = sessions
+        await self._snapshot_revision(bound, now)  # before the commit, as in `update_skill`
+        await self._commit_skill_update(name, doc, None, read=current_doc)
         await self._sync_relation_edges(name, restored.metadata, now)
         return restored.metadata
 
@@ -692,49 +1293,137 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         name: str,
         doc: dict[str, Any],
         expected_updated_at: int | None,
+        *,
+        read: dict,
     ) -> None:
-        """Last-write-wins when `expected_updated_at` is None; otherwise the
-        timestamp check is the write itself (`update_node_if_match`), not a
-        prior read. The written token always advances past the matched
-        value so a same-millisecond clock cannot reuse If-Match."""
-        incoming = int(doc.get("updatedAtTimestamp") or 0)
-        if expected_updated_at is not None:
-            doc["updatedAtTimestamp"] = (
-                incoming if incoming > expected_updated_at else expected_updated_at + 1
-            )
-        if expected_updated_at is None:
-            await self._graph.batch_upsert_nodes([doc], _SKILLS)
-            return
-        applied = await self._graph.update_node_if_match(
-            self._key(name),
-            _SKILLS,
-            doc,
-            "updatedAtTimestamp",
-            expected_updated_at,
-        )
-        if applied:
-            return
-        current = await self._get_org_doc(name)
-        if current is None:
-            raise RegistryError(f"Skill {name!r} not found")
-        raise SkillConflictError(
-            name,
-            current_updated_at=int(current.get("updatedAtTimestamp") or 0),
-            current_version=current.get("version"),
+        """The write lands only on the doc the ownership check ran on (`read`): its
+        generation, and its token, or `expected_updated_at` when the caller sent one.
+        A doc deleted and re-created in between has another generation, so the stale
+        write is refused even when the new doc carries the same token.
+        The written token always advances past the matched value so a same-millisecond
+        clock cannot reuse If-Match."""
+        match = int(read.get("updatedAtTimestamp") or 0) if expected_updated_at is None else expected_updated_at
+        doc["updatedAtTimestamp"] = max(int(doc.get("updatedAtTimestamp") or 0), match + 1)
+        if not await self._graph.update_node_if_match(
+            self._key(name), _SKILLS, doc, "updatedAtTimestamp", match,
+            expected={"generation": self._bound_to(read)["generation"]},
+        ):
+            raise await self._missed(name, read)
+
+    def _holds_content(self, doc: dict, skill: Skill, resources: dict[str, str]) -> bool:
+        """Whether ``doc`` already stores ``skill``'s text and ``resources``: a version names content, so the
+        same content is never a new one (EV3 FW-7). The version and timestamps written into the text are the
+        store's own bookkeeping, not content."""
+        if _resources_from_doc(doc) != resources:
+            return False
+        try:
+            stored = parse_skill_md(doc["content"], expected_name=skill.metadata.name, validator=self._validator)
+        except Exception:
+            return False
+        return _content_text(stored) == _content_text(skill)
+
+    async def _keep_content(
+        self, name: str, doc: dict, status: SkillStatus | None, expected_updated_at: int | None,
+    ) -> SkillMetadata:
+        """An update that changes no content: only a different lifecycle status is written, under the same
+        If-Match as a content write."""
+        if status is not None and doc.get("status") != status.value:
+            read = doc
+            doc = {**doc, "status": status.value, "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp"))}
+            await self._commit_skill_update(name, doc, expected_updated_at, read=read)
+        return self._doc_to_metadata(doc)
+
+    def _belongs_to(self, version_doc: dict, current: dict) -> bool:
+        """An archived revision belongs to the live skill only if it carries the live
+        skill's generation: a random id drawn when the skill was created. A name created
+        again after a delete draws a new one, so the previous owner's revisions are kept
+        for audit but never served; no clock takes part in the decision.
+
+        A skill stored before generations existed has none until its first write, which
+        assigns one (`_with_generation`). Until then it is served the revisions it wrote
+        itself (`_is_legacy_revision`) and those already stamped with the generation it will get."""
+        generation = current.get("generation")
+        if generation:
+            return version_doc.get("generation") == generation
+        # No generation yet: a first write that did not land, or stamped only some rows, has
+        # already given its rows the generation the skill will carry.
+        return version_doc.get("generation") == self._derived_generation(current) or self._is_legacy_revision(
+            version_doc, current,
         )
 
-    async def _get_version_doc(self, name: str, version: str) -> dict | None:
-        docs = await self._graph.get_nodes_by_filters(
-            _VERSIONS, {"orgId": self._org_id, "name": name, "version": version},
+    def _derived_generation(self, current_doc: dict) -> str:
+        """The generation a generation-less skill gets at its first write. It is derived from
+        the creation, so a write that did not land is retried with the same one."""
+        skill_key = _doc_id(current_doc) or self._key(current_doc["name"])
+        return uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"{skill_key}/{current_doc.get('createdBy')}/{current_doc.get('createdAtTimestamp')}",
+        ).hex
+
+    @staticmethod
+    def _is_legacy_revision(version_doc: dict, current: dict) -> bool:
+        """A revision archived before generations existed that its live skill wrote: no
+        generation, not older than the skill (a revision is written while its skill exists,
+        so one that predates the creation is a predecessor's), and written by the skill's
+        creator. A team or org skill is also edited by those who govern it, so there the
+        writer is not compared."""
+        if version_doc.get("generation") is not None:
+            return False
+        if int(version_doc.get("createdAtTimestamp") or 0) < int(current.get("createdAtTimestamp") or 0):
+            return False
+        creator = current.get("createdBy")
+        return current.get("scope") in SkillScope.SHARED or (bool(creator) and version_doc.get("updatedBy") == creator)
+
+    async def _with_generation(self, current_doc: dict) -> dict:
+        """`current_doc` carrying a generation. A skill stored before generations existed
+        is given one at its first write, and the revisions it wrote itself
+        (`_is_legacy_revision`) are stamped with it, so from then on every reader matches
+        on the generation alone. The history is read with `raise_on_error`: a failed read
+        must fail the edit, not commit a generation that no unstamped row can match."""
+        if current_doc.get("generation"):
+            return current_doc
+        generation = self._derived_generation(current_doc)
+        archived = await self._graph.get_nodes_by_filters(
+            _VERSIONS, {"orgId": self._org_id, "name": current_doc["name"]}, raise_on_error=True,
         )
+        mine = [
+            {**{k: v for k, v in d.items() if k not in ("_id", "_key", "_rev")}, "id": _doc_id(d), "generation": generation}
+            for d in archived if self._is_legacy_revision(d, current_doc)
+        ]
+        if mine:
+            await self._graph.batch_upsert_nodes(mine, _VERSIONS)
+        return {**current_doc, "generation": generation}
+
+    async def _version_docs(self, name: str, current: dict | None, version: str | None = None) -> list[dict]:
+        """The archived revisions of the live skill (`_belongs_to`); of a deleted one, every revision under the
+        name, newest first, which only a run pinned to their content reads."""
+        filters = {"orgId": self._org_id, "name": name, **({"version": version} if version is not None else {})}
+        docs = await self._graph.get_nodes_by_filters(_VERSIONS, filters)
+        if current is not None:
+            # A row of the live version is not history: only a write whose commit did not land archives it.
+            live = current.get("version") or "1.0.0"
+            docs = [d for d in docs if self._belongs_to(d, current) and (d.get("version") or "1.0.0") != live]
+        # Of several rows for one version, the latest state first: that is the one its successor superseded.
+        return sorted(
+            docs,
+            key=lambda d: (int(d.get("stateUpdatedAtTimestamp") or 0), int(d.get("createdAtTimestamp") or 0)),
+            reverse=True,
+        )
+
+    async def _get_version_doc(self, name: str, version: str, current: dict | None) -> dict | None:
+        docs = await self._version_docs(name, current, version)
         return docs[0] if docs else None
 
     async def _snapshot_revision(self, current_doc: dict, now: int) -> None:
-        """Archives `current_doc` into `agentSkillVersions` before it's
-        overwritten by the caller's `update_skill`/`rollback`.
+        """Archives `current_doc` into `agentSkillVersions` just before the caller's
+        `update_skill`/`rollback`/`delete_skill` replaces it, so a replacement that lands
+        always has its prior state archived. A write that then loses its conditional
+        commit leaves a row of the version still live, which `_version_docs` does not
+        serve; once that version is superseded, its later state's row sorts ahead of it.
 
-        The doc `id` is keyed on `(skill_key, version)`, NOT `(skill_key,
-        now)`: `now` is an epoch-millisecond timestamp, and two snapshot
+        The doc `id` is keyed on `(skill_key, generation, version, archived state)`, NOT
+        `(skill_key, now)`; the generation keeps a re-created name's history apart
+        from the previous owner's: `now` is an epoch-millisecond timestamp, and two snapshot
         calls landing in the same millisecond (trivially reproducible in a
         fast test, and not impossible under real concurrent/rapid edits)
         would collide and silently overwrite each other via
@@ -745,18 +1434,30 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """
         skill_key = _doc_id(current_doc) or self._key(current_doc["name"])
         version = current_doc.get("version") or "1.0.0"
+        generation = current_doc.get("generation")
+        state = int(current_doc.get("updatedAtTimestamp") or 0)
         version_doc = {
-            "id": f"{skill_key}_v{version}",
+            # One row per archived state of a version: a resource write keeps the version, so a version can be
+            # superseded in more than one state, and each keeps its own row.
+            "id": f"{skill_key}_{generation}_v{version}_s{state}" if generation else f"{skill_key}_v{version}_s{state}",
+            "stateUpdatedAtTimestamp": state,
             "orgId": self._org_id,
             "skillKey": skill_key,
             "name": current_doc["name"],
             "version": version,
             "content": current_doc.get("content", ""),
             **_resources_to_fields(_resources_from_doc(current_doc)),
-            "summary": "",
+            # The note its author gave this version as it was saved (UI-B4).
+            "summary": current_doc.get("changeNote") or "",
             "updatedBy": current_doc.get("updatedBy") or current_doc.get("createdBy"),
             "createdAtTimestamp": now,
         }
+        if generation:
+            version_doc["generation"] = generation
+        # Whose skill it was, and how shared, so an erased author's revisions are found once the skill is gone.
+        version_doc["scope"] = SkillSharing.of(current_doc).scope
+        if current_doc.get("createdBy"):
+            version_doc["createdBy"] = current_doc["createdBy"]
         await self._graph.batch_upsert_nodes([version_doc], _VERSIONS)
 
     # ---- Graph edges: permissions + skill-to-skill connectedness --------
@@ -778,11 +1479,13 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """Re-derives every `agentSkillRelation` edge from `metadata`'s
         `related`/`requires`/`replaced_by` — called on every create/update
         so the graph never drifts from the frontmatter that's supposed to
-        describe it. Simplest correct approach for a catalog this size:
-        drop and recreate, rather than diffing."""
+        describe it. Edges already as derived are left alone; otherwise the
+        derived ones are written first (one edge per pair, so a write replaces
+        its pair's edge in place) and only then are edges to other targets
+        removed: with no transaction, a failure in between never leaves a
+        required skill without its `requires` edge."""
         from_key = self._key(name)
-        await self._graph.delete_edges_from(from_key, _SKILLS, _RELATION)
-
+        required_docs: dict[str, dict] = {}
         edges: list[dict[str, Any]] = []
         for related_name in metadata.related:
             edges.append({
@@ -791,23 +1494,56 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 "type": "related", "createdAtTimestamp": now,
             })
         for required_name in metadata.requires:
-            edges.append({
+            # Bound to the creation that holds the name now, and none while nobody holds it
+            # (as Neo4j, which links only to an existing node): see `_requires_bound_to`.
+            required = await self._get_unscoped_org_doc(required_name)
+            if required is None:
+                continue
+            edge = {
                 "from_id": from_key, "from_collection": _SKILLS,
                 "to_id": self._key(required_name), "to_collection": _SKILLS,
                 "type": "requires", "createdAtTimestamp": now,
-            })
+            }
+            required_docs[edge["to_id"]] = required
+            if required.get("generation") is not None:
+                edge["toGeneration"] = required["generation"]
+            else:
+                # Bound by time (`_requires_bound_to`): never older than the target, whatever the writer's clock says.
+                edge["createdAtTimestamp"] = max(now, int(required.get("createdAtTimestamp") or 0))
+            edges.append(edge)
         if metadata.replaced_by:
             edges.append({
                 "from_id": from_key, "from_collection": _SKILLS,
                 "to_id": self._key(metadata.replaced_by), "to_collection": _SKILLS,
                 "type": "replaced_by", "createdAtTimestamp": now,
             })
+        wanted = {e["to_id"]: e for e in edges}  # one edge per pair: the last one written for a target holds
+        held = {
+            str(e.get("to_id") or (e.get("_to") or "").split("/", 1)[-1]): e
+            for e in await self._graph.get_edges_from_node(f"{_SKILLS}/{from_key}", _RELATION)
+        }
+        if held.keys() == wanted.keys() and all(
+            held[k].get("type") == e["type"] and (e["type"] != "requires" or _requires_bound_to(held[k], required_docs[k]))
+            for k, e in wanted.items()
+        ):
+            return
         if edges:
             await self._graph.batch_create_edges(edges, _RELATION)
+        stale = [k for k in held if k not in wanted]
+        if stale:
+            await self._graph.batch_delete_edges([
+                {"from_id": from_key, "from_collection": _SKILLS, "to_id": k, "to_collection": _SKILLS} for k in stale
+            ], _RELATION)
 
     # ---- SkillCandidateStore ----------------------------------------------
 
     async def queue_candidate(self, candidate: SkillCandidate) -> None:
+        provenance = self._write_provenance()
+        label = candidate.label
+        session_id = candidate.source_session_id
+        if provenance is not None:
+            label = join_wire([label, provenance.label if provenance.label is not None else dict(UNKNOWN_LABEL)])
+            session_id = session_id or provenance.session_id
         doc = {
             "id": candidate.candidate_id,
             "orgId": self._org_id,
@@ -821,8 +1557,28 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             "status": candidate.status,
             "sourceTrajectorySummary": candidate.source_trajectory_summary,
             "createdAtTimestamp": get_epoch_timestamp_in_ms(),
+            # Neo4j stores no null properties: a candidate learned outside a conversation has no field.
+            **({"sessionId": session_id} if session_id else {}),
+            # JSON text: a Neo4j property holds no maps. Approval carries it onto the skill (FOLLOWUPS1-1).
+            **({"label": json.dumps(label, sort_keys=True)} if label is not None else {}),
+            **({"agentKey": candidate.source_agent_key} if candidate.source_agent_key else {}),
+            **({"runId": candidate.source_run_id} if candidate.source_run_id else {}),
+            # The person the learning run acted for: the candidate's owner-to-be, who may decide it.
+            "proposedBy": candidate.proposed_by or self._user_id,
         }
-        await self._graph.batch_upsert_nodes([doc], _CANDIDATES)
+        # Insert-only: the key is the bare candidate id, so a plain upsert would let one org overwrite (and take over)
+        # another org's candidate that has the same id.
+        fresh = {k: v for k, v in doc.items() if k != "id"}
+        if await self._graph.create_node_if_absent(candidate.candidate_id, _CANDIDATES, fresh):
+            return
+        # Re-queueing a candidate of this org replaces it in one statement that holds only while this org still owns it, so
+        # there is no point between a delete and an insert where a cancelled or failed write loses the candidate, and a
+        # candidate another org holds under the id is neither replaced nor removed.
+        if await self._graph.update_node_if_match(candidate.candidate_id, _CANDIDATES, doc, "orgId", self._org_id):
+            return
+        # The candidate went away meanwhile (this org removed it): queue it again; the insert still never overwrites.
+        if not await self._graph.create_node_if_absent(candidate.candidate_id, _CANDIDATES, fresh):
+            raise RegistryError(f"Candidate {candidate.candidate_id!r} already exists")
 
     async def get_pending_candidates(self) -> list[SkillCandidate]:
         docs = await self._graph.get_nodes_by_filters(_CANDIDATES, {"orgId": self._org_id})
@@ -838,9 +1594,159 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 source_trajectory_summary=d.get("sourceTrajectorySummary") or "",
                 created_at=str(d.get("createdAtTimestamp", "")),
                 status=d.get("status") or "pending",
+                source_session_id=d.get("sessionId"),
+                label=_candidate_label(d),
+                source_agent_key=d.get("agentKey") or None,
+                source_run_id=d.get("runId") or None,
+                proposed_by=d.get("proposedBy") or None,
             )
             for d in docs
         ]
 
     async def remove_candidate(self, candidate_id: str) -> None:
-        await self._graph.delete_nodes([candidate_id], _CANDIDATES)
+        """Deletes the candidate only while it belongs to this org: one conditional statement, so an id of
+        another org is a no-op and there is no read-then-delete gap."""
+        await self._graph.delete_node_if_match(candidate_id, _CANDIDATES, {"orgId": self._org_id})
+
+
+SESSION_CANDIDATES_PAGE = 50
+
+
+async def erase_session_skill_candidates(
+    graph: IGraphDBProvider, org_id: str, session_id: str, *, page: int = SESSION_CANDIDATES_PAGE,
+) -> tuple[int, bool]:
+    """Up to one page of the skill candidates learned from a conversation, erased with it (CLEANUP-G7): their body and
+    trajectory summary are drawn from its content. Returns ``(erased, remaining)``. Idempotent."""
+    docs = await graph.get_documents_paginated(
+        _CANDIDATES,
+        skip=0,
+        limit=page + 1,
+        filters={"orgId": org_id, "sessionId": session_id},
+        sort_field="_key",
+        raise_on_error=True,
+    )
+    keys = [_doc_id(d) for d in docs[:page]]
+    keys = [k for k in keys if k]
+    if keys:
+        await graph.delete_nodes(keys, _CANDIDATES)
+    return len(keys), len(docs) > page
+
+
+async def erase_session_learned_skills(
+    graph: IGraphDBProvider, org_id: str, session_id: str, *, page: int = SESSION_CANDIDATES_PAGE,
+) -> tuple[int, bool]:
+    """Up to one page of the skills a conversation's runs wrote (FOLLOWUPS1-1), erased with it with their version
+    log, whatever their scope and whoever edited them since: their text derives from it, as a memory derived from a
+    session goes with the session (P7.3). Returns ``(erased, remaining)``. Idempotent."""
+    docs = [
+        d for d in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id})
+        if session_id in (d.get("sourceSessionIds") or [])
+    ]
+    erased = 0
+    for doc in docs[:page]:
+        key = _doc_id(doc)
+        if key is None:
+            continue
+        versions = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": doc["name"]})
+        version_keys = [k for k in (_doc_id(v) for v in versions) if k]
+        if version_keys:
+            await graph.delete_nodes(version_keys, _VERSIONS)
+        await graph.delete_nodes_and_edges([key], _SKILLS)
+        erased += 1
+    return erased, len(docs) > page
+
+
+async def erase_org_skill_candidates(
+    graph: IGraphDBProvider, org_id: str, *, page: int = SESSION_CANDIDATES_PAGE,
+) -> tuple[int, bool]:
+    """Up to one page of every skill candidate of an erased org (CLEANUP-G1), named or not. ``(erased, remaining)``."""
+    docs = await graph.get_documents_paginated(
+        _CANDIDATES, skip=0, limit=page + 1, filters={"orgId": org_id}, sort_field="_key", raise_on_error=True,
+    )
+    keys = [k for k in (_doc_id(d) for d in docs[:page]) if k]
+    if keys:
+        await graph.delete_nodes(keys, _CANDIDATES)
+    return len(keys), len(docs) > page
+
+
+async def erase_skill_author(
+    graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None],
+) -> tuple[int, int]:
+    """A deleted user's skills (SLASH1 D4, O3): personal ones are erased with their version log; team and org ones
+    pass to the org, their author shown as a former member. Their id is also cleared from every ``updatedBy``.
+    Revisions are matched to a creation by generation, not by name: those of a personal skill of theirs that is
+    already deleted are erased too, and those of someone else's skill created under the same name are kept.
+    Idempotent, so a redelivered deletion event is harmless. Returns ``(erased, reassigned)``."""
+    ids = {i for i in author_ids if i}
+    if not ids:
+        return 0, 0
+    # raise_on_error: a failed read must fail the event (it is redelivered), never read as "nothing there" and be acted on.
+    skills = [
+        d for d in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id}, raise_on_error=True)
+        if _doc_id(d) is not None
+    ]
+    versions = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id}, raise_on_error=True)
+    reader = GraphSkillStore(graph, org_id, "")  # only to match revisions to a live skill (`_belongs_to`)
+    live = {d["name"]: d for d in skills}
+
+    def owner(version: dict) -> dict | None:
+        doc = live.get(version["name"])
+        return doc if doc is not None and reader._belongs_to(version, doc) else None
+
+    def erasable(doc: Mapping[str, Any]) -> bool:
+        return SkillSharing.of(doc).scope == SkillScope.PERSONAL and doc.get("createdBy") in ids
+
+    # A deleted skill's revisions: its last archived state (the one its delete wrote) says whose it was.
+    last_of_gone: dict[str, dict] = {}
+    for v in versions:
+        if v.get("generation") and owner(v) is None:
+            last = last_of_gone.get(v["generation"])
+            if last is None or int(v.get("createdAtTimestamp") or 0) > int(last.get("createdAtTimestamp") or 0):
+                last_of_gone[v["generation"]] = v
+    gone_erased = {g for g, last in last_of_gone.items() if erasable(last)}
+    to_erase = [d for d in skills if not is_seeded_builtin(d) and erasable(d)]
+    erased_keys = {_doc_id(d) for d in to_erase}
+
+    kept: list[dict] = []
+    doomed: list[str] = []
+    for v in versions:
+        doc = owner(v)
+        gone = v.get("generation") in gone_erased if doc is None else _doc_id(doc) in erased_keys
+        key = _doc_id(v)
+        if key is None:
+            continue
+        if gone:
+            doomed.append(key)
+        else:
+            kept.append(v)
+    if doomed:
+        await graph.delete_nodes(doomed, _VERSIONS)
+    for doc in to_erase:
+        await graph.delete_nodes_and_edges([_doc_id(doc)], _SKILLS)
+
+    erased = len(to_erase)
+    reassigned = 0
+    for doc in skills:
+        key = _doc_id(doc)
+        if is_seeded_builtin(doc) or key in erased_keys:
+            continue
+        if doc.get("createdBy") not in ids:
+            if doc.get("updatedBy") in ids:
+                await graph.update_node(key, _SKILLS, {"updatedBy": None})
+            continue
+        await graph.batch_delete_edges(
+            [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids],
+            _PERMISSION,
+        )
+        await graph.update_node(key, _SKILLS, {
+            "createdBy": None,
+            "authorFormer": True,
+            **({"updatedBy": None} if doc.get("updatedBy") in ids else {}),
+        })
+        reassigned += 1
+    for version in kept:
+        key = _doc_id(version)
+        cleared = {f: None for f in ("updatedBy", "createdBy") if version.get(f) in ids}
+        if cleared:
+            await graph.update_node(key, _VERSIONS, cleared)
+    return erased, reassigned

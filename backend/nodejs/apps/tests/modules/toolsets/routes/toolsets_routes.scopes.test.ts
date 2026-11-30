@@ -34,6 +34,9 @@ const EXPECTED_ROUTE_SCOPES: Record<string, string> = {
   'POST /instances/:instanceId/reauthenticate': 'toolset:write',
   'GET /instances/:instanceId/oauth/authorize': 'toolset:read',
   'GET /instances/:instanceId/status': 'toolset:read',
+  // The GitHub repository and branch pickers (GIT-FLOW): reads of the instance's connection.
+  'GET /instances/:instanceId/github/repositories': 'toolset:read',
+  'GET /instances/:instanceId/github/branches': 'toolset:read',
   'GET /instances/:instanceId/tool-rules': 'toolset:read',
   'PUT /instances/:instanceId/tool-rules': 'toolset:write',
   'GET /oauth-configs/:toolsetType': 'toolset:read',
@@ -95,9 +98,11 @@ function listRoutes(router: any): RouteInfo[] {
 }
 
 function runScopeMiddleware(route: RouteInfo, user: Record<string, unknown>): any {
-  // handlers[0] = authenticate, handlers[1] = requireScopes(...)
+  // The scope check is the handler that says which scopes it requires; a session guard may sit before it.
+  const scopeLayer = route.handlers.find((h: any) => Array.isArray(h.handle?.requiredScopes))
+  expect(scopeLayer, `${route.key}: no scope check`).to.exist
   const next = sinon.stub()
-  route.handlers[1].handle({ user, headers: {}, params: {}, query: {}, body: {} }, {}, next)
+  scopeLayer.handle({ user, headers: {}, params: {}, query: {}, body: {} }, {}, next)
   expect(next.calledOnce, `${route.key}: scope middleware must call next exactly once`).to.be.true
   return next.firstCall.args[0]
 }

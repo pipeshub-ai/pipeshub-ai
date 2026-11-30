@@ -1,13 +1,17 @@
 """Extended tests for app.api.routes.skills — covers lines 207-641."""
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 from app.agent_loop_lib.core.exceptions import RegistryError
+from app.agent_loop_lib.modules.providers.skills.base import SkillReferentialUsage
 from app.agent_loop_lib.modules.providers.skills.validator import SkillFormatError
+from app.agents.agent_loop.skills.graph_store import collect_referential_usage
+from app.agents.agent_loop.skills.graph_store import edge_source_key as _edge_source_key
 from app.api.routes.skills import (
     DeprecateRequest,
     FinalizeImportRequest,
@@ -17,15 +21,21 @@ from app.api.routes.skills import (
     RollbackRequest,
     SkillWriteRequest,
     UrlImportRequest,
-    _edge_source_key,
     _get_user_context,
     _get_user_key,
     _handle_format_error,
     _handle_registry_error,
     _require_skills_enabled,
 )
+from tests.support.bound_org import another_request, bind_test_org
 
 MODULE = "app.api.routes.skills"
+
+
+async def _check_usage(name: str, org_id: str, graph_provider) -> dict:
+    """The org-wide collector `GraphSkillStore.get_referential_usage` narrows to its caller."""
+    usage = await collect_referential_usage(graph_provider, org_id, name, skill={})
+    return {"usedByAgents": usage.used_by_agents, "requiredBySkills": usage.required_by_skills}
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +65,19 @@ def _mock_metadata():
     m.pack_name = None
     m.pack_version = None
     return m
+
+
+def _caller_ctx(**extra: object) -> dict:
+    """What `_build_manager` adds for SLASH1 S4: a store that sees no shared skill, and no shared-skill rights."""
+    from app.agents.agent_loop.skills.graph_store import SharedSkillRights
+
+    store = MagicMock()
+    store.sharing = AsyncMock(return_value=None)
+    store.sharings = AsyncMock(return_value={})
+    store.label = AsyncMock(return_value=None)
+    store.labels = AsyncMock(return_value={})
+    store.get_provenance = AsyncMock(return_value=None)
+    return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
 
 
 def _mock_skill():
@@ -102,6 +125,7 @@ def _mock_manager_and_ctx():
         "email": "test@example.com",
         "domain": "example.com",
         "userKey": "uk1",
+        **_caller_ctx(),
     }
     return manager, ctx
 
@@ -127,7 +151,7 @@ class TestGetUserContext:
     def test_missing_org_id_raises_401(self):
         req = _mock_request()
         req.state.user = {"userId": "u1"}
-        with pytest.raises(HTTPException) as exc:
+        with another_request(None), pytest.raises(HTTPException) as exc:
             _get_user_context(req)
         assert exc.value.status_code == 401
 
@@ -637,7 +661,7 @@ class TestDeprecateSkill:
 
 
 # ============================================================================
-# _check_usage
+# collect_referential_usage (what the store narrows)
 # ============================================================================
 
 class TestCheckUsage:
@@ -646,7 +670,6 @@ class TestCheckUsage:
         gp = AsyncMock()
         gp.get_edges_to_node = AsyncMock(return_value=[])
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert usage["usedByAgents"] == []
         assert usage["requiredBySkills"] == []
@@ -660,7 +683,6 @@ class TestCheckUsage:
         ])
         gp.get_document = AsyncMock(return_value={"name": "My Agent"})
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert len(usage["usedByAgents"]) == 1
         assert usage["usedByAgents"][0]["id"] == "agent1"
@@ -674,7 +696,6 @@ class TestCheckUsage:
             [{"from_id": "o1_other-skill", "type": "requires"}],
         ])
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert "other-skill" in usage["requiredBySkills"]
 
@@ -686,7 +707,6 @@ class TestCheckUsage:
             [],
         ])
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert usage["usedByAgents"] == []
 
@@ -699,7 +719,6 @@ class TestCheckUsage:
         ])
         gp.get_document = AsyncMock(return_value=None)
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert usage["usedByAgents"] == []
 
@@ -711,7 +730,6 @@ class TestCheckUsage:
             [{"from_id": "o1_other", "type": "related"}],
         ])
 
-        from app.api.routes.skills import _check_usage
         usage = await _check_usage("my-skill", "o1", gp)
         assert usage["requiredBySkills"] == []
 
@@ -726,11 +744,16 @@ class TestGetSkillUsage:
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
 
-        with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)), \
-             patch(f"{MODULE}._check_usage", new_callable=AsyncMock, return_value={"usedByAgents": [], "requiredBySkills": []}):
+        manager.get_referential_usage = AsyncMock(return_value=SkillReferentialUsage(other_agent_count=2))
+
+        with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
             from app.api.routes.skills import get_skill_usage
             resp = await get_skill_usage(req, "test-skill")
         assert resp.status_code == 200
+        assert json.loads(resp.body) == {
+            "usedByAgents": [], "requiredBySkills": [], "otherAgentCount": 2, "otherSkillCount": 0,
+        }
+        manager.get_skill.assert_awaited_once_with("test-skill")
 
 
 # ============================================================================
@@ -819,11 +842,14 @@ class TestListVersions:
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
         manager.list_versions = AsyncMock(return_value=[_mock_version_entry()])
+        manager.get_skill = AsyncMock(side_effect=RegistryError("not visible"))
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
             from app.api.routes.skills import list_versions
             resp = await list_versions(req, "test-skill")
         assert resp.status_code == 200
+        [entry] = json.loads(resp.body)["versions"]
+        assert entry["version"] == "1.0.0" and entry["current"] is False
 
     @pytest.mark.asyncio
     async def test_registry_error(self):
@@ -998,6 +1024,7 @@ class TestCandidateRoutes:
         manager, ctx = _mock_manager_and_ctx()
         candidate = MagicMock()
         candidate.model_dump.return_value = {"id": "c1", "status": "pending"}
+        candidate.proposed_by = "uk1"
         manager.get_pending_candidates = AsyncMock(return_value=[candidate])
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
@@ -1009,6 +1036,8 @@ class TestCandidateRoutes:
     async def test_approve_candidate_success(self):
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
+        # UI-B4: the caller is the person the candidate was learned for, so they decide it.
+        manager.find_candidate = AsyncMock(return_value=MagicMock(proposed_by="uk1"))
         manager.approve_candidate = AsyncMock(return_value=_mock_metadata())
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
@@ -1020,6 +1049,8 @@ class TestCandidateRoutes:
     async def test_approve_candidate_registry_error(self):
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
+        # UI-B4: the caller is the person the candidate was learned for, so they decide it.
+        manager.find_candidate = AsyncMock(return_value=MagicMock(proposed_by="uk1"))
         manager.approve_candidate = AsyncMock(side_effect=RegistryError("not found"))
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
@@ -1032,12 +1063,29 @@ class TestCandidateRoutes:
     async def test_reject_candidate(self):
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
+        # UI-B4: the caller is the person the candidate was learned for, so they decide it.
+        manager.find_candidate = AsyncMock(return_value=MagicMock(proposed_by="uk1"))
         manager.reject_candidate = AsyncMock()
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
             from app.api.routes.skills import reject_candidate
             resp = await reject_candidate(req, "c1")
         assert resp.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_reject_unknown_or_foreign_candidate_is_404(self) -> None:
+        req = _mock_request()
+        manager, ctx = _mock_manager_and_ctx()
+        # The org's lookup finds no such pending candidate (unknown, or another org's): the decider check answers 404
+        # before anyone's role is asked.
+        manager.find_candidate = AsyncMock(return_value=None)
+        manager.reject_candidate = AsyncMock(side_effect=RegistryError("Candidate 'c1' not found"))
+
+        with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
+            from app.api.routes.skills import reject_candidate
+            with pytest.raises(HTTPException) as exc:
+                await reject_candidate(req, "c1")
+        assert exc.value.status_code == 404
 
 
 # ============================================================================
@@ -1253,11 +1301,14 @@ class TestFinalizeImport:
             resources={"ref.md": "# ref"},
         )
 
-        with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
+        with (
+            patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)),
+            patch(f"{MODULE}._import_review", new_callable=AsyncMock, return_value=None),
+        ):
             from app.api.routes.skills import finalize_import
             resp = await finalize_import(req, payload)
         assert resp.status_code == 201
-        manager.write_resource.assert_awaited_once()
+        assert manager.create.await_args.args[4] == {"ref.md": "# ref"}
 
     @pytest.mark.asyncio
     async def test_no_frontmatter_raises_400(self):
@@ -1341,6 +1392,7 @@ class TestFinalizeImport:
         with (
             patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)),
             patch(f"{MODULE}.get_builtin_seeder", return_value=seeder),
+            patch(f"{MODULE}._import_review", new_callable=AsyncMock, return_value=None),
         ):
             from app.api.routes.skills import finalize_import
             resp = await finalize_import(req, payload)
@@ -1409,3 +1461,9 @@ class TestFinalizeImport:
             with pytest.raises(HTTPException) as exc:
                 await finalize_import(req, payload)
             assert exc.value.status_code == 400
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("o1")

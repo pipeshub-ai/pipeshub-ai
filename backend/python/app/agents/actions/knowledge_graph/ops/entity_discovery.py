@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,8 @@ from app.modules.named_entities.domain.kinds import (
 )
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
+    ORGANIZATION_ENTITY_TYPE,
+    PERSON_ENTITY_TYPE,
     RECORD_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCHABLE_ENTITY_TYPES,
@@ -87,6 +90,65 @@ def _mark_incomplete(payload: dict[str, Any], hits: list[EntityHit], *, others_i
     if others_incomplete or (isinstance(hits, EntitySearchHits) and hits.incomplete):
         payload["incomplete"] = True
         payload["incompleteNote"] = INCOMPLETE_NOTE
+
+
+# The MCP search cannot be narrowed to people or organisations, and the note is the same on
+# every surface, so it offers narrowing only to the other types.
+_NARROWABLE_TYPES: frozenset[str] = SEARCHABLE_ENTITY_TYPES - {PERSON_ENTITY_TYPE, ORGANIZATION_ENTITY_TYPE}
+
+
+def more_note(cut_by_type: dict[str, int]) -> str:
+    cut = ", ".join(f"{count} {entity_type}" for entity_type, count in cut_by_type.items())
+    narrowable = [t for t in cut_by_type if t in _NARROWABLE_TYPES]
+    how = (
+        f"Search again narrowed to {' or '.join(narrowable)}, or ask for more results."
+        if narrowable else "Ask for more results to see them."
+    )
+    return f"More entities you can access whose names match the query were left out (at least {cut}). {how}"
+
+
+# The cut hits compared with the query, best-ranked first, and the time that may take: the
+# signal is a hint, so it costs one small embedding batch and never holds the answer back.
+_MAX_COMPARED_CUT = 20
+_CUT_COMPARE_SECONDS = 1.5
+
+
+def _count_by_type(hits: list[EntityHit]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for hit in hits:
+        counts[hit.entity_type] = counts.get(hit.entity_type, 0) + 1
+    # Sorted so one answer always reads the same.
+    return dict(sorted(counts.items()))
+
+
+async def _matching_cut(
+    store: "EntityVectorStore", query: str, hits: list[EntityHit], *, search_deadline: float,
+) -> list[EntityHit]:
+    """The hits cut at the limit whose names match ``query``. The vector search has no score
+    floor, so most cut hits are only nearest neighbours: counting those would say "more
+    matched" on nearly every search.
+
+    A cut happens on most searches, so this runs on most of them: it compares only the
+    best-ranked cut names, within its own short budget and never past ``search_deadline``.
+    The query's vector is the one the search already computed (the store caches it), so
+    only the names are embedded."""
+    cut = (hits.cut if isinstance(hits, EntitySearchHits) else [])[:_MAX_COMPARED_CUT]
+    budget = min(_CUT_COMPARE_SECONDS, search_deadline - time.monotonic())
+    if not cut or budget <= 0:
+        return []
+    try:
+        cosines = await asyncio.wait_for(store.dense_similarities(query, [h.name for h in cut]), timeout=budget)
+    except Exception:
+        # The signal is a hint: without it the answer is what it was before, never wrong.
+        logger.warning("search_entities: the names cut at the limit could not be compared", exc_info=True)
+        return []
+    return [h for h, c in zip(cut, cosines) if c >= MIN_TITLE_COSINE]
+
+
+def _mark_more(payload: dict[str, Any], cut: list[EntityHit]) -> None:
+    if cut:
+        counts = _count_by_type(cut)
+        payload.update(more=True, moreByType=counts, moreNote=more_note(counts))
 
 
 def _other_types_failed_note(query: str, types: list[str], *, compared: bool) -> str:
@@ -148,6 +210,7 @@ class _OtherTypes:
     incomplete: bool = False
     failed: bool = False
     compared: bool = True
+    cut: list[EntityHit] = field(default_factory=list)
 
 
 async def _other_type_matches(
@@ -219,14 +282,24 @@ async def _search_other_types(
         )
         shown = {(h.entity_type, h.entity_id) for h in hits}
         candidates = [h for h in wider if (h.entity_type, h.entity_id) not in shown]
+        # The wider search's own cut is compared in the same batch, after its candidates, so a
+        # match ranked past them still counts as left out.
+        wider_cut = wider.cut if isinstance(wider, EntitySearchHits) else []
+        candidates += [h for h in wider_cut if (h.entity_type, h.entity_id) not in shown][:_MAX_COMPARED_CUT]
         names_cosines = await store.dense_similarities(query, [h.name for h in candidates])
     except EntitySearchTimedOut:
         return _OtherTypes(incomplete=True)
     except Exception:
         logger.warning("search_entities: the search of other entity types failed", exc_info=True)
         return _OtherTypes(failed=True)
-    matched = [h for h, c in zip(candidates, names_cosines) if c >= MIN_TITLE_COSINE][:top_k]
-    return _OtherTypes(matched, incomplete=isinstance(wider, EntitySearchHits) and wider.incomplete)
+    matched = [h for h, c in zip(candidates, names_cosines) if c >= MIN_TITLE_COSINE]
+    return _OtherTypes(
+        matched[:top_k], incomplete=isinstance(wider, EntitySearchHits) and wider.incomplete, cut=matched[top_k:],
+    )
+
+
+async def _no_other_types() -> _OtherTypes:
+    return _OtherTypes()
 
 
 def _show(
@@ -302,7 +375,11 @@ async def execute_search_entities(
     # A kind put in entity_types ("organization") was ignored, leaving only the
     # other types searched; it is a named-entity kind. One that is also an
     # entity type ("person") stays one too, so it is searched with extraction off.
-    kinds = list(dict.fromkeys([*kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES)]))
+    # Beside an explicit named_entity such a type means only the type: it must not narrow named_entity to its kind.
+    named_asked = "named_entity" in requested
+    kinds = list(dict.fromkeys([
+        *kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES and not (named_asked and t in SEARCHABLE_ENTITY_TYPES)),
+    ]))
     requested = [t for t in requested if t not in _ENTITY_KIND_NAMES or t in SEARCHABLE_ENTITY_TYPES]
     kind_notes: list[str] = []
     asked_kinds = bool(kinds)
@@ -342,6 +419,7 @@ async def execute_search_entities(
     )
     try:
         context = await load_entity_access_context(state)
+        search_deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
         hits = await search_entities_for_user(
             entity_vector_store,
             graph_provider,
@@ -367,13 +445,16 @@ async def execute_search_entities(
         return False, _error("Entity search failed — try again.", retryable=True)
 
     ignored = sorted(set(requested) - SEARCHABLE_ENTITY_TYPES)
-    others = await _other_type_matches(
-        entity_vector_store, graph_provider, context, query, hits,
-        requested_types=valid_types, top_k=bounded_top_k,
-        # Named entities were asked for only by kinds this search cannot serve: searching every
-        # kind now would answer the request the kind note just declined.
-        include_named=enabled and not (asked_kinds and not kinds),
-    ) if valid_types else _OtherTypes()
+    others, cut = await asyncio.gather(
+        _other_type_matches(
+            entity_vector_store, graph_provider, context, query, hits,
+            requested_types=valid_types, top_k=bounded_top_k,
+            # Named entities were asked for only by kinds this search cannot serve: searching every
+            # kind now would answer the request the kind note just declined.
+            include_named=enabled and not (asked_kinds and not kinds),
+        ) if valid_types else _no_other_types(),
+        _matching_cut(entity_vector_store, query, hits, search_deadline=search_deadline),
+    )
 
     payload: dict[str, Any] = {"status": "success"}
     if hits:
@@ -395,6 +476,7 @@ async def execute_search_entities(
     if kind_notes:
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
+    _mark_more(payload, [*cut, *others.cut])
     return True, json.dumps(payload)
 
 

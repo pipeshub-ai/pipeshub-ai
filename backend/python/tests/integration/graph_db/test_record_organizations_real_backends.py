@@ -3,7 +3,7 @@ entities. A record in an account's record group links to the account's
 organisation (INFERRED); the organisation is found only through records the
 user can read, and only within its org. On Neo4j 5.26 and ArangoDB 3.12.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_organizations_real_backends.py -m integration
 """
@@ -24,6 +24,7 @@ from tests.integration.graph_db.test_record_graph_write_concurrency import (
     _open_arango,
     _open_neo4j,
 )
+from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -35,12 +36,18 @@ ORGS = CollectionNames.ORGS.value
 GROUPS = CollectionNames.RECORD_GROUPS.value
 
 
+_ENDPOINTS = {"arango": "ARANGO_IT_URL", "neo4j": "NEO4J_IT_URI"}
+
+
 @pytest.fixture(params=["arango", "neo4j"])
 async def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
     try:
         provider = await (_open_arango() if request.param == "arango" else _open_neo4j(monkeypatch, explicit=False))
+    except pytest.skip.Exception:
+        raise
     except Exception as exc:
-        pytest.skip(f"{request.param} not available: {exc}")
+        # Unset skips (in the opener); set but unreachable fails, so backend-matrix never passes on a skip.
+        it_backends.unavailable(_ENDPOINTS[request.param], exc)
     org = f"org-it-{uuid.uuid4().hex[:10]}"
     try:
         yield provider, org
@@ -223,3 +230,23 @@ async def test_an_account_is_an_entity_of_its_org_only(backend) -> None:
 
     rows = await provider.page_entity_index_source(ORGS, org, None, 10)
     assert [(r["_key"], r["name"]) for r in rows] == [(f"{org}-acme", "Acme"), (f"{org}-legacy", "Legacy Co")]
+
+
+async def test_an_account_id_probed_as_every_other_type_reads_records_as_an_organisation_only(backend) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity
+    type in one call; only the organisation's own edges may answer."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await _seed(provider, org)
+    await backfill(provider, GraphDataStore(logger, provider), org, apply=True, logger=logger, out=io.StringIO())
+
+    for account, expected in ((f"{org}-acme", [f"{org}-case", f"{org}-deal"]), (f"{org}-other", None)):
+        refs = [{"id": account, "type": t, "connectorIds": [f"{org}-conn"]} for t in _OTHER_TYPES]
+        permitted = await provider.get_permitted_entity_records(
+            refs, org, f"{org}-bob", app_level_connector_ids=[f"{org}-conn"],
+        )
+        found = {key: sorted(r["_key"] for r in rows) for key, rows in permitted.items() if rows}
+        assert found == ({("organization", account): expected} if expected else {})
+

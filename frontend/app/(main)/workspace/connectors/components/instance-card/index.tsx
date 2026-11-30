@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text, IconButton, Avatar, Switch, Tooltip } from '@radix-ui/themes';
+import { Spinner } from '@/app/components/ui/spinner';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { formatRelativeTime, shortUserName } from '@/lib/utils/formatters';
@@ -24,8 +25,10 @@ import {
 import { deriveSyncStatusState, getSyncStrategyLabel, getSyncIntervalLabel, lastSyncedAt } from './utils';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { usePollInstanceWhileSyncing } from '../../utils/use-poll-instance-while-syncing';
+import { useConnectorsStore } from '../../store';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { PermissionLockIcon, useUserPermission } from '@/config';
 
 // ========================================
 // Props
@@ -65,6 +68,12 @@ export function InstanceCard({
   const { t } = useTranslation();
   const [syncToggleBusy, setSyncToggleBusy] = useState(false);
   const [disableConfirmOpen, setDisableConfirmOpen] = useState(false);
+  // Set by whichever surface started the change (this switch or the setup dialog).
+  const syncTogglePending = useConnectorsStore((s) =>
+    instance._key ? s.syncTogglePending[instance._key] : undefined
+  );
+  const canConfigureConnector = useUserPermission('configureConnector');
+  const canManageConnectorSync = useUserPermission('manageConnectorSync');
 
   const updatedBy = useUserDirectoryEntry(instance.updatedBy);
   const enabledByName = shortUserName(updatedBy?.name);
@@ -101,8 +110,15 @@ export function InstanceCard({
           ? t('workspace.connectors.instanceCard.authenticateFirst')
           : null;
 
-  const syncSwitchDisabled =
-    !canToggleSync || syncToggleBusy || !onToggleSyncActive;
+  const syncToggleInFlight = syncToggleBusy || Boolean(syncTogglePending);
+  const syncToggleDirection = syncTogglePending ?? (instance.isActive ? 'off' : 'on');
+  const syncToggleLabel = t(
+    syncToggleDirection === 'on'
+      ? 'workspace.connectors.instanceCard.turningOn'
+      : 'workspace.connectors.instanceCard.turningOff'
+  );
+  // In flight the switch is busy, not disabled: a disabled control drops keyboard focus.
+  const syncSwitchDisabled = !canToggleSync || !onToggleSyncActive || !canManageConnectorSync;
 
   const showIndexingActions =
     Boolean(instance._key) &&
@@ -112,7 +128,7 @@ export function InstanceCard({
     instance.status !== CONNECTOR_INSTANCE_STATUS.DELETING;
 
   const runSyncToggle = async () => {
-    if (!onToggleSyncActive || !instance._key || syncToggleBusy) return;
+    if (!onToggleSyncActive || !instance._key || syncToggleInFlight) return;
     setSyncToggleBusy(true);
     try {
       await onToggleSyncActive(instance);
@@ -127,9 +143,12 @@ export function InstanceCard({
       size="1"
       checked={instance.isActive}
       disabled={syncSwitchDisabled}
+      aria-busy={syncToggleInFlight || undefined}
+      aria-disabled={syncToggleInFlight || undefined}
       onCheckedChange={() => {
+        if (syncToggleInFlight) return;
         if (instance.isActive) {
-          if (onToggleSyncActive && instance._key && !syncToggleBusy) setDisableConfirmOpen(true);
+          if (onToggleSyncActive && instance._key && !syncToggleInFlight) setDisableConfirmOpen(true);
           return;
         }
         void runSyncToggle();
@@ -172,6 +191,7 @@ export function InstanceCard({
             textWeight="medium"
             truncate
             style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
+            locked={!canConfigureConnector}
           />
 
           <InstanceActionNeededBadge instance={instance} onOpen={onChevronClick} />
@@ -207,7 +227,8 @@ export function InstanceCard({
 
           {renderExtraActions?.(instance)}
 
-          <IconButton className="touch-hit"
+          <IconButton
+            className="touch-hit"
             variant="outline"
             color="gray"
             size="1"
@@ -228,7 +249,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-10)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
             >
               {t('workspace.connectors.instanceCard.syncStrategy')}
             </Text>
@@ -255,7 +276,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-10)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
             >
               {t('workspace.connectors.settingsTab.enabledBy')}
             </Text>
@@ -286,7 +307,7 @@ export function InstanceCard({
               size="1"
               weight="medium"
               style={{
-                color: 'var(--gray-10)',
+                color: 'var(--gray-11)',
                 width: isMobile ? 'auto' : 164,
                 flexShrink: 0,
                 textTransform: 'uppercase',
@@ -296,22 +317,36 @@ export function InstanceCard({
             >
               {t('workspace.connectors.instanceCard.syncEnabled')}
             </Text>
-            {syncToggleHelp && syncSwitchDisabled ? (
-              <Tooltip content={syncToggleHelp} side="top">
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    verticalAlign: 'middle',
-                    cursor: 'default',
-                  }}
-                >
-                  {syncSwitchControl}
-                </span>
-              </Tooltip>
-            ) : (
-              syncSwitchControl
-            )}
+            <Flex align="center" gap="1">
+              {syncToggleHelp && syncSwitchDisabled ? (
+                <Tooltip content={syncToggleHelp} side="top">
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      verticalAlign: 'middle',
+                      cursor: 'default',
+                    }}
+                  >
+                    {syncSwitchControl}
+                  </span>
+                </Tooltip>
+              ) : (
+                syncSwitchControl
+              )}
+              {syncToggleInFlight && (
+                // The toast announces the change; this is the visible cue on the card itself.
+                <Flex align="center" gap="1" style={{ marginLeft: 'var(--space-1)' }}>
+                  <span aria-hidden="true" style={{ display: 'inline-flex' }}>
+                    <Spinner size={12} color="var(--gray-11)" />
+                  </span>
+                  <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
+                    {syncToggleLabel}
+                  </Text>
+                </Flex>
+              )}
+              {!canManageConnectorSync && <PermissionLockIcon />}
+            </Flex>
           </Flex>
         )}
 

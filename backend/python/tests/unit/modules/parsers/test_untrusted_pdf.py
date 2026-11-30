@@ -150,15 +150,15 @@ class TestStructure:
         assert to_user_reason(raised.value) == UNREADABLE_FILE
         assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
 
-    async def test_a_password_in_an_error_text_only_sets_the_reason(self, worker) -> None:
-        # Without pdfium's status code the file is not recognised as encrypted
-        # (it stays unreadable); the text can still shape the reason shown.
+    async def test_a_password_in_an_error_text_is_not_a_verdict(self, worker) -> None:
+        # Without pdfium's status code the file is not recognised as encrypted; the words of an error
+        # (which can quote a file name or its content) never make it password-protected.
         worker(open=ValueError(""), repair=RuntimeError("Failed to load document (PDFium: Incorrect password error)."))
 
         with pytest.raises(UnreadablePdfError) as raised:
             await inspect_untrusted_pdf(ORIGINAL)
 
-        assert to_user_reason(raised.value) == PASSWORD_PROTECTED
+        assert to_user_reason(raised.value) == UNREADABLE_FILE
 
     async def test_a_worker_that_found_a_password_is_not_second_guessed(self, worker) -> None:
         jobs = worker(open=ValueError(""), repair=PasswordProtectedError("needs a password"))
@@ -479,3 +479,39 @@ class TestRealFilesInWorkers:
             await inspect_untrusted_pdf(content)
 
         assert to_user_reason(raised.value) == UNREADABLE_FILE
+
+
+class TestInspectForClassKeepsTheRetry:
+    """The class inspection is best effort, except for the first kill of the record's worker: that is the retry."""
+
+    @staticmethod
+    def _fails_with(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+        async def failing(*args: object, **kwargs: object) -> object:
+            raise error
+
+        monkeypatch.setattr(untrusted_pdf, "_in_worker", failing)
+
+    async def test_the_first_kill_of_the_worker_reaches_the_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        killed = ParseWorkerError("killed", "crashed", retrying=True)
+        self._fails_with(monkeypatch, killed)
+
+        with pytest.raises(ParseWorkerError) as raised:
+            await untrusted_pdf.inspect_for_class(b"%PDF-1.4", label="big.pdf")
+
+        assert raised.value is killed
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ParseWorkerError(PARSE_WORKER_OUT_OF_MEMORY, "crashed"),  # a second death
+            ParseWorkerError(PROCESSING_TIMED_OUT, "timed_out"),
+            ParseAbandonedError("parse abandoned"),
+            ValueError("not a pdf"),
+        ],
+    )
+    async def test_any_other_failure_still_leaves_the_class_on_its_size_prior(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
+    ) -> None:
+        self._fails_with(monkeypatch, error)
+
+        assert await untrusted_pdf.inspect_for_class(b"%PDF-1.4", label="big.pdf") is None

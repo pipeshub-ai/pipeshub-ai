@@ -213,6 +213,8 @@ export interface OAuthTokenRepository {
   issueRefresh(input: NewRefreshToken): Promise<RefreshTokenDto>;
   /** The refresh token with this hash, revoked or not. */
   findRefreshByHash(tokenHash: string): Promise<RefreshTokenDto | null>;
+  /** The access token with this hash, revoked or not (which token a revoke request just ended). */
+  findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null>;
   /**
    * Rotation: revokes a still-live refresh token and stamps `rotated`, as one
    * conditional write. True for exactly one of any number of concurrent callers.
@@ -258,6 +260,17 @@ export interface OAuthTokenRepository {
     revokedBy: string,
     reason?: string,
   ): Promise<boolean>;
+  /**
+   * Replace a live (not revoked, unexpired) access token's knowledge limit, by
+   * row id, only for this client and user; null removes it. Returns the
+   * updated token, or null when no such live token exists.
+   */
+  setAccessKnowledgeLimit(
+    id: string,
+    clientId: string,
+    userId: string,
+    limit: KnowledgeLimit | null,
+  ): Promise<AccessTokenDto | null>;
   /** By row id, only for this client (administrator). */
   revokeAccessByIdForClient(
     id: string,
