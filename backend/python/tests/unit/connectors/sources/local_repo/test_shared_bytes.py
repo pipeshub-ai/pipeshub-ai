@@ -220,3 +220,43 @@ def test_a_database_made_before_the_counts_is_counted_on_first_open(tmp_path, mo
         conn.execute("DELETE FROM meta WHERE k = 'refs_built'")
         conn.execute("UPDATE meta SET v = '12288' WHERE k = 'physical_bytes'")
     assert held(store.Repo("org1", "user1", KEY, base=tmp_path)) == 2 * 4096
+
+
+def test_a_replacement_during_a_build_is_not_credited_while_the_old_bytes_cannot_be_removed(repo, monkeypatch):
+    monkeypatch.setattr(budget, "statvfs", lambda path: (10 * 1024**3, 10 * 1024**3, 100 * 1024**3))
+    repo.store([e("a.txt", "v000\n" * 40000)])
+    monkeypatch.setattr(budget, "statvfs", lambda path: (0, 10 * 1024**3, 100 * 1024**3))  # nothing free at all
+    monkeypatch.setattr(store.Repo, "_build_running", lambda self: True)  # a commit is building: the replaced object may be named by its snapshot
+    admitted = sum(len(repo.store([e("a.txt", f"v{i:03d}\n" * 40000)])[0]) for i in range(1, 6))
+    assert admitted == 0  # nothing is admitted without room
+    assert disk_bytes(repo) <= held(repo) + 4096
+
+
+def test_what_a_diff_or_a_crash_left_in_the_candidates_is_removed_before_a_batch_is_admitted(repo, monkeypatch):
+    repo.store([e("a.py", "keep\n")])
+    stale = repo._object(sha("left behind\n"))
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("left behind\n")
+    with repo._db().tx() as conn:
+        conn.execute("INSERT INTO gc_candidates (sha) VALUES (?)", (sha("left behind\n"),))
+    order = []
+    real_process, real_budget = store.Repo._process_candidates, store.Repo.budget
+    monkeypatch.setattr(store.Repo, "_process_candidates", lambda self, *a, **k: (order.append("process"), real_process(self, *a, **k))[1])
+    monkeypatch.setattr(store.Repo, "budget", lambda self: (order.append("budget"), real_budget(self))[1])
+    repo.store([e("b.py", "new\n")])
+    assert order[:2] == ["process", "budget"] and not stale.exists()
+
+
+def test_a_database_of_a_newer_release_is_not_written_by_the_counts_detector(repo, tmp_path):
+    repo.store([e("a.py", "a\n")])
+    with repo._db().tx() as conn:
+        ManifestDB.set_meta(conn, "schema_version", 99)
+        ManifestDB.set_meta(conn, "change_seq", 50)  # beyond refs_seq: the detector would recount and write
+        ManifestDB.set_meta(conn, "physical_bytes", 12345)
+    store._e1_checked.clear()
+    with pytest.raises(store.StoreError):
+        store.Repo("org1", "user1", KEY, base=tmp_path).manifest()
+    from app.connectors.sources.local_repo.manifest_db import ManifestDB as DB
+
+    with DB(repo.dir / "manifest.db").read() as conn:  # read directly: opening the repository again is what is refused
+        assert DB.get_meta(conn, "physical_bytes") == "12345" and DB.get_meta(conn, "refs_seq") != "50"

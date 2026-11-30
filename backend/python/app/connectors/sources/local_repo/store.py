@@ -465,6 +465,8 @@ class Repo:
             seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
             epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
             e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+        if version is not None and int(version) > SCHEMA_VERSION:
+            raise StoreError("state_unreadable")  # written by a release newer than this one: not touched, nothing is written to it
         with db.read() as conn:
             counted = ManifestDB.get_meta(conn, "refs_built") is not None
             refs_seq = int(ManifestDB.get_meta(conn, "refs_seq", "0") or 0)
@@ -476,8 +478,6 @@ class Repo:
                 ManifestDB.set_meta(conn, "refs_seq", seq)
         if version is None:
             self._adopt(db, stored)
-        elif int(version) > SCHEMA_VERSION:
-            raise StoreError("state_unreadable")  # written by a release newer than this one: not touched
         elif seq > e1_seq or epoch != e1_epoch or int(stored.get("generation", 0)) != e1_repo:
             self._rederive(db, stored)
 
@@ -1685,6 +1685,7 @@ class Repo:
             self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
             self._process_candidates(db)  # bytes no row names any more are gone from the disk before this batch is admitted against it
+            building = self._build_running()  # a build's snapshot may still name what an upload replaces: no credit for bytes that stay on disk
             admitted = self.budget()
             with _store_lock(base):  # admission: promise this batch part of the free bytes, so a batch of another repository cannot spend the same
                 promised = admitted.available - admitted.reserve - budget.reserved_by_others(base, name)
@@ -1726,7 +1727,8 @@ class Repo:
                         continue
                     shared = ManifestDB.has_object(conn, hashlib.sha256(data).hexdigest())  # bytes some row already names cost nothing more
                     growth = 0 if shared else budget.physical(len(data))
-                    if old is not None and old[3] == STAGED and old[0] != hashlib.sha256(data).hexdigest() and ManifestDB.ref_count(conn, old[0]) == 1:
+                    if (not building and old is not None and old[3] == STAGED and old[0] != hashlib.sha256(data).hexdigest()
+                            and ManifestDB.ref_count(conn, old[0]) == 1):
                         growth -= budget.physical(old[1])  # the staged bytes this upload replaces are named by no other row: they go
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
