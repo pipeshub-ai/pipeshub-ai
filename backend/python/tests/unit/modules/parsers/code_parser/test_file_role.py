@@ -7,6 +7,7 @@ subtly worse graph.
 import pytest
 
 from app.modules.parsers.code_parser.file_role import (
+    has_bundle_header,
     FileRole,
     classify_file_role,
     has_generator_header,
@@ -228,6 +229,8 @@ _HANDWRITTEN = {
     "webpack's own source": b"'use strict';\nexports.require = \"__webpack_require__\";\nexports.moduleCache = '__webpack_module_cache__';\n",
     "c comment box": b"/******/\n/* hand-written */\nint main(void) { return 0; }\n",
     "string literal naming the marker": b'assert detect(b"// webpackBootstrap")\n',
+    "comment naming the webpack marker": b"// the runtime opens with `(() => { // webpackBootstrap` in a bundle\nint x;\n",
+    "comment naming parcel": b"# a bundle starts with var $parcel$global = globalThis;\nx = 1\n",
     "c banner": b"/*******/\nint x;\n",
     "c comment box with trailing blank": b"/******/ \nint main(void) { return 0; }\n",
     "c comment box with trailing tab": b"/******/\t\nint main(void) { return 0; }\n",
@@ -240,13 +243,20 @@ _HANDWRITTEN = {
 
 
 @pytest.mark.parametrize("kind", sorted(_BUNDLES))
-def test_a_committed_bundle_or_compiler_output_is_generated_by_its_content(kind) -> None:
-    assert is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
-    assert has_generator_header(_BUNDLES[kind])
+def test_a_committed_bundle_or_compiler_output_is_recognised_by_its_content(kind) -> None:
+    assert has_bundle_header(_BUNDLES[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(_BUNDLES))
+def test_the_other_connectors_do_not_treat_a_bundle_as_generated(kind) -> None:
+    # The bundle markers are the Local Repository connector's: GitHub, GitLab and Folder (routing) keep what they indexed before.
+    assert not has_generator_header(_BUNDLES[kind])
+    assert not is_generated_content(_BUNDLES[kind] + b"x = 1\n" * 10)
 
 
 @pytest.mark.parametrize("kind", sorted(_HANDWRITTEN))
 def test_hand_written_source_is_not_taken_for_a_bundle(kind) -> None:
+    assert not has_bundle_header(_HANDWRITTEN[kind])
     assert not has_generator_header(_HANDWRITTEN[kind])
     assert not is_generated_content(_HANDWRITTEN[kind] + b"x = 1\n" * 10)
 

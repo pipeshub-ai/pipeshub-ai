@@ -3426,6 +3426,10 @@
       }
     },
     "labs": {
+      "semanticCacheNotice": {
+        "title": "Respuestas coherentes con caché semántica",
+        "description": "Reutiliza los resultados de una búsqueda anterior y similar para ofrecer respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
+      },
       "title": "Platform configuration",
       "subtitle": "Changes to platform settings affect all users and take effect immediately.",
       "manageSubtitle": "Manage platform settings",
@@ -3854,7 +3858,8 @@
             "time_limit": "Alcanzó su límite de tiempo; la próxima sincronización continúa",
             "stalled": "El sitio dejó de responder; la próxima sincronización continúa",
             "rate_limited": "El sitio pidió repetidamente menos solicitudes; la próxima sincronización continúa",
-            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar"
+            "start_not_recorded": "La sincronización no pudo guardar su inicio, así que no se ejecutó; la próxima sincronización lo vuelve a intentar",
+            "graph_busy": "La base de datos estaba demasiado ocupada para guardar todos los elementos; la próxima sincronización lo vuelve a intentar"
           },
           "pagesSaved": "{{count}} páginas guardadas",
           "failed": "{{count}} páginas con error",
