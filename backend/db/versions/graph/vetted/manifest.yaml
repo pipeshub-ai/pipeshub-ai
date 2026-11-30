@@ -732,6 +732,48 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
         ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
 
+  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0028: p_kind 'due' (a connector's records with a numeric queue time at or
+  # before p_bound, in (queue time, id) order after (p_after_clock, p_after)), 'deferral' (the records whose rate-limit wait is pending and ends at or before p_bound, by when it
+  # ends), 'upload' (a connector's uploads the sweep may re-send, by id after p_after). The cursor is the last row's clock and id; the first page passes p_after_clock 0.
+  - name: graph.records_waiting_split
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_kind, type: text, length: [1, 20]}
+      - {name: p_connector_id, type: text, length: [0, 200]}
+      - {name: p_status, type: text, length: [1, 20]}
+      - {name: p_bound, type: numeric, default: "0", range: [0, 9999999999999999]}
+      - {name: p_after_clock, type: numeric, default: "0", range: [0, 9999999999999999]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_status NOT IN ('QUEUED', 'NOT_STARTED') THEN RAISE EXCEPTION 'records_waiting_split: p_status must be QUEUED or NOT_STARTED' USING ERRCODE = '22023'; END IF;
+      IF p_kind = 'due' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
+            AND jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' AND n.doc->'queuedAtTimestamp' <= to_jsonb(p_bound)
+            AND (n.doc->'queuedAtTimestamp' > to_jsonb(p_after_clock) OR (n.doc->'queuedAtTimestamp' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
+          ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.doc->'queuedAtTimestamp', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSIF p_kind = 'deferral' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'deferralPending' = 'true'
+            AND jsonb_typeof(n.doc->'retryNotBefore') = 'number' AND n.doc->'retryNotBefore' <= to_jsonb(p_bound)
+            AND (n.doc->'retryNotBefore' > to_jsonb(p_after_clock) OR (n.doc->'retryNotBefore' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
+          ORDER BY n.doc->>'indexingStatus', n.doc->'retryNotBefore', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSIF p_kind = 'upload' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'strandRepublish' = 'true'
+            AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+          ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSE
+        RAISE EXCEPTION 'records_waiting_split: p_kind must be due, deferral or upload' USING ERRCODE = '22023';
+      END IF;
+
 # ---- the storage documents a knowledge-base push may inline (graph_0013) ------------------------------------------------------------------
 # Same reason as above. A storage document belongs to one org (the storage service reads it by org and id), so the links that matter for it are those of that org.
 

@@ -1980,6 +1980,12 @@ async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_
     return sorted(ids)
 
 
+def stranded_legacy_walk_enabled() -> bool:
+    """Whether the stranded-record sweep still walks the whole waiting set of each connector, besides the seeks of the indexes that hold only the records it can
+    send. On until the waiting marker and the queue times are backfilled and no replica of an older release is writing (the retirement gate); the seeks run either way."""
+    return os.environ.get("STRANDED_SWEEP_LEGACY_WALK", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
 # The fields of a waiting record a republish claim is made against: the status the scan read it in, its back-off state, and the time it was
 # last put back in line (a re-queue stamps that and leaves the others as they were).
 _CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount", "queuedAtTimestamp")
@@ -2309,6 +2315,60 @@ async def _republish_stranded_records(
                 if not after_key:
                     break
 
+    split_said = False
+
+    async def _pages_split(status_value: str, seen: set[str]) -> AsyncGenerator[list[dict], None]:
+        """The records of the org waiting in ``status_value`` that the rule can send, read from the indexes that hold only them: those queued at or before the age cutoff
+        (per connector), those whose rate-limit wait has ended (per org), and the uploads the sweep may re-send (per connector). Each read is a seek whose cost is its own
+        page. A record already yielded this pass (``seen``) is not yielded again. A record without the waiting marker, or whose queue time is not a number, is in none of
+        them: ``_pages_in_status`` finds those while the legacy walk is on. An index that is not usable ends the reads of this kind for the pass, said once."""
+        nonlocal connector_ids, split_said
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+
+        async def walk(kind: str, connector_id: str | None, bound: float) -> AsyncGenerator[list[dict], None]:
+            nonlocal split_said
+            cursor: tuple[float, str] | None = None
+            while True:
+                try:
+                    page = await graph_provider.get_waiting_split_page(org_id, kind, status_value, connector_id, bound, cursor, page_size)
+                except GraphIndexNotReady:
+                    if not split_said:
+                        split_said = True
+                        logger.warning("The index of the %s waiting records is not usable; its reads are skipped this pass", kind)
+                    return
+                except Exception as exc:
+                    logger.warning("Could not read the %s waiting records%s; leaving them for the next pass: %s", kind,
+                                   f" of connector {connector_id}" if connector_id else "", type(exc).__name__)
+                    return
+                fresh = [r for r in page if (r.get("_key") or r.get("id")) not in seen]
+                seen.update(r.get("_key") or r.get("id") for r in fresh)
+                if fresh:
+                    yield fresh
+                if getattr(page, "rows_read", len(page)) < page_size or not getattr(page, "last_key", None):
+                    return
+                cursor = (getattr(page, "last_clock", None) or 0, page.last_key)
+
+        for connector_id in connector_ids:
+            if not await _is_active(connector_id):
+                continue
+            for kind, bound in (("due", float(cutoff_ms)), ("upload", 0.0)):
+                async for rows in walk(kind, connector_id, bound):
+                    yield rows
+        async for rows in walk("deferral", None, float(pass_started_ms)):
+            yield rows
+
+    async def _pages_waiting(status_value: str) -> AsyncGenerator[list[dict], None]:
+        """The waiting records the loop below looks at: the legacy walk of the whole waiting set while it is on (``stranded_legacy_walk_enabled``), then the seeks of
+        ``_pages_split`` for what the walk did not yield. With the walk off, the seeks alone: the cost of a pass is the size of what can be sent, not of what waits."""
+        seen: set[str] = set()
+        if stranded_legacy_walk_enabled():
+            async for rows in _pages_in_status(status_value):
+                seen.update(r.get("_key") or r.get("id") for r in rows)
+                yield rows
+        async for rows in _pages_split(status_value, seen):
+            yield rows
+
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
 
@@ -2351,8 +2411,8 @@ async def _republish_stranded_records(
                     break
 
     for status_value, pages in (
-        (ProgressStatus.QUEUED.value, _pages_in_status(ProgressStatus.QUEUED.value)),
-        (ProgressStatus.NOT_STARTED.value, _pages_in_status(ProgressStatus.NOT_STARTED.value)),
+        (ProgressStatus.QUEUED.value, _pages_waiting(ProgressStatus.QUEUED.value)),
+        (ProgressStatus.NOT_STARTED.value, _pages_waiting(ProgressStatus.NOT_STARTED.value)),
         (ProgressStatus.AUTO_INDEX_OFF.value, _pages_parked_while_off()),
     ):
         parked_while_off = status_value == ProgressStatus.AUTO_INDEX_OFF.value

@@ -30,6 +30,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.interface.graph_db_provider import (
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
     WaitingRecordPage,
 )
 from app.services.graph_db.postgres.base import (
@@ -466,6 +467,39 @@ class RecordsMixin(PgBase):
         docs = [_arango(_doc(r["doc"]), "records") for r in rows]
         # Row-level security shows only the org's own partition: a row of another org is never seen here, so none is counted.
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Pages of the vetted read of graph_0028 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
+        several calls. A failure raises: an empty page reads as "nothing left"."""
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        n = max(1, int(limit))
+        clock, after_id = after if after is not None else (0, "")
+        rows: list[Any] = []
+        try:
+            while len(rows) < n:
+                take = min(_WAITING_FUNCTION_MAX, n - len(rows))
+                page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: tx.fetch(
+                    "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
+                    kind, connector_id or "", status, bound, clock, after_id, take), None)
+                rows += page
+                if len(page) < take:
+                    break
+                after_id = page[-1]["id"]
+                if kind != "upload":
+                    key = "queuedAtTimestamp" if kind == "due" else "retryNotBefore"
+                    clock = _doc(page[-1]["doc"]).get(key) or 0
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = [_arango(_doc(r["doc"]), "records") for r in rows]
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
 
     async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
         """A key page of the mapping documents: ``get_documents_paginated``'s primary-key keyset, so a cross-org page is refused under a system scope as there."""

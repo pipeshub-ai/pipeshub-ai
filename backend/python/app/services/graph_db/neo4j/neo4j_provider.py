@@ -258,6 +258,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
     AccessibleContainers,
     CodeFileInfo,
     IGraphDBProvider,
@@ -995,6 +996,35 @@ def waiting_record_page_query(hint: str, *, org_filtered: bool = False) -> str:
     WHERE r.connectorId = $connector_id AND r.indexingStatus = $status AND r.id > $after{" AND r.orgId = $org_id" if org_filtered else ""}
     WITH r ORDER BY r.connectorId, r.indexingStatus, r.id LIMIT $limit
     RETURN r, r.orgId = $org_id AS own
+    """
+
+
+# The three seeks of ``get_waiting_split_page``: (label, hint properties, index, predicate, clock property, order). Every property of the index has a predicate,
+# so the composite is used; the cursor is a lower bound on the clock plus the id test, and the page is read in the index's own order.
+_SPLIT_SEEKS = {
+    "due": ("RecordWaiting", "connectorId, indexingStatus, queuedAtTimestamp, id", "record_waiting_due",
+            "r.connectorId = $connector_id AND r.indexingStatus = $status AND r.queuedAtTimestamp >= $clock AND r.queuedAtTimestamp <= $bound AND r.id >= ''"
+            " AND (r.queuedAtTimestamp > $clock OR r.id > $after)", "r.queuedAtTimestamp", "r.connectorId, r.indexingStatus, r.queuedAtTimestamp, r.id"),
+    "deferral": ("Record", "indexingStatus, deferralPending, retryNotBefore, id", "record_waiting_deferral",
+                 "r.indexingStatus = $status AND r.deferralPending = true AND r.retryNotBefore >= $clock AND r.retryNotBefore <= $bound AND r.id >= ''"
+                 " AND (r.retryNotBefore > $clock OR r.id > $after)", "r.retryNotBefore", "r.indexingStatus, r.deferralPending, r.retryNotBefore, r.id"),
+    "upload": ("Record", "connectorId, indexingStatus, strandRepublish, id", "record_waiting_upload",
+               "r.connectorId = $connector_id AND r.indexingStatus = $status AND r.strandRepublish = true AND r.id > $after", "0", "r.connectorId, r.indexingStatus, r.strandRepublish, r.id"),
+}
+
+
+_SPLIT_SEEK_HINT = "USING INDEX SEEK r:{label}({props})"
+
+
+def waiting_split_query(kind: str, hinted: bool) -> str:
+    label, props, _index, predicate, _clock, order = _SPLIT_SEEKS[kind]
+    hint = _SPLIT_SEEK_HINT.format(label=label, props=props) if hinted else ""
+    return f"""
+    MATCH (r:{label})
+    {hint}
+    WHERE {predicate} AND r.orgId = $org_id
+    WITH r ORDER BY {order} LIMIT $limit
+    RETURN r
     """
 
 
@@ -17791,6 +17821,32 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         docs = [(self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value), bool(row.get("own"))) for row in rows or []]
         own = [doc for doc, mine in docs if mine]
         return WaitingRecordPage(own, rows_read=len(docs), last_key=docs[-1][0].get("_key") if docs else None, foreign_org_rows=len(docs) - len(own))
+
+    @override
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        clock, after_id = after if after is not None else (0, "")
+        try:
+            rows = await self._execute_hinted(
+                waiting_split_query(kind, True), waiting_split_query(kind, False),
+                {"connector_id": connector_id, "status": status, "bound": bound, "clock": clock, "after": after_id, "org_id": org_id, "limit": max(1, int(limit))},
+                None, index=_SPLIT_SEEKS[kind][2], background=True,
+            )
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = [self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value) for row in rows or []]
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
+        last_clock = docs[-1].get(clock_field) if docs and clock_field else None
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=last_clock)
 
     @override
     async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:

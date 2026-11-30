@@ -303,6 +303,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
     WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
     AccessibleContainers,
     CodeFileInfo,
     FolderChangedDuringDelete,
@@ -3722,6 +3723,46 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
             raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
         docs = list(rows or [])
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+
+    @override
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        name, (fields, sparse) = {"due": "records_waiting_due", "deferral": "records_waiting_deferral", "upload": "records_waiting_upload"}[kind], _WAITING_SPLIT_INDEXES[
+            {"due": "records_waiting_due", "deferral": "records_waiting_deferral", "upload": "records_waiting_upload"}[kind]]
+        clock, after_id = after if after is not None else (0, "")
+        # Forced by name: a hint the server cannot use is an error, not a silent change of plan. The clock tests keep the sparse index usable (a null is not in it).
+        filters = {
+            "due": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingSince >= @clock AND r.waitingSince <= @bound"
+                   " AND (r.waitingSince > @clock OR r._key > @after)",
+            "deferral": "r.orgId == @org_id AND r.indexingStatus == @status AND r.deferralPending == true AND r.retryNotBefore >= @clock AND r.retryNotBefore <= @bound"
+                        " AND (r.retryNotBefore > @clock OR r._key > @after)",
+            "upload": "r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.strandRepublish == true AND r._key > @after",
+        }[kind]
+        sort = {"due": "r.waitingSince, r._key", "deferral": "r.retryNotBefore, r._key", "upload": "r._key"}[kind]
+        bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "status": status, "after": after_id, "limit": max(1, int(limit)), "index": name}
+        if kind != "deferral":
+            bind["connector_id"] = connector_id
+        if kind != "upload":
+            bind["clock"] = clock
+            bind["bound"] = bound
+        try:
+            rows = await self.http_client.execute_aql(
+                f"FOR r IN @@records OPTIONS {{ indexHint: @index, forceIndexHint: true }} FILTER {filters} SORT {sort} LIMIT @limit RETURN r", bind,
+            )
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(fields), sparse)):
+                raise GraphIndexNotReady(f"the index {name} is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = list(rows or [])
+        clock_field = {"due": "waitingSince", "deferral": "retryNotBefore"}.get(kind)
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
 
     @override
     async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:

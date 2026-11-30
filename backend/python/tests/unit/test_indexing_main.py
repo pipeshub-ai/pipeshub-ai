@@ -2665,6 +2665,13 @@ def _sweep_graph(pages, active_ids):
         return sorted(rows, key=lambda r: r["_key"])[:limit]
 
     graph.get_waiting_record_page = AsyncMock(side_effect=_waiting)
+
+    async def _split(org_id, kind, status, connector_id, bound, after, limit):
+        from tests.support.waiting_split_reference import split_page
+
+        return split_page([{**r, "orgId": r.get("orgId", org_id)} for r in pages.get(status, [])], org_id, kind, status, connector_id, bound, after, limit)
+
+    graph.get_waiting_split_page = AsyncMock(side_effect=_split)
     connectors = sorted({r["connectorId"] for rows in pages.values() for r in rows if r.get("connectorId")} | set(active_ids))
     graph.get_org_apps = AsyncMock(return_value=[{"_key": c} for c in connectors])
     graph.get_document = AsyncMock(

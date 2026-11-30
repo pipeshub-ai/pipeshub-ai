@@ -72,11 +72,17 @@ class WaitingRecordPage(list):
     another org than the connector's walk (a record whose ``orgId`` is not that of its connector's owner: a data inconsistency the sweep reports and does not
     send). A store whose read cannot see another org's rows reports 0."""
 
-    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0) -> None:  # noqa: ANN401
+    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None) -> None:  # noqa: ANN401
         super().__init__(rows)
         self.rows_read = len(self) if rows_read is None else rows_read
         self.last_key = last_key if last_key is not None else (self[-1].get("_key") if self else None)
         self.foreign_org_rows = foreign_org_rows
+        # The clock of the last row, for the seeks that order by one (the queue time, the end of a wait): with ``last_key`` it is where the walk continues.
+        self.last_clock = last_clock
+
+
+# The three kinds of waiting record the stranded-record sweep seeks apart (``get_waiting_split_page``).
+WAITING_SPLIT_KINDS = ("due", "deferral", "upload")
 
 # Hierarchy hops the access check walks. Whatever lists what the check may admit
 # has to follow inheritance at least this far, or deeper records drop out unseen.
@@ -3027,6 +3033,27 @@ class IGraphDBProvider(ABC):
         raises: an empty page reads as "nothing left".
         """
         pass
+
+    @abstractmethod
+    async def get_waiting_split_page(
+        self,
+        org_id: str,
+        kind: str,
+        status: str,
+        connector_id: str | None,
+        bound: float,
+        after: tuple[float, str] | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page of one kind of waiting record of ``org_id`` in ``status`` (QUEUED or NOT_STARTED), read from the index that holds only that kind.
+
+        ``kind`` is ``"due"`` (a connector's records that carry the waiting marker, with a queue time at or before ``bound``, in (queue time, id) order),
+        ``"deferral"`` (the records of the org whose rate-limit wait is pending and ends at or before ``bound``, in (end of the wait, id) order) or
+        ``"upload"`` (a connector's uploads the sweep may re-send, in id order; ``bound`` is not used). ``connector_id`` is required for ``due`` and
+        ``upload`` and not used for ``deferral``. ``after`` is ``(clock, id)`` of the last row of the page before (``WaitingRecordPage.last_clock`` and
+        ``last_key``), None for the first page. A record that has no marker, or whose queue time is not a number, is in none of them: the sweep's walk of
+        the waiting set finds those until the marker is backfilled. A failure raises; an index that is not usable raises ``GraphIndexNotReady``."""
+        raise NotImplementedError
 
     @abstractmethod
     async def get_waiting_record_page(

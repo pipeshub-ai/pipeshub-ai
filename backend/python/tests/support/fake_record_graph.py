@@ -87,6 +87,12 @@ class FakeRecordGraph:
         )
         return [dict(r) for r in matching[:limit]]
 
+    async def get_waiting_split_page(self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int):  # noqa: ANN201
+        """The seeks of the three kinds of waiting record, by the reference of their contract (tests/support/waiting_split_reference.py)."""
+        from tests.support.waiting_split_reference import split_page
+
+        return split_page([{**r, "orgId": r.get("orgId", "org-1")} for r in self.records.values()], org_id, kind, status, connector_id, bound, after, limit)
+
     async def get_document(self, key: str, collection: str, **_kwargs: object) -> dict | None:
         if collection == CollectionNames.RECORDS.value:
             record = self.records.get(key)

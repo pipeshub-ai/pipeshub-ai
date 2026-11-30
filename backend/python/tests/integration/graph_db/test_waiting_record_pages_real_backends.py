@@ -282,6 +282,65 @@ async def test_a_record_created_if_absent_in_a_waiting_status_carries_the_waitin
         assert await world.waiting_marked(key) in (True, None)
 
 
+async def _walk_split(w: World, kind: str, status: str, connector: str | None, bound: float, limit: int) -> list[str]:  # noqa: F811
+    keys: list[str] = []
+    cursor = None
+    with for_org(w.org, job="test"):
+        while True:
+            page = await w.provider.get_waiting_split_page(w.org, kind, status, connector, bound, cursor, limit)
+            keys += [d["_key"] for d in page]
+            if page.rows_read < limit or not page.last_key:
+                return keys
+            cursor = (page.last_clock or 0, page.last_key)
+
+
+async def test_the_three_split_seeks_return_what_their_reference_does_in_order_for_any_page_size(world: World) -> None:  # noqa: F811
+    """The seeks read the marker, the clock and the flags that the providers keep; the reference (tests/support/waiting_split_reference.py) reads the same facts
+    from the records. Each page size walks every page, so a cursor that repeats or skips a row at a clock tie shows."""
+    from tests.support.waiting_split_reference import split_page
+
+    c1, c2 = world.connector("sa"), world.connector("sb")
+    now = int(time.time() * 1000)
+    rows: list[dict] = []
+
+    def add(name: str, connector: str, status: str, **extra: object) -> None:
+        rows.append(record_doc(world.key(name), world.org, connector, status, **extra))
+
+    for i in range(7):
+        add(f"tie{i}", c1, QUEUED, queuedAtTimestamp=now - 5000)                 # equal clocks: the id breaks the tie
+    for i in range(5):
+        add(f"old{i}", c1, QUEUED, queuedAtTimestamp=now - 9000 - i)
+    add("young", c1, QUEUED, queuedAtTimestamp=now + 5000)                       # past the bound
+    add("ns", c1, NOT_STARTED, queuedAtTimestamp=now - 7000)
+    add("other-connector", c2, QUEUED, queuedAtTimestamp=now - 7000)
+    if world.store != "arango":                                                   # its schema refuses a text clock; Neo4j and PostgreSQL still hold them
+        add("text-clock", c1, QUEUED, queuedAtTimestamp="123")                   # a legacy clock: in none of the due seeks
+    add("no-clock", c1, QUEUED)
+    add("done", c1, COMPLETED, queuedAtTimestamp=now - 7000, deferralPending=True, retryNotBefore=now - 10, strandRepublish=True)    # not waiting: in no seek
+    for i in range(4):
+        add(f"wait{i}", c1, QUEUED, queuedAtTimestamp=now - 8000, deferralPending=True, retryNotBefore=now - 100 - (i % 2))        # ends tie at i%2
+    add("wait-later", c2, QUEUED, queuedAtTimestamp=now - 8000, deferralPending=True, retryNotBefore=now + 600_000)
+    add("spent", c1, QUEUED, queuedAtTimestamp=now - 8000, retryNotBefore=now - 100)                                              # no flag
+    for i in range(5):
+        add(f"up{i}", c1, NOT_STARTED, strandRepublish=True)
+    add("up-other", c2, NOT_STARTED, strandRepublish=True)
+    await world.seed(rows)
+    with for_org(world.org, job="test"):              # the markers come from the provider's own write path, as they do in service
+        for row in rows:
+            # A write that queues a record carries its queue time (the run rule stamps it), and the marker's clock is that time. A row without a numeric one
+            # is a legacy row: unmarked, in none of the due seeks.
+            clock = row.get("queuedAtTimestamp")
+            if row["indexingStatus"] in (QUEUED, NOT_STARTED) and isinstance(clock, (int, float)):
+                assert await world.provider.update_node(row["id"], RECORDS, {"indexingStatus": row["indexingStatus"], "queuedAtTimestamp": clock})
+    docs = [{**{k: v for k, v in r.items() if k != "id"}, "_key": r["id"]} for r in rows]
+    for kind, connector, status in (("due", c1, QUEUED), ("due", c1, NOT_STARTED), ("due", c2, QUEUED), ("deferral", None, QUEUED), ("upload", c1, NOT_STARTED), ("upload", c2, NOT_STARTED)):
+        want = [d["_key"] for d in split_page(docs, world.org, kind, status, connector, float(now), None, 1000)]
+        assert want, f"{kind} {connector} {status}: the world has none, the case would pass for any seek"
+        for limit in (1, 3, 4, 1000):
+            got = await _walk_split(world, kind, status, connector, float(now), limit)
+            assert got == want, (kind, connector, status, limit, got, want)
+
+
 async def test_records_that_leave_the_status_during_a_walk_shift_nothing(world: World) -> None:  # noqa: F811
     """A consumer picks records up while the sweep walks. Every record that stays is returned exactly once, wherever the departures are
     (before the cursor, at it, after it). The offset walk this replaces skipped the record after each one that left behind it."""
