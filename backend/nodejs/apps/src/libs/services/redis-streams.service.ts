@@ -29,8 +29,10 @@ import {
 } from '../context/request-context';
 import {
   EnvelopeRejected,
+  isSigned,
   runWithEnvelope,
   signMessage,
+  signableText,
 } from '../context/envelope';
 import { spawnDetached } from '../context/orgContext';
 import { untilMongoWritable } from '../repositories/fence';
@@ -57,6 +59,12 @@ function serializeValueWithTrace(value: unknown, topic: string): string {
         injectEnvelope({ ...(value as Record<string, unknown>) }),
       ),
     );
+  }
+  const text = signableText(value);
+  if (text) {
+    const signed = signMessage(topic, injectEnvelope(text));
+    // Sent as an object only when signed: a text message that cannot be signed goes out as before.
+    if (isSigned(signed)) return JSON.stringify(signed);
   }
   return JSON.stringify(value);
 }

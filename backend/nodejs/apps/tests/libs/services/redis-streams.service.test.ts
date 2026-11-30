@@ -260,6 +260,68 @@ describe('Redis Streams Service', () => {
         expect(args).to.include('msg-key');
       });
 
+      describe('a message handed over as JSON text, with ENVELOPE_SIGN on', () => {
+        const ORG = '6b0900000000000000000a01';
+        const OTHER = '6b0900000000000000000b02';
+        const text = (payload: unknown) => JSON.stringify({ eventType: 'appEnabled', timestamp: 1, payload });
+        let saved: string | undefined;
+        const sent = () => {
+          const args = mockRedis.xadd.firstCall.args;
+          return JSON.parse(args[args.indexOf('value') + 1]);
+        };
+        const inOrg = <T>(org: string, fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: org, userId: null, kind: 'service', source: 'test' }), fn);
+
+        beforeEach(() => {
+          saved = process.env.ENVELOPE_SIGN;
+          process.env.ENVELOPE_SIGN = 'true';
+          const key = deriveKey('text-signing-test');
+          configureEnvelope(async () => [key], null, key);
+        });
+        afterEach(() => {
+          configureEnvelope(null);
+          if (saved === undefined) delete process.env.ENVELOPE_SIGN;
+          else process.env.ENVELOPE_SIGN = saved;
+        });
+
+        it('is signed under the org bound at publish, as an object', async () => {
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value: text({ orgId: ORG, apps: ['x'] }) }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(JSON.parse(v.payload)).to.deep.include({ orgId: ORG, apps: ['x'] });
+        });
+
+        it('is sent as before when no org is bound (it cannot be signed)', async () => {
+          const value = text({ orgId: ORG });
+          await producer.publish('sync-events', { key: 'k', value });
+          expect(sent()).to.equal(value);
+        });
+
+        it('is sent as before when it names another org than the one bound (never signed for another org)', async () => {
+          const value = text({ orgId: OTHER });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        for (const [label, value] of [
+          ['text that is not JSON', 'not json'],
+          ['JSON with no payload object', JSON.stringify({ eventType: 'x', payload: 'text' })],
+          ['a JSON list', JSON.stringify([1, 2])],
+        ] as const) {
+          it(`${label} is sent as before`, async () => {
+            await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+            expect(sent()).to.equal(value);
+          });
+        }
+
+        it('with signing off, text is sent exactly as before', async () => {
+          process.env.ENVELOPE_SIGN = 'false';
+          const value = text({ orgId: ORG });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+      });
+
       it('should JSON-stringify the message value', async () => {
         const msg: StreamMessage<{ data: number }> = {
           key: 'k',
