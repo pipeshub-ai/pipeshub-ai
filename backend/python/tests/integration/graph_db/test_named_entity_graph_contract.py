@@ -507,6 +507,31 @@ async def test_without_explicit_transactions_the_mention_copy_rechecks_before_it
     assert await graph_of_values._execute(graph_ops.RECORD_VALUES_CYPHER, {"recordId": target}) == [], "no value row was written"
 
 
+async def test_a_mention_copy_whose_later_query_fails_leaves_no_edges_behind(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The edges are written, then the read of the source's value rows raises (a store hiccup, not a refusal): the copy raises and the target
+    has none of the edges (Neo4j rolls its transaction back; ArangoDB removes the edges it created)."""
+    from app.modules.named_entities import graph_ops
+
+    provider, org_id, _ = graph
+    source, target = await _fenced_pair(provider, org_id)
+    real = graph_ops.NamedEntityGraph._execute
+    edges_written: list[int] = []
+
+    async def hooked(self: Any, statement: str, binds: dict, transaction: str | None = None) -> Any:  # noqa: ANN401
+        if statement in (graph_ops.COPY_FENCED_AQL, graph_ops.COPY_FENCED_CYPHER):
+            edges_written.append(1)
+        elif edges_written and statement in (graph_ops.RECORD_VALUES_AQL, graph_ops.RECORD_VALUES_CYPHER):
+            raise ConnectionError("the store went away")
+        return await real(self, statement, binds, transaction)
+
+    monkeypatch.setattr(graph_ops.NamedEntityGraph, "_execute", hooked)
+    with pytest.raises(ConnectionError):
+        await provider.copy_named_entity_mentions(source, target, fence=CopyFence(target_rev="r1", source_rev="r1"))
+    monkeypatch.undo()
+    assert edges_written
+    assert await provider.get_named_entities_for_record(target) == []
+
+
 async def test_a_mention_copy_without_record_locks_takes_back_what_it_created_and_nothing_else(graph, monkeypatch: pytest.MonkeyPatch) -> None:
     """The source moves after the edges and before the value rows: the edges this copy created go, the value rows are not written at all
     (their statements check the revisions), the target's own value rows are all still there, and a mention the target's own next revision
