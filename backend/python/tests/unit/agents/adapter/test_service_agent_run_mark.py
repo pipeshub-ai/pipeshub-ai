@@ -48,7 +48,7 @@ async def test_a_service_agent_run_as_the_person_asking_still_stamps() -> None:
     """The agent route runs a service agent as the caller (`is_service_account` off) and names the
     agent by its own flag; what that run writes is still the agent's."""
     stamped = await _stamp_inside_the_run(
-        {"is_service_account": False, "service_agent_shared_databases_only": True},
+        {"is_service_account": False, "service_agent": True},
     )
     assert stamped is True
 
@@ -63,7 +63,7 @@ async def test_a_service_agent_run_opens_its_label_ledger_as_the_agents(monkeypa
         return real(context, **kwargs)
 
     monkeypatch.setattr(stream_bridge, "open_ledger", spy)
-    await _stamp_inside_the_run({"is_service_account": False, "service_agent_shared_databases_only": True})
+    await _stamp_inside_the_run({"is_service_account": False, "service_agent": True})
     assert opened == [True]
 
 
