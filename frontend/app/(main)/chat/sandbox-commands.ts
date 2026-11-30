@@ -533,6 +533,7 @@ export async function chooseEngine(
       current,
       myDefault: myDefaultEngine(view),
       running,
+      setupPending: view.setup?.ready === false,
     };
     const typed = name.trim();
     if (!typed) return picker;

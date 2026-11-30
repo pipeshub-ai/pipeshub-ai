@@ -26,6 +26,7 @@ import { HarnessModelAccountRefusedError } from '../domain/errors';
 import { engineKindOf } from '../domain/coding-engines';
 import { transportError } from './errors';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 
 export const MODEL_ACCOUNTS_PREFIX = '/api/v1/agent-harness/model-accounts';
 
@@ -35,6 +36,24 @@ export const ENGINE_KIND = z.string().regex(ENGINE_KIND_PATTERN);
 export const putCodingEngineSchema = z.object({
   body: z.object({ choice: ENGINE_KIND }).strict(),
 });
+
+/**
+ * ENGINE-SETUP: `fresh=1` asks the sandbox broker again instead of its answer of the last 30 s. An admin's re-check
+ * only; anyone else's is read as without it, so the page needs no role to build the URL and a member cannot make
+ * every view ask the broker.
+ */
+export const getCodingEngineSchema = z.object({
+  query: z.object({ fresh: z.literal('1').optional() }).strict(),
+});
+
+/** Whether the caller is an org admin, as `userAdminCheck` decides it; a check that fails is not an admin's. */
+async function callerIsAdmin(orgId: string, userId: string): Promise<boolean> {
+  try {
+    return await isUserOrgAdmin(userId, orgId);
+  } catch {
+    return false;
+  }
+}
 
 type Handler = (req: AuthenticatedUserRequest, res: Response) => Promise<void>;
 
@@ -212,14 +231,25 @@ export function createModelAccountRouter(container: Container): Router {
     }),
   );
 
-  // ENGPICK: the engines the org allows (each with why it cannot be used now), the org's default and the caller's choice.
+  // ENGPICK: the engines the org allows (each with why it cannot be used now), the org's default and the caller's
+  // choice. ENGINE-SETUP: every check engines need, with the fixes the caller may act on.
   router.get(
     '/coding-engine',
     auth.authenticate,
     requireScopes(OAuthScopeNames.USER_READ),
+    ValidationMiddleware.validate(getCodingEngineSchema),
     handle(async (req, res) => {
       const { orgId, userId } = caller(req);
-      res.status(200).json(await codingEngines(container).view(orgId, userId));
+      const admin = await callerIsAdmin(orgId, userId);
+      const { fresh } = req.query as z.infer<
+        typeof getCodingEngineSchema
+      >['query'];
+      res.status(200).json(
+        await codingEngines(container).view(orgId, userId, {
+          setup: { admin },
+          fresh: admin && fresh === '1',
+        }),
+      );
     }),
   );
 

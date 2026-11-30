@@ -352,6 +352,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       const approve = (id: string, userId: string) =>
         inOrg(orgId, () => raw.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId, orgId }), userId);
 
+      it('runs a device poll as the org that holds the device code, and as none for another code or client', async () => {
+        const lookup: IdentityLookup = scoped(new PgIdentityLookup(), ledger);
+        ledger.learn({ orgId });
+        const code = `dc-${newId()}`;
+        await tokens.createDevice({
+          deviceCodeHash: createHash('sha256').update(code).digest('hex'),
+          userCode: newId().slice(-12).toUpperCase(),
+          clientId: 'c',
+          scopes: ['a'],
+          interval: 5,
+          expiresAt: new Date(Date.now() + 600_000),
+        });
+        expect(await lookup.resolveDeviceOrg(code, 'c')).to.equal(orgId);
+        expect(await lookup.resolveDeviceOrg(code, 'other-client')).to.equal(null);
+        expect(await lookup.resolveDeviceOrg(`dc-${newId()}`, 'c')).to.equal(null);
+      });
+
       it('approves a pending request, lets the same person confirm again, and refuses anyone after that or after a denial', async () => {
         const first = await device();
         const alice = newId();
