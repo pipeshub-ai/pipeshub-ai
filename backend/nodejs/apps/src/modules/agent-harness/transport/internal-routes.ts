@@ -59,6 +59,11 @@ import {
   MetricsTargets,
 } from './internal-metrics-controller';
 import type { ClaimFeatureSource } from '../ports/claim-features';
+import {
+  ENGINE_READINESS_PATH,
+  engineReadinessHandler,
+  engineReadinessSchema,
+} from './engine-readiness-route';
 import type { LocalMetrics } from '../application/harness-local-metrics';
 import { advertisedNodeCapabilities } from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
@@ -154,6 +159,14 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       : null,
   );
   router.get('/metrics', scraper, metrics.read);
+
+  // ENGINE-SETUP: the operator's engine-readiness CLI, run inside the app container, reads the setup checks here.
+  router.get(
+    ENGINE_READINESS_PATH,
+    worker,
+    ValidationMiddleware.validate(engineReadinessSchema),
+    engineReadinessHandler(container),
+  );
 
   // P9: the grant auditor reads a run's pinned grant and tool intents (ids only) with the worker credential.
   router.get(
@@ -303,6 +316,8 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
     // P7.3: the run's pinned memories and its model's proposals.
     router.get('/runs/:runId/memories', attempt, memories.recall);
     router.post('/runs/:runId/memories', attempt, memories.propose);
+    // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
+    router.get('/runs/:runId/memories/search', attempt, memories.search);
   }
 
   if (container.isBound(AGENT_HARNESS_CHAT_SCHEDULES)) {

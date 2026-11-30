@@ -31,6 +31,8 @@ from app.services.vector_db.filters import (
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
+    BinaryEncoding,
+    BinaryQueryEncoding,
     CollectionConfig,
     FilterExpression,
     FilterMode,
@@ -38,6 +40,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    QuantizationType,
     ScoreSemantics,
     ScrollResult,
     SearchFailureKind,
@@ -79,10 +82,11 @@ from app.services.vector_db.pgvector.scope import (
 )
 from app.services.vector_db.pgvector.sql_filters import compile_filter, single_org
 from app.services.vector_db.pgvector.visibility import Scope, scope_of
+from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
     from datetime import datetime
 
     from app.config.configuration_service import ConfigurationService
@@ -142,6 +146,14 @@ def _match(spaces: list[OrgSpace], dim: int, model: str | None) -> OrgSpace | No
 
 def _filter_org(expr: FilterExpression) -> str:
     return require_org(single_org(expr))
+
+
+def _pgvector_quantization_ok(config: CollectionConfig) -> bool:
+    return (
+        config.quantization == QuantizationType.BINARY
+        and config.binary_encoding in (None, BinaryEncoding.ONE_BIT)
+        and config.binary_query_encoding in (None, BinaryQueryEncoding.DEFAULT, BinaryQueryEncoding.BINARY)
+    )
 
 
 class PgVectorService(IVectorDBService):
@@ -321,6 +333,13 @@ class PgVectorService(IVectorDBService):
         an org adopts the space of its vectors."""
         _, catalog = self._assert_connected()
         cfg = config or CollectionConfig()
+        # Every space is stored one way: halfvec originals, a 1-bit copy searched by
+        # bit HNSW against a 1-bit query, then a halfvec rerank. PostgreSQL's buffer
+        # cache places everything, so no tier can be chosen.
+        refuse_unsupported(
+            "pgvector", collection_name, cfg,
+            quantization_ok=_pgvector_quantization_ok, allowed_tiers={},
+        )
         if await catalog.collection(collection_name) is not None:
             raise CollectionAlreadyExistsError(collection_name)
         await catalog.create_collection(
@@ -394,6 +413,10 @@ class PgVectorService(IVectorDBService):
     ) -> None:
         """Accepted and ignored: the indexes are fixed by the schema (promoted columns, the membership table)."""
         return
+
+    async def existing_payload_indexes(self, collection_name: str, fields: Mapping[str, dict]) -> frozenset[str] | None:
+        """All of them: the schema fixes the indexes, so there is never one left to create (``create_index`` ignores it)."""
+        return frozenset(fields)
 
     # Spaces --------------------------------------------------------------
 

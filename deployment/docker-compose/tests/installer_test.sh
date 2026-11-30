@@ -297,7 +297,7 @@ check "sandbox image is profile-gated" "$compose" 'profiles: ["sandbox"]'
 check "eval skip slackbot env is wired" "$compose" "PIPESHUB_SKIP_SLACKBOT"
 echo "== Installer: standalone MongoDB converts before the stack starts =="
 # The conversion itself runs against Docker in mongodb_replset_test.sh.
-_migrate_line="$(grep -n '^migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
 _start_line="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
 if [[ -n "$_migrate_line" && -n "$_start_line" && "$_migrate_line" -lt "$_start_line" ]]; then
   pass "installer converts MongoDB before compose up"
@@ -1495,16 +1495,36 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1
   [[ ! -s "$calls" ]] && pass "a set MONGO_PASSWORD touches nothing" || fail "a set MONGO_PASSWORD touches nothing"
-  grep -n '^ensure_mongo_root_user$' "$INNER_INSTALLER" >/dev/null && pass "the launch runs it" || fail "the launch runs it"
-  heal="$(grep -n '^ensure_mongo_root_user$' "$INNER_INSTALLER" | cut -d: -f1)"
-  conv="$(grep -n '^migrate_mongo_to_replset$' "$INNER_INSTALLER" | cut -d: -f1)"
+  grep -n '^ *ensure_mongo_root_user$' "$INNER_INSTALLER" >/dev/null && pass "the launch runs it" || fail "the launch runs it"
+  heal="$(grep -n '^ *ensure_mongo_root_user$' "$INNER_INSTALLER" | cut -d: -f1)"
+  conv="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | cut -d: -f1)"
   [[ -n "$heal" && -n "$conv" && "$heal" -lt "$conv" ]] && pass "before MongoDB restarts with a key" || fail "before MongoDB restarts with a key"
+)
+
+echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
+  info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
+  ENV_FILE="$TMP_ROOT/rec.env"; PROJECT_NAME=rec; COMPOSE_FILES=(-f x.yml)
+  QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  # MARKER_HOLDS / OPENED_HOLDS: what each record of the running Qdrant's volume holds.
+  docker() { case "${*: -1}" in "$QDRANT_MARKER") echo "${MARKER_HOLDS:-}" ;; "$QDRANT_OPENED") echo "${OPENED_HOLDS:-}" ;; esac; }
+  rec() { echo "QDRANT_STORAGE_VERSION=1.19.2" >"$ENV_FILE"; record_qdrant_storage_version; }
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.19.2; rec)"
+  check_exact "a start that wrote the marker but never finished opening leaves .env as it was" "$(cat "$ENV_FILE")" "QDRANT_STORAGE_VERSION=1.19.2"
+  check "and says so" "$out" "WARN Qdrant 1.20.2 has not recorded a finished open"
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.20.2; rec)"
+  check_exact "a finished open is recorded in .env" "$(grep -c '^QDRANT_STORAGE_VERSION=1.20.2$' "$ENV_FILE") $(grep -c . <<<"$out" || true)" "1 0"
 )
 
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
   eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+  eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
@@ -1538,10 +1558,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
       "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
       *"service=qdrant"*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
-      *"service=pipeshub-ai"*) [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
+      *"service=pipeshub-ai"*) [[ -z "${PS_FAILS:-}" ]] || return 1; [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
       *" stop pipeshub-ai qdrant"*)
+        echo stop >>"$TMP_ROOT/qdrant.stopped"
         # CHANGE_ON_STOP: another install.sh run walks the volume while this one stops its stack and waits.
         [[ -z "${CHANGE_ON_STOP:-}" ]] || echo "$CHANGE_ON_STOP" >"$RECORD"
+        # OPENED_ON_STOP: the Qdrant still running while this run waited finishes opening the volume (its watcher's write).
+        [[ -z "${OPENED_ON_STOP:-}" ]] || echo "$OPENED_ON_STOP" >"$FINISHED"
         [[ -z "${STOP_FAILS:-}" ]]; return ;;
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited} ${CONTAINER_EXIT:-0} ${CONTAINER_RESTARTS:-0} ${CONTAINER_RESTARTING:-false}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
@@ -1562,7 +1585,11 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   }
   stop_qdrant_probe() { echo stop >>"$ORDER"; }
   # Counts per opened release: COUNTS_<minor> overrides the default.
-  qdrant_probe_counts() { local v; v="$(tail -1 "$OPENED")"; v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"; }
+  # COUNT_FAILS_<minor>=1: that release's count request fails.
+  qdrant_probe_counts() {
+    local v f; v="$(tail -1 "$OPENED")"; f="COUNT_FAILS_$(qdrant_minor "$v")"; [[ -z "${!f:-}" ]] || return 1
+    v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"
+  }
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
@@ -1686,6 +1713,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "without writing its older release over it or opening the volume" "$(cat "$RECORD") $(grep -c '^open' "$ORDER" || true)" "1.20.2 0"
   out="$(CHANGE_ON_STOP=1.17.1; run 1.17.1 "")"
   check "an unchanged record lets the walk go on" "$out" "OK Qdrant storage opened by"
+  # Started 1.16.3, last finished 1.15.5: the running 1.16.3 finishes during the prompts and records itself as opened.
+  out="$(OPENED_ON_STOP=1.16.3; run 1.16.3 "" 1.15.5)"
+  check "the running Qdrant finishing its own open during the wait does not stop the walk" "$out" "OK Qdrant storage opened by"
+  out="$(OPENED_ON_STOP=1.17.1; run 1.16.3 "" 1.15.5)"
+  check "an opened record naming another release still stops it" "$out" "DIE qa_qdrant_storage's Qdrant record changed while this run waited"
+  out="$(OPENED_ON_STOP=1.16.3; CHANGE_ON_STOP=1.17.1; run 1.16.3 "" 1.15.5)"
+  check "and so does a started release that changed" "$out" "DIE qa_qdrant_storage's Qdrant record changed while this run waited"
 
   # The upgrade lock: one walk of a project's volume at a time, released however the walk ends.
   out="$(run 1.17.1 "")"
@@ -1725,12 +1759,17 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "before the volume is copied or opened" "$(grep -c '^open' "$ORDER" || true)" "0"
   out="$(APP_RUNNING=1; run 1.17.1 "")"
   check "and so does the app" "$out" "DIE Containers still running on qa_qdrant_storage"
+  out="$(PS_FAILS=1; run 1.17.1 "")"
+  check "a container lookup that fails stops the install, not read as nothing running" "$out" "DIE Could not list the containers running on qa_qdrant_storage"
+  check_exact "before the volume is copied or opened (lookup failed)" "$(grep -c '^open' "$ORDER" || true)" "0"
 
   out="$(run "" "")"
   check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,3p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|open 1.15.5|"
 
+  rm -f "$TMP_ROOT/qdrant.stopped"
   out="$(FLAG_YES=false; run "" "" <<<"n")"
   check "declining the upgrade without a backup stops it" "$out" "DIE Stopped; nothing was changed"
+  check_exact "before PipesHub and Qdrant are stopped, so they keep running" "$([[ -e "$TMP_ROOT/qdrant.stopped" ]] && echo stopped || echo running)" "running"
   check_exact "and writes neither record" "$([[ -e "$RECORD" || -e "$FINISHED" ]] && echo written || echo none)" "none"
 
   # A walk that stops on its counts, its pre-walk copy restored (the copy holds what the volume held before the first
@@ -1743,6 +1782,33 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   echo "QDRANT_STORAGE_VERSION=1.20.2" >"$ENV_FILE"
   out="$(KEEP_ENV=true; run 1.15.5 "" none)"
   check_exact "even when .env names the pinned release" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
+
+  # A count that fails, before or after a step, stops the probe and says so, under set -e as install.sh runs.
+  out="$(COUNT_FAILS_15=1; set -e; run 1.15.5 "")"
+  check "a failed count before the walk is reported" "$out" "DIE Qdrant 1.15.5 opened"
+  check_exact "and stops the probe first" "$(tail -1 "$ORDER")" "stop"
+  out="$(COUNT_FAILS_17=1; set -e; run 1.15.5 "")"
+  check "a failed count after a step is reported, naming the step to resume from" "$out" "The volume records 1.17"
+  check_exact "and stops that probe too" "$(tail -1 "$ORDER")" "stop"
+
+  # A guessed source (the shipped 1.15.5, nothing else to tell) is opened before the next minor is let in.
+  out="$(PINNED=qdrant/qdrant:v1.16.3; run "" "")"
+  check_exact "a guessed 1.15.5 is opened by the walk, not just written down, before 1.16" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 "
+  out="$(PINNED=qdrant/qdrant:v1.16.3; OVERRIDE=1.15.5; run "" "")"
+  check_exact "while a release the operator states keeps the one-minor shortcut" "$(cat "$OPENED") $(cat "$RECORD")" " 1.15.5"
+
+  # The release settings as Compose reads them: quoted values name the release inside the quotes.
+  printf 'QDRANT_STORAGE_VERSION="1.19.2"\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "a quoted QDRANT_STORAGE_VERSION names the release inside the quotes" "$(cat "$RECORD")" "1.19.2"
+  check_exact "and is taken, not refused as no release" "$(grep -c '^DIE' <<<"$out" || true)" "0"
+  printf "PIPESHUB_QDRANT_STORAGE_VERSION='1.18.3'\n" >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "and so does a quoted PIPESHUB_QDRANT_STORAGE_VERSION" "$(head -1 "$OPENED")" "1.18.3"
+  # Under set -e, as install.sh runs: an invalid release reaches its own message instead of ending the run silently.
+  printf 'QDRANT_STORAGE_VERSION=bogus\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; set -e; run "" "" none)"
+  check "an invalid saved release is reported, under set -e" "$out" "DIE QDRANT_STORAGE_VERSION in ${ENV_FILE} names bogus, which is not a Qdrant release"
 
   out="$(OVERRIDE=1.18.3; run "" "")"
   check_exact "an unmarked volume walks from the release PIPESHUB_QDRANT_STORAGE_VERSION names" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
@@ -1768,17 +1834,23 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
 echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is checked empty (stubbed Docker) =="
 (
   eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  eval "$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1} g{print} g&&/^\)"$/{exit}' "$INNER_INSTALLER")"
   eval "$(extract_fn qdrant_probe_rocksdb_state "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_request_secs "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_step_secs_left "$INNER_INSTALLER")"
   eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  QDRANT_STEP_DEADLINE=""; QDRANT_PROBE_REQUEST_SECS=30
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
-  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=15; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
-  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks-tree"
+  # A wall-clock deadline: short, since sleep is a no-op here and a step that never finishes spins until it.
+  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
+  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks tree"  # a space: the fixture must quote it as the probe would
   qdrant_volume_write() { echo "$(basename "$3") $4" >>"$WROTE"; }
   stop_qdrant_probe() { :; }
   qdrant_probe_get() { echo "HTTP/1.0 200 OK"; }
   qdrant_probe_counts() { echo "docs 1"; }
   # EXEC: fail (the exec itself fails, printing nothing), fail-once (then the real check), or real: the probe's
-  # script run with sh on $TREE in place of /qdrant/storage.
+  # script run with sh on $TREE in place of /qdrant/storage, passed as an argument so a space in it stays one word, and
+  # its own status returned, as docker exec returns it.
   docker() {
     case "$1" in
       inspect) echo true ;;
@@ -1786,7 +1858,11 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
         if [[ "${EXEC:-real}" == fail ]] || { [[ "${EXEC:-real}" == fail-once ]] && [[ ! -e "$TMP_ROOT/rocks.failed" ]] && : >"$TMP_ROOT/rocks.failed"; }; then
           return 1
         fi
-        sh -ec "${5//\/qdrant\/storage/$TREE}" ;;
+        # docker exec <probe> timeout <secs> sh -c <script>: the time the scan was given, then the script itself.
+        [[ "$3" == timeout ]] && echo "$4" >>"$TMP_ROOT/rocks.timeouts"
+        local script="${*: -1}"
+        sh -c "${script//\/qdrant\/storage/\"\$1\"}" sh "$TREE"
+        return ;;
     esac
     return 0
   }
@@ -1795,16 +1871,164 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   segment() { mkdir -p "$TREE/collections/$1/0/segments/s1"; printf '%s' "${3-}" >"$TREE/collections/$1/0/segments/s1/$2"; }
 
   rm -rf "$TREE"; mkdir -p "$TREE"
-  check_exact "a 1.16 step on storage with no collections finishes" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "a 1.16 step on storage with no collections finishes, recording the drain the guard's probe reads" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "an inspection that fails is not taken as drained" "$(EXEC=fail step 1.16.3)" "rc=1 .v 1.16.3 "
-  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "a step past 1.16 does not inspect at all" "$(EXEC=fail step 1.17.1)" "rc=0 .v 1.17.1 .o 1.17.1 "
   segment "docs one" 000001.sst data
   check_exact "an .sst file (in a collection whose name has a space) keeps 1.16 waiting" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log entry
   check_exact "so does a non-empty RocksDB log" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log ""
-  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
+  # A scan of one segment's logs that fails prints nothing: that is not "no data" (find -exec would have hidden it).
+  failbin="$TMP_ROOT/rocks-failbin"; mkdir -p "$failbin"
+  printf '#!/bin/sh\ncase "$*" in *-maxdepth*) exit 2 ;; esac\nexec %s "$@"\n' "$(command -v find)" >"$failbin/find"; chmod +x "$failbin/find"
+  check_exact "a RocksDB log scan that fails is not taken as drained" "$(PATH="$failbin:$PATH" step 1.16.3)" "rc=1 .v 1.16.3 "
+  # The scan is bounded by what is left of the step, as the HTTP probes are, and does not run once none is left.
+  rm -rf "$TREE"; mkdir -p "$TREE"; : >"$TMP_ROOT/rocks.timeouts"
+  step 1.16.3 >/dev/null
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given >= 1 && given <= QDRANT_STEP_READY_SECS )) \
+    && pass "the RocksDB scan runs under timeout, within the step's time left" \
+    || fail "the RocksDB scan runs under timeout, within the step's time left (got '${given}')"
+  : >"$TMP_ROOT/rocks.timeouts"
+  spent="$(QDRANT_STEP_DEADLINE=$(( SECONDS - 1 )); qdrant_probe_rocksdb_state; echo "rc=$?")"
+  check_exact "with no time left it reports not inspected, without scanning" "$spent $(wc -l <"$TMP_ROOT/rocks.timeouts" | tr -d ' ')" "rc=2 0"
+  # A whole-volume scan is not held to the HTTP probes' per-request cap: with 1000 s left it gets them, not 30.
+  : >"$TMP_ROOT/rocks.timeouts"
+  (QDRANT_STEP_DEADLINE=$(( SECONDS + 1000 )); QDRANT_PROBE_REQUEST_SECS=30; qdrant_probe_rocksdb_state) >/dev/null 2>&1 || true
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given > 30 && given <= 1000 )) \
+    && pass "a whole-volume scan gets the step's time left, not the per-request cap" \
+    || fail "a whole-volume scan gets the step's time left, not the per-request cap (got '${given}')"
+)
+
+echo "== The installer and the storage guard finish 1.16 by the same rule (one rocksdb_state) =="
+(
+  GUARD_FILE="$SCRIPT_DIR/../../helm/pipeshub-ai/files/qdrant-storage-guard.sh"
+  guard_fn="$(awk '/^rocksdb_state\(\) \{/{g=1} g{print} g&&/^\}/{exit}' "$GUARD_FILE")"
+  inst_fn="$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1; next} g&&/^ROCKSDB$/{exit} g{print}' "$INNER_INSTALLER")"
+  [[ -n "$guard_fn" && "$guard_fn" == "$inst_fn" ]] && pass "install.sh carries the guard's rocksdb_state word for word" \
+    || fail "install.sh carries the guard's rocksdb_state word for word"
+)
+
+echo "== In-tree installer: probe requests are bounded by the step's deadline (stubbed Docker) =="
+(
+  eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  eval "$(awk '/^# When run_qdrant_step must give up/{g=1} g&&/^qdrant_probe_get\(\)/{print; exit} g{print}' "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_json_names "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_utf8_percent "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_url_segment "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_counts "$INNER_INSTALLER")"
+  eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  # The waits between tries, recorded: a step must never wait past its deadline.
+  SLEEPS="$TMP_ROOT/probe.sleeps"
+  info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { echo "$1 $(( QDRANT_STEP_DEADLINE - SECONDS ))" >>"$SLEEPS"; }
+  PROJECT_NAME=qp; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
+  ARGS="$TMP_ROOT/probe.args"
+  qdrant_volume_write() { :; }; stop_qdrant_probe() { :; }; qdrant_probe_rocksdb_state() { return 1; }
+  # HANG: a Qdrant that accepts the connection and never answers (each request only ends at its timeout, here a
+  # second); otherwise /collections answers with a name holding a space, and each collection by its encoded name.
+  docker() {
+    case "$1" in
+      inspect) echo true ;;
+      exec)
+        # One line per request (its bash script spans several), with the time left when it was made.
+        printf '%s left=%s\n' "$(tr '\n' ' ' <<<"$*")" "$(( ${QDRANT_STEP_DEADLINE:-0} - SECONDS ))" >>"$ARGS"
+        [[ -z "${HANG:-}" ]] || { command sleep 1; return 124; }
+        # PARTIAL_COUNT: a count reply that is cut off by the request's timeout after its number.
+        if [[ -n "${PARTIAL_COUNT:-}" && "$*" == *"/points/count "* ]]; then printf '%s' '{"result":{"count":7'; return 124; fi
+        if [[ -n "${PARTIAL_STATUS:-}" && "$*" == *"GET /collections/"*" "* ]]; then printf '%s' '{"result":{"status":"green"'; return 124; fi
+        case "$*" in
+          *"GET /collections "*)
+            if [[ -n "${ODD_NAMES:-}" ]]; then
+              printf '%s' '{"result":{"collections":[{"name":"tab\tname"},{"name":"say \"hi\""},{"name":"back\\slash"},{"name":"caf\u00e9"},{"name":"smile\ud83d\ude00"}]},"status":"ok","time":1}'
+            else
+              printf '%s' '{"result":{"collections":[{"name":"docs one"},{"name":"plain"}]},"status":"ok"}'
+            fi ;;
+          *"GET /collections/"*" "*) [[ -z "${ODD_NAMES:-}" ]] || { printf '%s' '{"result":{"status":"green"}}'; return 0; }
+            case "$*" in *"GET /collections/docs%20one "*|*"GET /collections/plain "*) printf '%s' '{"result":{"status":"green"}}' ;; esac ;;
+          *"/points/count "*) [[ -z "${ODD_NAMES:-}" ]] || { printf '%s' '{"result":{"count":1}}'; return 0; }
+            case "$*" in *"POST /collections/docs%20one/points/count "*) printf '%s' '{"result":{"count":7}}' ;;
+                         *"POST /collections/plain/points/count "*) printf '%s' '{"result":{"count":3}}' ;; esac ;;
+          *"GET /readyz "*) echo "HTTP/1.0 200 OK" ;;
+        esac ;;
+    esac
+    return 0
+  }
+  : >"$ARGS"
+  check_exact "a collection whose name has a space is counted under its whole name" "$(qdrant_probe_counts | tr '\n' '|')" "docs one 7|plain 3|"
+  # A reply cut off by its request's timeout is no count, even when the number came before the cut.
+  counted="$(PARTIAL_COUNT=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "a count request that timed out after its number fails the probe" "${counted##*$'\n'}" "rc=1"
+  counted="$(PARTIAL_STATUS=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "so does a status request that timed out" "${counted##*$'\n'}" "rc=1"
+  check "and asked for as one path segment" "$(cat "$ARGS")" "GET /collections/docs%20one"
+  check_exact "a name that needs no encoding is sent as it is" "$(qdrant_url_segment docs_one-2.x~)" "docs_one-2.x~"
+  # Names JSON escapes: a tab, quotes, a backslash, a \u escape and a surrogate pair, each read whole and sent decoded.
+  : >"$ARGS"
+  counted="$(ODD_NAMES=1 qdrant_probe_counts | tr '\n' '|')"
+  check_exact "names with JSON escapes are counted under their JSON spelling" "$counted" \
+    'back\\slash 1|caf\u00e9 1|say \"hi\" 1|smile\ud83d\ude00 1|tab\tname 1|'
+  for _seg in tab%09name say%20%22hi%22 back%5Cslash caf%C3%A9 smile%F0%9F%98%80; do
+    check "and asked for decoded, as one path segment ($_seg)" "$(cat "$ARGS")" "GET /collections/${_seg} "
+  done
+  qdrant_url_segment 'bad\xescape' >/dev/null && fail "an escape JSON has not is refused" || pass "an escape JSON has not is refused"
+  qdrant_url_segment 'lone\ud83d' >/dev/null && fail "and so is a lone surrogate" || pass "and so is a lone surrogate"
+  qdrant_url_segment 'lone\udc00' >/dev/null && fail "and a lone low surrogate" || pass "and a lone low surrogate"
+  qdrant_url_segment 'swapped\ude00\ud83d' >/dev/null && fail "and a pair in the wrong order" || pass "and a pair in the wrong order"
+  : >"$ARGS"
+  QDRANT_STEP_READY_SECS=3; QDRANT_PROBE_REQUEST_SECS=30
+  start=$SECONDS; : >"$SLEEPS"
+  out="$( (set -e; HANG=1; run_qdrant_step vol 1.17.1 img) >/dev/null 2>&1; echo "rc=$?")"
+  check_exact "a Qdrant that never answers still ends the step at its deadline" "$out" "rc=1"
+  (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
+  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
+  [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
+  # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
+  # second of slack: the two readings of SECONDS can fall either side of a second boundary).
+  requests="$(grep -c . "$ARGS")"
+  bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+  (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
+    || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
+  QDRANT_STEP_DEADLINE=""
+  : >"$ARGS"; qdrant_probe_get /readyz >/dev/null
+  check "outside a step a request still has a timeout" "$(cat "$ARGS")" "timeout 30 bash"
+)
+
+echo "== The Qdrant walk runs after image verification and before anything starts =="
+(
+  pull_pin="$(grep -n 'pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | cut -d: -f1)"
+  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  build_up="$(grep -n 'compose_up_with_mongo_heal "up --build"' "$INNER_INSTALLER" | cut -d: -f1)"
+  walks="$(grep -n '^ *upgrade_qdrant_storage$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
+  set -- $walks
+  check_exact "the walk runs once in each launch path" "$#" "2"
+  [[ -n "$build_up" && "$1" -lt "$build_up" ]] && pass "before a source build starts the stack" || fail "before a source build starts the stack"
+  [[ -n "$pull_pin" && "$2" -gt "$pull_pin" && "$2" -lt "$pull_up" ]] \
+    && pass "after the pulled images are verified, before they start" || fail "after the pulled images are verified, before they start"
+  # MongoDB's fixes (they can stop the app and convert its data) also wait for the verified images: a refused image must
+  # leave a running deployment and its data as they were, as refuse_image says.
+  mongos="$(grep -n '^ *prepare_mongo_for_launch$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
+  set -- $mongos
+  check_exact "MongoDB's fixes run once in each launch path" "$#" "2"
+  [[ -n "$build_up" && "$1" -lt "$build_up" ]] && pass "before a source build starts the stack (MongoDB)" || fail "before a source build starts the stack (MongoDB)"
+  [[ -n "$pull_pin" && "$2" -gt "$pull_pin" && "$2" -lt "$pull_up" ]] \
+    && pass "after the pulled images are verified, before they start (MongoDB)" || fail "after the pulled images are verified, before they start (MongoDB)"
+  # Every call of a repair, not just the first, lies inside the helper's body.
+  helper="$(grep -n '^prepare_mongo_for_launch() {' "$INNER_INSTALLER" | cut -d: -f1)"
+  helper_end="$(awk -v s="$helper" 'NR > s && /^}/ { print NR; exit }' "$INNER_INSTALLER")"
+  calls="$(grep -n '^ *\(ensure_mongo_root_user\|migrate_mongo_to_replset\)$' "$INNER_INSTALLER" | cut -d: -f1)"
+  outside="$(for c in $calls; do (( c > helper && c < helper_end )) || echo "$c"; done)"
+  [[ -n "$helper" && -n "$calls" && -z "$outside" ]] \
+    && pass "and nothing runs them outside that helper" || fail "and nothing runs them outside that helper (lines ${outside:-?})"
+  # The walk can be declined at its backup prompt ("nothing was changed"); MongoDB's conversion cannot be undone, so it
+  # runs only once the walk has gone ahead, in each path.
+  set -- $walks; w1="$1" w2="$2"; set -- $mongos
+  [[ "$w1" -lt "$1" && "$w2" -lt "$2" ]] && pass "the walk runs before MongoDB's fixes in each launch path" \
+    || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

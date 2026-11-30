@@ -90,6 +90,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    MemoryTier,
     QuantizationType,
     ScrollResult,
     ScrollWindowExceededError,
@@ -124,6 +125,7 @@ from app.services.vector_db.redis.utils import (
     vector_to_bytes,
     within_values_count,
 )
+from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
 from redis.exceptions import ResponseError
@@ -509,6 +511,16 @@ class RedisVectorService(IVectorDBService):
         # only FLOAT32/FLOAT16, so neither CollectionConfig.quantization (INT8) nor
         # quantization_always_ram=False can be honoured here. dense_dtype=FLOAT16
         # is the equivalent lever, giving ~2x reduction against Qdrant's ~4x.
+        # Everything RediSearch holds is in process memory: "pinned" is the only tier
+        # it has, and Qdrant's rules keep that tier off the originals and the payload.
+        refuse_unsupported(
+            "Redis", collection_name, config,
+            quantization_ok=lambda c: c.quantization == QuantizationType.NONE,
+            allowed_tiers={
+                name: frozenset({MemoryTier.PINNED})
+                for name in ("quantized", "hnsw", "payload_indexes", "sparse_index")
+            },
+        )
         if config.quantization not in (QuantizationType.NONE, QuantizationType.SCALAR):
             logger.warning(
                 "Redis ignores quantization=%s; dense_dtype=%s is the only lever",
@@ -641,7 +653,7 @@ class RedisVectorService(IVectorDBService):
         self._assert_connected()
         idx = self._index_name(collection_name)
         redis_alias = field_name.replace(".", "_")
-        field_type = {"keyword": "TAG", "integer": "NUMERIC"}.get(field_schema.get("type"), "TEXT")
+        field_type = _redis_field_type(field_schema)
         # Before the ALTER: its scan would hide, until it ends, that every field already in the schema is complete. Best effort: a
         # failure here only makes writes by those fields wait for the scan.
         with contextlib.suppress(Exception):
@@ -666,6 +678,35 @@ class RedisVectorService(IVectorDBService):
             if "already exists" in err or "duplicate field" in err:
                 return
             raise
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """From ``FT.INFO``: a field counts when its hash alias is in the schema with the type ``create_index`` gives it.
+
+        ``create_index`` would not change a field already in the schema either (``FT.ALTER`` refuses a duplicate),
+        so skipping one here changes nothing on the index.
+        """
+        self._assert_connected()
+        idx = self._index_name(collection_name)
+        try:
+            raw = await self.client.execute_command("FT.INFO", idx)  # type: ignore
+        except Exception as exc:
+            if _is_unknown_index_error(exc):
+                return frozenset()
+            raise
+        types: dict[str, str] = {}
+        for attribute in _parse_ft_info(raw).get("attributes") or []:
+            tokens = [t.decode() if isinstance(t, bytes) else str(t) for t in attribute]
+            lowered = [t.lower() for t in tokens[:-1]]
+            kind = tokens[lowered.index("type") + 1].upper() if "type" in lowered else ""
+            for key in ("attribute", "identifier"):
+                if key in lowered:
+                    types[tokens[lowered.index(key) + 1]] = kind
+        return frozenset(
+            name for name, schema in fields.items()
+            if types.get(name.replace(".", "_")) == _redis_field_type(schema)
+        )
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -1945,6 +1986,11 @@ def _check_version(version_str: str) -> tuple[bool, str]:
         return True, ""
     except Exception:
         return True, ""
+
+
+def _redis_field_type(field_schema: dict) -> str:
+    """The schema type ``create_index`` gives a payload field."""
+    return {"keyword": "TAG", "integer": "NUMERIC"}.get(field_schema.get("type"), "TEXT")
 
 
 def _parse_ft_info(raw: Any) -> dict:  # noqa: ANN401
