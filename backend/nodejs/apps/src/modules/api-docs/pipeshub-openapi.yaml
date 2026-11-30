@@ -106,6 +106,7 @@ tags:
       **Who authorizes vs. client credentials**
       - **Authorization code:** Any authenticated user in the workspace may complete consent for a valid `client_id`; issued tokens represent **that user**.
       - **Client credentials:** Access tokens represent the **service account the app is pointed at**, never the caller. An app that allows this grant must name one at creation, and only an administrator may choose it. Apps created before that rule, and never bound, still represent the **OAuth app creator** — the fallback this rule exists to remove.
+      - **Agents and chat need a person:** agents and the assistant answer as the person asking, so a token with no person behind it (a `client_credentials` token, or a service account's own token) gets `403` on every route that runs an agent or a chat turn, starts or continues a run, or creates, resumes or runs a schedule. An integration that chats uses a personal access token or a user's OAuth token; a delegated token acts as its person and is accepted.
 
       **Scopes**
       - `GET /oauth-clients/scopes` returns scopes grouped by category for the **signed-in user's role**.
@@ -67252,7 +67253,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: The token lacks a required scope, or the caller may not use this connector, or the
+            source refused the account the connector uses during the connection test. Nothing was turned on.
           content:
             application/json:
               schema:
@@ -67264,18 +67266,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A Local FS desktop refusal, or the connector is locked
+          description: A Local FS desktop refusal, or the connector is locked. Also, with nothing turned on, the
+            connection to the source has expired or been revoked (reconnect it from Connector Settings), or the
+            server may not reach the source's address (a self-hosted URL that does not resolve or is not allowed);
+            the message says which.
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: The source rate-limited the connection test; nothing was turned on. Try again after
+            `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              description: Seconds the source asked to wait, when it said.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '504':
-          description: The connector service did not answer in time. The change may still have
-            been made; read the connector before sending a flip again.
+          description: The connector service did not answer in time, or the source timed out during the
+            connection test (nothing was turned on). The two cannot be told apart; both can be retried. After the
+            gateway's own timeout the change may still have been made; read the connector before sending a
+            flip again.
           content:
             application/json:
               schema:
@@ -67861,7 +67882,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: The token lacks a required scope, or the caller may not use this connector, or the
+            connected service refused the account the connector uses
           content:
             application/json:
               schema:
@@ -67872,16 +67894,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            The connected service could not be queried.
-
+        '409':
+          description: The connection to the connected service has expired or been revoked (reconnect it from
+            Connector Settings), the server may not reach the service's address, or the connector says why it
+            cannot list these options; the message says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: The connected service rate-limited the request. Try again after `Retry-After` seconds
+            when it is sent.
+          headers:
+            Retry-After:
+              description: Seconds the connected service asked to wait, when it said.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
+        '504':
+          description: The connected service timed out. The request can be retried.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Service Configuration (internal) --------------------
   /connectors/getTokenFromCode:

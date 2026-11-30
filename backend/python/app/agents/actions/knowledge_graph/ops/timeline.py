@@ -104,6 +104,7 @@ from app.modules.retrieval.source_diversity import plain_ranking
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -619,7 +620,7 @@ async def execute_timeline_search(
                 return await retrieval_service.search_with_filters(
                     queries=[query],
                     org_id=state.get("org_id", ""),
-                    user_id=state.get("user_id", ""),
+                    user_id=knowledge_user_id_of(state),
                     limit=limit,
                     filter_groups=filter_groups,
                     time_range=time_range,
@@ -1080,7 +1081,7 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
         ),
         graph_provider=graph_provider,
         org_id=state.get("org_id", ""),
-        user_id=state.get("user_id", ""),
+        user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
     )

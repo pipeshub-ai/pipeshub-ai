@@ -48,13 +48,6 @@ def parser_identity_writers_extra() -> dict[tuple[str, str], str]:
     return {}
 
 
-def agents_run_as_the_caller() -> bool:
-    """Whether every agent run, a service-account agent's included, is the identified person asking: no service
-    token starts one, and its tools list and run with that person's own credentials. Here not: a service-account
-    agent runs as its creator, bounded by the person asking."""
-    return False
-
-
 async def verify_loop_caller(user: dict[str, object]) -> None:
     """What an agent-loop route verifies of the person asking before the loop runs, for a driver that calls the
     route handler or the loop below the route (``tests/contracts/golden_support.py``). Here nothing."""
