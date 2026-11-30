@@ -555,9 +555,10 @@ class RecordSpool(RunDirs):
                 continue
         return total
 
-    def _publish_grant(self) -> None:
+    def _publish_grant(self, *, strict: bool = False) -> None:
         """Write this run's outstanding grant for the other runs' admission checks. Atomic (a reader never sees half a
-        number). Call with the budget lock held."""
+        number). Call with the budget lock held. *strict* (a grant that grows) raises the ``OSError``; a grant that
+        shrinks only warns, since the file it leaves overstates, which keeps the others' checks safe."""
         outstanding = max(0, self._reserved - self._written)
         self._written_since_grant = 0
         tmp = os.path.join(self.dir, GRANT + ".tmp")
@@ -566,6 +567,10 @@ class RecordSpool(RunDirs):
                 f.write(str(outstanding))
             os.replace(tmp, os.path.join(self.dir, GRANT))
         except OSError as e:
+            if strict:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
             if not self._grant_warned:
                 self._grant_warned = True
                 logger.warning("the indexing spool could not write its grant file (errno %s)", e.errno)
@@ -578,13 +583,25 @@ class RecordSpool(RunDirs):
             if self._reserved + nbytes > self.budget:
                 raise SpoolBudgetFull("the spool budget is spent")
             with self._admission():
+                # The others' grants are read before the free space, never after: a writer shrinks its grant only once
+                # its bytes are on the volume, so any interleaving counts a write twice (refused early, safe) or once,
+                # never neither.
+                others = self._others_outstanding()
                 free = _free_bytes(self.root)
                 # What is granted but not yet written is still to come out of the free space; what is written already has.
-                promised = max(0, self._reserved - self._written) + self._others_outstanding()
+                promised = max(0, self._reserved - self._written) + others
                 if free is not None and free - promised - nbytes < FREE_RESERVE_BYTES:
                     raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
                 self._reserved += nbytes
-                self._publish_grant()
+                try:
+                    # A grant the other runs cannot see is room they could grant again: an increase that cannot be
+                    # published is not granted.
+                    self._publish_grant(strict=True)
+                except OSError as e:
+                    self._reserved -= nbytes
+                    if getattr(e, "errno", None) in DISK_FULL:
+                        raise SpoolFull("the spool volume has no room for its grant file") from e
+                    raise SpoolUnavailable(f"the spool could not publish its grant (errno {e.errno})") from e
 
     def _give_back(self, nbytes: int, written: int = 0) -> None:
         with self._budget_lock:

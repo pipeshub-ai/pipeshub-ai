@@ -627,3 +627,58 @@ async def test_a_first_open_refused_for_room_still_starts_the_sweeper(root) -> N
         sp.set_record_spool(None)
         spool.close()
         sp.reset_counters()
+
+
+def test_a_write_that_lands_between_the_two_reads_is_never_missed(root, monkeypatch) -> None:
+    """Another run writes W bytes and shrinks its grant by W while this one admits. The others' grants are read
+    before the free space, so the write is counted twice (refused, safe) or once, never neither.
+    Kills: sampling the free space first (the grant is read after it shrank, the free space before it fell)."""
+    monkeypatch.setattr(sp, "FREE_RESERVE_BYTES", 100)
+    spool = sp.RecordSpool(root, budget_bytes=10_000)
+    state = {"free": 1000, "other_grant": 500, "landed": False}
+
+    def land_the_write() -> None:
+        if not state["landed"]:      # the other run's 400 bytes reach the volume, then its grant shrinks
+            state["landed"] = True
+            state["free"] -= 400
+            state["other_grant"] -= 400
+
+    def free_bytes(_r: str) -> int:
+        value = state["free"]
+        land_the_write()
+        return value
+
+    def others() -> int:
+        value = state["other_grant"]
+        land_the_write()
+        return value
+
+    monkeypatch.setattr(sp, "_free_bytes", free_bytes)
+    monkeypatch.setattr(spool, "_others_outstanding", others)
+    # True room after the write: 600 free - 100 grant left - 100 reserve = 400; a 450 request must be refused.
+    with pytest.raises(sp.SpoolBudgetFull):
+        spool.reserve(450)
+    assert spool.reserved_bytes == 0
+    spool.close()
+
+
+@pytest.mark.parametrize(("code", "expected"), [(errno.EACCES, sp.SpoolUnavailable), (errno.ENOSPC, sp.SpoolFull)])
+def test_a_grant_that_cannot_be_published_is_not_granted(root, monkeypatch, code, expected) -> None:
+    """The other runs see this run's room only through its grant file: an increase that cannot be written would let
+    them grant the same space. Kills: logging the failure and keeping the reservation."""
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    real_replace = os.replace
+
+    def failing_replace(src: str, dst: str) -> None:
+        if dst.endswith(sp.GRANT):
+            raise OSError(code, os.strerror(code))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", failing_replace)
+    with pytest.raises(expected):
+        spool.reserve(1024)
+    assert spool.reserved_bytes == 0
+    monkeypatch.setattr(sp.os, "replace", real_replace)
+    spool.reserve(1024)              # published again, granted again
+    assert spool.reserved_bytes == 1024
+    spool.close()
