@@ -412,6 +412,13 @@ echo "== install variants: deploy type and graph database choices =="
 SMOKE="$SCRIPT_DIR/published_hub_smoke.sh"
 if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else fail "published_hub_smoke.sh parses"; fi
 
+# The smoke stands in for the root install.sh, which downloads each ./seccomp/ file the compose file names; a smoke that did not copy
+# them failed every run with "opening seccomp profile ... no such file".
+if grep -q "grep -oE 'seccomp=" "$SMOKE" && grep -q 'cp "\$COMPOSE_DIR/\$sidecar"' "$SMOKE"; then pass "published_hub_smoke.sh copies the files the compose file names beside it"; else fail "published_hub_smoke.sh copies the files the compose file names beside it"; fi
+missing=0
+while IFS= read -r f; do [[ -f "$COMPOSE_DIR/$f" ]] || missing=1; done < <(grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_DIR/docker-compose.yml" | sed 's|^seccomp=\./||' | sort -u)
+if [[ "$missing" == 0 ]]; then pass "every seccomp file the compose file names is in the repository"; else fail "every seccomp file the compose file names is in the repository"; fi
+
 out="$(PIPESHUB_DEPLOY_TYPE=medium bash "$SMOKE" 2>&1)"
 check "first-run smoke rejects an unknown deploy type" "$out" "must be slim, full or eval"
 

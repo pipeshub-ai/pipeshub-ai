@@ -154,6 +154,14 @@ trap cleanup EXIT
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
 chmod +x "$WORK/install.sh"
+# Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile): the root
+# install.sh downloads the ones the compose file names, so this run, which stands in for it, copies them too.
+while IFS= read -r sidecar; do
+  [[ -n "$sidecar" ]] || continue
+  [[ -f "$COMPOSE_DIR/$sidecar" ]] || die "docker-compose.yml names $sidecar, which is not beside it"
+  mkdir -p "$WORK/$(dirname "$sidecar")"
+  cp "$COMPOSE_DIR/$sidecar" "$WORK/$sidecar"
+done < <(grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$COMPOSE_FILE_SRC" | sed 's|^seccomp=\./||' | sort -u)
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
 echo "${LOG_PREFIX}: workdir=${WORK}"
