@@ -7940,7 +7940,7 @@
       },
       "notInstalledHow": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. No es un ajuste: quien administra tu servidor de PipesHub lo instala con {{command}} y después se puede elegir aquí.",
       "notInstalledClaudeCode": "{{engine}} no está instalado en este servidor, así que aún no se puede elegir. Necesita Claude Code {{version}}, compilado a partir de tu propio binario de claude: consulta {{command}}.",
-      "runsOffAdmin": "Los motores de código están desactivados en este servidor. Define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
+      "runsOffAdmin": "Los motores de código están desactivados en este servidor. En Docker Compose, ejecuta ./install.sh --enable-engines. Si no, define HARNESS_ENGINE_RUNS=true (.env) y reinicia.",
       "runsOffMember": "Los motores de código aún no están configurados en este servidor. Consulta a tu administrador.",
       "isolation": {
         "required": "Los motores de código necesitan el entorno de sandbox gVisor en este servidor —",
@@ -8379,6 +8379,7 @@
   },
   "memoryChip": {
     "saved": "Guardado en tus recuerdos",
+    "waiting": "Pendiente de tu revisión",
     "review": "Revisar"
   },
   "activityPanel": {

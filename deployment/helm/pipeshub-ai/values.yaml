@@ -1209,6 +1209,36 @@ celery:
 # strategy would not resolve. Use the embedding-rebuild procedure instead.
 vectorDb:
   collectionStrategy: single
+  # Storage layout, traffic and self-correction, passed to the app and parsing pods under the
+  # environment name on the right. Empty leaves the variable unset, so the code's default applies;
+  # the values each takes are in docs/deployment/qdrant-search-tuning.md (layout, oversampling),
+  # docs/deployment/vector-storage-autotune.md (autotune) and docs/indexing-service.md (lanes).
+  # A layout setting applies to collections created after it is set, and makes the layout the
+  # operator's: the autotuner then only reports.
+  storagePreset: ""        # VECTOR_STORAGE_PRESET: default, balanced, low_memory
+  quantization: ""         # VECTOR_QUANTIZATION: none, scalar, product, binary, turbo
+  binaryEncoding: ""       # VECTOR_BINARY_ENCODING
+  binaryQueryEncoding: ""  # VECTOR_BINARY_QUERY_ENCODING
+  turboBits: ""            # VECTOR_TURBO_BITS
+  memory:                  # VECTOR_MEMORY_<STRUCTURE>: pinned, cached, cold (Qdrant 1.19+)
+    originals: ""
+    quantized: ""
+    hnsw: ""
+    payload: ""
+    payloadIndexes: ""
+    sparseIndex: ""
+  autotune:
+    mode: ""               # VECTOR_STORAGE_AUTOTUNE: auto (code default), plan, off
+    allowLossy: ""         # VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY
+    minIntervalSeconds: "" # VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S
+  # VECTOR_STORAGE_RECONCILE_ENABLED: "true" moves existing collections toward the layout above, one rebuild of
+  # every segment per change; off by default (docs/deployment/upgrading-vector-storage.md, "Going back").
+  reconcileEnabled: ""
+  memoryCheckIntervalSeconds: ""  # VECTOR_DB_MEMORY_CHECK_INTERVAL_S
+  indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
+  searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
+  slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  qdrantOversampling: ""   # QDRANT_OVERSAMPLING
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
@@ -1309,6 +1339,11 @@ qdrant:
   storageGuard:
     unmarkedVersion: ""
     checkRunningImage: true
+  # The readiness probe runs the storage guard's --record-opened. On Qdrant 1.16 it also scans the volume for RocksDB
+  # data until it has recorded the move off it; a probe killed by its timeout before the scan ends never becomes ready,
+  # so the timeout covers the scan of a large volume. Once recorded, the probe reads its records only.
+  readinessProbe:
+    timeoutSeconds: 30
   # io_uring for Qdrant's on-disk reads (Qdrant 1.19+). The container runtime's default seccomp profile
   # usually refuses the io_uring syscalls, and Qdrant then reads through mmap without saying so. Name a
   # Localhost seccomp profile that allows them, for example qdrant-io-uring.json after copying this chart's

@@ -14,8 +14,6 @@ Requires: docker compose -f deployment/docker-compose/integration/docker-compose
 Run: pytest tests/integration/vector_db/test_container_filter_integration.py -m integration --timeout=120
 """
 
-import asyncio
-
 import pytest
 
 from app.services.vector_db.models import HybridSearchRequest, VectorPoint
@@ -77,6 +75,10 @@ class _ContainerFilterTests:
 
     async def _upsert(self, vector_service, col, points) -> None:
         await vector_service.upsert_points(col, points, **self.upsert_kwargs)
+
+    async def _searchable_after_membership_sync(self, vector_service, col, found) -> set[str]:
+        """What the search finds once the membership sync's payload write is visible. A store that indexes synchronously needs no wait."""
+        return await found()
 
     async def _seeded(self, vector_service, col):
         await vector_service.create_collection(col, make_collection_config())
@@ -156,11 +158,7 @@ class _ContainerFilterTests:
             async def found() -> set[str]:
                 return await self._search(vector_service, col, flt) or set()
 
-            for _ in range(30):
-                seen = await found()
-                if seen:
-                    break
-                await asyncio.sleep(1)
+            seen = await self._searchable_after_membership_sync(vector_service, col, found)
             assert seen == {"listed"}
         finally:
             org_context.pop(token)
@@ -237,6 +235,12 @@ class TestOpenSearchContainerFilter(_ContainerFilterTests):
     # The index is created with refresh_interval=30s, so a write is not
     # searchable on return unless the caller asks for it.
     upsert_kwargs = {"refresh": True}
+
+    async def _searchable_after_membership_sync(self, vector_service, col, found) -> set[str]:
+        # The membership sync's payload write is searchable on the index's next refresh, which is 30 s away (``refresh_interval``): waiting for
+        # it raced a 30 s poll. The test refreshes the index itself, so the write is visible when it looks.
+        await vector_service.client.indices.refresh(index=col)
+        return await found()
 
     @pytest.fixture
     async def vector_service(self, opensearch_service):

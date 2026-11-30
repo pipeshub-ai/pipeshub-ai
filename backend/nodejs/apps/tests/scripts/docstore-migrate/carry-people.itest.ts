@@ -162,6 +162,10 @@ function seed(): Record<string, Doc[]> {
         supersededBy: null,
       },
     ],
+    agentMemoryTombstones: [
+      // ADR-MEM-03 D4: what a person deleted from their memories, without its words.
+      { _id: `${ORG}:${'a'.repeat(64)}`, orgId: ORG, tombstoneId: 'a'.repeat(64), ownerId: U1, scope: 'session', sessionId: S1, buriedAt: 1_700_000_004_200 },
+    ],
     agentSchedules: [
       {
         _id: 'sch-1',
@@ -312,9 +316,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await stack?.stop();
     });
 
-    it('the three groups are built-in carriers and carry the 15 collections', () => {
+    it('the three groups are built-in carriers and carry the 16 collections', () => {
       for (const c of MINE) expect(CARRIERS).to.include(c);
-      expect(MINE.flatMap((c) => c.collections)).to.have.length(15);
+      expect(MINE.flatMap((c) => c.collections)).to.have.length(16);
     });
 
     it('copies every group and the verify finds every document in place, the absent values read as listed transforms', async () => {
@@ -324,6 +328,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         'ledgers:agentHarnessBudgetReservations': 2,
         'peoples-data:agentEngineSignIns': 2,
         'peoples-data:agentHarnessInboxPreferences': 2,
+        'peoples-data:agentMemoryTombstones': 1,
         'erasure:agentPrincipalErasures': 0,
         'erasure:agentErasureBackfillPlans': 1,
         'erasure:agentErasureBackfillMarkers': 1,
@@ -352,12 +357,15 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         { key: `seen:${ORG}:sch-1:nonce-1`, e: '1700000906000' },
       ]);
       expect(await sql("SELECT id, doc->>'_id' AS doc_id FROM harness.schedules")).to.deep.equal([{ id: 'sch-1', doc_id: 'sch-1' }]);
+      expect(await sql('SELECT tombstone_id, owner_id, scope, session_id, buried_at::text AS b FROM harness.memory_tombstones')).to.deep.equal([
+        { tombstone_id: 'a'.repeat(64), owner_id: U1, scope: 'session', session_id: S1, b: '1700000004200' },
+      ]);
       expect(await sql('SELECT org_id, doc FROM harness.erasure_backfill_markers')).to.deep.equal([
         { org_id: ORG2, doc: { orgId: ORG2, digest: DIGEST, operator: 'ops@x.test', completedAt: 1_700_000_013_000, erased: 2, withdrawn: 0, skipped: 1 } },
       ]);
-      // the key map: tables that do not keep the id (accounts 2, reservations 2, sign-ins 2, memories 2, Inbox 2, notices 1,
-      // session and agent erasures 2, backfill items 1, markers 1)
-      expect((await sql<{ n: string }>('SELECT count(*)::text AS n FROM platform.docstore_keymap'))[0]?.n).to.equal('15');
+      // the key map: tables that do not keep the id (accounts 2, reservations 2, sign-ins 2, memories 2, tombstones 1, Inbox 2,
+      // notices 1, session and agent erasures 2, backfill items 1, markers 1)
+      expect((await sql<{ n: string }>('SELECT count(*)::text AS n FROM platform.docstore_keymap'))[0]?.n).to.equal('16');
     });
 
     it("the harness's PostgreSQL stores read what was carried as the MongoDB stores would", async () => {

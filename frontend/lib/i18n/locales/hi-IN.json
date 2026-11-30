@@ -7842,7 +7842,7 @@
       },
       "notInstalledHow": "{{engine}} इस सर्वर पर इंस्टॉल नहीं है, इसलिए इसे अभी चुना नहीं जा सकता। यह कोई सेटिंग नहीं है: आपका PipesHub सर्वर चलाने वाला व्यक्ति इसे {{command}} से इंस्टॉल करता है, फिर इसे यहाँ चुना जा सकता है।",
       "notInstalledClaudeCode": "{{engine}} इस सर्वर पर इंस्टॉल नहीं है, इसलिए इसे अभी चुना नहीं जा सकता। इसके लिए Claude Code {{version}} चाहिए, जो आपकी अपनी claude बाइनरी से बना हो — देखें {{command}}।",
-      "runsOffAdmin": "इस सर्वर पर कोडिंग इंजन बंद हैं। HARNESS_ENGINE_RUNS=true सेट करें (.env) और रीस्टार्ट करें।",
+      "runsOffAdmin": "इस सर्वर पर कोडिंग इंजन बंद हैं। Docker Compose पर ./install.sh --enable-engines चलाएँ। अन्यथा HARNESS_ENGINE_RUNS=true सेट करें (.env) और रीस्टार्ट करें।",
       "runsOffMember": "इस सर्वर पर कोडिंग इंजन अभी सेट अप नहीं हैं। अपने एडमिन से पूछें।",
       "isolation": {
         "required": "कोडिंग इंजन को इस सर्वर पर gVisor सैंडबॉक्स रनटाइम चाहिए —",
@@ -8280,6 +8280,7 @@
   },
   "memoryChip": {
     "saved": "आपकी यादों में सहेजा गया",
+    "waiting": "आपकी समीक्षा की प्रतीक्षा में",
     "review": "समीक्षा करें"
   },
   "activityPanel": {

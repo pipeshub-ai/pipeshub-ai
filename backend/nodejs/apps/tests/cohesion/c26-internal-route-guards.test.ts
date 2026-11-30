@@ -62,6 +62,8 @@ const routes = (): Array<{
  */
 const ROUTE_ROLES: Record<string, readonly HarnessCredentialRole[]> = {
   'GET /metrics': ['scrape'],
+  // ENGINE-SETUP: the operator's engine-readiness CLI, which reads the worker credential inside the app container.
+  'GET /engine-readiness': ['worker'],
   'POST /runs/:runId/gateway-token': ['egress-proxy'],
   'GET /control-plane/orgs/:orgId/live': ['worker'],
   'GET /runs/:runId/audit': ['worker'],
@@ -140,6 +142,8 @@ describe('C-26: every agent-harness internal route declares its guard', () => {
     expect(worker).to.deep.equal(
       [
         'GET /control-plane/orgs/:orgId/live',
+        // ENGINE-SETUP: the operator's engine-readiness CLI, inside the app container.
+        'GET /engine-readiness',
         // C9.04: the deployment's scraper reads the internal-only services' metrics (R11-MX-6).
         'GET /metrics',
         'GET /runs/:runId/audit',
