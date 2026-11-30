@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.utils import db_query_log, graph_call_metrics
+
 if TYPE_CHECKING:
     from collections.abc import Coroutine
 
@@ -41,10 +43,12 @@ async def run_on_loop(
     if not loop.is_running():
         _close(coro)
         raise RuntimeError("The event loop that owns this client is not running")
+    handed = _naming_its_caller(coro)
     try:
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        future = asyncio.run_coroutine_threadsafe(handed, loop)
     except BaseException:
         _close(coro)
+        _close(handed)
         raise
     wrapped = asyncio.wrap_future(future)
     try:
@@ -60,6 +64,26 @@ async def run_on_loop(
     except BaseException:
         wrapped.add_done_callback(_consume_orphaned_result)
         raise
+
+
+# Modules between a caller and the coroutine it hands over: not the code a database record or a graph metric names.
+_BRIDGE_SKIP = (__name__, "app.services.messaging.consumer_concurrency")
+
+
+def _naming_its_caller(coro: Coroutine[Any, Any, T]) -> Coroutine[Any, Any, T]:
+    """``coro`` run in the owning loop's task, where the caller's frames are out of reach: carry the caller's frame along, found
+    now while its stack is live, so a graph call made there is named after the method that asked for it (and not left anonymous)."""
+    if not graph_call_metrics.metrics_enabled():
+        return coro
+    origin = db_query_log.caller_origin(_BRIDGE_SKIP)
+    if origin is None:
+        return coro
+
+    async def run() -> T:
+        db_query_log.CALLER_FRAME.set(origin)
+        return await coro
+
+    return run()
 
 
 def _close(coro: object) -> None:

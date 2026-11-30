@@ -2157,6 +2157,26 @@ class TestIndexingHealthCheck:
         assert body["status"] == "healthy"
         assert body["timestamp"] == 1234567890
 
+    async def test_health_check_reports_graph_call_aggregates(self):
+        """``graph_calls``: per statement count, percentiles and the server/pool/client split."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils import graph_call_metrics
+
+        graph_call_metrics.reset()
+        with graph_call_metrics.graph_call("neo4j", "probe", name="health_probe") as call:
+            call.note_server(3.0, 1.0)
+        try:
+            with patch("app.indexing_main.get_epoch_timestamp_in_ms", return_value=1234567890):
+                result = await health_check(_make_health_request())
+        finally:
+            graph_call_metrics.reset()
+
+        (row,) = json.loads(result.body)["graph_calls"]["statements"]
+        assert row["statement"].endswith("#health_probe") and row["server_ms"] == 3.0 and row["pool_ms"] == 1.0
+        assert {"p50_ms", "p95_ms", "p99_ms", "client_ms", "count"} <= set(row)
+
     async def test_health_check_includes_governor_stats(self):
         """When a governor is present on app.state, its stats are surfaced
         (see Phase 1/6 of the adaptive-concurrency plan)."""
@@ -2277,6 +2297,7 @@ class TestIndexingHealthCheck:
         assert all(isinstance(v, (int, float)) for v in body.pop("indexing_llm").values())
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
+        assert set(body.pop("graph_calls")) >= {"enabled", "calls", "statements", "background"}
         assert body == {
             "status": "healthy",
             "timestamp": 1234567890,

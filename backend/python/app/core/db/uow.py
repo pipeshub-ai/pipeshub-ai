@@ -49,7 +49,7 @@ from app.core.db.errors import (
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
 from app.telemetry.backend import METRICS_BACKEND
-from app.utils import db_query_log, error_class
+from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -178,7 +178,9 @@ class Tx:
         site = _site(sql)
         t0 = time.perf_counter()
         try:
-            result = await getattr(self._con, op)(sql, *args)
+            with graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args) as call:
+                result = await getattr(self._con, op)(sql, *args)
+                call.set_rows(result)
         except BaseException as e:  # a cancelled statement also aborts the transaction; it is no failed query and writes nothing
             self.failed = True
             if isinstance(e, Exception):

@@ -33,7 +33,7 @@ from app.services.graph_db.common.utils import (
     new_incarnation_id,
     record_incarnation_write,
 )
-from app.utils import error_class
+from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -145,7 +145,9 @@ def describe_arango_error(error: Exception) -> tuple[int | None, str, dict[str, 
 
 
 def _logged(op: str):  # noqa: ANN202
-    return query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    logged = query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    timed = graph_call_metrics.measured("arango", op, skip=_SKIP)
+    return lambda method: logged(timed(method))
 
 
 
@@ -593,6 +595,8 @@ class ArangoHTTPClient:
 
     # ==================== Document Operations ====================
 
+    # Its failures are answered here (None), not raised, so a failed lookup is a sample without an error class.
+    @graph_call_metrics.measured("arango", "get_document", skip=_SKIP)
     async def get_document(
         self,
         collection: str,
@@ -886,6 +890,7 @@ class ArangoHTTPClient:
             result = await resp.json()
             self._check_response_for_errors(result, "Query execution")
             results = result.get("result", [])
+            self._note_cursor_time(result)
 
             # Handle cursor for large result sets
             while result.get("hasMore"):
@@ -900,9 +905,20 @@ class ArangoHTTPClient:
                     result = await cursor_resp.json()
                     self._check_response_for_errors(result, "Cursor fetch")
                     results.extend(result.get("result", []))
+                    self._note_cursor_time(result)
 
             return results
 
+
+    @staticmethod
+    def _note_cursor_time(body: dict) -> None:
+        """The server's own time for a cursor page (``extra.stats.executionTime``, seconds), for the call being measured."""
+        call = graph_call_metrics.current_call()
+        if call is None:
+            return
+        seconds = ((body.get("extra") or {}).get("stats") or {}).get("executionTime")
+        if isinstance(seconds, (int, float)):
+            call.note_server(float(seconds) * 1000.0)
 
     # ==================== Batch Operations ====================
 

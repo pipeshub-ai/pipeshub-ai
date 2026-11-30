@@ -47,6 +47,11 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/app/utils/indexing_timing.py'
+      - 'backend/python/app/utils/loop_bridge.py'
+      - 'backend/python/app/utils/db_query_log.py'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.

@@ -27,6 +27,10 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/tests/support/graph_call_overhead.py'
       - 'backend/python/app/agents/agent_loop/skills/**'
       - 'backend/python/app/agent_loop_lib/modules/providers/skills/**'
       - 'backend/python/app/api/routes/skills.py'

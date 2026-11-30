@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.messaging.error_classifier import is_record_deleted, is_source_refusal
+from app.utils import graph_call_metrics
 from app.utils.error_class import (
     OUR_BUGS,
     classify_error,
@@ -131,7 +132,7 @@ class RecordTimeline:
     can exceed the record's wall time — it is busy time, not elapsed time.
     """
 
-    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "_marks", "_stages")
+    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token")
 
     def __init__(
         self,
@@ -147,6 +148,9 @@ class RecordTimeline:
         self.started = time.perf_counter() if started is None else started
         self.facts: dict[str, object] = {}
         self.ended = False
+        # The graph calls this record's job makes (and the tasks it spawns): bound by begin_record, reported on index.end.
+        self.graph = graph_call_metrics.RecordGraphCounters(record_id)
+        self._graph_token: Token | None = None
         self._marks: dict[str, float] = {}
         self._stages: dict[str, _StageStat] = {}
 
@@ -159,6 +163,8 @@ class RecordTimeline:
             if first_wins in self.facts:
                 facts.pop(first_wins, None)
         self.facts.update((key, value) for key, value in facts.items() if value is not None)
+        if facts.get("record_id") is not None:
+            self.graph.record_id = str(facts["record_id"])  # a stage job's record, or PostgreSQL's once parsed
         return True
 
     def mark(self, name: str, at: float | None = None) -> None:
@@ -263,6 +269,8 @@ def begin_record(
 ) -> tuple[RecordTimeline, Token]:
     """Open a timeline and make it current for this task and the tasks it spawns."""
     timeline = RecordTimeline(record_id, event_type, tier, started=started)
+    if graph_call_metrics.metrics_enabled():
+        timeline._graph_token = graph_call_metrics.bind_counters(timeline.graph)
     return timeline, _current.set(timeline)
 
 
@@ -282,6 +290,9 @@ def end_record(
         # it; the value is dropped with that context anyway.
         with contextlib.suppress(ValueError):
             _current.reset(token)
+    if timeline._graph_token is not None:
+        graph_call_metrics.unbind_counters(timeline._graph_token)
+        timeline._graph_token = None
     try:
         _write_end(timeline, outcome, logger or _logger)
     except Exception:
@@ -318,6 +329,7 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
         "tier": timeline.tier,
         "duration_ms": round((time.perf_counter() - timeline.started) * 1000),
         **timeline.timing_fields(),
+        **timeline.graph.as_fields(),
         "cause_type": innermost_type(exc) if exc is not None and has_chain(exc) else None,
         "code": code if isinstance(code := getattr(exc, "code", None), str) else None,
         **facts,  # noted facts win, record_id and event_type included (a stage job's record)
