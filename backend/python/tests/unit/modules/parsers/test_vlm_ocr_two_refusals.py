@@ -27,7 +27,7 @@ def _strategy(plan: list) -> VLMOCRStrategy:
     async def preload(_numbers):  # noqa: ANN202
         return None
 
-    async def process_page(page, number):  # noqa: ANN202, ANN001
+    async def process_page(page, number):  # noqa: ANN202
         delay, out = plan[number - 1]
         if delay is None:
             pass  # same tick, no sleep

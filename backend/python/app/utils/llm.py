@@ -256,7 +256,7 @@ async def build_embeddings(
     return await asyncio.to_thread(get_embedding_model, config["provider"], config, None, sdk_retries=sdk_retries)
 
 
-async def build_multimodal_embeddings(config_service: ConfigurationService, provider_config: Any) -> Any:  # noqa: ANN401 - MultimodalProviderConfig and its provider
+async def build_multimodal_embeddings(config_service: ConfigurationService, provider_config: Any) -> Any:
     """The image-embedding provider for ``provider_config``, built only inside the org's region pin."""
     from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
 
@@ -275,7 +275,7 @@ async def build_multimodal_embeddings(config_service: ConfigurationService, prov
     return MultimodalEmbeddingFactory.create(provider_config)
 
 
-async def build_image_generation_model(config_service: ConfigurationService, provider: str, config: dict[str, Any]) -> Any:  # noqa: ANN401 - an ImageGenerationAdapter
+async def build_image_generation_model(config_service: ConfigurationService, provider: str, config: dict[str, Any]) -> Any:
     """The image-generation adapter for ``config``, built only inside the org's region pin (MG-15), and handed
     through the run's scope inside a harness run: metered per image, admitted, classification-checked (WP-55)."""
     from app.utils.aimodels import (

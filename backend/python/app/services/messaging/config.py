@@ -141,7 +141,7 @@ class MessagingEnvConfig:
             return MessageBrokerType(raw)
         except ValueError:
             valid = ", ".join(f"'{m.value}'" for m in MessageBrokerType)
-            raise ValueError(  # noqa: B904
+            raise ValueError(
                 f"Unsupported MESSAGE_BROKER type: {raw}. Must be one of {valid}."
             )
 

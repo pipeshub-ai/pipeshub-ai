@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.modules.transformers import vectorstore as vs
-from tests.unit.modules.transformers.test_vectorstore_embed_setup import _models, world  # noqa: F401
+from tests.unit.modules.transformers.test_vectorstore_embed_setup import _models
 
 
 @pytest.mark.asyncio
-async def test_a_failed_replacement_stays_dirty_and_is_retried(world) -> None:  # noqa: F811
+async def test_a_failed_replacement_stays_dirty_and_is_retried(world) -> None:
     vector_store, config, store, state, builds, key = world
     await vector_store.get_embedding_model_instance()
     config_hash_of_old = vector_store._embedding_config_hash
@@ -19,7 +19,7 @@ async def test_a_failed_replacement_stays_dirty_and_is_retried(world) -> None:  
     config._invalidation_callback(key)
     gateway = vs.get_embedding_gateway()
     gateway.probe_dimension = AsyncMock(side_effect=ConnectionError("probe failed"))
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(ConnectionError):
         await vector_store.get_embedding_model_instance()
     attempts = len(builds)
     gateway.probe_dimension = AsyncMock(return_value=2)

@@ -61,8 +61,8 @@ from app.modules.indexing.embed_resume import (
     cleared_fields,
     end_attempt,
     is_first_index_vrid,
-    marker_of,
     mark_fresh_vrid,
+    marker_of,
     may_resume,
 )
 from app.modules.indexing.page_limit import (
@@ -185,7 +185,7 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
 
 
-def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
+def _is_meaningful_block_data(data: Any) -> bool:
     """Whether a block's ``data`` holds something to compare: a blank Notion line has ``""``."""
     if isinstance(data, str):
         return bool(data.strip())
@@ -1525,14 +1525,14 @@ class EventProcessor:
         doc: dict[str, Any],
         record_id: str,
         org_id: str | None,
-        file_content: Any,  # noqa: ANN401 - the event's content: bytes for a file, text for some record types
+        file_content: Any,
         content_rev: str | None,
         record_type: str | None,
         mime_type: str | None,
         event_data: dict[str, Any],
-        dispatch: Any,  # noqa: ANN401 - the file dispatch (route) of the event, None when it has none
+        dispatch: Any,
         store_only: bool,
-        embed_marker: Any,  # noqa: ANN401 - the embed-resume marker of the run, if any
+        embed_marker: Any,
     ) -> PageLimitGate:
         """The page limit of one event, the only place the event handler applies it (the first of two checks).
 

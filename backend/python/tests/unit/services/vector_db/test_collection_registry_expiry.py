@@ -57,18 +57,23 @@ async def test_a_cold_cache_with_many_callers_reads_the_collection_once() -> Non
 
 @pytest.mark.asyncio
 async def test_expiry_with_many_callers_refreshes_once_and_nobody_waits_for_it() -> None:
-    registry, vdb = _registry(delay=0.5)
+    registry, vdb = _registry(delay=0.0)
     ctx = RecordContext(org_id="org-1")
     await registry.ensure_collection(ctx, 768)
     vdb.get_collection_info.reset_mock()
+    gate = asyncio.Event()
+
+    async def held(name: str) -> VectorCollectionInfo:
+        await gate.wait()  # the refresh does not finish until the callers have
+        return VectorCollectionInfo(name=name, exists=True, dense_dimension=768)
+
+    vdb.get_collection_info = AsyncMock(side_effect=held)
     _expire(registry)
 
-    started = asyncio.get_running_loop().time()
-    names = await asyncio.gather(*[registry.ensure_collection(ctx, 768) for _ in range(CALLERS)])
-    waited = asyncio.get_running_loop().time() - started
+    names = await asyncio.wait_for(asyncio.gather(*[registry.ensure_collection(ctx, 768) for _ in range(CALLERS)]), timeout=30)
 
-    assert set(names) == {"records"}
-    assert waited < 0.25, "callers must go on with the entry they have while one of them refreshes it"
+    assert set(names) == {"records"}  # every caller answered while the refresh was still held open
+    gate.set()
     await registry.drain_refreshes()
     assert vdb.get_collection_info.await_count == 1
 

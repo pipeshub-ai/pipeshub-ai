@@ -145,7 +145,10 @@ from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.messaging.kafka.handlers.entity import BaseEventService
 from app.services.messaging.precision_check import active_verdict
 from app.services.messaging.precision_flip import PrecisionFlip, precision_flip_in
-from app.services.messaging.provider_rate_limit import ProviderRateLimitRequeue, ProviderRefusalRequeue
+from app.services.messaging.provider_rate_limit import (
+    ProviderRateLimitRequeue,
+    ProviderRefusalRequeue,
+)
 from app.services.messaging.spool_requeue import SpoolFullRequeue
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache import repurge_window
@@ -3551,7 +3554,7 @@ class RecordEventHandler(BaseEventService):
                         if last_exception is not None:
                             # Not "from": that would replace the error's own cause, which the consumer reads
                             # to classify it (a killed parse worker's retry). The status failure stays its context.
-                            raise last_exception  # noqa: B904 - the status failure is its context on purpose
+                            raise last_exception
                         raise
                     # Terminal only when the status write landed: a write that did not leaves the record to stale recovery, which
                     # needs the request (it sends the record as that refresh).
@@ -3615,7 +3618,7 @@ class RecordEventHandler(BaseEventService):
                         # re-raised original error would replace with the ordinary retry.
                         if not handed_back:
                             if last_exception is not None:
-                                raise last_exception  # noqa: B904 - see above: the status failure is its context, not its cause
+                                raise last_exception
                             raise RuntimeError(
                                 f"Failed to clear transient IN_PROGRESS status for {record_id}"
                             ) from revert_exc

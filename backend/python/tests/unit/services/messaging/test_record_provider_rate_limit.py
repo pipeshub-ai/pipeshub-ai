@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -397,7 +396,7 @@ async def test_the_limit_check_takes_no_draw_of_its_own(monkeypatch: pytest.Monk
     draws = iter([290.0, 310.0])
     calls: list[int] = []
 
-    def draw(*_: Any, **__: Any) -> float:  # noqa: ANN401
+    def draw(*_: object, **__: object) -> float:
         calls.append(1)
         return next(draws)
 

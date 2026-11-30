@@ -7,9 +7,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
 from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
 from app.services.llm_gateway.gateway import ProviderUnavailableError
-from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
 
 
 def _strategy(outcomes: list) -> VLMOCRStrategy:
@@ -24,7 +24,7 @@ def _strategy(outcomes: list) -> VLMOCRStrategy:
     async def preload(_numbers):  # noqa: ANN202
         return None
 
-    async def process_page(page, number):  # noqa: ANN202, ANN001
+    async def process_page(page, number):  # noqa: ANN202
         await asyncio.sleep(0.01 * number)
         out = outcomes[number - 1]
         if isinstance(out, BaseException):
@@ -73,7 +73,7 @@ async def test_a_page_whose_truncated_answer_is_retried_into_a_refusal_counts_as
     strat = _strategy(["ok"])
     strat.MAX_RETRY_ATTEMPTS = 2
 
-    async def process_page(page, number):  # noqa: ANN202, ANN001
+    async def process_page(page, number):  # noqa: ANN202
         calls["n"] += 1
         if calls["n"] == 1:
             raise VlmOutputTruncated("cut off")  # a paid answer came back

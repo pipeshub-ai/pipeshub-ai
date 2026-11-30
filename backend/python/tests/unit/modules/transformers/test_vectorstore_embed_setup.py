@@ -31,14 +31,14 @@ class _Embedder:
 
 
 @pytest.fixture
-def world():
+def world():  # noqa: ANN201
     from app.config.constants.service import config_node_constants
 
     key = config_node_constants.AI_MODELS.value
     store = AsyncMock()
     state = {"models": _models()}
 
-    async def get_key(k, **_):
+    async def get_key(k, **_):  # noqa: ANN202
         return state["models"] if k == key else None
 
     store.get_key = AsyncMock(side_effect=get_key)
@@ -53,7 +53,7 @@ def world():
     gateway.probe_dimension = AsyncMock(return_value=2)
     builds = []
 
-    async def build(_config_service, cfg, sdk_retries=None):
+    async def build(_config_service, cfg, sdk_retries=None):  # noqa: ANN202
         builds.append(cfg)
         return _Embedder()
 

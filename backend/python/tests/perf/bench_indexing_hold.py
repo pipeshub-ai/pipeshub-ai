@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus  # noqa: E402
+from app.core import org_context  # noqa: E402
 from app.models.blocks import Block, BlocksContainer, BlockType  # noqa: E402
 from app.models.entities import Record, RecordType  # noqa: E402
 from app.modules.transformers import entity_vectorstore as evs  # noqa: E402
@@ -47,7 +48,6 @@ from app.services.vector_db.models import CollectionConfig  # noqa: E402
 from app.services.vector_db.qdrant.config import QdrantConfig  # noqa: E402
 from app.services.vector_db.qdrant.qdrant import QdrantService  # noqa: E402
 from app.services.vector_db.strategies.single import SingleCollectionStrategy  # noqa: E402
-from app.core import org_context  # noqa: E402
 from app.utils import indexing_timing  # noqa: E402
 
 try:
@@ -185,7 +185,7 @@ async def main() -> None:
     cfg.store.get_key = get_key
 
     qdrant = QdrantService(QdrantConfig.from_dict({
-        "host": os.environ.get("QDRANT_HOST", "localhost"), "port": int(os.environ.get("QDRANT_PORT", "26333")),
+        "host": os.environ["QDRANT_HOST"], "port": int(os.environ.get("QDRANT_PORT", "26333")),
         "prefer_grpc": False,
     }))
     await qdrant.connect()
@@ -249,13 +249,12 @@ async def main() -> None:
         async with sem:
             ctx = TransformContext(record=rec.model_copy(deep=True), settings={})
             indexing_timing.begin_record(rec.id, "bench", "light")
-            if not args.reindex and is_first_index_vrid is not None:
-                # The handler's own decision (events.py calls this predicate with these inputs for a new record), not a hand-set mark.
-                if is_first_index_vrid(
-                    minted_here=True, stored_vrid=None, marker={}, resumed=False, store_only=False, rebuild_shared=False,
-                    twin_vrid=None, swap_old_vrid=None, prev_vrid=None, abandoned_vrid=None,
-                ):
-                    mark_fresh_vrid(rec.virtual_record_id)
+            # The handler's own decision (events.py calls this predicate with these inputs for a new record), not a hand-set mark.
+            if not args.reindex and is_first_index_vrid is not None and is_first_index_vrid(
+                minted_here=True, stored_vrid=None, marker={}, resumed=False, store_only=False, rebuild_shared=False,
+                twin_vrid=None, swap_old_vrid=None, prev_vrid=None, abandoned_vrid=None,
+            ):
+                mark_fresh_vrid(rec.virtual_record_id)
             started = time.perf_counter()
             try:
                 with org_context.for_org(ORG, job="bench"):
@@ -281,7 +280,11 @@ async def main() -> None:
             await asyncio.gather(*[one(r) for r in records[1:]])
             for r in records:  # a second index of each record: the record is COMPLETED now and comes back
                 await graph.batch_update_nodes([{"id": r.id, "indexingStatus": ProgressStatus.IN_PROGRESS.value}], RECORDS)
-        holds.clear(); stage_sums.clear(); stage_counts.clear(); counter.clear(); kv_reads["n"] = 0
+        holds.clear()
+        stage_sums.clear()
+        stage_counts.clear()
+        counter.clear()
+        kv_reads["n"] = 0
         task = asyncio.ensure_future(expirer())
         wall = time.perf_counter()
         todo = records if args.reindex else records[1:]

@@ -121,7 +121,7 @@ async def test_a_flip_in_the_entity_sync_cancels_the_prefetched_reads() -> None:
 
     real = orch._start_identity_reads
 
-    def spy(record):  # noqa: ANN001, ANN202
+    def spy(record):  # noqa: ANN202
         reads = real(record)
         seen.append(reads.people)
         return reads

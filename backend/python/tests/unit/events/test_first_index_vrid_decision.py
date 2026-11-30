@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.modules.indexing.embed_resume import current_attempt, end_attempt, is_fresh_vrid
+from app.modules.indexing.embed_resume import (
+    current_attempt,
+    end_attempt,
+    is_fresh_vrid,
+)
 from tests.unit.events.test_events import DedupDecision, _drain
 from tests.unit.events.test_events_resume import CONTENT, REV, VRID, _marker, _setup
 
@@ -27,7 +31,7 @@ def _no_attempt():  # noqa: ANN202
 NO_MARKER = dict.fromkeys(_marker(), None)
 
 
-async def _fresh_after(node: dict[str, Any], *, event_type: str = "newRecord", event_vrid: bool = True, **kw: Any) -> tuple[bool, str | None]:  # noqa: ANN401
+async def _fresh_after(node: dict[str, Any], *, event_type: str = "newRecord", event_vrid: bool = True, **kw: object) -> tuple[bool, str | None]:
     ep, _processor, _gp, event = _setup(node, event_type=event_type, **kw)
     if not event_vrid:
         event["payload"].pop("virtualRecordId", None)

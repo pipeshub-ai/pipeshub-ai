@@ -7,8 +7,11 @@ stack). It is skipped only for a vrid the attempt itself minted; every other ind
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 import pytest
 
@@ -24,7 +27,6 @@ from tests.unit.modules.transformers.test_vectorstore_resume import (
     RECORD,
     VRID,
     Chain,
-    _bound_org,  # noqa: F401  (autouse fixture of the module under reuse)
 )
 
 

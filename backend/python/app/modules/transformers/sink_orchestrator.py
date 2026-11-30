@@ -10,6 +10,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.sources.localKB.push.contract import parse_revision_id
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -533,10 +534,10 @@ class SinkOrchestrator(Transformer):
         if not self.entity_vector_store:
             return None
         group = (
-            asyncio.ensure_future(self.graph_provider.get_record_group_by_id(record.record_group_id))
+            spawn_in_request(self.graph_provider.get_record_group_by_id(record.record_group_id))
             if record.record_group_id else None
         )
-        people = asyncio.ensure_future(self.graph_provider.get_record_people(record.id, record.org_id))
+        people = spawn_in_request(self.graph_provider.get_record_people(record.id, record.org_id))
         return _IdentityReads(group=group, people=people)
 
     @staticmethod

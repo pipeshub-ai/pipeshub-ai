@@ -25,7 +25,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from app.core.org_context import for_org
+from app.core.org_context import for_org, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_manifest import (
@@ -333,7 +333,7 @@ class CollectionRegistry:
         return await self._ensure_collection_checked(ctx, embedding_size)
 
     def _start_flight(self, key: tuple[str, int, str | None, int], ctx: RecordContext, embedding_size: int) -> "asyncio.Future[str]":
-        flight = asyncio.ensure_future(self._ensure_collection_checked(ctx, embedding_size))
+        flight = spawn_in_request(self._ensure_collection_checked(ctx, embedding_size))
         self._flights[key] = flight
 
         def done(finished: "asyncio.Future[str]") -> None:
@@ -355,7 +355,7 @@ class CollectionRegistry:
                 self._existence.forget(key[0])
                 error_class.log_failure(self._logger, "collection.refresh.failed", error, collection=key[0])
 
-        task = asyncio.ensure_future(watch())
+        task = spawn_in_request(watch())
         self._refreshes.add(task)
         task.add_done_callback(self._refreshes.discard)
 
