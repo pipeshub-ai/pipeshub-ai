@@ -213,8 +213,8 @@ export interface OAuthAppRepository {
    * `ownerFormat`, and stores each instance app (the device app too, marked or not) under
    * `dynamicClientOrgId` when that is another org. Any other app this code stored (a metadata
    * client keeps the person who consented) has `ownerFormat` and is left alone, so it is safe to run at every start. Returns how many apps
-   * changed, each counted once. PostgreSQL keeps every row in its org, so there a different org
-   * is refused.
+   * changed, each counted once. PostgreSQL keeps every row in its org, so there an app that would
+   * move to a different org is refused (an error), and with none to move the answer is 0.
    */
   disownInstanceApps(
     orgId: string,

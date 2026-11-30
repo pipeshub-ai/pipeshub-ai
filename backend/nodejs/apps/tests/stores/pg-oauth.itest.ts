@@ -247,6 +247,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           isConfidential: false,
           isDynamic: true,
         });
+        await stack.admin(async (c) => {
+          await c.query('UPDATE oauth.apps SET owner_format = NULL WHERE org_id = $1 AND id = $2', [org, app._id]);
+        });
         const error = await appRepo.disownInstanceApps(org, newId()).catch((e: unknown) => e);
         expect((error as Error).message).to.match(/not supported on PostgreSQL/);
         expect((await appRepo.findByClientId(app.clientId))?.createdBy).to.equal(app.createdBy);
