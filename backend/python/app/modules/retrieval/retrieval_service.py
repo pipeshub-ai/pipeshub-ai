@@ -121,6 +121,10 @@ from app.services.vector_db.search_retry import (
 )
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as CODE_SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
     embedding_config_hash,
@@ -880,6 +884,11 @@ class RetrievalService:
             # Get accessible records
             if not self.graph_provider:
                 raise ValueError("GraphProvider is required for permission checking")
+
+            # Never a mixed answer: until every symbol point of the indexed code files is marked, a code file would be cut to its summary in
+            # some answers and not in others. Nothing is searched.
+            if code_vector_scope == "summary" and not await symbol_units_marked(self.config_service):
+                return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
 
             # `None` reaches here from the prefetch path, which forwards the
             # request's optional `limit` verbatim (chat_modes/setup.py ->
@@ -3314,6 +3323,7 @@ class RetrievalService:
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
+            Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status

@@ -400,3 +400,13 @@ class ScopeFilter:
         if any(len(x) > MAX_SCOPE_IDS for x in sets):                                                     # refuse before paying for the sort
             raise ScopeFilterTooLarge(f"a scope list holds more than {MAX_SCOPE_IDS} ids")
         return tuple(sorted(x) for x in sets)  # type: ignore[return-value]
+
+
+def nested_payload_parts(payload: dict) -> list[tuple[str | None, dict]]:
+    """``payload`` as (path of the object to merge into, what to merge): a dotted key ``a.b.c`` is the key ``c`` of the object at
+    ``a.b``; a plain key is merged at the top (path None). Parts keep the order of the first key of each path."""
+    parts: dict[str | None, dict] = {}
+    for key, value in payload.items():
+        parent, _, leaf = key.rpartition(".")
+        parts.setdefault(parent or None, {})[leaf] = value
+    return list(parts.items())

@@ -862,6 +862,16 @@ class TestSetPayload:
         assert call_kw["points"] is sentinel
 
     @pytest.mark.asyncio
+    async def test_a_dotted_key_is_merged_into_the_object_it_names(self, connected_service) -> None:
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", {"connectorIds": ["c1"], "metadata.unitKind": "symbol"}, filter_expr)
+
+        calls = [c.kwargs for c in connected_service.client.set_payload.call_args_list]
+        assert [(c["key"], c["payload"]) for c in calls] == [(None, {"connectorIds": ["c1"]}), ("metadata", {"unitKind": "symbol"})]
+
+    @pytest.mark.asyncio
     async def test_not_connected(self, service):
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]

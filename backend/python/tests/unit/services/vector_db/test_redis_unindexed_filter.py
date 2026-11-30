@@ -631,16 +631,16 @@ class TestBackfill:
 
         return summary_only_for_code(FilterExpression(must=[FieldCondition(key="metadata.orgId", value=ORG)]), "summary")
 
-    async def _server_filling_block_type(self) -> tuple[_Server, RedisVectorService]:
+    async def _server_filling_unit_kind(self) -> tuple[_Server, RedisVectorService]:
         server = _Server(*self.FIELDS)
         svc = server.store()
-        await svc.create_index("col", "metadata.blockType", {"type": "keyword"})      # the registry's reconcile after an upgrade: ALTER, then a scan
+        await svc.create_index("col", "metadata.unitKind", {"type": "keyword"})      # the registry's reconcile after an upgrade: ALTER, then a scan
         assert server.scan_polls > 0
         return server, svc
 
     async def test_a_count_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
         """QA-G40-10: the field is in the schema (so `_require_indexed` passes) but only some documents have it; an answer would be a silent subset."""
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         with pytest.raises(IndexBackfilling) as raised:
             await svc.count_points("col", self._summary_filter())
         assert raised.value.index == "col_idx" and not isinstance(raised.value, NonRetryableError)
@@ -649,13 +649,13 @@ class TestBackfill:
     async def test_a_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
         from app.services.vector_db.models import HybridSearchRequest
 
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         with pytest.raises(IndexBackfilling):
             await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=None, text_query="x", filter=self._summary_filter(), limit=5)])
         assert not server.searched()
 
     async def test_the_summary_scope_is_answered_once_the_scan_has_ended(self) -> None:
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         server.finish_scan()
         assert await svc.count_points("col", self._summary_filter()) == 0
         assert server.searched()
@@ -664,7 +664,7 @@ class TestBackfill:
         """QA-G40-15 (R3): the FT.HYBRID path (a dense query) has its own guard, after `_require_indexed`."""
         from app.services.vector_db.models import HybridSearchRequest
 
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         with pytest.raises(IndexBackfilling) as raised:
             await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=[0.1, 0.2], text_query="x", filter=self._summary_filter(), limit=5)])
         assert raised.value.index == "col_idx"
@@ -672,10 +672,10 @@ class TestBackfill:
         assert not server.searched()
 
     async def test_the_summary_scope_is_answered_while_another_field_is_being_filled(self) -> None:
-        """QA-G40-15 (R6): the guard asks for the fields the query names, not for a quiet index; `metadata_blockType` is complete."""
-        server = _Server(*self.FIELDS, "metadata_blockType")
+        """QA-G40-15 (R6): the guard asks for the fields the query names, not for a quiet index; `metadata_unitKind` is complete."""
+        server = _Server(*self.FIELDS, "metadata_unitKind")
         svc = server.store()
-        assert await svc.count_points("col", self._summary_filter()) == 0      # the idle index: blockType is recorded complete
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the idle index: unitKind is recorded complete
         await svc.create_index("col", "metadata.recordType", {"type": "keyword"})      # another field: a scan starts
         assert server.scan_polls > 0
         before = sum(c[0] == "FT.SEARCH" for c in server.calls)
@@ -684,7 +684,7 @@ class TestBackfill:
 
     async def test_a_read_in_flight_while_the_collection_is_created_again_is_refused(self) -> None:
         """The index is replaced after the guard let the read through: the answer may come from a filling index, so it is not returned."""
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         server.finish_scan()
         assert await svc.count_points("col", self._summary_filter()) == 0      # the guard's proof is recorded
         serve = svc.client.execute_command.side_effect
@@ -701,7 +701,7 @@ class TestBackfill:
             await svc.count_points("col", self._summary_filter())
 
     async def test_a_search_that_does_not_use_the_field_is_still_not_held_back_during_the_scan(self) -> None:
-        server, svc = await self._server_filling_block_type()
+        server, svc = await self._server_filling_unit_kind()
         assert await svc.count_points("col", self._block_filter()) == 0
         assert server.searched()
 

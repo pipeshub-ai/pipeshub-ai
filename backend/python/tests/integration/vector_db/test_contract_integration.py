@@ -285,6 +285,58 @@ class _VectorDBContractTests:
         finally:
             await vector_service.delete_collection(col)
 
+    async def test_a_point_without_a_unit_kind_is_not_excluded_by_the_summary_scope_and_a_dotted_set_marks_the_symbols(self, vector_service) -> None:
+        """``codeVectorScope: summary`` excludes by ``metadata.unitKind``: a point that has none (another record's, or a code symbol written
+        before the field) is kept on every store. A payload update by the dotted key sets that one value and leaves the rest of ``metadata``
+        (the back-fill that marks old symbol points)."""
+        from app.services.vector_db.code_scope import summary_only_for_code
+        from app.services.vector_db.models import FieldCondition, FilterExpression
+
+        col = make_collection(f"{vector_service.get_service_name()}_unitkind")
+        org = "org-unitkind"
+
+        def point(name: str, vrid: str, **meta: str) -> VectorPoint:
+            return VectorPoint(
+                id=point_id(name), dense_vector=make_dense([1.0]),
+                payload={"page_content": name, "metadata": {"orgId": org, "virtualRecordId": vrid, "blockId": name, **meta}},
+            )
+
+        try:
+            await vector_service.create_collection(col, make_collection_config())
+            await vector_service.upsert_points(col, [
+                point("class-header", "code", unitKind="class"), point("residue", "code", unitKind="residue"),
+                point("summary", "code", blockType="record_summary"), point("old-symbol", "code"), point("old-text", "doc"),
+                point("text", "doc", blockType="text"),
+            ])
+            scope = summary_only_for_code(FilterExpression(must=[FieldCondition("metadata.orgId", org)]), "summary")
+
+            async def names(flt: FilterExpression) -> set[str]:
+                return {p.payload["page_content"] for p in (await vector_service.scroll(col, flt, limit=50)).points}
+
+            async def settled() -> bool:
+                return len(await names(FilterExpression(must=[FieldCondition("metadata.orgId", org)]))) == 6
+
+            await wait_for(settled, timeout=VISIBILITY_TIMEOUT)
+            assert await names(scope) == {"summary", "old-symbol", "old-text", "text"}      # the two points of a kind are out; a missing kind stays
+
+            symbols = FilterExpression(
+                must=[FieldCondition("metadata.orgId", org), FieldCondition("metadata.virtualRecordId", "code")],
+                must_not=[FieldCondition("metadata.unitKind", values=["class", "residue"]), FieldCondition("metadata.blockType", "record_summary")],
+            )
+            await vector_service.set_payload(col, {"metadata.unitKind": "symbol"}, symbols, refresh=True)
+
+            async def marked() -> bool:
+                return await names(scope) == {"summary", "old-text", "text"}
+
+            await wait_for(marked, timeout=VISIBILITY_TIMEOUT)
+            kept = (await vector_service.scroll(col, FilterExpression(must=[FieldCondition("metadata.orgId", org)]), limit=50)).points
+            by_name = {p.payload["page_content"]: p.payload["metadata"] for p in kept}
+            assert by_name["old-symbol"]["unitKind"] == "symbol" and by_name["old-symbol"]["virtualRecordId"] == "code"
+            assert by_name["old-symbol"]["blockId"] == "old-symbol" and by_name["old-symbol"]["orgId"] == org      # the rest of metadata stays
+            assert by_name["class-header"]["unitKind"] == "class" and "unitKind" not in by_name["old-text"]
+        finally:
+            await vector_service.delete_collection(col)
+
     async def test_delete_removes_points_rewritten_just_before(self, vector_service) -> None:
         """A point rewritten right before its delete must still go on every backend."""
         provider = vector_service.get_service_name()

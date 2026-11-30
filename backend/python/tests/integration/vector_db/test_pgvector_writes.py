@@ -353,6 +353,31 @@ async def test_payload_updates_by_id_and_by_filter_stay_inside_the_org(store) ->
         await store.set_payload("records", {"metadata": {"blockId": "z"}}, flt(A, blockId="p1"))
 
 
+async def test_a_dotted_payload_key_marks_the_symbol_points_by_an_exclusion_and_keeps_the_rest_of_the_metadata(store) -> None:
+    """The back-fill of ``metadata.unitKind``: the filter excludes by it (``NOT`` over a probe, so a point with no ``unitKind`` is selected,
+    not dropped as a NULL would be), and the dotted key sets the one value in ``metadata`` without replacing the object."""
+    def with_kind(name: str, vrid: str, **meta: str) -> VectorPoint:
+        p = point(A, name, vrid)
+        return dataclasses.replace(p, payload={**p.payload, "metadata": {**p.payload["metadata"], **meta}})
+
+    await store.upsert_points("records", [
+        with_kind("class", "code", unitKind="class"), with_kind("summary", "code", blockType="record_summary"),
+        with_kind("old-symbol-1", "code"), with_kind("old-symbol-2", "code"), with_kind("other", "doc"),
+    ])
+    symbols = FilterExpression(
+        must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.virtualRecordId", value="code")],
+        must_not=[FieldCondition(key="metadata.unitKind", values=["class", "residue"]),
+                  FieldCondition(key="metadata.blockType", value="record_summary")],
+    )
+    await store.set_payload("records", {"metadata.unitKind": "symbol"}, symbols)
+    rows = await sql(store, "SELECT p.block_id AS block, pt.payload->'metadata'->>'unitKind' AS kind, pt.payload->'metadata'->>'embeddingModel' AS model "
+                            "FROM retrieval.point_text pt JOIN retrieval.points p USING (org_id, point_sk)")
+    assert {r["block"]: r["kind"] for r in rows} == {"class": "class", "summary": None, "old-symbol-1": "symbol", "old-symbol-2": "symbol", "other": None}
+    assert {r["model"] for r in rows} == {"p:m:8"}                      # the rest of the object stayed
+    with pytest.raises(PgVectorError, match="may not change"):
+        await store.set_payload("records", {"metadata.blockId": "z"}, flt(A, blockId="other"))
+
+
 async def test_the_first_write_defines_the_orgs_space_and_another_dimension_is_refused(store) -> None:
     await store.upsert_points("records", [point(A, "p1")])
     with pytest.raises(SpaceMismatch):

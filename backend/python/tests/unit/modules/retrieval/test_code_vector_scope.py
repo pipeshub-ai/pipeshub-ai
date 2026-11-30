@@ -36,8 +36,19 @@ from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     ORG,
     _Access,
     _graph,
-    _service,
 )
+from tests.unit.modules.retrieval.test_narrow_access_fallback import (
+    _service as _base_service,
+)
+
+
+def _service(store: Any, graph: Any, *, containers: bool = True, marked: bool = True) -> Any:  # noqa: ANN401
+    """The service of the other retrieval tests, its configuration service saying whether the symbol points are marked (default: they are)."""
+    service = _base_service(store, graph, containers=containers)
+    service.config_service = AsyncMock()
+    service.config_service.get_config = AsyncMock(return_value=marked)
+    return service
+
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -46,10 +57,15 @@ READABLE_CODE, OTHER_CODE = "code-a", "code-b"
 TEXT, TABLE = "text-a", "table-a"
 
 
+UNIT_KINDS = {"unit": "symbol", "class": "class", "residue": "residue"}
+
+
 def _point(vrid: str, kind: str, n: int, score: float, *, block_type: str | None, app: str = APPS[0]) -> SearchResult:
     metadata: dict[str, Any] = {"virtualRecordId": vrid, "orgId": ORG, "blockId": f"{vrid}-{kind}-{n}"}
     if block_type:
         metadata["blockType"] = block_type
+    if kind in UNIT_KINDS:
+        metadata["unitKind"] = UNIT_KINDS[kind]
     return SearchResult(id=f"{vrid}#{kind}{n}", score=score,
                         payload={"page_content": f"{vrid} {kind} {n}", "metadata": metadata, CONNECTOR_IDS_FIELD: [app]})
 
@@ -62,6 +78,7 @@ def _corpus() -> list[SearchResult]:
                    _point(vrid, "residue", 0, 0.97 - len(points) / 1000, block_type=None),
                    _point(vrid, "summary", 0, 0.5 - len(points) / 1000, block_type="record_summary")]
     points += [_point(TEXT, "text", i, 0.6 - i / 1000, block_type="text") for i in range(3)]
+    points += [_point(TEXT, "legacy", 0, 0.58, block_type=None)]          # written before block types were recorded: no blockType, no unitKind
     points += [_point(TABLE, "row", 0, 0.55, block_type="table_row"), _point(TABLE, "image", 0, 0.54, block_type="image")]
     points.sort(key=lambda p: -p.score)
     return points
@@ -73,7 +90,8 @@ def _values(cond: FieldCondition) -> list:
 
 @dataclass
 class _Store:
-    """A vector store over real filter expressions: MUST ANDs, SHOULD is any-of, a missing field matches nothing."""
+    """A vector store over real filter expressions: MUST ANDs, SHOULD is any-of, MUST_NOT excludes the points that match, and a missing
+    field matches nothing (so a MUST_NOT keeps a point that lacks it)."""
 
     points: list[SearchResult] = field(default_factory=_corpus)
     requests: list[HybridSearchRequest] = field(default_factory=list)
@@ -95,6 +113,8 @@ class _Store:
 
     def _matches(self, point: SearchResult, flt: FilterExpression) -> bool:
         if not all(self._hit(point, c) for c in flt.must):
+            return False
+        if any(self._hit(point, c) for c in flt.must_not):
             return False
         return not flt.should or any(self._hit(point, c) for c in flt.should)
 
@@ -142,14 +162,14 @@ GOLDEN_SUMMARY = sorted(
 class TestCodeVectorScope:
     async def test_the_default_returns_every_readable_point(self, containers: bool) -> None:
         ids, _ = await _run(None, containers=containers)
-        assert sorted(ids) == GOLDEN_DEFAULT and len(GOLDEN_DEFAULT) == 12
+        assert sorted(ids) == GOLDEN_DEFAULT and len(GOLDEN_DEFAULT) == 13
 
     async def test_units_and_no_flag_build_the_same_filter_and_return_the_same_ids(self, containers: bool) -> None:
         none_ids, none_store = await _run(None, containers=containers)
         units_ids, units_store = await _run("units", containers=containers)
         assert units_ids == none_ids
         assert [r.filter for r in units_store.requests] == [r.filter for r in none_store.requests] != []
-        assert all(not any(c.key == "metadata.blockType" for c in r.filter.must) for r in none_store.requests)
+        assert all(not any(c.key == "metadata.unitKind" for c in r.filter.must_not) for r in none_store.requests)
 
     async def test_summary_returns_the_code_summary_and_every_non_code_point_and_no_code_unit(self, containers: bool) -> None:
         ids, _ = await _run("summary", containers=containers)
@@ -157,6 +177,7 @@ class TestCodeVectorScope:
         code_ids = [i for i in ids if i.startswith(f"{READABLE_CODE}#")]
         assert code_ids == [f"{READABLE_CODE}#summary0"]
         assert len(ids) == len(GOLDEN_DEFAULT) - 6          # four units, the class and the residue
+        assert f"{TEXT}#legacy0" in ids                      # a point with no blockType and no unitKind is another record's, and stays
 
     async def test_nothing_unreadable_is_returned_with_or_without_the_flag(self, containers: bool) -> None:
         default, _ = await _run("units", containers=containers)
@@ -170,7 +191,7 @@ class TestCodeVectorScope:
     async def test_a_tool_scoped_search_narrows_the_same_way(self, containers: bool) -> None:
         ids, store = await _run("summary", containers=containers, virtual_record_ids_from_tool=[READABLE_CODE, TEXT, OTHER_CODE])
         assert sorted(ids) == sorted(i for i in GOLDEN_SUMMARY if i.split("#")[0] in (READABLE_CODE, TEXT))
-        assert all(any(c.key == "metadata.blockType" for c in r.filter.must) for r in store.requests)
+        assert all(any(c.key == "metadata.unitKind" for c in r.filter.must_not) for r in store.requests)
 
 
 @pytest.mark.asyncio
@@ -202,7 +223,7 @@ async def test_the_keyword_search_ignores_the_flag() -> None:
 
 
 def _narrowed(request: HybridSearchRequest) -> bool:
-    return any(c.key == "metadata.blockType" for c in request.filter.must)
+    return any(c.key == "metadata.unitKind" for c in request.filter.must_not)
 
 
 def _by_record_ids(request: HybridSearchRequest) -> bool:
@@ -249,3 +270,40 @@ async def test_the_deeper_read_of_the_source_diversity_search_is_narrowed_by_the
     assert sorted({r.limit for r in by_ids}) == [6, 20], [r.limit for r in store.requests]      # the page's search and the deeper read
     assert all(_narrowed(r) for r in store.requests)
     assert not any(i["metadata"]["point_id"].startswith(f"{READABLE_CODE}#unit") for i in response["searchResults"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("containers", [True, False], ids=["container path", "record-id path"])
+async def test_summary_is_refused_until_the_symbol_points_are_marked_and_nothing_is_searched(containers: bool) -> None:
+    store = _Store()
+    service = _service(store, _graph(ACCESS), containers=containers, marked=False)
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=40, code_vector_scope="summary")
+    assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422
+    assert "codeVectorScope" in response["message"] and response["searchResults"] == []
+    assert store.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [None, "units"])
+async def test_units_is_answered_whether_or_not_the_symbol_points_are_marked(scope: str | None) -> None:
+    store = _Store()
+    service = _service(store, _graph(ACCESS), marked=False)
+    extra = {} if scope is None else {"code_vector_scope": scope}
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=40, **extra)
+    assert sorted(h["metadata"]["point_id"] for h in response["searchResults"]) == GOLDEN_DEFAULT
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_cannot_be_read_is_not_a_yes() -> None:
+    from app.services.vector_db.symbol_unit_kind import is_backfilled
+
+    for value in (None, False, "true", 1, {"a": 1}):
+        service = AsyncMock()
+        service.get_config = AsyncMock(return_value=value)
+        assert await is_backfilled(service) is False
+    broken = AsyncMock()
+    broken.get_config = AsyncMock(side_effect=RuntimeError("store down"))
+    assert await is_backfilled(broken) is False
+    ok = AsyncMock()
+    ok.get_config = AsyncMock(return_value=True)
+    assert await is_backfilled(ok) is True

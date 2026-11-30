@@ -444,13 +444,21 @@ async def group_keys_matching(tx: Tx, org: str, collection_id: int, c: Compiled)
     return [r["group_key"] for r in rows]
 
 
-def _merge_args(payload: dict[str, Any]) -> tuple[str, str | None]:
-    """(JSON to merge into point_text.payload, new page_content or None)."""
+def _merge_args(payload: dict[str, Any]) -> tuple[str, str | None, list[tuple[list[str], str]]]:
+    """(JSON to merge into point_text.payload, new page_content or None, the dotted keys as (path, JSON value)).
+
+    A dotted key (``metadata.unitKind``) is a path into the stored payload, as on the other stores: it sets that one value and leaves
+    the rest of the object it sits in alone (a plain key replaces the whole value it names).
+    """
     meta = payload.get("metadata")
     if isinstance(meta, dict) and any(k in meta for k in PROMOTED_METADATA):
         raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId or the entity keys")
-    rest = {k: v for k, v in payload.items() if k not in GROUP_KEYS and k != "page_content"}
-    return json.dumps(rest, separators=(",", ":")), payload.get("page_content")
+    paths = [(k.split("."), v) for k, v in payload.items() if "." in k and k not in GROUP_KEYS and k != "page_content"]
+    if any(path[0] == "metadata" and path[-1] in PROMOTED_METADATA for path, _ in paths):
+        raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId or the entity keys")
+    rest = {k: v for k, v in payload.items() if k not in GROUP_KEYS and k != "page_content" and "." not in k}
+    return (json.dumps(rest, separators=(",", ":")), payload.get("page_content"),
+            [(path, json.dumps(v, separators=(",", ":"))) for path, v in paths])
 
 
 async def merge_payload(tx: Tx, org: str, collection_id: int, payload: dict[str, Any], c: Compiled | None, ids: list[uuid.UUID] | None,
@@ -458,13 +466,16 @@ async def merge_payload(tx: Tx, org: str, collection_id: int, payload: dict[str,
     """Shallow-merge ``payload`` into the stored payload of the points named by ``ids`` or matching ``c`` (compiled with
     ``first_param=5``). ``replace``: replace it instead, page_content included (the text goes unless the payload carries it). Membership arrays are not stored there; they go
     through :func:`write_groups`."""
-    doc, content = _merge_args(payload)
-    if not json.loads(doc) and content is None and not replace:
+    doc, content, paths = _merge_args(payload)
+    if not json.loads(doc) and content is None and not paths and not replace:
         return 0
     c = c or Compiled()
     where = "p.point_id = ANY($5::uuid[])" if ids is not None else f"({c.where})"
     params = [org, collection_id, doc, content, ids] if ids is not None else [org, collection_id, doc, content, *c.params]
     set_payload = "$3::jsonb" if replace else "pt.payload || $3::jsonb"
+    for path, value in paths:      # one value at a path: the object around it keeps its other keys
+        params += [path, value]
+        set_payload = f"jsonb_set({set_payload}, ${len(params) - 1}::text[], ${len(params)}::jsonb, true)"
     content = "$4::text" if replace else "coalesce($4::text, pt.page_content)"      # an overwrite drops the text it does not carry, as on Qdrant
     status = await tx.execute(
         f"""/* pipeshub:pgvector.merge_payload */

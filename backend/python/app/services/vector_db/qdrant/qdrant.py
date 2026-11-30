@@ -70,6 +70,7 @@ from app.services.vector_db.filters import (
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
+    nested_payload_parts,
     require_filter_org,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
@@ -1602,12 +1603,16 @@ class QdrantService(IVectorDBService):
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(filter)
         # wait=True for the same reason as delete_points: the connector cleanup
         # re-reads the matched set after each write to decide when it is done.
-        await self.client.set_payload(  # type: ignore
-            collection_name=collection_name,
-            payload=payload,
-            points=FilterSelector(filter=qdrant_filter),
-            wait=True,
-        )
+        # A dotted key ("metadata.unitKind") is a path, as on the other stores: it is merged into the object it names, not stored as a
+        # key with a dot in it (which no filter would find).
+        for parent, part in nested_payload_parts(payload):
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name,
+                payload=part,
+                key=parent,
+                points=FilterSelector(filter=qdrant_filter),
+                wait=True,
+            )
 
     async def update_payload_by_ids(
         self,
