@@ -19,6 +19,13 @@ from tests.unit.modules.transformers.test_entity_vectorstore_precision import (
 _DOC = {"_key": "rec-dup-1", "orgId": "org-9", "connectorId": "conn-b", "recordGroupId": "rg-2", "recordName": "Q3 Plan.pdf"}
 
 
+@pytest.fixture(autouse=True)
+def _named_entity_flag_on() -> object:
+    """The attach reads the flag with ``raise_on_error``; the config service here is a mock whose settings cannot be read."""
+    with patch("app.services.featureflag.platform_settings._platform_flag", new_callable=AsyncMock, return_value=True):
+        yield
+
+
 def _orchestrator(upsert_error: Exception) -> SinkOrchestrator:
     store = _store(_Bundled("int8-w"))
     store.logger = MagicMock()
