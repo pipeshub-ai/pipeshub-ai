@@ -421,3 +421,48 @@ async def test_the_organisation_is_named_from_a_record_that_links_it_whatever_th
     assert ok and "ne-vandelay" not in body
     assert state["graph_provider"].get_record_organizations.await_args.args == ("r2", "org")
 
+
+
+_TWO_ACCOUNTS_ROWS = [
+    *_ACCOUNT_ROWS,
+    _mention("r1", "ne-globex", "organization", "Globex"),
+    _mention("r1", "ne-initech", "organization", "Initech"),
+]
+
+
+async def _two_accounts(listing: AsyncMock, state: dict[str, Any]) -> str:
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("organization", ACCOUNT): [_record("r2")], ("organization", "org-globex"): [_record("r1")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT, "org-globex"])
+    assert ok
+    return body
+
+
+async def test_every_linked_subject_is_left_out_of_its_own_co_mentions(listing: AsyncMock) -> None:
+    """One entity can have several ids (the same account in two CRMs): each id's own named
+    entity is the subject, not one mentioned with it, whatever its name."""
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+    _remember(state, "org-globex", "organization", "Globex Corporation")
+    body = await _two_accounts(listing, state)
+    assert body.startswith('Entities mentioned with "Vandelay Industries"')
+    assert "ne-vandelay" not in body and "ne-globex" not in body
+    assert "- Initech (organization) | entity_id=ne-initech" in body and "Jane Doe" in body
+
+
+async def test_every_organisation_not_shown_is_named_from_its_own_record(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 0, ("organization", "org-globex"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    links = {"r2": [{"id": ACCOUNT, "name": "Vandelay Industries"}], "r1": [{"id": "org-globex", "name": "Globex"}]}
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=lambda record, org: links.get(record, []))
+    # One id was shown by an earlier search, the other was not.
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+    body = await _two_accounts(listing, state)
+    assert "ne-vandelay" not in body and "ne-globex" not in body and "Initech" in body
+    assert [c.args for c in state["graph_provider"].get_record_organizations.await_args_list] == [("r1", "org")]

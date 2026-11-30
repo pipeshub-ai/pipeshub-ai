@@ -181,32 +181,41 @@ async def execute_find_co_mentioned_entities(
     except EntityAccessError:
         logger.warning("find_co_mentioned_entities failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
-    shown = next((n for i in ids if (n := (remembered.get(i) or {}).get("name"))), None)
-    if shown is None:
-        shown = await _organization_name(graph, context, ids, readable)
+    names = {i: n for i in ids if (n := (remembered.get(i) or {}).get("name"))}
+    names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))
     return True, await _render(
-        state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener, shown,
+        state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
+        [names[i] for i in ids if i in names],
     )
 
 
-async def _organization_name(
+async def _organization_names(
     graph: IGraphDBProvider, context: EntityAccessContext, ids: list[str], readable: _Readable,
-) -> str | None:
-    """An organisation subject's name as a readable record links it, for a call that was
+) -> dict[str, str]:
+    """Each organisation subject's name as a readable record links it, for a call that was
     not shown it (the HTTP route answers afresh). Without it the organisation's own
-    named entity would head its co-mentions. None when it cannot be read."""
-    account = next((i for i in ids if readable.types.get(i) == "organization" and i in readable.first_record), None)
-    if account is None:
-        return None
+    named entity would read as one of its co-mentions. An id whose name cannot be read
+    is left out."""
+    accounts = [i for i in ids if readable.types.get(i) == "organization" and i in readable.first_record]
+    records = list(dict.fromkeys(readable.first_record[i] for i in accounts))
+    if not records:
+        return {}
     try:
         linked = await asyncio.wait_for(
-            graph.get_record_organizations(readable.first_record[account], context.org_id), timeout=_NAME_SECONDS,
+            asyncio.gather(*(graph.get_record_organizations(r, context.org_id) for r in records)),
+            timeout=_NAME_SECONDS,
         )
     except Exception:
-        # Only the heading and the self-row depend on it: the listing stands without them.
+        # Only the heading and the self-rows depend on them: the listing stands without them.
         logger.warning("find_co_mentioned_entities: organisation name lookup failed", exc_info=True)
-        return None
-    return next((str(o["name"]) for o in linked or [] if o.get("id") == account and o.get("name")), None)
+        return {}
+    by_record = dict(zip(records, linked))
+    names: dict[str, str] = {}
+    for account in accounts:
+        orgs = by_record[readable.first_record[account]] or []
+        if name := next((str(o["name"]) for o in orgs if o.get("id") == account and o.get("name")), None):
+            names[account] = name
+    return names
 
 
 async def _render(
@@ -219,7 +228,7 @@ async def _render(
     kind_notes: list[str],
     limit: int,
     shortener: object,
-    shown_name: str | None = None,
+    subject_names: list[str] | None = None,
 ) -> str:
     by_key = {r["_key"]: r for r in readable.records}
     # Only the readable records' own mentions count, whatever the read returned.
@@ -229,11 +238,14 @@ async def _render(
     others = [row for row in rows if row.get("entityId") not in own and str(row.get("kind")) in wanted_kinds]
     spelled = spellings_on(others)
     linked_subject = any(readable.types.get(i, NAMED_ENTITY_TYPE) != NAMED_ENTITY_TYPE for i in ids)
-    if linked_subject and shown_name:
+    if linked_subject and subject_names:
         # The records of an organisation (or group, topic ...) also name it: that named
-        # entity is the subject itself, not one mentioned with it.
+        # entity is the subject itself, not one mentioned with it. Each id is one subject.
         kinds = {str(row["entityId"]): str(row.get("kind") or "") for row in others}
-        spelled = {e: n for e, n in spelled.items() if not _same_name(shown_name, n, kinds.get(e, ""))}
+        spelled = {
+            e: n for e, n in spelled.items()
+            if not any(_same_name(subject, n, kinds.get(e, "")) for subject in subject_names)
+        }
     mentioned_in: dict[str, list[str]] = {}
     kind_of: dict[str, str] = {}
     for row in others:
@@ -252,7 +264,7 @@ async def _render(
     ranked = sorted(mentioned_in, key=lambda e: (-len(mentioned_in[e]), spelled[e].casefold(), e))[:bounded]
     # A named entity is spelled as its readable records spell it; another type has no
     # mention rows, so it takes the name search_entities showed the user.
-    subject_name = next((named[i] for i in ids if i in named), None) or shown_name
+    subject_name = next((named[i] for i in ids if i in named), None) or next(iter(subject_names or []), None)
     subject = f'"{subject_name}"' if subject_name else "that entity"
     # The cap is shared across ids, so with several the sample is not the newest overall.
     newest = " (the newest)" if len(ids) == 1 else ""
