@@ -256,13 +256,18 @@ _REQUIRED_TABLES = (
     (ServiceNowTables.KB_UC_CANNOT_CONTRIBUTE_MTOM, None),
 )
 
-# The tables whose rows decide who reads an article with criteria or an ownership group, without
-# the article changing (see _access_reread_due)
-_ACCESS_DEPENDENCIES = (
+# The tables of _ACCESS_DEPENDENCIES only grants depend on: not read without a licence key (see _access_reread_due)
+_GRANT_DEPENDENCIES = (
     ServiceNowTables.USER_CRITERIA,
     *(table for _, table in _KB_MTOM),
     ServiceNowTables.SYS_USER_GRMEMBER,
     ServiceNowTables.SYS_USER_HAS_ROLE,
+)
+
+# The tables whose rows decide who reads an article with criteria or an ownership group, without
+# the article changing (see _access_reread_due)
+_ACCESS_DEPENDENCIES = (
+    *_GRANT_DEPENDENCIES,
     ServiceNowTables.SYS_USER,
     ServiceNowTables.SYS_USER_GROUP,
     ServiceNowTables.KB_KNOWLEDGE_BASE,
@@ -2892,11 +2897,16 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         newest first) tell whether any row was added, changed or deleted since the last pass.
         The pass runs when one differs, when there is no stored state, and at least once every
         RECONCILE_INTERVAL_SECONDS. A full read covers those articles anyway and stores the state.
+        Without a licence key no grant is written, so the tables only grants depend on are not read: a
+        change in them neither re-reads the articles nor shows in the stored state.
         """
         now = datetime.now(timezone.utc)
+        unlicensed = await self.data_entities_processor.skips_permission_writes(self.connector_id)
         try:
             tables: dict[str, list] = {}
             for table in _ACCESS_DEPENDENCIES:
+                if unlicensed and table in _GRANT_DEPENDENCIES:
+                    continue
                 response = await self._table_get(
                     table, sysparm_query=f"ORDERBYDESC{ServiceNowFields.SYS_UPDATED_ON}",
                     sysparm_fields=ServiceNowFields.SYS_UPDATED_ON, sysparm_limit=ServiceNowDefaults.DEFAULT_LIMIT,
