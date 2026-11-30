@@ -272,7 +272,7 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
 
     it('a Redis vector store is probed where its client connects: REDIS_VECTOR_HOST and REDIS_VECTOR_PORT, else REDIS_HOST and REDIS_PORT', async () => {
       const redis = await fakeRedis('+PONG\r\n');
-      const refusedBy = async (env: Record<string, string>): Promise<string[]> => {
+      const refusedBy = async (env: Record<string, string | undefined>): Promise<string[]> => {
         try {
           await enforceStoreAuth(env, quiet);
           return [];
