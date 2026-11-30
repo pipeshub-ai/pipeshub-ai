@@ -15,6 +15,8 @@ import {
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
@@ -3035,24 +3037,32 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
 ] as const;
 
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    if (status >= 400 && status < 500) throw new BadRequestError(reason());
+    // A 5xx with no reason in it is the AI service itself failing, which is ours.
+    if (response?.data) {
+      if (status === 502) throw new BadGatewayError(reason());
+      if (status === 503) throw new ServiceUnavailableError(reason());
+      if (status === 504) throw new GatewayTimeoutError(reason());
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =

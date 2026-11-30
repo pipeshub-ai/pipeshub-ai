@@ -8021,6 +8021,28 @@ describe('ConfigurationManager Controller', () => {
       })
     }
 
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      for (const [pythonStatus, expected] of [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] as const) {
+        it(`passes the AI service's ${pythonStatus} reason through for ${modelType} as a ${expected}`, async () => {
+          const reason = 'The gateway refused the test call because its usage limit has been reached. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"'
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: pythonStatus, data: { status: 'error', message: reason, details: { reason: 'budget exceeded' } } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(expected)
+          expect(error.message).to.equal(reason)
+        })
+      }
+    }
+
     it('does not call the endpoint check when only llm and embedding are saved', async () => {
       stubAiService(() => ({ statusCode: 200, data: { status: 'healthy' } }))
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)

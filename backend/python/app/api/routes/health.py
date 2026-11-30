@@ -26,6 +26,7 @@ from app.config.constants.service import config_node_constants
 from app.core import org_context
 from app.services.ai_models.decision import PredicateQuestion, get_decision_model
 from app.services.model_identity.boundary import principal_from_request_user
+from app.services.model_identity.errors import policy_error_from_exception
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.vector_db.collections import CollectionType
@@ -164,6 +165,20 @@ def _looks_like_connectivity_error(exc: BaseException) -> bool:
         if _is_connectivity_error(current):
             return True
         seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Whether a call that reached no answer ran out of time (as opposed to being refused a connection)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError)) or (
+            _from_provider_sdk(current) and "timeout" in type(current).__name__.lower()
+        ):
+            return True
         current = current.__cause__ or current.__context__
     return False
 
@@ -351,7 +366,7 @@ def _from_provider_sdk(exc: BaseException) -> bool:
     return any(module == package or module.startswith(package + ".") for package in _PROVIDER_SDK_PACKAGES)
 
 
-def _provider_reason(e: BaseException, model_config: dict) -> str | None:
+def _provider_reason(e: BaseException, model_config: dict, *, policy_refusal: bool = False) -> str | None:
     """A hosted provider's own words for a failed model call, safe to show the admin who configured it.
 
     Taken from the first exception in the chain that the provider's SDK raised, and only for a hosted
@@ -360,10 +375,13 @@ def _provider_reason(e: BaseException, model_config: dict) -> str | None:
     the text is capped.
     """
     provider_key = _normalize_provider_key(model_config.get("provider"))
-    if provider_key not in _HOSTED_PROVIDER_KEYS:
-        return None
-    if not _answers_from_vendor(provider_key, model_config.get("configuration")):
-        return None
+    # A gateway's budget or access refusal is policy wording written to be read ("budget exceeded: 100.0 >= 100.0
+    # dollars"), so it is quoted whatever endpoint sent it. Any other text from a server the customer runs stays in the log.
+    if not policy_refusal:
+        if provider_key not in _HOSTED_PROVIDER_KEYS:
+            return None
+        if not _answers_from_vendor(provider_key, model_config.get("configuration")):
+            return None
     seen: set[int] = set()
     current: BaseException | None = e
     text = ""
@@ -388,6 +406,20 @@ def _provider_reason(e: BaseException, model_config: dict) -> str | None:
     if len(text) > _PROVIDER_REASON_MAX_CHARS:
         text = text[: _PROVIDER_REASON_MAX_CHARS - 1].rstrip() + "…"
     return text or None
+
+
+def _failure_reason(e: BaseException, model_config: dict) -> tuple[str | None, str | None]:
+    """``(quoted, shown)``: the words the message quotes, and the reason sent beside it in ``details``.
+
+    ``quoted`` is the provider's own words (``_provider_reason``), or a gateway's policy refusal in its own words from
+    any endpoint. ``shown`` is that, else, for an endpoint that answered with a status, that status alone: the text of a
+    server the customer runs stays in the log. A failure of our own has neither."""
+    policy = policy_error_from_exception(e)
+    quoted = _provider_reason(e, model_config, policy_refusal=policy is not None and not policy.retryable)
+    if quoted:
+        return quoted, quoted
+    status = provider_response_status(e)
+    return None, (f"the server answered HTTP {status}" if status is not None else None)
 
 
 def _with_provider_reason(message: str, provider: str | None, reason: str | None) -> str:
@@ -513,13 +545,26 @@ async def _model_setup_failed_response(
         configuration = {}
     if isinstance(e, CredentialsRequiredError):
         return _config_error(str(e), model_config, model, error_code="credentials_required")
-    reason = _provider_reason(e, model_config)
+    reason, shown = _failure_reason(e, model_config)
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
     code = provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
+        )
+    if _timed_out(e):
+        return JSONResponse(
+            status_code=504,
+            content={
+                "status": "error",
+                "message": _with_provider_reason(
+                    f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
+                    "The settings may be fine: try again, and check that the endpoint is up and not overloaded.",
+                    provider, reason,
+                ),
+                "details": {"provider": provider, "model": model, "error_code": "timeout", "reason": shown},
+            },
         )
     if _looks_like_connectivity_error(e):
         # With no egress at all, re-typing the endpoint won't help, so say that instead.
@@ -531,7 +576,7 @@ async def _model_setup_failed_response(
                 "Check the endpoint address and that PipesHub can connect to it, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code="endpoint_unreachable",
+            model_config, model, error_code="endpoint_unreachable", reason=shown,
         )
     if code == "quota_exceeded":
         # OpenAI answers 429 for an empty balance as well as a rate limit; waiting only fixes the second.
@@ -542,7 +587,7 @@ async def _model_setup_failed_response(
                 "provider's billing settings, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
         )
     if code == "budget_exceeded":
         # A gateway or provider refusing for budget: the key, model name and endpoint all worked, so none of them is to blame.
@@ -553,7 +598,7 @@ async def _model_setup_failed_response(
                 "with whoever manages the gateway or the provider account, or try again later.",
                 provider, reason,
             ),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
         )
     if code == "rate_limit":
         return _config_error(
@@ -563,7 +608,7 @@ async def _model_setup_failed_response(
                 "or wait a minute, then try again.",
                 provider, reason,
             ),
-            model_config, model, error_code=code,
+            model_config, model, error_code=code, reason=shown,
         )
     if code == "server_error":
         return JSONResponse(
@@ -575,15 +620,29 @@ async def _model_setup_failed_response(
                     "This is usually temporary: try again in a few minutes.",
                     provider, reason,
                 ),
-                "details": {"provider": provider, "model": model, "error_code": "provider_error"},
+                "details": {"provider": provider, "model": model, "error_code": "provider_error", "reason": shown},
             },
+        )
+    upstream = provider_response_status(e)
+    if upstream is not None and 400 <= upstream < 500:
+        # The server answered and refused the call (a 402, 409, 422 ...): that is its refusal to report, not our fault.
+        refused = f"{_provider_display_name(provider)} refused the test call for {name} (HTTP {upstream})."
+        if reason:
+            message = _with_provider_reason(
+                f"{refused} Change what it names, or ask whoever manages the account or gateway.", provider, reason,
+            )
+        else:
+            message = f"{refused} Ask whoever manages the account or gateway; its own words are in the PipesHub logs."
+        return _config_error(
+            message,
+            model_config, model, error_code="provider_refused", reason=shown,
         )
     return JSONResponse(
         status_code=500,
         content={
             "status": "error",
             "message": _with_provider_reason(_model_setup_failed_message(kind, provider), provider, reason),
-            "details": {"provider": provider, "model": model, "error_code": "model_check_failed"},
+            "details": {"provider": provider, "model": model, "error_code": "model_check_failed", "reason": shown},
         },
     )
 

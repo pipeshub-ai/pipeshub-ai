@@ -82,11 +82,11 @@ async def test_rejected_settings_keep_their_advice_and_add_the_provider_reason()
     assert body["message"].endswith(f'OpenAI said: "{reason}"')
 
 
-async def test_unclassified_failure_keeps_the_fixed_message_and_adds_the_reason() -> None:
+async def test_a_refusal_no_branch_names_is_a_400_that_adds_the_reason() -> None:
     reason = "This model is only supported in v1/responses and not in v1/chat/completions."
     status, body = await _check(_openai_error(openai.UnprocessableEntityError, 422, reason))
-    assert status == 500
-    assert body["message"].startswith("Couldn't connect to OpenAI with these chat model settings.")
+    assert status == 400  # the provider refused the call: not a fault of ours, so not a 500
+    assert body["message"].startswith("OpenAI refused the test call")
     assert body["message"].endswith(f'OpenAI said: "{reason}"')
 
 
@@ -285,3 +285,82 @@ async def test_insufficient_quota_through_an_openai_compatible_endpoint_is_a_4xx
     parsed = json.loads(out.body)
     assert out.status_code == 400 and parsed["details"]["error_code"] == "quota_exceeded"
     assert "out of credit" in parsed["message"]
+
+
+# --- the reason reaches the dialog on every failure branch, with an honest status ---------------------------------------
+
+
+def _status_error(cls: type[openai.APIStatusError], status: int, message: str, *, host: str = "api.openai.com"):
+    request = httpx.Request("POST", f"https://{host}/v1/chat/completions")
+    return cls(message, response=httpx.Response(status, request=request), body={"error": {"message": message}})
+
+
+async def test_the_gateway_budget_reason_is_quoted_from_a_self_hosted_endpoint_and_reaches_details() -> None:
+    response = await _model_setup_failed_response(  # type: ignore[arg-type]
+        "chat model", _GATEWAY_CONFIG, "gemini/gemini-4-carbon", _budget_refusal(),
+    )
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert "budget exceeded: 100.0048 >= 100.0000 dollars" in body["details"]["reason"]
+    assert body["details"]["reason"] in body["message"]
+    assert _KEY not in json.dumps(body)
+
+
+async def test_an_invalid_key_carries_the_providers_words_in_details_and_stays_a_400() -> None:
+    words = "Incorrect API key provided: sk-proj-****6789."
+    status, body = await _check(_status_error(openai.AuthenticationError, 401, words))
+    assert status == 400
+    assert body["details"]["error_code"] == "auth_error"
+    assert "Incorrect API key provided" in body["details"]["reason"]
+    assert body["details"]["reason"] in body["message"]
+    assert _KEY not in json.dumps(body)
+
+
+async def test_an_unknown_model_carries_the_providers_words_and_stays_a_400() -> None:
+    words = "The model `gpt-6-luna` does not exist or you do not have access to it."
+    status, body = await _check(_status_error(openai.NotFoundError, 404, words))
+    assert status == 400
+    assert body["details"]["error_code"] == "model_not_found"
+    assert "does not exist" in body["details"]["reason"]
+
+
+async def test_a_4xx_no_branch_names_is_the_servers_refusal_not_our_500() -> None:
+    """A 422 from the endpoint used to fall to "Check the API key, model name and endpoint" with a 500."""
+    words = "Unsupported parameter: temperature"
+    status, body = await _check(_status_error(openai.UnprocessableEntityError, 422, words))
+    assert status == 400
+    assert body["details"]["error_code"] == "provider_refused"
+    assert "HTTP 422" in body["message"] and words in body["details"]["reason"]
+    assert "Check the API key" not in body["message"]
+
+
+async def test_an_unrelated_4xx_from_a_self_hosted_endpoint_gives_its_status_and_keeps_its_text_in_the_log() -> None:
+    secret_text = "internal handler crashed at /srv/app/handler.py line 9"
+    error = _status_error(openai.UnprocessableEntityError, 422, secret_text, host="llm.corp.example")
+    response = await _model_setup_failed_response("chat model", _GATEWAY_CONFIG, "m", error)  # type: ignore[arg-type]
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert body["details"]["reason"] == "the server answered HTTP 422"
+    assert "handler.py" not in json.dumps(body)
+
+
+async def test_a_timeout_is_a_504_that_says_so_not_a_wrong_endpoint() -> None:
+    error = openai.APITimeoutError(request=_REQUEST)
+    status, body = await _check(error)
+    assert status == 504
+    assert body["details"]["error_code"] == "timeout"
+    assert "Check the API key" not in body["message"] and "in time" in body["message"]
+
+
+async def test_a_failure_of_our_own_is_still_a_500_without_a_reason() -> None:
+    status, body = await _check(RuntimeError("boom in our code"))
+    assert status == 500
+    assert body["details"]["reason"] is None
+    assert "boom" not in json.dumps(body)
+
+
+async def test_the_reason_is_length_bounded_and_masked_on_every_branch() -> None:
+    long_words = "Incorrect API key provided: " + _KEY + " " + "x" * 2000
+    status, body = await _check(_status_error(openai.AuthenticationError, 401, long_words))
+    assert len(body["details"]["reason"]) <= 300
+    assert _KEY not in json.dumps(body)
