@@ -150,15 +150,15 @@ class TestStructure:
         assert to_user_reason(raised.value) == UNREADABLE_FILE
         assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
 
-    async def test_a_password_in_an_error_text_only_sets_the_reason(self, worker) -> None:
-        # Without pdfium's status code the file is not recognised as encrypted
-        # (it stays unreadable); the text can still shape the reason shown.
+    async def test_a_password_in_an_error_text_is_not_a_verdict(self, worker) -> None:
+        # Without pdfium's status code the file is not recognised as encrypted; the words of an error
+        # (which can quote a file name or its content) never make it password-protected.
         worker(open=ValueError(""), repair=RuntimeError("Failed to load document (PDFium: Incorrect password error)."))
 
         with pytest.raises(UnreadablePdfError) as raised:
             await inspect_untrusted_pdf(ORIGINAL)
 
-        assert to_user_reason(raised.value) == PASSWORD_PROTECTED
+        assert to_user_reason(raised.value) == UNREADABLE_FILE
 
     async def test_a_worker_that_found_a_password_is_not_second_guessed(self, worker) -> None:
         jobs = worker(open=ValueError(""), repair=PasswordProtectedError("needs a password"))
