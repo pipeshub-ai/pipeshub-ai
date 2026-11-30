@@ -234,10 +234,9 @@ jobs:
       # (scripts/test_unit_test_libreoffice_step.py runs every retry path against that).
       - name: Install LibreOffice
         if: ${{ matrix.shard == 'modules' }}
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           ATTEMPT_SECONDS: '240'
-          REFRESH_SECONDS: '90'
           NETWORK_SECONDS: '480'
           KILL_AFTER_SECONDS: '10'
         run: |
@@ -257,7 +256,8 @@ jobs:
               -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
           }
           # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
-          # Worst case: refresh + download + refresh + download = 2x90 + 2x240 s, plus 4x10 s of kill grace: inside 15 minutes.
+          # Every refresh and download draws on one deadline, so however many run, the network phase ends within
+          # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
           refresh_lists() {
             bounded apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
               || echo "::warning::Refreshing the apt package lists failed or took too long"

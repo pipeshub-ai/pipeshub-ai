@@ -9,6 +9,7 @@ budget it gives the network is spent, so GitHub's step limit never cancels it fi
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -82,6 +83,21 @@ class LibreOfficeStepTest(unittest.TestCase):
         network, kill_after = int(step["env"]["NETWORK_SECONDS"]), int(step["env"]["KILL_AFTER_SECONDS"])
         install_reserve = 90                       # the install reads local files: dpkg on ~110 MB of packages
         self.assertLessEqual(network + kill_after + install_reserve, int(step["timeout-minutes"]) * 60)
+
+    def test_every_time_bound_the_step_declares_is_the_one_its_script_reads(self) -> None:
+        """A bound that is declared but never read (or read but never declared) makes the step's limit arithmetic wrong."""
+        step = _step()
+        declared = {name for name in step["env"] if name.endswith("_SECONDS")}
+        read = set(re.findall(r"\$\{?([A-Z_]+_SECONDS)\b", step["run"]))
+        self.assertEqual(declared, read)
+
+    def test_the_scripts_comments_state_no_number_the_script_does_not_read(self) -> None:
+        """Comments name the bounds instead of restating their values, so no comment can drift from them."""
+        step = _step()
+        values = {str(v) for v in step["env"].values()}
+        comments = [line.strip() for line in step["run"].splitlines() if line.strip().startswith("#")]
+        stray = {n for line in comments for n in re.findall(r"\b\d+\b", line)} - values
+        self.assertEqual(stray, set(), comments)
 
 
 if __name__ == "__main__":
