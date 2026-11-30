@@ -141,6 +141,11 @@ HARNESS_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
+def _service_agent(context: object) -> bool:
+    """A service-account agent signs its actions in once, on the agent."""
+    return bool(getattr(context, "is_service_account", False) or getattr(context, "service_agent", False))
+
+
 def harness_granted(tool_registry: "ToolRegistry", tool_names: list[str]) -> frozenset[str]:
     """The names in ``tool_names`` the harness grants on every turn (``HARNESS_TOOLSET``'s and ``HARNESS_TOOL_NAMES``)."""
     internal = {
@@ -346,7 +351,7 @@ class PipesHubGlobalCatalogFallback:
                     description=(
                         f"{description} — configured but not authenticated; "
                         "tell the user to authenticate this toolset under "
-                        f"{where_to_authenticate(is_service_account=getattr(self._context, 'is_service_account', False))}."
+                        f"{where_to_authenticate(is_service_account=_service_agent(self._context))}."
                         if reason == "not_authenticated" else description
                     ),
                     reason=reason,

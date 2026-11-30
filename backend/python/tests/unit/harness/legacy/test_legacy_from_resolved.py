@@ -299,9 +299,11 @@ def test_the_identity_compared_is_the_request_s_own_never_the_body_s(rig: Rig) -
     assert _refusal(rig.agent_stream(header=foreign)) == "resolved_subject_mismatch"
 
 
-def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``: the identity
-    the routes act as. Node signs ``sub`` for that identity; the client id is nobody's turn."""
+def test_a_client_credentials_caller_runs_nothing_even_with_a_header_for_the_identity_it_acts_as(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``, but no person is
+    behind it, so a turn Node signed for that identity does not make it one."""
     monkeypatch.delenv(POLICY_STORE_ENV, raising=False)
     token_claims = {
         "userId": "client-7", "client_id": "client-7", "createdBy": "u-bob", "orgId": "org-1",
@@ -309,10 +311,10 @@ def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, mo
     }
     rig = Rig(world, monkeypatch, extra_users={"app": _normalize_regular_payload(dict(token_claims), "bearer")})
     as_identity = sign(claims(NOW, org="org-1", sub="u-bob", agent="shared", cid=CONVERSATION, access={"run": True}))
-    as_client = sign(claims(NOW, org="org-1", sub="client-7", agent="shared", cid=CONVERSATION, access={"run": True}))
-    assert _refusal(rig.agent_stream(caller="app", header=as_client)) == "resolved_subject_mismatch"
-    _served(rig.agent_stream(caller="app", header=as_identity))
-    assert rig.loop.user_info["userId"] == "u-bob"
+    response = rig.agent_stream(caller="app", header=as_identity)
+    assert response.status_code == 403
+    assert "unidentified users" in response.text
+    assert not rig.loop.calls
 
 
 # -- CPD10-24 -----------------------------------------------------------------------------------------------------

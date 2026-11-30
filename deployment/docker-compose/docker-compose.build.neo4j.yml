@@ -260,6 +260,11 @@ services:
       # host as the app user, with its network access. Off unless "true"; catalog
       # and remote (HTTP) MCP servers are unaffected.
       - MCP_ALLOW_CUSTOM_STDIO=${MCP_ALLOW_CUSTOM_STDIO:-false}
+      # Admin-added remote MCP servers (first) and API toolsets (second) may use private
+      # (RFC1918, ULA, CGNAT) addresses only while the value is "true" (the default); any
+      # other value blocks them. Loopback, link-local and cloud metadata stay blocked either way.
+      - MCP_ALLOW_PRIVATE_NETWORK_URLS=${MCP_ALLOW_PRIVATE_NETWORK_URLS:-true}
+      - API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS=${API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS:-true}
 
       # Sandbox execution mode (local = subprocess, docker = ephemeral containers).
       # Defaults to "docker" -- the sandbox-image service below builds the required
