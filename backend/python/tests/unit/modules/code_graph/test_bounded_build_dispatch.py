@@ -194,6 +194,19 @@ async def test_a_fallback_gives_the_in_process_builds_memory_back_before_the_bou
                 name = type(ref).__name__
                 if isinstance(ref, types.FrameType):
                     name += f"({ref.f_code.co_filename.rsplit('/', 1)[-1]}:{ref.f_lineno} {ref.f_code.co_name})"
+                if isinstance(ref, types.CellType):
+                    # who holds the cell: function objects (a closure) and frames, two levels up
+                    up = []
+                    for outer in gc.get_referrers(ref):
+                        if isinstance(outer, types.FunctionType):
+                            up.append(f"function {outer.__module__}.{outer.__qualname__}")
+                        elif isinstance(outer, types.FrameType):
+                            up.append(f"frame {outer.f_code.co_name}")
+                        elif isinstance(outer, tuple):
+                            up.append("tuple<" + ",".join(sorted({type(x).__name__ for x in gc.get_referrers(outer)})) + ">")
+                        else:
+                            up.append(type(outer).__name__)
+                    name += f" <- {up}"
                 owners.append(name)
         snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__)])
         top[:] = [f"{x.size / MIB:.2f} MiB {x.traceback[0].filename.rsplit('/', 2)[-2]}/{x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
