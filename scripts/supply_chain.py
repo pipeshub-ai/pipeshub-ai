@@ -563,6 +563,9 @@ _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|
 _PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
 # A quoted pip (`"pip"`, `"$VENV/bin/pip"`) followed by `install` is the command itself, not a message, so a script keeps it.
 _QUOTED_PIP = re.compile(r"[\"'](?:[^\"']*/)?pip3?[\"']")
+# `--require-hashes` as a whole argument, bare or quoted (also inside a quoted run scalar), not inside a longer token.
+# shortcut: a quoted message with the option as a separate word (`"x --require-hashes"`) counts; tokenize if it ever matters.
+_HASH_OPT = re.compile(r"(?<![^\s\"'])--require-hashes(?![^\s\"'])")
 _UV_SYNC = re.compile(r"\buv\s+sync\b")
 # Each resolves a throwaway environment from the index at run time: no lock, no hash, whatever was published last.
 _PY_ADHOC = re.compile(r"\buv\s+run\b.*\s--with(?:=|\s)|\buvx\s|\buv\s+tool\s+(?:install|run)\b|\bpipx\s+(?:install|run)\b")
@@ -590,7 +593,7 @@ def _install_files(repo: Path) -> list[Path]:
 
 def _keep_quoted_pip(m: re.Match[str]) -> str:
     command = _QUOTED_PIP.fullmatch(m[0]) and re.match(r"\s+install\b", m.string[m.end():])
-    return m[0] if command else '""'
+    return m[0] if command or _HASH_OPT.fullmatch(m[0][1:-1]) else '""'
 
 
 def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str]]:
@@ -685,8 +688,7 @@ def check_install_commands(repo: Path) -> list[Finding]:
             text = cmd.strip()[:100]
             if _NPM_INSTALL.search(cmd):
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
-            # The option counts only outside quoted text: `"x/--require-hashes/pip" install` has no such option.
-            if _PIP_INSTALL.search(cmd) and "--require-hashes" not in _QUOTED.sub('""', cmd):
+            if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",
                                       "install from a hashed lock (backend/python/requirements/install.sh, "
                                       f"or --require-hashes): {text}"), rel, cmd))

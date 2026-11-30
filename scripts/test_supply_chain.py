@@ -180,7 +180,13 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
         self.fx.write("scripts/setup.sh", '"$VENV/bin/pip" install z\necho "pip install is not run here"\n'
                       '"pip" install w\necho "pip install x with /opt/venv/bin/pip"\n'
                       # A continued quoted pip, and hash text inside a quoted argument (not an option).
-                      '"$VENV/bin/pip" \\\n    install q\npip install r "foo/--require-hashes/pip" install\n')
+                      '"$VENV/bin/pip" \\\n    install q\npip install r "foo/--require-hashes/pip" install\n'
+                      # A quoted option is still the option.
+                      'pip install "--require-hashes" --no-deps -r r.lock\n')
+        # Hashed installs in a quoted run scalar and with a quoted option pass.
+        self.fx.write(".github/workflows/good.yml", "jobs:\n  a:\n    steps:\n"
+                      "      - run: 'pip install --require-hashes --no-deps -r r.lock'\n"
+                      '      - run: pip install "--require-hashes" --no-deps -r r.lock\n')
         self.fx.write("Makefile", "deps:\n\t'pip3' install v\n")
         findings = self.assertOnly("PY-INSTALL")
         self.assertEqual(sorted(f.path for f in findings),
