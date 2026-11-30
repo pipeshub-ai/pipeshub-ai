@@ -237,3 +237,34 @@ async def test_a_bare_kind_and_a_text_limit_are_read(listing: AsyncMock) -> None
 async def test_an_invalid_kind_error_lists_contact_kinds_too(listing: AsyncMock) -> None:
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME], kinds=["people"])
     assert not ok and "email" in body.split("Pass kinds from:")[1]
+
+
+async def test_remembered_organization_id_uses_organization_entity_type(listing: AsyncMock) -> None:
+    """An organization id returned by search_entities lists records through its own entity type."""
+    from app.agents.actions.knowledge_graph.ops.entity_filters import ENTITY_INDEX_CACHE_KEY
+
+    org_entity_id = "org-acme-crm"
+    rows = [_mention("r1", "p-jane", "person", "Jane Doe")]
+    state = _state(rows)
+    state[ENTITY_INDEX_CACHE_KEY] = {org_entity_id: {"type": "organization", "name": "Acme Account"}}
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[org_entity_id])
+    assert ok
+    assert "- Jane Doe (person)" in body
+    assert listing.await_args.kwargs["entity_type"] == "organization"
+    state["graph_provider"].resolve_named_entity_redirects.assert_not_awaited()
+
+
+async def test_unreachable_organization_id_answers_like_unknown_id(listing: AsyncMock) -> None:
+    """An unreachable organization id returns the exact same reply as an unknown id."""
+    from app.agents.actions.knowledge_graph.ops.entity_filters import ENTITY_INDEX_CACHE_KEY
+
+    listing.return_value = EntityRecordPage(records=[], next_cursor=None)
+    state_org = _state([])
+    state_org[ENTITY_INDEX_CACHE_KEY] = {"org-hidden": {"type": "organization", "name": "Secret Corp"}}
+    state_unknown = _state([])
+
+    res_org = await co_mentions.execute_find_co_mentioned_entities(state_org, entity_ids=["org-hidden"])
+    res_unknown = await co_mentions.execute_find_co_mentioned_entities(state_unknown, entity_ids=["unknown-id"])
+    assert res_org == (True, co_mentions.NO_RECORDS_MSG)
+    assert res_org == res_unknown
