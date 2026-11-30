@@ -813,6 +813,35 @@ describe('Application', () => {
       });
     }
 
+    // Raw-body routes (the Slack events proxy, an edition's webhooks) answer before the body parsers; their replies carry the headers too.
+    it('sends the security headers on raw-body routes', async () => {
+      sandbox.stub(editionBoot, 'mountRawRoutes').callsFake((target: express.Express) => {
+        target.post('/raw-route-probe', (_req, res) => {
+          res.status(204).end();
+        });
+      });
+      const rawApp = new Application();
+      await rawApp.initialize();
+      const expressApp = (rawApp as unknown as { app: express.Express }).app;
+      const layerNames: string[] = (expressApp as any)._router.stack.map((layer: any) => layer.name);
+      expect(layerNames.indexOf('helmetMiddleware')).to.equal(layerNames.indexOf('expressInit') + 1);
+
+      const server = expressApp.listen(0);
+      try {
+        const { port } = server.address() as import('net').AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${port}/raw-route-probe`, { method: 'POST' });
+        expect(res.status).to.equal(204);
+        expect(res.headers.get('x-powered-by')).to.equal(null);
+        expect(res.headers.get('x-content-type-options')).to.equal('nosniff');
+        // Enforced or report-only, depending on the profile; either way the policy is sent.
+        expect(
+          res.headers.get('content-security-policy') ?? res.headers.get('content-security-policy-report-only'),
+        ).to.be.a('string');
+      } finally {
+        server.close();
+      }
+    });
+
     it('runs the operator-key guard after the global rate limiter, so rejected requests still count', async () => {
       const globalRateLimiter: express.RequestHandler = (_req, _res, next) => next();
       sandbox.stub(rateLimitModule, 'createGlobalRateLimiter').returns(globalRateLimiter);
