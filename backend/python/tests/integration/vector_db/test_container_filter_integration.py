@@ -10,7 +10,7 @@ would still pass because the generated query looks right.
 So the load-bearing assertion here is the negative one: a point matching `orgId`
 but none of the container clauses must not come back.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d
 Run: pytest tests/integration/vector_db/test_container_filter_integration.py -m integration --timeout=120
 """
 

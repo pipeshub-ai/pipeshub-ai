@@ -86,7 +86,7 @@ class TestDecisions(unittest.TestCase):
     def test_a_compose_file_the_graph_legs_start_runs_them(self) -> None:
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
-                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/docker-compose.integration.{name}.yml"))
+                self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
@@ -430,7 +430,7 @@ class TestIntegrationShards(unittest.TestCase):
             "integration-tests/conftest.py",
             "integration-tests/retrieval/test_x.py",
             "integration-tests/uv.lock",
-            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+            "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
             ".github/workflows/integration-tests.yml",
             "scripts/shard_balance.py",
         ):

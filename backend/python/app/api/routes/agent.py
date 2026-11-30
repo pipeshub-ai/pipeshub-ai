@@ -187,7 +187,7 @@ from app.utils.attachment_utils import (
 from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     get_caller_user,
     get_org_or_503,
@@ -271,7 +271,7 @@ class ChatQuery(BaseModel):
     # reasoning_effort param; absent/None means no explicit override (the LLM
     # factory applies DEFAULT_REASONING_EFFORT for reasoning-capable models).
     reasoningEffort: str | None = None
-    timezone: str | None = None
+    timezone: UserTimeZone = None
     currentTime: str | None = None
     conversationId: str | None = None
     # Author-set instructions from the Project this conversation is linked
@@ -6022,8 +6022,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # A project-scoped chat sets this so an empty effective
                 # apps/kb selection stays empty at retrieval time instead of
                 # `get_accessible_virtual_record_ids` falling back to
-                # "search everything the user can access".
-                if chat_query.strictScope:
+                # "search everything the user can access". A service-account
+                # agent needs the same: anyone in the org runs it as one
+                # identity, so with no source left it must read nothing, not
+                # everything that identity can read.
+                if chat_query.strictScope or is_service_account:
                     filters["strictScope"] = True
 
                 agent_knowledge = _filter_knowledge_by_enabled_sources(agent_knowledge, filters)
@@ -6115,7 +6118,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     agent_id,
                 )
                 if not caps.internal_search:
-                    filters = {"apps": [], "kb": [NO_KB_SELECTED_FILTER]}
+                    # The tools that read stored records still load, so a strict scope stays.
+                    filters = {
+                        "apps": [], "kb": [NO_KB_SELECTED_FILTER],
+                        **({"strictScope": True} if filters.get("strictScope") else {}),
+                    }
                     agent_knowledge = []
 
                 # Universal Agent Mode (agentIdPlaceholder) is still Chat Assistant —

@@ -206,7 +206,7 @@
   },
   {
    "id": "EM-07",
-   "title": "Regenerate after a denied write is durable and asks again",
+   "title": "Regenerate after a denied write is durable and the decline holds",
    "risk": "#2",
    "lane": "Es-nightly",
    "runs": "scripted",
@@ -220,11 +220,11 @@
     "Click Regenerate on the answer."
    ],
    "expect_user": [
-    "The regenerated turn shows the card again; denying again sends nothing."
+    "The regenerated turn is not asked again: the person's Deny holds for the conversation (ADR-GRANT-01 D9), so Node declines the same call as the regenerate raises it, and nothing is sent."
    ],
    "assert_journal": [
     "history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers)",
-    "regenerate admitted as a durable run (regenerateOf set); a fresh interaction.requested"
+    "regenerate admitted as a durable run (regenerateOf set); interaction.declined on the first run; a fresh interaction.requested resolved by Node (channel system, denied)"
    ],
    "assert_effects": [
     "0 effects across both turns"
@@ -633,12 +633,13 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "role": "admin",
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used); fake MCP changes a tool schema; member chats."
+    "MCP_HUB=true; admin adds an MCP instance; member chats (tool absent); admin approves the manifest; member chats (tool used: Allow once on its write's card, since an MCP write nobody set a rule for asks, MCP #4003); fake MCP changes a tool schema; member chats."
    ],
    "expect_user": [
     "Tool unavailable with a typed reason, then usable, then disabled with an admin notice."
@@ -663,12 +664,13 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "sandbox": "broker_allowlist",
     "flow_guard": "off"
    },
    "steps": [
-    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on, then off."
+    "MCP_STDIO_RUNNERS=true; instance declaring the host fake-saas:443; EGRESS_CONNECT_TUNNELS on: the call, Allow once on its write's card (an MCP write nobody set a rule for asks, MCP #4003); then tunnels off and the call again, with Allow once on its own card (Allow once covers one call), so it reaches the egress proxy."
    ],
    "expect_user": [
     "Tool works with tunnels on; with tunnels off the HTTPS call fails with tunnel_refused surfaced as a tool error."
@@ -1220,12 +1222,13 @@
    "lane": "Es-nightly",
    "runs": "scripted",
    "factors": {
+    "decision": "allow_once",
     "tool_family": "mcp",
     "role": "admin",
     "flow_guard": "off"
    },
    "steps": [
-    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats; a non-member chats."
+    "Admin installs an MCP server for a team, approves, grants to an agent; a team member chats (Allow once on the write's card: an MCP write nobody set a rule for asks, MCP #4003); a non-member chats."
    ],
    "expect_user": [
     "Member's run uses the tool; non-member sees it unavailable with not_visible and a next action."
