@@ -58,3 +58,32 @@ async def test_a_superseded_settings_read_does_not_replace_a_newer_client(world)
     await r1
     assert [b["configuration"]["model"] for b in builds] == models_after_r2, "R1 rebuilt the superseded settings"
     assert builds[-1]["configuration"]["model"] == "text-embedding-3-large"
+
+
+@pytest.mark.asyncio
+async def test_a_record_arriving_during_a_pending_refresh_does_not_take_the_stale_client(world) -> None:  # noqa: F811
+    import asyncio
+
+    vector_store, config, store, state, builds, key = world
+    await vector_store.get_embedding_model_instance()
+    state["models"] = _models("text-embedding-3-large")
+    gate = asyncio.Event()
+    good = store.get_key.side_effect
+    reads: list[str] = []
+
+    async def read(k, **_):  # noqa: ANN202
+        reads.append(k)
+        await gate.wait()
+        return await good(k)
+
+    store.get_key = AsyncMock(side_effect=read)
+    config._invalidation_callback(key)
+    r1 = asyncio.ensure_future(vector_store.get_embedding_model_instance())
+    await asyncio.sleep(0)
+    r2 = asyncio.ensure_future(vector_store.get_embedding_model_instance())
+    await asyncio.sleep(0)
+    assert not r2.done(), "the second record returned the old client while the settings read was pending"
+    assert len(reads) == 2, "the second record looks at the settings too"
+    gate.set()
+    await asyncio.gather(r1, r2)
+    assert builds[-1]["configuration"]["model"] == "text-embedding-3-large"

@@ -45,3 +45,28 @@ async def test_a_flight_that_read_the_collection_before_a_drop_is_not_joined_aft
     await asyncio.gather(first, second)
     vdb.create_collection.assert_awaited()  # the caller after the drop made its own check and recreated it
     assert registry._existence.matches_dimension("records", 8)
+
+
+@pytest.mark.asyncio
+async def test_callers_of_two_organisations_do_not_share_a_flight() -> None:
+    """A provider that scopes collections per organisation answers get_collection_info for the calling org only."""
+    gate = asyncio.Event()
+
+    async def info(name: str) -> VectorCollectionInfo:
+        await gate.wait()
+        return VectorCollectionInfo(name=name, exists=True, dense_dimension=8)
+
+    vdb = AsyncMock()
+    vdb.get_collection_info = AsyncMock(side_effect=info)
+    registry = CollectionRegistry(
+        vector_db_service=vdb, strategy=SingleCollectionStrategy(),
+        collection_config_factory=lambda size: CollectionConfig(embedding_size=size),
+        manifest_store=CollectionManifestStore(_make_config_service(), MagicMock()), logger=MagicMock(),
+    )
+    first = asyncio.ensure_future(registry.ensure_collection(RecordContext(org_id="org-a"), 8))
+    second = asyncio.ensure_future(registry.ensure_collection(RecordContext(org_id="org-b"), 8))
+    third = asyncio.ensure_future(registry.ensure_collection(RecordContext(org_id="org-a"), 8))
+    await asyncio.sleep(0.01)
+    gate.set()
+    await asyncio.gather(first, second, third)
+    assert vdb.get_collection_info.await_count == 2  # one per organisation; the two callers of org-a shared theirs

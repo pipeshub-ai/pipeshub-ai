@@ -229,7 +229,7 @@ class CollectionRegistry:
         self._existence = _ExistenceCache()
         # One slow-path run per collection and width at a time (see ensure_collection), and the refreshes kept running behind
         # the callers that were served from an expired entry.
-        self._flights: dict[tuple[str, int, str | None, int], asyncio.Future[str]] = {}
+        self._flights: dict[tuple[str, int, str | None, str | None, int], asyncio.Future[str]] = {}
         self._refreshes: set[asyncio.Task[None]] = set()
         listen = getattr(type(vector_db_service), "add_space_replaced_listener", None)
         if callable(listen):
@@ -392,9 +392,12 @@ class CollectionRegistry:
         for _ in range(_FLIGHT_GENERATION_RETRIES):
             generation = self._existence.generation
             # A flight is shared only within one generation: a drop or recreate (invalidate) ends it for newcomers.
-            key = (name, embedding_size, ctx.embedding_model, generation)
+            key = (name, embedding_size, ctx.embedding_model, ctx.org_id, generation)
             flight = self._flights.get(key)
             if self._existence.stale_matches_dimension(name, embedding_size):
+                # Intended: an entry past its TTL that records this width answers while one caller refreshes it. A collection
+                # deleted from outside meanwhile makes this attempt's write fail once (a transient error the record's retry
+                # follows, after the refresh has recreated it): the same exposure a fresh entry already had for its whole TTL.
                 if flight is None:
                     self._start_refresh(key, ctx, embedding_size)
                 return name

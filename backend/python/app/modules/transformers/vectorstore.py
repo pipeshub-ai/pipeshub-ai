@@ -1468,6 +1468,7 @@ class VectorStore(Transformer):
         # Set by the configuration service's change event for the AI-model settings; cleared before each look at them.
         self._embedding_settings_dirty = True
         self._embedding_read_seq = 0
+        self._embedding_change_events = 0
         self._embedding_published_seq = 0
         self._embedding_checked_at = float("-inf")
         self._embedding_entry: dict[str, Any] | None = None
@@ -2511,6 +2512,7 @@ class VectorStore(Transformer):
         from app.config.constants.service import config_node_constants
 
         if key in (config_node_constants.AI_MODELS.value, "__CLEAR_ALL__"):
+            self._embedding_change_events += 1
             self._embedding_settings_dirty = True
 
     async def get_embedding_model_instance(self) -> bool:
@@ -2534,16 +2536,16 @@ class VectorStore(Transformer):
             await require_embeddings_placement(self.config_service, self._embedding_entry)
             return self.is_multimodal_embedding
 
-        # Cleared before the read: a change that arrives while it runs sets the flag again. Whatever follows that does not end in
-        # a usable client puts it back, so the next record tries again.
-        self._embedding_settings_dirty = False
+        # The flag stays set while the read runs, so a record that arrives meanwhile does not take the fast path with the client the
+        # change made stale (it reads too; the read order below keeps the newest). The refresh clears it only when it ends in a
+        # usable client and no change event came in since it began.
         try:
-            return await self._refresh_embedding_settings()
+            return await self._refresh_embedding_settings(self._embedding_change_events)
         except BaseException:
             self._embedding_settings_dirty = True
             raise
 
-    async def _refresh_embedding_settings(self) -> bool:
+    async def _refresh_embedding_settings(self, events_seen: int) -> bool:
         # Reads are numbered in the order they start: a read that was overtaken by a newer one that has already published must
         # not build or publish what it read (it would put the older settings back, with a fresh timestamp).
         self._embedding_read_seq += 1
@@ -2573,7 +2575,7 @@ class VectorStore(Transformer):
         if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
             # A pin saved after the client was built binds it from the next record on (MG-15).
             await require_embeddings_placement(self.config_service, entry)
-            self._publish_embedding_check(entry, seq)
+            self._publish_embedding_check(entry, seq, events_seen)
             return self.is_multimodal_embedding
 
         async with self._embedding_model_lock:
@@ -2584,11 +2586,13 @@ class VectorStore(Transformer):
             else:
                 multimodal = await self._build_embedding_model(embedding_configs, config_hash)
             # Only a client that is ready makes the check current: a replacement that failed leaves the settings dirty (the caller).
-            self._publish_embedding_check(entry, seq)
+            self._publish_embedding_check(entry, seq, events_seen)
         return multimodal
 
-    def _publish_embedding_check(self, entry: dict[str, Any] | None, seq: int) -> None:
+    def _publish_embedding_check(self, entry: dict[str, Any] | None, seq: int, events_seen: int) -> None:
         self._embedding_published_seq = max(self._embedding_published_seq, seq)
+        if self._embedding_change_events == events_seen:
+            self._embedding_settings_dirty = False  # no change event arrived while this read ran
         self._embedding_entry = entry
         self._embedding_checked_at = time.monotonic()
 
