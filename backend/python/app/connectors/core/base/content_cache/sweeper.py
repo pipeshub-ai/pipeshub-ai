@@ -15,6 +15,7 @@ the next run, never an error. It never touches ``content.git``'s packs for a liv
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
@@ -160,10 +161,8 @@ class Sweeper:
             except OSError:
                 continue
         pointer = repo / "listing" / layout.LISTING_POINTER
-        try:
+        with contextlib.suppress(OSError):
             newest = max(newest, pointer.stat().st_mtime)
-        except OSError:
-            pass
         if newest == 0.0 or now - newest <= self.idle_repo_s:
             return False
         if any(self._in_use(d, report) for d in [repo, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):

@@ -10,7 +10,6 @@ from enum import Enum
 from typing import Any
 
 
-
 @dataclass(frozen=True, slots=True)
 class RepoKey:
     """One repository of one connector of one org (``str(...)`` of the internal group id)."""

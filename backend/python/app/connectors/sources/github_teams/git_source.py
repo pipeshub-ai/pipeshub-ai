@@ -46,7 +46,11 @@ from app.connectors.core.base.content_cache.size_budget import (
     ChunkPlan,
     RssPricer,
 )
-from app.connectors.core.base.content_cache.types import KeptEntry, RepoKey, storable_path
+from app.connectors.core.base.content_cache.types import (
+    KeptEntry,
+    RepoKey,
+    storable_path,
+)
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:

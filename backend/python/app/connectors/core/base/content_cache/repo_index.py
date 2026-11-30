@@ -277,5 +277,11 @@ def _stored(path: bytes, f: Sequence[Any]) -> StoredRow:
 
 def _decide(kept: KeptEntry, stored: StoredRow | None, *, publishes: bool) -> Decision:
     if not publishes:
-        return Decision.SKIP_UNCHANGED if stored is not None else Decision.PERSIST_NOW
+        if stored is None:
+            return Decision.PERSIST_NOW
+        if stored.trashed and stored.delete_source == "CONNECTOR":
+            # a file the connector deleted and the source has again: saving restores it, with no event for a manual-only file,
+            # so there is no content to wait for. (A file the user deleted stays in the trash: its save leaves it there.)
+            return Decision.PERSIST_NOW
+        return Decision.SKIP_UNCHANGED
     return Decision.HOLD

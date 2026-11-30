@@ -851,3 +851,21 @@ async def test_a_listing_settled_with_its_entries_teaches_entries_per_kb(rig: Ri
     g._hold_listing(key, FetchObservation("listing", 14_035, 0, 0.5, 0.2))
     g._settle_listing(key, 287)
     assert g.rates.to_dict()["paths_per_kb"] == [pytest.approx(287 / 14_000.0)]
+
+
+async def test_the_per_file_path_gives_the_builder_the_size_the_walk_measured(rig: Rig) -> None:
+    """Review thread: when the chooser picks per-file REST, a held blob measured over the limit is stored AUTO_INDEX_OFF with its
+    reason (as the REST full sync stores it), not NOT_STARTED with an indexing event the content read will refuse."""
+    from app.connectors.core.base.content_cache.types import HeldBlob
+    from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
+
+    repos, _ = rig.repos()
+    build = repos.git._incoming(rig.repo(), rig.head(), code_on=True, tests_on=False)
+    big, small, unknown = (
+        HeldBlob(b"big.py", "a" * 40, CODE_FILE_MAX_SIZE_BYTES + 1, None),
+        HeldBlob(b"small.py", "b" * 40, 10, None),
+        HeldBlob(b"unknown.py", "c" * 40, None, None),
+    )
+    records = {r.record_name: r for r in repos.git._held_records(build, [big, small, unknown])}
+    assert records["big.py"].indexing_status == "AUTO_INDEX_OFF"
+    assert records["small.py"].indexing_status != "AUTO_INDEX_OFF" and records["unknown.py"].indexing_status != "AUTO_INDEX_OFF"

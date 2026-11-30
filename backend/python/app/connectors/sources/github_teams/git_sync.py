@@ -850,8 +850,10 @@ class GitSync:
     def _incoming(self, repo: GhObject, head_sha: str, *, code_on: bool, tests_on: bool) -> Callable[[KeptEntry], Record]:
         r = self.r
 
-        def build(kept: KeptEntry) -> Record:
-            return r._build_code_file_record(repo, kept.path.decode("utf-8"), kept.sha, code_on, tests_on, commit_sha=head_sha)
+        def build(kept: KeptEntry, size: int | None = None) -> Record:
+            return r._build_code_file_record(
+                repo, kept.path.decode("utf-8"), kept.sha, code_on, tests_on, commit_sha=head_sha, size=size
+            )
 
         return build
 
@@ -886,10 +888,16 @@ class GitSync:
         if source == "api":
             for batch in index.iter_held_paths():
                 await self._gate(run, watchdog)
-                ok = await r._process_records([build(KeptEntry(h.path, h.sha, 0o100644)) for h in batch]) and ok
+                ok = await r._process_records(self._held_records(build, batch)) and ok
             await self._owed(repo, key, n_need, persisted=True)
             return ok
         return await self._git_content(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on) and ok
+
+    @staticmethod
+    def _held_records(build: Callable[..., Record], batch: Iterable[HeldBlob]) -> list[Record]:
+        """The records of held blobs the per-file path will read, each with the size the walk measured (None: not measured), so
+        a file over the limit is stored AUTO_INDEX_OFF with its reason on this path as on the REST full sync."""
+        return [build(KeptEntry(h.path, h.sha, 0o100644), h.size_est) for h in batch]
 
     async def _git_content(
         self, repo: GhObject, head_sha: str, key: RepoKey, index: RepoIndex, run: _Run, watchdog: lifecycle.Watchdog,

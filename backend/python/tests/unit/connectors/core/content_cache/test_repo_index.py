@@ -138,3 +138,17 @@ def test_failed_batch_rolls_back(index: RepoIndex) -> None:
         index.add_kept(gen())
     assert index.db.execute("SELECT COUNT(*) FROM kept").fetchone()[0] == 0
     assert isinstance(index.db, sqlite3.Connection)
+
+
+def test_a_returning_manual_only_file_the_connector_deleted_is_restored_and_a_user_deleted_one_stays_in_the_trash(index: RepoIndex) -> None:
+    """A connector-deleted ``AUTO_INDEX_OFF`` file that returns at the same sha publishes nothing (no content to wait for) yet its
+    save restores it: it is persisted now, as the REST full sync does, not skipped. A file the user deleted stays in the trash."""
+    index.add_kept([KeptEntry(b"back", A, 0o100644), KeptEntry(b"mine", B, 0o100644), KeptEntry(b"live", C, 0o100644)])
+    index.add_stored([
+        StoredRow("r1", b"back", A, "AUTO_INDEX_OFF", False, True, "CONNECTOR", "CONNECTOR", A, None, "back"),
+        StoredRow("r2", b"mine", B, "AUTO_INDEX_OFF", False, True, "USER", "CONNECTOR", B, None, "mine"),
+        row(b"live", C),
+    ])
+    index.mark_complete()
+    got = {e.path: d for d, e in index.classify(lambda kept, stored: False) if isinstance(e, KeptEntry)}
+    assert got == {b"back": Decision.PERSIST_NOW, b"mine": Decision.SKIP_UNCHANGED, b"live": Decision.SKIP_UNCHANGED}
