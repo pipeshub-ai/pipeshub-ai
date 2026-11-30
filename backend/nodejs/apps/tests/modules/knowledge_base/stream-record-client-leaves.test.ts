@@ -99,23 +99,26 @@ function gateway(connectorUrl: string, forwardDelayMs = FORWARD_DELAY_MS) {
   return listen((req, res) => void a(req, res)).then((s) => ({ ...s, errors }))
 }
 
-/** An upstream that answers `status` after `headerDelayMs` and records when each request closed. */
-function upstream(status: number, headerDelayMs = 0, size = SIZE) {
+/** An upstream that answers `status` after `headerDelayMs` (or, given `answerWhen`, once it resolves) and records when
+ * each request closed. */
+function upstream(status: number, headerDelayMs = 0, size = SIZE, answerWhen?: Promise<unknown>) {
   const st = { requests: 0, closedAt: [] as number[], answeredAt: [] as number[], sent: 0, finished: 0 }
   const up = listen((req, res) => {
     st.requests += 1
     req.on('close', () => undefined)
     res.on('close', () => st.closedAt.push(Date.now()))
-    setTimeout(() => {
+    const answer = () => {
       if (res.destroyed) return
       st.answeredAt.push(Date.now())
       if (status === 304) {
         res.writeHead(304, { etag: '"t1"' })
-        return res.end()
+        res.end()
+        return
       }
       if (status >= 400) {
         res.writeHead(status, { 'content-type': 'application/json' })
-        return res.end(JSON.stringify({ detail: 'refused' }))
+        res.end(JSON.stringify({ detail: 'refused' }))
+        return
       }
       res.writeHead(status, { 'content-type': 'application/pdf', 'content-length': String(size), etag: '"t1"' })
       const chunk = Buffer.alloc(64 * 1024, 1)
@@ -134,7 +137,9 @@ function upstream(status: number, headerDelayMs = 0, size = SIZE) {
         })
       }
       pump()
-    }, headerDelayMs)
+    }
+    if (answerWhen) void answerWhen.then(answer)
+    else setTimeout(answer, headerDelayMs)
   })
   return { st, up }
 }
