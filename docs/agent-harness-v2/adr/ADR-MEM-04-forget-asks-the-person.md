@@ -80,9 +80,10 @@ with `interactionId` and `callArgsDigest`. `MemoryService.forgetForRun`:
    only `session` scope, matching what the run can be given (ARCHITECTURE 4.9). Memory policy is on and the person has
    not turned memory off.
 3. **Forget:** the same path as `deleteOwn`: bury, then delete only while the memory still holds the words buried
-   (an edit landing in between is read and buried in turn), then bury again. The tombstone records the memory whose
-   delete buried it (`memoryId`), and accepting a memory on review never lifts a tombstone its own delete wrote, so
-   an acceptance racing the forget keeps it in any order and without a transaction (one lane runs standalone Mongo).
+   (an edit landing in between is read and buried in turn), then bury again. The tombstone records every memory whose
+   delete buried it (`memoryIds`), and accepting a memory on review never lifts a tombstone its own delete wrote, so
+   an acceptance racing the forget keeps it in any order, however many memories of the fact are deleted at once, and
+   without a transaction (one lane runs standalone Mongo).
    A memory already gone answers `{forgotten: false, reason: "gone"}`, not an error.
 4. **Log:** `memory.forgotten` with org, run, scope and outcome. Never the text.
 
@@ -170,8 +171,10 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   step's own label is only "Forgot a memory". Nothing of the memory reaches either.
 - **Tombstones name their memory.** Review on #6933 found that an acceptance of the same memory could lift the
   tombstone a racing forget had just written and, with a failed final bury, leave the fact unburied with nothing to
-  rebuild it from on retry. `MemoryTombstone.memoryId` (harness_0013 adds `harness.memory_tombstones.memory_id`;
-  Mongo and in-memory alike; the people carrier copies it) and `unbury(…, {buriedBy})` close it at the cause. A
+  rebuild it from on retry. `MemoryTombstone.memoryIds`, every memory whose delete buried the fact (harness_0013
+  adds `harness.memory_tombstones.memory_ids`; Mongo and in-memory alike; the people carrier copies it), and
+  `unbury(…, {buriedBy})` close it at the cause. A set, not the last memory: two memories of one fact deleted at once
+  would otherwise let an acceptance of the first lift the tombstone after the second's bury replaced its name. A
   delete is also conditional on the content it read (`MemoryStore.delete(…, {content})`), for every delete path.
 - **The end-to-end case** runs in the journey runner (`memory.forget`), not as a Playwright harness spec: the runner
   drives the decisions through the same routes the chat uses and reads the person's memories back, which is what the

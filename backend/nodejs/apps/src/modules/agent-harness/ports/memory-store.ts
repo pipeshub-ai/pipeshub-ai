@@ -86,13 +86,13 @@ export interface MemoryStore {
   /**
    * ADR-MEM-03 D4: remembers that a person deleted a memory, without its words (idempotent). Tombstones are never
    * memories: no list, count or recall reads them. They go with the person's, the session's and the org's erasure.
-   * Burying a fact already buried keeps the first tombstone and records the later memory as `memoryId`.
+   * Burying a fact already buried keeps the first tombstone and adds the later memory to its `memoryIds`.
    */
   bury(tombstone: MemoryTombstone): Promise<void>;
   /** Which of `tombstoneIds` the org holds. */
   buried(orgId: string, tombstoneIds: readonly string[]): Promise<Set<string>>;
   /**
-   * Lifts a tombstone: the person kept the same fact again. `keep`: never one buried by deleting that memory
+   * Lifts a tombstone: the person kept the same fact again. `keep`: never one that deleting that memory buried
    * (ADR-MEM-04: accepting a memory never lifts the tombstone its own delete is writing).
    */
   unbury(

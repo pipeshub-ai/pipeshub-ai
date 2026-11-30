@@ -255,6 +255,32 @@ describe('ADR-MEM-04: a run forgets a memory its person approved forgetting', ()
     expect(await buried(acme)).to.equal(true);
   });
 
+  it('two memories of one fact deleted at once: accepting one never takes the tombstone its forget is writing', async () => {
+    // CodeRabbit on #6933: the forget of M1 buries the fact, a delete of M2 (the same fact) buries it again, then an
+    // acceptance of M1 lifts and re-checks before M1's delete, and M1's final bury fails.
+    const m1 = await seed({ memoryId: 'mem-m1', scope: 'user', status: 'proposed', label: null });
+    const m2 = await seed({ memoryId: 'mem-m2', scope: 'user', status: 'accepted' });
+    events = asked(m1.memoryId);
+    const alice = { orgId: ORG, userId: 'alice', authorization: 'Bearer alice' };
+    const realDelete = store.delete.bind(store);
+    const realBury = store.bury.bind(store);
+    store.delete = async (orgId, memoryId, expected) => {
+      store.delete = realDelete;
+      await service.deleteOwn(alice, m2.memoryId);
+      await service.reviewOwn(alice, m1.memoryId, 'accepted');
+      const gone = await realDelete(orgId, memoryId, expected);
+      store.bury = async () => {
+        store.bury = realBury;
+        throw new Error('bury down');
+      };
+      return gone;
+    };
+    expect(await refusal(forget(m1.memoryId))).to.equal('Error: bury down');
+    expect(await store.get(ORG, m1.memoryId)).to.equal(null);
+    expect(await store.get(ORG, m2.memoryId)).to.equal(null);
+    expect(await buried(m1)).to.equal(true);
+  });
+
   it("getOwn reads one of the caller's own memories for a card; anyone else's is not found", async () => {
     const acme = await seed({ scope: 'user', status: 'pending', label: null });
     expect((await service.getOwn({ orgId: ORG, userId: 'alice', authorization: 'Bearer alice' }, acme.memoryId)).content)

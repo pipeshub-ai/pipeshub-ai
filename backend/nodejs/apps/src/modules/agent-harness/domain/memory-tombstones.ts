@@ -15,10 +15,11 @@ export interface MemoryTombstone {
   sessionId: string | null;
   buriedAt: number;
   /**
-   * The memory whose deletion buried it last (ADR-MEM-04): accepting that same memory on review never lifts it, so a
-   * delete racing the acceptance keeps its tombstone. Null for a tombstone buried before it was recorded.
+   * Every memory whose deletion buried it (ADR-MEM-04): accepting one of them on review never lifts it, so a delete
+   * racing the acceptance keeps its tombstone, however many memories of the same fact are deleted at once. Empty for a
+   * tombstone buried before they were recorded.
    */
-  memoryId: string | null;
+  memoryIds: string[];
 }
 
 /**
@@ -70,6 +71,6 @@ export function tombstoneFor(
     scope: entry.scope,
     sessionId: entry.scope === 'session' ? entry.sessionId : null,
     buriedAt: now,
-    memoryId: entry.memoryId ?? null,
+    memoryIds: entry.memoryId === undefined ? [] : [entry.memoryId],
   };
 }

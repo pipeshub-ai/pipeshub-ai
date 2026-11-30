@@ -26,7 +26,12 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
       id,
       held === undefined
         ? { ...tombstone }
-        : { ...held, memoryId: tombstone.memoryId },
+        : {
+            ...held,
+            memoryIds: [
+              ...new Set([...held.memoryIds, ...tombstone.memoryIds]),
+            ],
+          },
     );
   }
 
@@ -47,7 +52,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     const id = key(orgId, tombstoneId);
     if (
       keep !== undefined &&
-      this.tombstones.get(id)?.memoryId === keep.buriedBy
+      this.tombstones.get(id)?.memoryIds.includes(keep.buriedBy) === true
     ) {
       return;
     }
