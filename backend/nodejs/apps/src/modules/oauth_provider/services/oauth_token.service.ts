@@ -369,7 +369,10 @@ export class OAuthTokenService {
    * verifies, signed with the key access tokens use. `typ` keeps it from
    * being read as an access token or the reverse.
    */
-  signAgentAssertion(registrationId: string): {
+  signAgentAssertion(
+    registrationId: string,
+    orgId: string,
+  ): {
     assertion: string;
     expiresAt: Date;
   } {
@@ -380,6 +383,8 @@ export class OAuthTokenService {
         iss: this.issuer,
         aud: this.issuer,
         sub: registrationId,
+        // The org that holds the registration: the grant and a revocation, which have no session, run as it.
+        orgId,
         jti: randomUUID(),
         iat: now,
         exp,
@@ -394,9 +399,23 @@ export class OAuthTokenService {
     return { assertion, expiresAt: new Date(exp * 1000) };
   }
 
-  /** False once the registration is revoked or gone; its row outlives every token it can issue. */
+  /**
+   * Runs `fn` as `orgId` when nothing is bound yet on PostgreSQL: the org of a stored token, or the one a token this service signed
+   * names. Otherwise (an org bound, MongoDB, no org) `fn` runs as it is.
+   */
+  inCredentialOrg<T>(
+    orgId: string | null | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return orgId && docStore() === 'postgres' && getCurrentOrgId() === undefined
+      ? forOrg(orgId, 'oauth.agent', fn)
+      : fn();
+  }
+
+  /** False once the registration is revoked or gone; its row outlives every token it can issue. Read as the token's org. */
   private async isAgentRegistrationLive(
     registrationId: unknown,
+    orgId: string,
   ): Promise<boolean> {
     if (
       typeof registrationId !== 'string' ||
@@ -404,8 +423,10 @@ export class OAuthTokenService {
     ) {
       return false;
     }
-    const reg = await getOAuthTokenRepository().findAgentRegistrationById(
-      registrationId.slice(REGISTRATION_ID_PREFIX.length),
+    const reg = await this.inCredentialOrg(orgId, () =>
+      getOAuthTokenRepository().findAgentRegistrationById(
+        registrationId.slice(REGISTRATION_ID_PREFIX.length),
+      ),
     );
     return (
       reg?.status === AgentRegistrationStatus.CLAIMED ||
@@ -413,8 +434,11 @@ export class OAuthTokenService {
     );
   }
 
-  /** The registration id an assertion names; any defect is an invalid_grant. */
-  verifyAgentAssertion(assertion: string): string {
+  /** The registration an assertion names, and the org it was signed for (absent on an older assertion); any defect is an invalid_grant. */
+  verifyAgentAssertion(assertion: string): {
+    registrationId: string;
+    orgId?: string;
+  } {
     try {
       const header = jwt.decode(assertion, { complete: true })?.header;
       if (header?.typ !== ASSERTION_TYP) {
@@ -431,7 +455,12 @@ export class OAuthTokenService {
       ) {
         throw new InvalidGrantError('assertion names no registration');
       }
-      return payload.sub;
+      return {
+        registrationId: payload.sub,
+        ...(typeof payload.orgId === 'string' && payload.orgId !== ''
+          ? { orgId: payload.orgId }
+          : {}),
+      };
     } catch (error) {
       if (error instanceof InvalidGrantError) throw error;
       throw new InvalidGrantError('assertion is invalid or expired');
@@ -485,7 +514,10 @@ export class OAuthTokenService {
       // (by its owner, or with the agent app) only reaches them here.
       if (
         payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(payload.agent_registration_id))
+        !(await this.isAgentRegistrationLive(
+          payload.agent_registration_id,
+          storedToken.orgId,
+        ))
       ) {
         throw new InvalidTokenError('Token has been revoked');
       }
@@ -811,8 +843,9 @@ export class OAuthTokenService {
   async revokeAgentToken(token: string): Promise<boolean> {
     const repo = getOAuthTokenRepository();
     let registrationId: string | undefined;
+    let orgId: string | undefined;
     try {
-      registrationId = this.verifyAgentAssertion(token);
+      ({ registrationId, orgId } = this.verifyAgentAssertion(token));
     } catch {
       // not an assertion: it may still be an access token
     }
@@ -827,17 +860,20 @@ export class OAuthTokenService {
         if (typeof payload.agent_registration_id !== 'string') return false;
         registrationId = payload.agent_registration_id;
         accessClient = payload.client_id;
+        orgId = payload.orgId;
       } catch {
         return false;
       }
     }
     if (!registrationId.startsWith(REGISTRATION_ID_PREFIX)) return false;
-    if (accessClient) {
-      await repo.revokeAccessByHash(this.hashToken(token), accessClient);
-    }
-    await repo.revokeAgentRegistration(
-      registrationId.slice(REGISTRATION_ID_PREFIX.length),
-    );
+    const id = registrationId.slice(REGISTRATION_ID_PREFIX.length);
+    // No session here: the revoke runs as the org the signed token names (an older assertion names none and runs as before).
+    await this.inCredentialOrg(orgId, async () => {
+      if (accessClient) {
+        await repo.revokeAccessByHash(this.hashToken(token), accessClient);
+      }
+      await repo.revokeAgentRegistration(id);
+    });
     this.logger.info('Agent registration revoked by token', {
       registration_id: registrationId,
     });
@@ -944,7 +980,10 @@ export class OAuthTokenService {
       // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
       if (
         payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(payload.agent_registration_id))
+        !(await this.isAgentRegistrationLive(
+          payload.agent_registration_id,
+          storedToken.orgId,
+        ))
       ) {
         return { active: false };
       }
