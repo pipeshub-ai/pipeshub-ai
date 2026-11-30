@@ -2564,40 +2564,49 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
 
 
     async def _stamp_repo_keys_of(self, written: Iterable[dict[str, Any]], transaction: str | None) -> None:
-        """After a write of code records: give the record groups they name (and those groups' parents) the ``repoKey`` a group written before it lacks,
-        as the backfill derives it (the key is computed here, not by Cypher's toLower: it is not str.casefold)."""
+        """After a write of code records: give the record groups they name, and those groups' parents, the ``repoKey`` their name derives where it is
+        missing or differs (a group written or renamed by an older build), as the backfill derives it (the key is computed here, not by Cypher's
+        toLower: it is not str.casefold)."""
         ids = sorted({r["recordGroupId"] for r in written if r.get("recordGroupId") and r.get("recordType", "CODE_FILE") == "CODE_FILE"})
         if not ids:
             return
         group = collection_to_label(CollectionNames.RECORD_GROUPS.value)
         found = await self.client.execute_query(
-            f"UNWIND $ids AS id MATCH (g:{group} {{id: id}}) WHERE g.repoKey IS NULL AND g.groupName IS NOT NULL AND g.orgId IS NOT NULL "
-            "RETURN g.id AS id, g.groupName AS name, g.orgId AS org, g.connectorId AS conn, g.parentExternalGroupId AS parent",
+            f"UNWIND $ids AS id MATCH (g:{group} {{id: id}}) WHERE g.groupName IS NOT NULL AND g.orgId IS NOT NULL "
+            "RETURN g.id AS id, g.groupName AS name, g.repoKey AS key, g.orgId AS org, g.connectorId AS conn, g.parentExternalGroupId AS parent",
             {"ids": ids}, txn_id=transaction,
         ) or []
-        if not found:          # every group has its key (the read of the parents is only for a group written before it)
+        if not found:
             return
-        keyed = {g["id"]: g["name"] for g in found}
+        named = {g["id"]: (g["name"], g["key"]) for g in found}
+        # The parent is read whatever the child holds: a repo is found by its parent's key, and a child can be keyed under an unkeyed parent.
         parents = [{"org": g["org"], "conn": g["conn"], "parent": g["parent"]} for g in found if g.get("conn") and g.get("parent")]
         if parents:
             for p in await self.client.execute_query(
                 f"UNWIND $ps AS q MATCH (p:{group}) WHERE p.orgId = q.org AND p.connectorId = q.conn AND p.externalGroupId = q.parent "
-                "AND p.repoKey IS NULL AND p.groupName IS NOT NULL RETURN p.id AS id, p.groupName AS name",
+                "AND p.groupName IS NOT NULL RETURN p.id AS id, p.groupName AS name, p.repoKey AS key",
                 {"ps": parents}, txn_id=transaction,
             ) or []:
-                keyed[p["id"]] = p["name"]
-        rows = [{"id": i, "name": n, "key": repo_key(n)} for i, n in keyed.items()]
+                named[p["id"]] = (p["name"], p["key"])
+        rows = [{"id": i, "name": n, "key": repo_key(n)} for i, (n, current) in named.items() if current != repo_key(n)]
+        if not rows:
+            return
         await self.client.execute_query(
             f"""
             UNWIND $rows AS row
             MATCH (g:{group} {{id: row.id}}) WHERE g.orgId IS NOT NULL
             SET g.{_MATCH_LOCK} = true
             REMOVE g.{_MATCH_LOCK}
-            WITH g, row WHERE g.repoKey IS NULL AND g.groupName = row.name
+            WITH g, row WHERE g.groupName = row.name AND (g.repoKey IS NULL OR g.repoKey <> row.key)
             SET g.repoKey = row.key
             """,
             {"rows": rows}, txn_id=transaction,
         )
+
+    async def _stamp_repo_keys_of_records(self, records: Iterable[Record], transaction: str | None) -> None:
+        """``_stamp_repo_keys_of`` for ``Record`` objects (the connectors' write path)."""
+        await self._stamp_repo_keys_of(
+            [{"recordGroupId": r.record_group_id, "recordType": getattr(r.record_type, "value", r.record_type)} for r in records], transaction)
 
     def _nodes_for_upsert(
         self, nodes: list[dict], collection: str, incomplete: dict[str, list[str]] | None = None
@@ -2702,6 +2711,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self.client.execute_query(
             f"{statement}\n            RETURN n.id", parameters=parameters, txn_id=transaction
         )
+        await self._stamp_repo_keys_of_records([record], transaction)
 
     @override
     async def ensure_nodes(
@@ -10217,6 +10227,7 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
                 await self.client.execute_query(
                     f"{statement}\n            RETURN n.id", parameters=parameters, txn_id=transaction
                 )
+            await self._stamp_repo_keys_of_records(records, transaction)
         except Exception:
             raise
 
@@ -10311,6 +10322,8 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
         )
         if parent_record_id and not written:
             raise MoveDestinationMissing(record.id, parent_record_id)
+        if written:
+            await self._stamp_repo_keys_of_records([record], transaction)
 
     async def batch_upsert_node_relations(
         self,

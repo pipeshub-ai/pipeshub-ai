@@ -193,3 +193,17 @@ async def test_a_skipped_org_is_marked_when_a_later_pass_settles(monkeypatch: py
     store.real.append("org9")
     await migration.run_code_path_scope_backfill(store, LOG)
     assert migration.settled_key() in store.points and migration.marker_key("org1") in store.points and migration.marker_key("org9") in store.points
+
+
+def test_every_provider_method_that_upserts_a_record_is_a_driven_stamp_path() -> None:
+    """A method added to the provider interface that writes records must be in the stamp test's list (or say why not), so a new record write path
+    without the repoKey stamp fails here before it can lose a repo's name lookup."""
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from tests.integration.graph_db.code_path_scope_support import (
+        RECORD_WRITE_PATHS,
+        RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP,
+    )
+    import re
+    writers = {name for name in dir(IGraphDBProvider) if re.fullmatch(r"(batch_)?upsert_records?(_under_parent|_[a-z_]*record_write)?", name)}
+    assert writers <= set(RECORD_WRITE_PATHS) | set(RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP), sorted(writers)
+    assert set(RECORD_WRITE_PATHS) <= set(dir(IGraphDBProvider))

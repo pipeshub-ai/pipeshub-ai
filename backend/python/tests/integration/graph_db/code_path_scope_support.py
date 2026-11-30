@@ -64,7 +64,7 @@ async def write_world(g: IGraphDBProvider, org_id: str, connector_id: str, repos
     await g.batch_create_edges([edge(r.id, CollectionNames.RECORDS.value, role="OWNER", type="USER") for r in records], collection=CollectionNames.PERMISSION.value)
     await g.batch_create_edges([edge(connector_id, CollectionNames.APPS.value, syncState="COMPLETED", lastSyncUpdate=now)],
                                collection=CollectionNames.USER_APP_RELATION.value)
-    return {"groups": [(t.id, c.id) for t, c in zip(tops, codes, strict=True)], "records": [r.id for r in records], "user_id": user_id}
+    return {"groups": [(t.id, c.id) for t, c in zip(tops, codes, strict=True)], "records": [r.id for r in records], "record_objects": records, "user_id": user_id}
 
 
 def repo_names(world: dict[str, Any]) -> list[str | None]:
@@ -330,9 +330,20 @@ async def unscoped_rows_after_the_settle_are_still_found(g: IGraphDBProvider, lo
         assert found == {1: [world["records"][1]], 2: [world["records"][2]]}, (org, found)
 
 
-async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBProvider, logger: Any, strip: Any, how: str = "batch_upsert_nodes") -> None:  # noqa: ANN401
-    """A group an older build wrote has no ``repoKey``. When the current build then writes a code record into it (after the store settled), the same
-    write stamps the key of the group and of its parent, so a repo-by-name lookup finds the file: no later backfill is needed."""
+# Every way the current build writes a code record into the graph; each must stamp the repoKey of the group it names. A record writer added to the
+# provider without the stamp is a path the test below does not drive: add it here (and to the provider's stamp) or say why it writes no code record.
+RECORD_WRITE_PATHS = ("batch_upsert_nodes", "batch_update_nodes", "update_node", "batch_upsert_records")
+RECORD_WRITERS_THAT_WRITE_NO_CODE_RECORD_GROUP = {
+    "upsert_record_under_parent": "Neo4j only; a knowledge-base move, stamped through the same helper (tested on Neo4j)",
+}
+
+
+async def new_build_write_stamps_the_repo_key_of_an_old_build_group(
+    g: IGraphDBProvider, logger: Any, strip: Any, how: str = "batch_upsert_nodes", state: str = "unkeyed",  # noqa: ANN401
+) -> None:
+    """Groups an older build wrote lack their ``repoKey`` (``unkeyed``), the child keyed under an unkeyed parent (``keyed_child``), or hold the key of a name
+    since renamed (``stale_key``). When the current build then writes a code record into one (after the store settled), the same write stamps the key of
+    the group and of its parent, so a repo-by-name lookup finds the file: no later backfill is needed."""
     import uuid as _uuid
 
     from app.core.org_context import for_org
@@ -341,19 +352,25 @@ async def new_build_write_stamps_the_repo_key_of_an_old_build_group(g: IGraphDBP
         world = await write_world(g, org, connector, 3)
     await backfill(g, logger)
     await strip(org)          # the groups as an older build wrote them: no repoKey (and the code files without their scope)
-    code_group = world["groups"][1][1]
+    top, code_group = world["groups"][1]
     with for_org(org, job="code-path-scope-test"):
+        if state == "keyed_child":
+            await g.batch_update_nodes([{"id": code_group, "repoKey": "code repository"}], "recordGroups")
+        elif state == "stale_key":
+            await g.batch_update_nodes([{"id": top, "repoKey": "oldname"}, {"id": code_group, "repoKey": "oldchild"}], "recordGroups")
         doc = await g.get_document(world["records"][1], "records")          # the current build writes the record again
         if how == "batch_update_nodes":
             await g.batch_update_nodes([{"id": world["records"][1], "connectorId": connector, "recordGroupId": code_group}], "records")
         elif how == "update_node":
             await g.update_node(world["records"][1], "records", {"connectorId": connector, "recordGroupId": code_group})
+        elif how == "batch_upsert_records":
+            await g.batch_upsert_records([world["record_objects"][1]])
         else:
             await g.batch_upsert_nodes([{**doc, "recordGroupId": code_group}], "records")
         found = {name: await records_at(g, org, connector, world, name) for name in ("acme/repo1", "repo1")}
-        groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", list(world["groups"][1]), raise_on_error=True)}
+        groups = {d["_key"]: d for d in await g.get_nodes_by_field_in("recordGroups", "_key", [top, code_group], raise_on_error=True)}
     assert found == {"acme/repo1": [world["records"][1]], "repo1": [world["records"][1]]}, found
-    assert {groups[world["groups"][1][0]]["repoKey"], groups[code_group]["repoKey"]} == {"repo1", "code repository"}, groups
+    assert (groups[top]["repoKey"], groups[code_group]["repoKey"]) == ("repo1", "code repository"), groups
 
 
 async def marked_org_is_skipped(g: IGraphDBProvider, logger: Any, monkeypatch: Any, strip: Any) -> None:  # noqa: ANN401

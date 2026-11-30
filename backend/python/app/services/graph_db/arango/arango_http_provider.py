@@ -10429,6 +10429,9 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
                     transaction=transaction
                 )
 
+            code_keys = [r.id for r in records if getattr(r.record_type, "value", r.record_type) == "CODE_FILE"]
+            if code_keys:
+                await self._stamp_repo_keys_of(code_keys, transaction)
             self.logger.debug("✅ Successfully upserted records")
             return True
 
@@ -11805,31 +11808,34 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         await self._stamp_repo_keys_of(keys, transaction)
 
     async def _stamp_repo_keys_of(self, record_keys: list[str], transaction: str | None) -> None:
-        """Give the record groups these code records name (and those groups' parents) the ``repoKey`` a group written before it lacks, as the backfill derives it."""
+        """Give the record groups these code records name, and those groups' parents, the ``repoKey`` their name derives where it is missing or differs
+        (a group written or renamed by an older build), as the backfill derives it."""
         groups_c, records_c = CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value
         groups = await self.http_client.execute_aql("""
         FOR k IN @keys
             LET r = DOCUMENT(@@records, k)
             FILTER r != null AND r.recordType == "CODE_FILE" AND r.recordGroupId != null
             LET g = DOCUMENT(@@groups, r.recordGroupId)
-            FILTER g != null AND g.repoKey == null AND g.groupName != null
-            RETURN DISTINCT { key: g._key, name: g.groupName, conn: g.connectorId, parent: g.parentExternalGroupId }
+            FILTER g != null AND g.groupName != null
+            RETURN DISTINCT { key: g._key, name: g.groupName, repoKey: g.repoKey, conn: g.connectorId, parent: g.parentExternalGroupId }
         """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []
-        if not groups:          # every group has its key (the read of the parents is only for a group written before it)
+        if not groups:
             return
-        found = {g["key"]: g["name"] for g in groups}
-        for g in groups:
-            if g.get("conn") and g.get("parent"):
-                for p in await self.http_client.execute_aql("""
-                FOR p IN @@groups FILTER p.connectorId == @conn AND p.externalGroupId == @parent AND p.repoKey == null AND p.groupName != null
-                    RETURN { key: p._key, name: p.groupName }
-                """, {"@groups": groups_c, "conn": g["conn"], "parent": g["parent"]}, txn_id=transaction) or []:
-                    found[p["key"]] = p["name"]
-        rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, n in found.items()]
+        named = {g["key"]: (g["name"], g.get("repoKey")) for g in groups}
+        # The parent is read whatever the child holds: a repo is found by its parent's key, and a child can be keyed under an unkeyed parent.
+        for conn, parent in {(g["conn"], g["parent"]) for g in groups if g.get("conn") and g.get("parent")}:
+            for p in await self.http_client.execute_aql("""
+            FOR p IN @@groups FILTER p.connectorId == @conn AND p.externalGroupId == @parent AND p.groupName != null
+                RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }
+            """, {"@groups": groups_c, "conn": conn, "parent": parent}, txn_id=transaction) or []:
+                named[p["key"]] = (p["name"], p.get("repoKey"))
+        rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, (n, current) in named.items() if current != repo_key(n)]
+        if not rows:
+            return
         await self.http_client.execute_aql("""
         FOR row IN @rows
             FOR g IN @@groups
-                FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey == null
+                FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey != row.repoKey
                 UPDATE g WITH { repoKey: row.repoKey } IN @@groups
         """, {"@groups": groups_c, "rows": rows}, txn_id=transaction)
 

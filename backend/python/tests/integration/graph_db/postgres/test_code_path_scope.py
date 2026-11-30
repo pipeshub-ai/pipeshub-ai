@@ -289,9 +289,10 @@ async def test_both_scoped_lookups_read_the_code_files_by_the_path_index(pg_prov
         await con.close()
 
 
-@pytest.mark.parametrize("how", ["batch_upsert_nodes", "batch_update_nodes", "update_node"])
-async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, how) -> None:
-    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how)
+@pytest.mark.parametrize("state", ["unkeyed", "keyed_child", "stale_key"])
+@pytest.mark.parametrize("how", world_of.RECORD_WRITE_PATHS)
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, how, state) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how, state)
 
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(pg_provider, monkeypatch) -> None:
     await world_of.marked_org_is_skipped(pg_provider, LOG, monkeypatch, _strip)
