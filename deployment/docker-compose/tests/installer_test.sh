@@ -1501,6 +1501,24 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   [[ -n "$heal" && -n "$conv" && "$heal" -lt "$conv" ]] && pass "before MongoDB restarts with a key" || fail "before MongoDB restarts with a key"
 )
 
+echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
+  info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
+  ENV_FILE="$TMP_ROOT/rec.env"; PROJECT_NAME=rec; COMPOSE_FILES=(-f x.yml)
+  QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  # MARKER_HOLDS / OPENED_HOLDS: what each record of the running Qdrant's volume holds.
+  docker() { case "${*: -1}" in "$QDRANT_MARKER") echo "${MARKER_HOLDS:-}" ;; "$QDRANT_OPENED") echo "${OPENED_HOLDS:-}" ;; esac; }
+  rec() { echo "QDRANT_STORAGE_VERSION=1.19.2" >"$ENV_FILE"; record_qdrant_storage_version; }
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.19.2; rec)"
+  check_exact "a start that wrote the marker but never finished opening leaves .env as it was" "$(cat "$ENV_FILE")" "QDRANT_STORAGE_VERSION=1.19.2"
+  check "and says so" "$out" "WARN Qdrant 1.20.2 has not recorded a finished open"
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.20.2; rec)"
+  check_exact "a finished open is recorded in .env" "$(grep -c '^QDRANT_STORAGE_VERSION=1.20.2$' "$ENV_FILE") $(grep -c . <<<"$out" || true)" "1 0"
+)
+
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
   eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"

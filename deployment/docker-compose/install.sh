@@ -4412,17 +4412,19 @@ upgrade_qdrant_storage_locked() {
 # The guard in the qdrant command rewrites the volume's record as Qdrant starts; .env follows it once it has.
 record_qdrant_storage_version() {
   [[ -n "$QDRANT_TARGET_VERSION" ]] || return 0
-  local i marker=""
-  for (( i = 0; i < 30; i++ )); do
-    marker="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T qdrant \
-      cat "$QDRANT_MARKER" 2>/dev/null | tr -d '[:space:]')" || marker=""
-    if [[ "$marker" == "$QDRANT_TARGET_VERSION" ]]; then
-      persist_env_var QDRANT_STORAGE_VERSION "$marker"
+  local i opened=""
+  # The opened record, not the marker: the guard writes the marker before Qdrant opens the volume, so a start that then
+  # fails would leave .env naming a release that never finished opening it. Until it appears, .env keeps what it had.
+  for (( i = 0; i < 120; i++ )); do
+    opened="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T qdrant \
+      cat "$QDRANT_OPENED" 2>/dev/null | tr -d '[:space:]')" || opened=""
+    if [[ "$opened" == "$QDRANT_TARGET_VERSION" ]]; then
+      persist_env_var QDRANT_STORAGE_VERSION "$opened"
       return 0
     fi
     sleep 1
   done
-  warn "Qdrant has not recorded ${QDRANT_TARGET_VERSION} in its volume; its storage guard may have refused to start it."
+  warn "Qdrant ${QDRANT_TARGET_VERSION} has not recorded a finished open of its volume yet; ${ENV_FILE} keeps the release it had. Its storage guard may have refused to start it."
   warn "Its reason: docker compose -p ${PROJECT_NAME} logs qdrant"
 }
 
