@@ -273,3 +273,24 @@ async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_s
     got = await _edges(p, record_ids)
     await _in_process(p, group, blobs, generation=8)
     assert got and got == await _edges(p, record_ids)
+
+
+@pytest.mark.parametrize("path", ["in-process", "bounded"])
+async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generation(pg_db, path) -> None:
+    """QA-G43-23 on PostgreSQL, both builds (QA's end-to-end case)."""
+    from app.modules.code_graph.build_state import BuildStateStore
+    p, group, connector, record_ids, blobs = await _repo(pg_db)
+    build = _paths()[path]
+    store = BuildStateStore(p)
+    seen = []
+    for n in range(3):
+        state = await store.begin(p.org, connector, group, f"token-{n}")
+        seen.append(state.generation)
+        await build(p, group, blobs, generation=state.generation)
+    assert seen == [1, 2, 3]
+    assert await p.max_edge_generation(RELATIONS, {"source": CODE_GRAPH_SOURCE, "orgId": p.org, "recordGroupId": group}) == 3
+    await p.delete_sync_points_by_connector_id(connector)
+    after = (await store.begin(p.org, connector, group, "token-after")).generation
+    assert after == 4, f"{path}: the generation went back to {after}"
+    await build(p, group, blobs, generation=after)
+    assert {e["buildGeneration"] for e in await _docs(p, record_ids)} == {4}

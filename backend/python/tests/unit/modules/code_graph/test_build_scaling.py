@@ -17,6 +17,7 @@ def _runner() -> edge_build_runner.CodeEdgeBuildRunner:
     graph.has_nodes_by_filters = AsyncMock(return_value=False)
     graph.get_nodes_by_filters = AsyncMock(return_value=[])
     graph.upsert_sync_point = AsyncMock()
+    graph.max_edge_generation = AsyncMock(return_value=0)
     redis = MagicMock()
     redis.eval = AsyncMock(return_value=1)
     return edge_build_runner.CodeEdgeBuildRunner(graph, redis, MagicMock())

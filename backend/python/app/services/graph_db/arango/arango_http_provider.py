@@ -5926,6 +5926,20 @@ class ArangoHTTPProvider(NamedEntityGraphMixin, IGraphDBProvider):
         except Exception:
             raise
 
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        conditions, bind_vars = [], {}
+        for field_name, value in (filters or {}).items():
+            conditions.append(f"edge.{field_name} == @filter_{field_name}")
+            bind_vars[f"filter_{field_name}"] = value
+        query = f"""
+        FOR edge IN {edge_collection}
+            {f"FILTER {' AND '.join(conditions)}" if conditions else ""}
+            COLLECT AGGREGATE top = MAX(edge.buildGeneration || 0)
+            RETURN top
+        """
+        rows = await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction) or []
+        return int((rows[0] if rows else 0) or 0)
+
     async def count_nodes_by_filters(
         self,
         collection: str,

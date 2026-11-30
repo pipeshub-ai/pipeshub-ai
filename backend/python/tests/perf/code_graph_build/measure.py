@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import threading
 import time
 
@@ -81,6 +82,13 @@ async def main() -> None:
     ap.add_argument("--unit-fraction", type=float, default=None, help="--runner: share of the reservation one unit's state may hold")
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
+    if os.environ.get("CODE_GRAPH_BUILD_TRACE"):
+        # The build's phase trace is a log record; this harness prints it.
+        logging.disable(logging.NOTSET)
+        trace = logging.getLogger("code_graph.trace")
+        trace.setLevel(logging.INFO)
+        trace.propagate = False
+        trace.addHandler(logging.StreamHandler(sys.stdout))
     if os.environ.get("CODE_GRAPH_TRACEMALLOC"):
         import tracemalloc
         tracemalloc.start(1)

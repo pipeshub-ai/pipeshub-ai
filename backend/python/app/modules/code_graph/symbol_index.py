@@ -132,7 +132,7 @@ class Cand(str):
     ctor: bool
     decl: bool
 
-    def __new__(cls, key: str, family: str | None, kind: str | None, ctor: bool, decl: bool) -> "Cand":
+    def __new__(cls, key: str, family: str | None, kind: str | None, ctor: bool, decl: bool) -> "Cand":  # noqa: FBT001
         self = super().__new__(cls, key)
         self.family, self.kind, self.ctor, self.decl = family, kind, ctor, decl
         return self

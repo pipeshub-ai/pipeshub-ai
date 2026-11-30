@@ -612,6 +612,16 @@ class CodeGraphMixin(PgBase):
             AND NOT EXISTS (SELECT 1 FROM unnest($11::text[], $12::bigint[]) o(k, v) WHERE (e.doc->>o.k)::bigint >= o.v)
             RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals, old_keys, old_vals), transaction, write=True) or 0)
 
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        org = current_org_id()
+        keys, vals, _ins = _filters(filters)
+        pcolls, kind = _edge_scope(edge_collection)
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.max_edge_generation */ SELECT coalesce(max((e.doc->>'buildGeneration')::numeric), 0)::bigint
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
+            AND ($3::int = 0 OR ($3::int = 1 AND e.ekey = '') OR ($3::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+            AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)""",
+                                                  org, pcolls, kind, keys, vals), transaction) or 0)
+
     async def delete_edges_touching_nodes(self, node_keys: list[str], node_collection: str, edge_collection: str, transaction: str | None = None) -> int:
         org = current_org_id()
         if not node_keys:

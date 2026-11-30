@@ -317,3 +317,25 @@ async def test_the_product_entry_point_writes_the_whole_builds_edges_on_a_real_s
     got = await _all_edges(repo)
     await _in_process(repo, generation=8)
     assert got and got == await _all_edges(repo)
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+async def test_a_full_sync_deleting_the_build_state_does_not_lower_the_generation(repo: _Repo, path: str) -> None:  # noqa: F811
+    """QA-G43-23, on each store and both builds: ``delete_sync_points_by_connector_id`` takes the build state; the next build's
+    generation starts above the edges' (one aggregate statement), and what it writes replaces what the earlier builds wrote."""
+    from app.modules.code_graph.build_state import BuildStateStore
+    build = PATHS[path]
+    store = BuildStateStore(repo.graph)
+    seen = []
+    for n in range(3):
+        state = await store.begin(repo.org_id, repo.connector_id, repo.group_id, f"token-{n}")
+        seen.append(state.generation)
+        await build(repo, generation=state.generation)
+    assert seen == [1, 2, 3]
+    assert await repo.graph.max_edge_generation(
+        RELATIONS, {"source": CODE_GRAPH_SOURCE, "orgId": repo.org_id, "recordGroupId": repo.group_id}) == 3
+    await repo.graph.delete_sync_points_by_connector_id(repo.connector_id)
+    after = (await store.begin(repo.org_id, repo.connector_id, repo.group_id, "token-after")).generation
+    assert after == 4, f"{path}: the generation went back to {after}"
+    await build(repo, generation=after)
+    assert {e["buildGeneration"] for e in await _edge_docs(repo)} == {4}

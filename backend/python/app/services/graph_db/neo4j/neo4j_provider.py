@@ -26,7 +26,7 @@ from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
 from app.config.configuration_service import ConfigurationService  # noqa: TC001
@@ -4639,6 +4639,15 @@ class Neo4jProvider(NamedEntityGraphMixin, IGraphDBProvider):
             return int(rows[0].get("deleted", 0)) if rows else 0
         except Exception:
             raise
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        relationship = edge_collection_to_relationship(edge_collection)
+        conditions, parameters = self._filter_conditions(filters, var="rel")
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = await self.client.execute_query(
+            f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation",
+            parameters=parameters, txn_id=transaction)
+        return int((rows[0].get("generation") if rows else 0) or 0)
 
     async def count_nodes_by_filters(
         self,

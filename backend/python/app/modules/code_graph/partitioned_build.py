@@ -36,6 +36,10 @@ if TYPE_CHECKING:
     from app.modules.code_graph.symbol_store import ScratchStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
+# A build's phase trace (CODE_GRAPH_BUILD_TRACE) goes to this logger, which a harness attaches a handler to; nothing is
+# printed.
+trace = logging.getLogger("code_graph.trace")
+
 __all__ = ["BindingStore", "MemoryBindingStore", "SpillBindingStore", "build_partitioned_edges"]
 
 # The per-file binding maps a resolution reads for files it is not resolving (`_Builder` attributes).
@@ -244,20 +248,19 @@ async def _build_partitioned_edges(
             with open("/proc/self/status") as f:
                 status = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in f
                           if line.startswith(("RssAnon", "RssFile"))}
-            print(f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "  # noqa: T201
+            trace.info("%s", f"TRACE {time.monotonic() - started:7.1f}s rss={rss}MB anon={status.get('RssAnon')}MB file={status.get('RssFile')}MB "
                   f"{name} {fields}", flush=True)
             if scratch is not None and name in ("blocks indexed", "repo globals taken", "partition"):
                 for row in scratch.report():
                     if row["faults"] or row["used"] > 1_000_000:
-                        print(f"  SPILL {row}", flush=True)  # noqa: T201
+                        trace.info("%s", f"  SPILL {row}")
         if os.environ.get("CODE_GRAPH_GC_COUNTS") and name in ("bindings batch", "partition"):
             import collections
             now = collections.Counter(type(o).__name__ for o in gc.get_objects())
             grew = {k: v - gc_counts.get(k, 0) for k, v in now.items() if v - gc_counts.get(k, 0) > 5000}
             gc_counts.clear()
             gc_counts.update(now)
-            print(f"GC {name} {fields} objects={sum(now.values())} grew={dict(sorted(grew.items(), key=lambda kv: -kv[1])[:6])}",  # noqa: T201
-                  flush=True)
+            trace.info("%s", f"GC {name} {fields} objects={sum(now.values())} grew={dict(sorted(grew.items(), key=lambda kv: -kv[1])[:6])}")
         if os.environ.get("CODE_GRAPH_TRACEMALLOC") and name in ("blocks indexed", "repo globals taken", "bindings batch", "partition"):
             import tracemalloc
             if tracemalloc.is_tracing():
@@ -266,7 +269,7 @@ async def _build_partitioned_edges(
                 total = sum(x.size for x in snap)
                 top = "; ".join(f"{x.size / 1e6:.1f}MB {x.traceback[0].filename.rsplit('/', 1)[-1]}:{x.traceback[0].lineno}"
                                 for x in snap[:10])
-                print(f"MEM {name} {fields} total={total / 1e6:.1f}MB top: {top}", flush=True)  # noqa: T201
+                trace.info("%s", f"MEM {name} {fields} total={total / 1e6:.1f}MB top: {top}")
 
     files = await eb._scan_repo_files(graph_provider, org_id, record_group_id, scratch)
     if scratch is not None:
@@ -636,7 +639,7 @@ async def _build_partitioned_edges(
     return result
 
 
-async def build_partitioned_edges(**kwargs: Any) -> EdgeBuildResult:
+async def build_partitioned_edges(**kwargs: Any) -> EdgeBuildResult:  # noqa: ANN401
     """Full build when ``selection`` is None, else the given records (see ``_build_partitioned_edges``). The collector's
     view is restored when the build ends, however it ends: objects frozen out of it for the units would never be freed."""
     try:

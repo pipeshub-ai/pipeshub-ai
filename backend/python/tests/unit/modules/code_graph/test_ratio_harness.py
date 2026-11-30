@@ -118,7 +118,7 @@ async def test_a_unit_collects_the_young_generations_only_until_the_ceiling_is_n
     real = gc.collect
     froze: list[int] = []
 
-    def spy(generation=2):  # noqa: ANN001, ANN202
+    def spy(generation=2):  # noqa: ANN202
         (full if generation == 2 else young).append(generation)
         return real(generation)
 
@@ -131,3 +131,25 @@ async def test_a_unit_collects_the_young_generations_only_until_the_ceiling_is_n
     assert len(full) == 1, "one full collection, before the freeze"
     assert len(young) >= 5, "every unit collected the young generations"
     assert gc.get_freeze_count() == 0, "the collector's view is restored when the build ends"
+
+
+def _mixed_world() -> dict[str, str]:
+    """Every language family in one repository (a path prefix each), plus a C tree: Python, TypeScript, Go, Rust, Java, C#, PHP, C."""
+    files: dict[str, str] = {}
+    for family in ("py", "ts", "go", "rust", "java", "cs", "php", "c"):
+        for path, text in GENERATORS[family](random.Random(7703)).items():
+            files[f"{family}/{path}"] = text
+    files.update({f"cc/{path}": text for path, text in _c_world(30).items()})
+    return files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unit", [400, 16, 1])
+async def test_passes_over_the_file_table_stay_within_two_per_file_in_a_mixed_language_repo(unit, tmp_path) -> None:
+    """QA-G43-26: the memo split was tested with C only; Python's top-level names, Rust's crates, C#'s and PHP's namespaces and
+    Go's packages each read the file table too, and none may read it again per unit."""
+    files = _mixed_world()
+    before = _UnionSet.steps
+    await _bounded(files, str(tmp_path), unit, budgeted=False)
+    steps = _UnionSet.steps - before
+    assert steps <= 2 * len(files), f"{steps} file-table steps for {len(files)} files in units of {unit}"

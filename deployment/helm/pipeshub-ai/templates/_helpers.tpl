@@ -1588,14 +1588,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
             - name: CODE_EDGE_BUILD_MAX_PER_ORG
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
-            {{- if .Values.persistence.enabled }}
-            # The data volume (mounted at this path by the app pod): the code graph's scratch tables go in a folder under
-            # it, not in the container's ephemeral storage. Without persistence set codeGraphScratchDir to a mounted volume.
-            - name: PIPESHUB_DATA_DIR
-              value: /data/pipeshub
-            {{- end }}
             - name: CODE_GRAPH_SCRATCH_DIR
-              value: {{ .Values.config.codeGraphScratchDir | quote }}
+              value: {{ if (include "pipeshub-ai.codeGraphScratchSize" . | trim) }}"/data/code-graph-scratch"{{ else }}{{ .Values.config.codeGraphScratchDir | quote }}{{ end }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -2046,4 +2040,34 @@ is read only when something is derived.
   value: "{{ div $mib 4 }}m"
 {{- end }}
 {{- end }}
+{{- end -}}
+
+{{/*
+The size limit of the code graph's scratch volume, or "" when none is asked for. `codeGraph.scratch.size` (a Kubernetes
+quantity) wins; else blocks x 3,250 bytes rounded up to Gi. Anything that is not a quantity or a whole number of blocks fails
+the render with a message that says which value.
+*/}}
+{{- define "pipeshub-ai.codeGraphScratchSize" -}}
+{{- $scratch := (.Values.codeGraph).scratch | default dict -}}
+{{- $size := toString ($scratch.size | default "") -}}
+{{- if $size -}}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)?$" $size) -}}
+{{- fail (printf "codeGraph.scratch.size %q is not a Kubernetes quantity (for example 20Gi, 500Mi, 1Ti, 10G)" $size) -}}
+{{- end -}}
+{{- $size -}}
+{{- else -}}
+{{- $raw := $scratch.maxBlocks | default 0 -}}
+{{- if kindIs "string" $raw -}}
+{{- if not (regexMatch "^[0-9]+$" $raw) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %q must be a whole number of blocks" $raw) -}}
+{{- end -}}
+{{- $raw = int64 $raw -}}
+{{- end -}}
+{{- if or (lt (float64 $raw) (float64 0)) (ne (float64 $raw) (floor (float64 $raw))) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %v must be a whole number of blocks" $raw) -}}
+{{- end -}}
+{{- if gt (int64 $raw) 0 -}}
+{{- printf "%dGi" (div (add (mul (int64 $raw) 3250) 1073741823) 1073741824) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

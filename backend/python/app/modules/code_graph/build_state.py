@@ -379,14 +379,30 @@ class BuildStateStore:
                     lease_token: str) -> BuildState:
         """Claim the state for this build's lease and return what it starts from."""
         before = await self.read_or_empty(org_id, record_group_id)
+        generation = before.generation
+        if generation <= 0:
+            # No state, or none that counts: a full sync deletes a connector's sync points, this one with them, while the
+            # repo's edges stay. The counter starts above what those edges already say, or every edge the earlier builds
+            # wrote would outrank the next builds (QA-G43-23).
+            generation = await self._highest_edge_generation(org_id, record_group_id)
         # Only the holder of the repo's lease gets here, so the counter needs no compare-and-set: the next owner reads
         # what this one wrote.
         await self._upsert(org_id, connector_id, record_group_id, {
             "edgeBuildStatus": BuildOutcome.BUILDING.value,
             "edgeBuildLeaseToken": lease_token,
-            "edgeBuildGeneration": before.generation + 1,
+            "edgeBuildGeneration": generation + 1,
         })
         return await self.read_or_empty(org_id, record_group_id)
+
+    async def _highest_edge_generation(self, org_id: str, record_group_id: str) -> int:
+        """The highest generation any of the repo's code-graph edges carries (one aggregate statement)."""
+        from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE
+        try:
+            return int(await self._graph.max_edge_generation(
+                CollectionNames.RECORD_LINKS.value,
+                {"source": CODE_GRAPH_SOURCE, "orgId": org_id, "recordGroupId": record_group_id}) or 0)
+        except NotImplementedError:      # a store without the statement: nothing to start above
+            return 0
 
     async def persist_selection(self, org_id: str, connector_id: str, record_group_id: str,
                                 records: Iterable[str]) -> None:

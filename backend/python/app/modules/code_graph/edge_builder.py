@@ -494,23 +494,32 @@ class _UnionSet:
     """Membership and iteration over two collections without copying them (the repo's files, repo-sized)."""
 
     steps = 0       # items yielded by any union since the process began: a build's file-table passes, counted by the tests
+    keep_paths = True    # keep the paths of a union that was walked whole (a repo's files are tens of thousands, not millions)
 
     def __init__(self, *parts: Any) -> None:  # noqa: ANN401
         self._parts = [p for p in parts if p is not None]
         self._len: int | None = None
+        self._items: list | None = None
 
     def __contains__(self, item: object) -> bool:
         return any(item in p for p in self._parts)
 
     def __iter__(self):  # noqa: ANN204
+        if self._items is not None:          # one pass over the stores' file tables, ever: later ones walk the paths in memory
+            yield from self._items
+            return
         seen = 0
+        items: list | None = [] if _UnionSet.keep_paths else None
         for n, part in enumerate(self._parts):
             for item in part:
                 if not any(item in earlier for earlier in self._parts[:n]):
                     _UnionSet.steps += 1
                     seen += 1
+                    if items is not None:
+                        items.append(item)
                     yield item
         self._len = seen       # a whole pass counted them: ``len`` costs no pass of its own
+        self._items = items    # the paths of the files: about 100 bytes a file, against a pass per memo per resolver
 
     def __bool__(self) -> bool:
         return any(bool(p) for p in self._parts)

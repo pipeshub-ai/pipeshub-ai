@@ -385,3 +385,48 @@ async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> Non
     assert "1 file" in point["edgeBuildLastError"] and "readable facts" in point["edgeBuildLastError"]
     await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))        # built at last: nothing owed
     assert _point(graph)["edgeBuildOwedAttempts"] == 0 and _point(graph)["edgeBuildLastError"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_build_state_deleted_by_a_full_sync_restarts_above_the_generation_of_the_edges() -> None:
+    """QA-G43-23/-28: ``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
+    must start above what the edges say; a counter that restarts at 1 leaves every older edge outranking the next builds."""
+    _, graph = _runner({})
+    store = BuildStateStore(graph)
+    seen = []
+    for _ in range(5):
+        seen.append((await store.begin("org", "conn", "g", "tok")).generation)
+        graph.edge_generation = seen[-1]            # the build wrote its edges with that generation
+    assert seen == [1, 2, 3, 4, 5]
+    for key in [k for k, v in graph.points.items() if v.get("connectorId") == "conn"]:
+        del graph.points[key]                       # the full sync
+    after = (await store.begin("org", "conn", "g", "tok")).generation
+    assert after == 6, f"the generation went back from 5 to {after}"
+
+
+@pytest.mark.asyncio
+async def test_the_first_generation_of_a_repo_with_edges_and_no_state_is_above_theirs() -> None:
+    """Fails if ``begin`` always hands out 1."""
+    _, graph = _runner({})
+    graph.edge_generation = 41
+    assert (await BuildStateStore(graph).begin("org", "conn", "g", "tok")).generation == 42
+
+
+@pytest.mark.asyncio
+async def test_the_generation_never_goes_down_whatever_is_deleted_between_builds() -> None:
+    """Fails if the generation ever decreases: state kept, state deleted, state deleted with the edges' generation lagging."""
+    import random
+    rng = random.Random(5)
+    _, graph = _runner({})
+    store = BuildStateStore(graph)
+    last = 0
+    for _ in range(60):
+        if rng.random() < 0.4:
+            graph.points.clear()                                        # a full sync
+        got = (await store.begin("org", "conn", "g", "tok")).generation
+        # A build that died before writing an edge may leave its number unused (equal is safe: nothing carries it); one
+        # whose edges exist must be passed.
+        assert got >= last, f"{got} after {last}"
+        assert got > last or graph.edge_generation < last, f"{got} after {last}, which the edges carry"
+        last = got
+        graph.edge_generation = max(graph.edge_generation, got if rng.random() < 0.7 else got - 1)
