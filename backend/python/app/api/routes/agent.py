@@ -5826,7 +5826,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # agent needs the same: anyone in the org runs it as one
                 # identity, so with no source left it must read nothing, not
                 # everything that identity can read.
-                if chat_query.strictScope or is_service_account:
+                if chat_query.strictScope or service_agent:
                     filters["strictScope"] = True
 
                 agent_knowledge = _filter_knowledge_by_enabled_sources(agent_knowledge, filters)

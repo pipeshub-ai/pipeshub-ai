@@ -367,6 +367,13 @@ class TestTheAgentsKnowledgeIdentityMustStillWork:
         assert "creator has been removed or switched off" in response.json()["detail"]
         assert not loop.calls
 
+    def test_a_reactivated_creator_serves_the_unbound_agent_again(self, graph, loop) -> None:
+        graph.nodes["users"][user_key("alice")]["isDisabled"] = False
+        _attach_sources(graph, "member-svc")
+        assert _stream(_client(graph), "member-svc", "bob").status_code == 200
+        (call,) = loop.calls
+        assert loop.readable(call) == ACCESS["u-alice"] & AGENT_SOURCES
+
     @pytest.mark.parametrize("change", [{"isActive": False}, {"isDisabled": True}])
     def test_a_bound_agent_does_not_depend_on_its_creator(self, graph, loop, change) -> None:
         graph.nodes["users"][user_key("alice")].update(change)
@@ -706,6 +713,22 @@ class TestRunsWithNoVerifiedPersonAreRefused:
         assert response.status_code == 403
         assert response.json()["detail"] == UNIDENTIFIED_CALLER_DETAIL
         assert not loop.calls
+
+    @pytest.mark.parametrize("route", [_stream, _chat], ids=["stream", "chat"])
+    def test_a_deactivated_person_is_refused_and_a_reactivated_one_answered(
+        self, graph, loop, route
+    ) -> None:
+        # Deactivation reaches the graph as `isDisabled` on the person's node; reactivation clears it.
+        _attach_sources(graph, "plain")
+        graph.nodes["users"][user_key("bob")]["isDisabled"] = True
+        response = route(_client(graph), "plain", "bob")
+        assert response.status_code == 403
+        assert response.json()["detail"] == UNIDENTIFIED_CALLER_DETAIL
+        assert not loop.calls
+
+        graph.nodes["users"][user_key("bob")]["isDisabled"] = False
+        assert route(_client(graph), "plain", "bob").status_code == 200
+        assert len(loop.calls) == 1
 
     def test_the_refusal_names_neither_the_creator_nor_the_agent_identity(
         self, graph, loop

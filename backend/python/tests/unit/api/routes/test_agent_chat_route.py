@@ -533,7 +533,8 @@ class TestChatStreamKnowledge:
         c, _ = make_client(graph)
         assert _stream(c, "sa", "bob").status_code == 200
         (call,) = loop.calls
-        assert call["user_info"]["userId"] == "u-alice"
+        # The run is the person asking; an unbound agent's knowledge is read as its creator.
+        assert (call["user_info"]["userId"], call["query_info"].get("knowledgeUserId")) == ("u-bob", "u-alice")
         tool = self._storage_tool(call)
         assert not self._reaches_records(tool, "drive-alice")
         assert not self._reaches_records(tool, "drive-team")
