@@ -2,7 +2,8 @@ import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg } from '../../../libs/context/orgContext';
+import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
+import { docStore } from '../../../libs/repositories/store-select';
 import {
   AgentRegistrationStatus,
   getOAuthTokenRepository,
@@ -760,20 +761,47 @@ export class OAuthTokenService {
     // We include clientId in the query to ensure the token belongs to this client
 
     if (!tokenType || tokenType === 'access_token') {
-      if (await repo.revokeAccessByHash(tokenHash, clientId)) {
+      if (
+        await this.inHolderOrg(tokenHash, 'access', () =>
+          repo.revokeAccessByHash(tokenHash, clientId),
+        )
+      ) {
         this.logger.info('Access token revoked', { client_id: clientId });
         return true;
       }
     }
 
     if (!tokenType || tokenType === 'refresh_token') {
-      if (await repo.revokeRefreshByHash(tokenHash, clientId)) {
+      if (
+        await this.inHolderOrg(tokenHash, 'refresh', () =>
+          repo.revokeRefreshByHash(tokenHash, clientId),
+        )
+      ) {
         this.logger.info('Refresh token revoked', { client_id: clientId });
         return true;
       }
     }
 
     return false;
+  }
+
+  /**
+   * The revocation endpoint has no session: on PostgreSQL the revoke runs as the org that holds the live token. An org already
+   * bound is kept, and an unknown token runs as before (it revokes nothing).
+   */
+  private async inHolderOrg(
+    tokenHash: string,
+    kind: 'access' | 'refresh',
+    revoke: () => Promise<boolean>,
+  ): Promise<boolean> {
+    if (docStore() !== 'postgres' || getCurrentOrgId() !== undefined)
+      return revoke();
+    const lookup = getIdentityLookup();
+    const held =
+      kind === 'access'
+        ? await lookup.resolveToken(tokenHash)
+        : await lookup.resolveRefresh(tokenHash);
+    return held ? forOrg(held.orgId, 'oauth.revoke', revoke) : revoke();
   }
 
   /**
