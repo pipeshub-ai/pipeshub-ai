@@ -27,7 +27,7 @@ from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
-from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
+from app.agents.agent_loop.skills.graph_store import SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
@@ -1068,7 +1068,9 @@ async def _skills_as_the_caller_may_see_them(
         teams = [str(r["teamId"]) for r in await graph_provider.get_user_team_roles(user_key, org_id) or []]
     except Exception:
         teams = []  # an unreadable membership shows no team's skill
-    store = GraphSkillStore(graph_provider, org_id, user_key, visibility=SkillVisibility.of([user_key], teams=teams))
+    from app.edition_services import skill_store
+
+    store = skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of([user_key], teams=teams))
     shown: list[dict[str, Any]] = []
     for skill in skills:
         name = skill.get("name")

@@ -352,3 +352,14 @@ def test_a_bug_raised_while_handling_the_extraction_services_budget_answer_is_no
             raise RuntimeError("wrapped") from refusal
     except RuntimeError as wrapped:
         assert is_budget_refusal(wrapped)
+
+
+@pytest.mark.parametrize(("status", "is_refusal"), [(402, True), (422, True), (400, False)])
+def test_a_flattened_error_text_is_read_by_the_status_it_names(status: int, is_refusal: bool) -> None:
+    """The SDK flattens a refused response to ``Error code: <status> - {...}``. The gateway's in-call budget refusal arrives as 402 or
+    422 with the generic ``invalid_request_error`` type; a provider's own 400 with the same words is an invalid request."""
+    text = (
+        f"Error code: {status} - {{'error': {{'message': 'Budget has been exceeded! Current cost: 2.0, Max budget: 1.0', "
+        "'type': 'invalid_request_error', 'param': None, 'code': None}}"
+    )
+    assert (classify_gateway_text(text) is not None) is is_refusal
