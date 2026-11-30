@@ -35,6 +35,10 @@ describe('mail/utils/smtp-host', () => {
       ['[2001:db8::25]', 25, '2001:db8::25'],
       ['smtp://[2001:db8::25]:25/', 25, '2001:db8::25'],
       ['smtp.gmail.com:587', undefined, 'smtp.gmail.com'],
+      ['https://smtp.gmail.com/?next=https://example.com', 587, 'smtp.gmail.com'],
+      ['smtp.gmail.com#https://example.com', 587, 'smtp.gmail.com'],
+      ['2001:db8::25/', 25, '2001:db8::25'],
+      ['smtp://2001:db8::25/', 25, '2001:db8::25'],
     ]
     for (const [raw, port, host] of cleaned) {
       it(`reduces ${JSON.stringify(raw)} (port ${port}) to ${host}`, () => {
@@ -50,6 +54,8 @@ describe('mail/utils/smtp-host', () => {
       ['smtp gmail.com', 587, SMTP_HOST_INVALID_MESSAGE],
       ['ftp://smtp.gmail.com', 587, SMTP_HOST_INVALID_MESSAGE],
       ['https://https://smtp.gmail.com', 587, SMTP_HOST_INVALID_MESSAGE],
+      ['https://ftp://smtp.gmail.com', 587, SMTP_HOST_INVALID_MESSAGE],
+      ['ldap://smtp.gmail.com/?x=https://y', 587, SMTP_HOST_INVALID_MESSAGE],
       ['smtp.gmail.com:abc', 587, SMTP_HOST_INVALID_MESSAGE],
       ['smtp.gmail.com:', 587, SMTP_HOST_INVALID_MESSAGE],
       ['smtp.gmail.com:587:1', 587, SMTP_HOST_INVALID_MESSAGE],

@@ -3,6 +3,7 @@ import { isIP } from 'net';
 // Schemes people paste in front of an SMTP host. SMTP has no URLs of its own,
 // so none of them changes how PipesHub connects; the port decides TLS.
 const PASTED_SCHEME = /^(?:https?|smtps?|submissions?):\/\//i;
+const OTHER_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Underscores are not valid in a DNS hostname, but some internal resolvers
 // serve them, and such a host saved before this check must still save again.
 const HOSTNAME =
@@ -16,7 +17,7 @@ export const smtpHostPortMismatchMessage = (
   hostPort: number,
   port: number,
 ): string =>
-  `The SMTP host includes port ${hostPort}, but the port is ${port}. Remove the port from the host or make the two match.`;
+  `The SMTP host includes port ${String(hostPort)}, but the port is ${String(port)}. Remove the port from the host or make the two match.`;
 
 export type SmtpHostResult = { host: string } | { error: string };
 
@@ -29,17 +30,22 @@ export type SmtpHostResult = { host: string } | { error: string };
  */
 export function normalizeSmtpHost(raw: string, port?: number): SmtpHostResult {
   const trimmed = raw.trim();
-  if (isIP(trimmed)) {
+  if (isIP(trimmed) !== 0) {
     return { host: trimmed };
   }
 
   let rest = trimmed.replace(PASTED_SCHEME, '');
-  if (rest.includes('://')) {
+  // Only a scheme that still leads the value is refused; a URL later on,
+  // e.g. in a query (`?next=https://…`), goes with the rest of the suffix.
+  if (OTHER_SCHEME.test(rest)) {
     return { error: SMTP_HOST_INVALID_MESSAGE };
   }
   rest = rest.split(/[/?#]/, 1)[0] ?? '';
   if (rest.includes('@')) {
     return { error: SMTP_HOST_HAS_CREDENTIALS_MESSAGE };
+  }
+  if (isIP(rest) !== 0) {
+    return { host: rest };
   }
 
   let host = rest;
@@ -81,7 +87,7 @@ export function normalizeSmtpHost(raw: string, port?: number): SmtpHostResult {
     }
   }
 
-  if (isIP(host)) {
+  if (isIP(host) !== 0) {
     return { host };
   }
   if (!HOSTNAME.test(host)) {

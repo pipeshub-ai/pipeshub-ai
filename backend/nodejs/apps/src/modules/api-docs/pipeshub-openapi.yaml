@@ -22212,7 +22212,9 @@ components:
             fragment, and a `:port` equal to `port` are removed, and the hostname is lowercased;
             the cleaned value is what is stored. A value that is still not a hostname or IP
             address, that contains a username, or whose `:port` differs from `port` is
-            refused with `400` on `body.host`.
+            refused with `400` on `body.host`. The one exception is the masked placeholder
+            `****************` that the settings form sends for an unchanged host: it is
+            accepted, and the stored host is kept.
           example: smtp.gmail.com
         port:
           type: number
