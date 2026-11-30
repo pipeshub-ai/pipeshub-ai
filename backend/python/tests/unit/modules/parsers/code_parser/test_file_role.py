@@ -7,9 +7,9 @@ subtly worse graph.
 import pytest
 
 from app.modules.parsers.code_parser.file_role import (
-    has_bundle_header,
     FileRole,
     classify_file_role,
+    has_bundle_header,
     has_generator_header,
     is_generated_content,
     is_generated_file_name,
