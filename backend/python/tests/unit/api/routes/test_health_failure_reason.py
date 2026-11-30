@@ -238,3 +238,50 @@ async def test_provider_text_with_a_public_address_or_a_time_is_kept() -> None:
     reason = "Retry after 12:30:45 UTC; status page at 2606:4700::1111."
     _, body = await _check(_openai_error(openai.InternalServerError, 500, reason))
     assert body["message"].endswith(f'said: "{reason}"')
+
+
+_GATEWAY_CONFIG = {
+    "provider": "openAICompatible",
+    "configuration": {"model": "gemini/gemini-4-carbon", "apiKey": _KEY, "endpoint": "https://gateway.example.com/v1"},
+}
+_BUDGET_BODY = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
+
+
+def _budget_refusal() -> openai.APIStatusError:
+    response = httpx.Response(402, json=_BUDGET_BODY, request=httpx.Request("POST", "https://gateway.example.com/v1/chat/completions"))
+    return openai.APIStatusError(f"Error code: 402 - {_BUDGET_BODY}", response=response, body=_BUDGET_BODY)
+
+
+async def test_a_gateway_budget_refusal_is_a_4xx_that_blames_neither_key_nor_endpoint() -> None:
+    """A 402 ``budget_exceeded`` used to fall to the catch-all: HTTP 500 and "Check the API key, model name and endpoint"."""
+    response = await _model_setup_failed_response(  # type: ignore[arg-type]
+        "chat model", _GATEWAY_CONFIG, "gemini/gemini-4-carbon", _budget_refusal(),
+    )
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert body["details"]["error_code"] == "budget_exceeded"
+    message = body["message"]
+    assert "usage limit" in message and "try again later" in message
+    assert "Check the API key" not in message
+    assert _KEY not in message and "gateway.example.com" not in message
+
+
+async def test_the_embedding_check_answers_a_budget_refusal_the_same_way() -> None:
+    error = _budget_refusal()
+    assert _is_settings_failure(error)
+    response = await _model_setup_failed_response(  # type: ignore[arg-type]
+        "embedding model", _GATEWAY_CONFIG, "text-embedding", error,
+    )
+    body = json.loads(response.body)
+    assert response.status_code == 400 and body["details"]["error_code"] == "budget_exceeded"
+    assert "embedding model" in body["message"] or "usage limit" in body["message"]
+
+
+async def test_insufficient_quota_through_an_openai_compatible_endpoint_is_a_4xx_out_of_credit() -> None:
+    body = {"error": {"message": "no credit", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    response = httpx.Response(429, json=body, request=_REQUEST)
+    error = openai.RateLimitError("Error code: 429 - no credit", response=response, body=body["error"])
+    out = await _model_setup_failed_response("chat model", _GATEWAY_CONFIG, "m", error)  # type: ignore[arg-type]
+    parsed = json.loads(out.body)
+    assert out.status_code == 400 and parsed["details"]["error_code"] == "quota_exceeded"
+    assert "out of credit" in parsed["message"]

@@ -544,6 +544,17 @@ async def _model_setup_failed_response(
             ),
             model_config, model, error_code=code,
         )
+    if code == "budget_exceeded":
+        # A gateway or provider refusing for budget: the key, model name and endpoint all worked, so none of them is to blame.
+        return _config_error(
+            _with_provider_reason(
+                f"The {_provider_display_name(provider)} refused the test call for {name} because its usage limit "
+                "or budget has been reached. The API key, model name and endpoint are fine: raise the limit "
+                "with whoever manages the gateway or the provider account, or try again later.",
+                provider, reason,
+            ),
+            model_config, model, error_code=code,
+        )
     if code == "rate_limit":
         return _config_error(
             _with_provider_reason(
@@ -587,7 +598,7 @@ def _is_settings_failure(e: BaseException) -> bool:
     if isinstance(e, CredentialsRequiredError):
         return True
     code = provider_error_code(e)
-    return code in _REJECTED_SETTINGS_CODES or code == "quota_exceeded" or _looks_like_connectivity_error(e)
+    return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
