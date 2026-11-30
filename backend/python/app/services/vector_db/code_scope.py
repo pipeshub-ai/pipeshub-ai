@@ -4,6 +4,9 @@ A code file stores one point per code unit, a class-header point per class, a re
 last carries a ``blockType`` (``record_summary``); the others carry none, and every point of any other kind of record does. So
 requiring a ``blockType`` that is not ``code`` keeps the summary point of a code file and every point of every other record,
 and drops the rest of a code file. The condition is ANDed into MUST: it can only remove points, never admit one.
+
+Limit: a point written before ``blockType`` was recorded has none either, and nothing else tells it from a code unit, so such a point
+(of any record) is not matched under ``summary`` until its record is indexed again.
 """
 from __future__ import annotations
 

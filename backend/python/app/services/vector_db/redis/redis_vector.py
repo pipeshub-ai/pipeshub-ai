@@ -1552,6 +1552,7 @@ class RedisVectorService(IVectorDBService):
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
             raise
+        await self._confirm_complete_after_read(idx, search_query, filter_query)
         key_score_pairs = parse_ft_hybrid_reply(raw)
 
         if not key_score_pairs:
@@ -1851,6 +1852,14 @@ class RedisVectorService(IVectorDBService):
             return
         raise IndexBackfilling(idx, read[1])
 
+    async def _confirm_complete_after_read(self, idx: str, *queries: str) -> None:
+        """The proof `_require_complete_for_read` relied on still stands once the server has answered. A collection dropped and created
+        again in between clears the record of complete fields (`create_collection`, `delete_collection`), and the new index may still
+        be filling: the answer could then come from it with matches missing, so the read is refused like one made before the check."""
+        named = frozenset().union(*(query_fields(q) for q in queries)) & _READ_NEEDS_COMPLETE_FIELDS
+        if named and not named <= await self._complete_fields(idx):
+            raise IndexBackfilling(idx, None)
+
     async def _require_indexed(self, idx: str, *queries: str) -> None:
         """Refuse a query that names a field the index does not hold (:class:`FilterFieldNotIndexed`)."""
         wanted = frozenset().union(*(query_fields(q) for q in queries))
@@ -1870,10 +1879,12 @@ class RedisVectorService(IVectorDBService):
         await self._require_indexed(idx, query)
         await self._require_complete_for_read(idx, query)
         try:
-            return await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
+            reply = await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise
+        await self._confirm_complete_after_read(idx, query)
+        return reply
 
     async def _refuse_if_unknown_field(self, idx: str, error: ResponseError, *queries: str) -> None:
         """The server answered "Unknown field": the kept schema is out of date (the index was dropped and rebuilt without the field).

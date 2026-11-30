@@ -13296,6 +13296,9 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -13742,6 +13745,9 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14143,6 +14149,9 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14408,6 +14417,9 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -16254,6 +16266,8 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
+            record is indexed again.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -16457,6 +16471,8 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
+            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
+            record is indexed again.
         timeline:
           type: string
           enum: [created, modified, 'off']

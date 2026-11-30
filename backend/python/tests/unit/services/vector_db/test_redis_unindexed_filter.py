@@ -682,6 +682,24 @@ class TestBackfill:
         assert await svc.count_points("col", self._summary_filter()) == 0
         assert sum(c[0] == "FT.SEARCH" for c in server.calls) == before + 1
 
+    async def test_a_read_in_flight_while_the_collection_is_created_again_is_refused(self) -> None:
+        """The index is replaced after the guard let the read through: the answer may come from a filling index, so it is not returned."""
+        server, svc = await self._server_filling_block_type()
+        server.finish_scan()
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the guard's proof is recorded
+        serve = svc.client.execute_command.side_effect
+
+        async def replaced_while_searching(*args: object) -> object:
+            reply = await serve(*args)
+            if args[0] == "FT.SEARCH":      # create_collection / delete_collection: the record is cleared, the new index starts to fill
+                server.sets.clear()
+                server.scan_polls = 10**6
+            return reply
+
+        svc.client.execute_command.side_effect = replaced_while_searching
+        with pytest.raises(IndexBackfilling):
+            await svc.count_points("col", self._summary_filter())
+
     async def test_a_search_that_does_not_use_the_field_is_still_not_held_back_during_the_scan(self) -> None:
         server, svc = await self._server_filling_block_type()
         assert await svc.count_points("col", self._block_filter()) == 0
