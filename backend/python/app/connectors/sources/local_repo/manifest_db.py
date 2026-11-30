@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+import threading
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -43,6 +44,19 @@ CREATE INDEX IF NOT EXISTS history_sha ON history (sha);
 SCHEMA_VERSION = 1
 
 
+# Databases whose schema this process has already made current, by path and the file's identity (a database deleted and made again is prepared again).
+_PREPARED: dict[str, tuple[int, int]] = {}
+_PREPARE_LOCK = threading.Lock()
+# What a database must hold for a read to go ahead without the write path (every table and index the readers and writers use).
+_REQUIRED = frozenset({"files", "meta", "history", "pins", "sync_cursor", "gc_candidates", "files_sha", "files_born", "files_sha_all", "history_died",
+                       "history_sha"})
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return st.st_dev, st.st_ino
+
+
 class ManifestDB:
     """Short-lived connections (one per call, one transaction per ``tx``): safe across threads, nothing held open between calls."""
 
@@ -53,10 +67,34 @@ class ManifestDB:
     def exists(self) -> bool:
         return self.path.is_file()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    def _prepared(self) -> bool:
+        try:
+            return _PREPARED.get(str(self.path)) == _identity(self.path)
+        except OSError:
+            return False
+
+    def _connect(self) -> sqlite3.Connection:
+        """A connection for writing. The schema is made (or brought up to date) once per process for each database file, not on every connection."""
+        if self._prepared():
+            return self._open()
+        with _PREPARE_LOCK:
+            conn = self._open()
+            try:
+                self._prepare(conn)
+                _PREPARED[str(self.path)] = _identity(self.path)
+            except BaseException:
+                conn.close()
+                raise
+            return conn
+
+    @staticmethod
+    def _prepare(conn: sqlite3.Connection) -> None:
         conn.executescript(_SCHEMA)
         columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
         for column in ("born", "mtime_ns"):
@@ -64,7 +102,28 @@ class ManifestDB:
                 with contextlib.suppress(sqlite3.OperationalError):  # another connection added it first
                     conn.execute(f"ALTER TABLE files ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         conn.executescript(_VERSIONED)
+
+    def _connect_read(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        conn.execute("PRAGMA query_only = ON")
         return conn
+
+    def _current(self) -> bool:
+        """Whether the database already has the whole schema, found by reading it (no lock is taken, nothing is written)."""
+        if not self.path.is_file():
+            return False
+        conn = sqlite3.connect(self.path, timeout=60, isolation_level=None)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+            if not _REQUIRED <= have:
+                return False
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
+            return {"born", "mtime_ns"} <= columns
+        except sqlite3.DatabaseError:
+            return False
+        finally:
+            conn.close()
 
     def _begin(self) -> sqlite3.Connection:
         """A connection inside ``BEGIN IMMEDIATE`` whose guard has passed. A guard that finds something to repair (an earlier release wrote since this
@@ -101,7 +160,17 @@ class ManifestDB:
 
     @contextlib.contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
-        conn = self._connect()
+        """A connection that cannot write: it never takes the write lock, so it does not wait behind a writer (WAL), and a write on it raises.
+
+        A database that does not exist yet, or that an earlier release made, is brought up to date first by the write path (once); a database that
+        is already current is only read."""
+        if not self._prepared():
+            if self._current():
+                with contextlib.suppress(OSError):
+                    _PREPARED[str(self.path)] = _identity(self.path)
+            else:
+                self._connect().close()
+        conn = self._connect_read()
         try:
             yield conn
         finally:

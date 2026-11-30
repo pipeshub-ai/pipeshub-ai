@@ -73,13 +73,18 @@ def test_a_batch_does_not_read_or_write_another_repositorys_rows(base, monkeypat
         r.save_meta(name="x")
     put(second, **{f"f{i}.py": f"x = {i}\n" for i in range(50)})
     opened = []
-    real = manifest_db.ManifestDB._connect
 
-    def spy(self):
-        opened.append(self.path)
-        return real(self)
+    def spied(name):
+        real = getattr(manifest_db.ManifestDB, name)
 
-    monkeypatch.setattr(manifest_db.ManifestDB, "_connect", spy)
+        def spy(self):
+            opened.append(self.path)
+            return real(self)
+
+        monkeypatch.setattr(manifest_db.ManifestDB, name, spy)
+
+    spied("_connect")
+    spied("_connect_read")
     put(first, **{"a.py": "a = 1\n"})
     rows_read = [p for p in opened if p == second.dir / "manifest.db"]
     assert len(rows_read) == 1  # the user's byte total reads the other repository's counter, once, and none of its rows
