@@ -407,7 +407,12 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
     # 1.17 opens only storage 1.16 has moved off RocksDB: every pod's volume must record that move before 1.17 is
     # submitted, or one replica could reach 1.17 while another is refused.
     release="${step#v}"; release="${release%%-*}"
-    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')"
+    # A failed or empty lookup would check no pod at all and let 1.17 through: stop unless it names a pod count.
+    replicas="$(kubectl -n "$NS" get statefulset "$REL-qdrant" -o jsonpath='{.spec.replicas}')" \
+      || { echo "could not read the Qdrant replica count; run this again" >&2; break; }
+    case "$replicas" in
+      ''|*[!0-9]*|0) echo "unexpected Qdrant replica count '$replicas'; run this again" >&2; break ;;
+    esac
     undrained=""
     for i in $(seq 0 $(( replicas - 1 ))); do
       kubectl -n "$NS" exec "$REL-qdrant-$i" -c qdrant -- sh -c \
@@ -426,8 +431,11 @@ release in between; it reads the server's version and uses only what that releas
 
 Take a volume snapshot of every Qdrant PVC first. Compare each collection's exact point count
 (`POST /collections/{name}/points/count` with `{"exact": true}` and the API key) before the first step and after
-the last; they should match. Do not stop on a difference at a step in between: 1.18.3 has counted fewer points
-than 1.17.1 and 1.19.2 on the same storage.
+the last; they should match. The counts are comparable only if nothing writes vectors in between, so keep the app
+stopped for the whole walk: add `--set replicaCount=0 --set autoscaling.enabled=false` to every step, scale it to
+0 before the first count (`kubectl scale deployment/<release> -n <namespace> --replicas=0`), and upgrade once more
+with your usual values after the last count. Do not stop on a difference at a step in between: 1.18.3 has counted
+fewer points than 1.17.1 and 1.19.2 on the same storage.
 
 Two checks keep a release from skipping a step:
 
@@ -507,14 +515,17 @@ log line; under `hardened` the pod runs that default profile. To allow io_uring:
 
 1. Put the chart's profile for the node's architecture, `seccomp/qdrant-io-uring-amd64.json` or
    `seccomp/qdrant-io-uring-arm64.json` (Docker's default profile plus `io_uring_setup`, `io_uring_enter` and
-   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, under the kubelet's
+   `io_uring_register`, in the OCI format the runtime reads), on every node Qdrant may run on, which must run
+   Linux 5.1 or later (where io_uring exists), under the kubelet's
    seccomp root: usually `/var/lib/kubelet/seccomp/qdrant-io-uring.json`. Do not copy Compose's
    `deployment/docker-compose/seccomp/qdrant-io-uring.json` instead: it is in Docker's format, whose
    per-capability and per-architecture conditions containerd drops, so it would allow every call they gate. A node
    image or DaemonSet that lays down files, or the
    [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), can do it; the
    chart does not, since writing to the node takes a privileged pod. `deployment/helm/tests/seccomp_oci.py`
-   regenerates the chart's files from Compose's.
+   regenerates the chart's files from Compose's. The OCI format has no kernel condition, so the files hold Docker's
+   per-kernel rules as they apply from 5.1 up (`ptrace` and `process_vm_*` are allowed, as Docker allows them from
+   4.8); on an older kernel keep the runtime's default profile.
 2. Set `qdrant.ioUring.localhostProfile=qdrant-io-uring.json` (the path under the seccomp root). A
    `qdrant.securityContext.seccompProfile` of your own wins over it: remove that, or make it `type: Localhost` with
    this `localhostProfile` yourself.
@@ -525,6 +536,20 @@ pin Qdrant to prepared nodes with `qdrant.nodeSelector` if not every node has it
 io_uring off in the kernel (`/proc/sys/kernel/io_uring_disabled` set to 2); neither this profile nor `Unconfined`
 changes that.
 `docs/deployment/vector-db-sizing.md` ("Disk and io_uring") shows how to check that Qdrant uses it.
+
+### Vector storage settings
+
+`vectorDb.*` sets the layout, autotune and traffic variables Compose passes to the app (`VECTOR_STORAGE_PRESET`,
+`VECTOR_QUANTIZATION`, `VECTOR_MEMORY_*`, `VECTOR_STORAGE_AUTOTUNE*`, `VECTOR_*_CONCURRENCY`,
+`QDRANT_OVERSAMPLING` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
+code's default applies, and this release's defaults differ from the last one's in two ways, even if you set nothing:
+a collection created on Qdrant 1.19 or later gets the balanced layout (TurboQuant 2-bit pinned, HNSW cached) instead
+of int8, and the autotuner (`vectorDb.autotune.mode`, `auto` by default) may move an existing collection to a lighter
+layout, one step at a time, when the memory report says Qdrant is short of memory. Existing collections are otherwise
+not rewritten. Set `vectorDb.autotune.mode: plan` to only log what it would do, or set a layout to fix your own (the
+autotuner never overrides it); `docs/deployment/upgrading-vector-storage.md` has the details. Size `qdrant.resources.limits.memory`
+from `docs/deployment/vector-db-sizing.md`; the chart passes it to the app as `QDRANT_MEMORY_LIMIT`, which the
+memory report and the layout autotuner (`docs/deployment/vector-storage-autotune.md`) compare the index with.
 
 ## Secret Management Modes
 

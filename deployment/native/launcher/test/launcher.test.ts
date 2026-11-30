@@ -51,10 +51,21 @@ exit 0`);
 const live: ChildProcess[] = [];
 /** Every bundle and data folder a test started, so teardown stops each deployment (detached ones too) before deleting it. */
 const deployments = new Map<string, string>();
+// A block of ports no other process holds. Fixed bases collided when two runs shared a host, so the kernel is asked: each port of the
+// block is bound (all interfaces) and released in a child, since a listener of this process would need an async caller.
+const PORT_BLOCK = 20;
 let nextBase = 54800;
+function freePortBase(from: number): number {
+  const probe = `const net = require("node:net"); const [from, size] = process.argv.slice(1).map(Number);
+    const free = (port) => new Promise((ok) => { const s = net.createServer(); s.once("error", () => ok(false)); s.listen(port, () => s.close(() => ok(true))); });
+    (async () => { for (let base = from; base + size < 65000; base += size) { let all = true; for (let i = 0; i <= size && all; i++) all = await free(base + i); if (all) { console.log(base); return; } } process.exit(1); })();`;
+  const r = spawnSync(process.execPath, ["-e", probe, String(from), String(PORT_BLOCK)], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`no free block of ${PORT_BLOCK} ports from ${from}: ${r.stderr}`);
+  return Number(r.stdout.trim());
+}
 function launch(b: string, d: string, ...args: string[]) {
   deployments.set(d, b);
-  const p = spawn(process.execPath, [main, ...args, "--bundle", b, "--data-dir", d, "--port-base", String(nextBase += 20), "--json"], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
+  const p = spawn(process.execPath, [main, ...args, "--bundle", b, "--data-dir", d, "--port-base", String(nextBase = freePortBase(nextBase + PORT_BLOCK)), "--json"], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
   live.push(p);
   const events: Record<string, any>[] = [];
   let buf = "";
