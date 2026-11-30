@@ -27,7 +27,10 @@ def run(module: str, args: list[str], env: dict[str, str]) -> dict:
                           capture_output=True, text=True, check=False)
     for line in proc.stdout.splitlines():
         if line.startswith("RESULT "):
-            return json.loads(line[7:])
+            result = json.loads(line[7:])
+            if result.get("error"):
+                raise SystemExit(f"{module} {args} failed: {result['error']}")
+            return result
     raise SystemExit(f"{module} {args} printed no RESULT:\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}")
 
 

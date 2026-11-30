@@ -130,6 +130,11 @@ class KindFlag:
     def __init__(self, index: "SymbolIndex", callable_flag: bool) -> None:
         self._index, self._callable = index, callable_flag
 
+    def __iter__(self):  # noqa: ANN204 -- one pass over the rows, for the rare caller that wants the members
+        for key in list(self._index.rows):
+            if key in self:
+                yield key
+
     def __contains__(self, block: object) -> bool:
         row = self._index.rows.get(block)
         if row is None:

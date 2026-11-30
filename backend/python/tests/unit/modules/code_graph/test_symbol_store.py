@@ -128,3 +128,23 @@ def test_a_rebalance_brings_every_table_down_to_its_new_cap(tmp_path) -> None:
         assert first["k0"] == "x" * 100 and first["k999"] == "x" * 100      # evicted entries are still there, on disk
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", sorted(GENERATORS))
+async def test_the_kind_flags_of_a_spilled_index_are_the_membership_tables_of_the_in_memory_one(family, tmp_path) -> None:
+    """S1: ``type_blocks`` and ``callable_blocks`` are read off the row; for every block they say what the sets said
+    (C++ forward declarations included), and they iterate (a real corpus found a caller that does)."""
+    graph = FakeGraphProvider()
+    await project(graph, GENERATORS[family](random.Random(7701)))
+    files = await eb._scan_repo_files(graph, "org1", "repo1")
+    memory = await eb._index_blocks(graph, "org1", "repo1", files)
+    store = ScratchStore(str(tmp_path), cache_bytes=2_000)
+    try:
+        spilled = await eb._index_blocks(graph, "org1", "repo1", files, SymbolIndex.spilled(store))
+        keys = set(memory.rows)
+        for name in ("type_blocks", "callable_blocks"):
+            assert {k for k in keys if k in getattr(spilled, name)} == set(getattr(memory, name)), name
+            assert set(getattr(spilled, name)) == set(getattr(memory, name)), name
+    finally:
+        store.close()

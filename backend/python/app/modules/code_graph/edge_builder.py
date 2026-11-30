@@ -2051,11 +2051,16 @@ class _Builder:
         (a model `field` where only the models package is imported, not the forms one).
         """
         if self._py_classes is None:
-            self._py_classes = {}
-            for cid in self.index.type_blocks:
-                row = self.index.rows.get(cid)
-                if row is not None and row.name and self._family_of(cid) == "py":
-                    self._py_classes.setdefault(row.name.replace("_", "").lower(), []).append(cid)
+            # A function of the scan (kinds, names, families): kept for the build, not rebuilt by every unit's builder.
+            built = self.index.__dict__.get("_py_classes_by_name")
+            if built is None:
+                built = {}
+                for cid in self.index.type_blocks:
+                    row = self.index.rows.get(cid)
+                    if row is not None and row.name and self._family_of(cid) == "py":
+                        built.setdefault(row.name.replace("_", "").lower(), []).append(cid)
+                self.index.__dict__["_py_classes_by_name"] = built
+            self._py_classes = built
         memo_key = (name, method)
         if memo_key not in self._named_memo:
             words = [w for w in name.lower().split("_") if w]
