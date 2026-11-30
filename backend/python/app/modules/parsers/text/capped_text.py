@@ -372,6 +372,11 @@ def prepare_capped_text(
 
 # Text holds next to no control characters other than tab, line breaks and form feed.
 _WHOLE_FILE_CONTROL_SHARE = 0.01
+# Invalid bytes read as U+FFFD, in absolute terms: a share alone lets a binary tail through on a large file (5 KB of
+# random bytes in 1 MB of text is 0.3 %). 128 is below what any 512-byte region of random bytes gives (at least 185 in
+# 200 samples; 213 on average), so a binary block of a sector's size is refused whatever the file's size, and above
+# the handful of stray legacy bytes a text file carries.
+_WHOLE_FILE_MAX_REPLACED = 128
 
 
 _LEGACY_PLAIN_SHARE = 0.9
@@ -386,16 +391,19 @@ def _plain_share(text: str) -> float:
 def _checked(text: str, *, legacy: bool) -> str | None:
     """*text* when it reads as text, else None.
 
-    A NUL anywhere refuses it (PostgreSQL ``text`` cannot hold U+0000, and a NUL is never in prose). Other control
-    characters and U+FFFD, together, stay under 1 % of the characters: random bytes give about 55 % (measured over 200 KB of NUL-free random bytes)
-    (every other byte is a control code or an invalid UTF-8 sequence), a text file with a few damaged bytes gives
-    a tiny fraction. Text read through a legacy 8-bit codec must also be mostly letters.
+    A NUL anywhere refuses it (PostgreSQL ``text`` cannot hold U+0000, and a NUL is never in prose). U+FFFD stays at
+    or under ``_WHOLE_FILE_MAX_REPLACED`` characters, and with the other control characters under 1 % of the text:
+    random bytes give about 55 % (measured over 200 KB of NUL-free random bytes), a text file with a few damaged
+    bytes a tiny fraction. Text read through a legacy 8-bit codec must also be mostly letters.
     """
     if "\x00" in text:
         return None
     if not text.strip():
         return text
-    bad = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + text.count("\ufffd")
+    replaced = text.count("\ufffd")
+    if replaced > _WHOLE_FILE_MAX_REPLACED:
+        return None
+    bad = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + replaced
     if bad > _WHOLE_FILE_CONTROL_SHARE * len(text):
         return None
     if legacy and _plain_share(text) < _LEGACY_PLAIN_SHARE:
@@ -425,7 +433,7 @@ def decode_whole_text(content: bytes) -> str | None:
                 if codec == "utf-8":
                     # The start read as UTF-8 and the rest does not. A stray legacy byte (one é in Windows-1252 among
                     # UTF-8 text) is the file's, not binary: read it with U+FFFD for the bad byte; the share check
-                    # below refuses a file where that is more than ``_WHOLE_FILE_CONTROL_SHARE`` of the text.
+                    # below refuses a file with more than ``_WHOLE_FILE_MAX_REPLACED`` such bytes, or a share over the control bound.
                     text = body.decode("utf-8", errors="replace")
                     return _checked(text, legacy=False)
                 text = decode_text(body)  # no encoding stood out: the decoder's usual reading (Windows-1252 and kin)
@@ -434,9 +442,3 @@ def decode_whole_text(content: bytes) -> str | None:
     except (UnicodeDecodeError, LookupError):
         return None
     return _checked(text, legacy=legacy)
-    controls = sum(1 for c in text if c < " " and c not in "\t\n\r\f\v") + text.count("�")
-    if controls > _WHOLE_FILE_CONTROL_SHARE * len(text):
-        return None
-    if legacy and _plain_share(text) < _LEGACY_PLAIN_SHARE:
-        return None  # 8-bit bytes read as Latin letters and symbols: noise, not prose
-    return text

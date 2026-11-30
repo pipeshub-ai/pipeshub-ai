@@ -60,12 +60,6 @@ _TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.S)
 _XSSI_PREFIX = re.compile(r"\A\s*(?:\)\]\}'|for\s*\(\s*;\s*;\s*\)\s*;?|while\s*\(\s*1\s*\)\s*;?)[ \t]*\r?\n?")
 
 
-# The repair is three regex passes over the whole text, each holding the GIL for about 4 ms per MB (0.3 s over 64 MB,
-# measured) while it runs in a thread beside the event loop. 16 MiB keeps the stall under 0.1 s; a larger file that is
-# not strict JSON is read as text by the parsing service instead.
-_REPAIR_MAX_CHARS = 16 * 1024 * 1024
-
-
 def _keep_strings(match: re.Match[str]) -> str:
     return match.group(0) if match.group(0).startswith('"') else ""
 
@@ -81,8 +75,6 @@ def _loads_allowing_comments(text: str) -> object:
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        if len(text) > _REPAIR_MAX_CHARS:
-            raise
         repaired = _XSSI_PREFIX.sub("", text, count=1)
         repaired = _JSONC_TOKEN.sub(_keep_strings, repaired)
         repaired = _TRAILING_COMMA.sub(_keep_strings, repaired)

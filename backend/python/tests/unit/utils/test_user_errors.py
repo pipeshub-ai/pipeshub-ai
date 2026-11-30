@@ -118,7 +118,7 @@ class TestSpecificCauses:
         assert ue.to_user_reason(exc) == ue.EMBEDDING_NOT_CONFIGURED
 
     def test_password_protected_file(self) -> None:
-        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})  # noqa: N806
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
 
         exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
@@ -132,7 +132,7 @@ class TestSpecificCauses:
 
     def test_status_follows_the_type_not_the_text(self) -> None:
         # Only a typed error is a verdict on the file; the same words in a plain error are not.
-        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})  # noqa: N806
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
         typed_by_library = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("x"))
         assert ue.to_user_reason(typed_by_library) == ue.PASSWORD_PROTECTED
         assert not ue.is_password_protected(typed_by_library)
@@ -827,7 +827,7 @@ class TestPasswordIsOnlyEverATypedVerdict:
          ("msoffcrypto.exceptions", "InvalidKeyError"), ("pikepdf._core", "PasswordError")],
     )
     def test_a_library_error_type_still_counts(self, module: str, name: str) -> None:
-        FileNotDecryptedError = type(name, (Exception,), {"__module__": module})  # noqa: N806
+        FileNotDecryptedError = type(name, (Exception,), {"__module__": module})
 
         exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED

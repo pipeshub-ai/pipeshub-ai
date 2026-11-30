@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.parsing.text_fallback import indexed_as_text_note
-from tests.unit.events.test_orchestrator_flow import _indexing_sink, _make_event_processor, _service_parsing_client
+from tests.unit.events.test_orchestrator_flow import (
+    _indexing_sink,
+    _make_event_processor,
+    _service_parsing_client,
+)
 
 NOTE = indexed_as_text_note("json")
 

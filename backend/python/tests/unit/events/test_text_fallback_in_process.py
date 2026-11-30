@@ -1,6 +1,7 @@
 """In process, a JSON or YAML file the typed parser rejects is indexed as text when its bytes are text."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,8 +9,11 @@ import pytest
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from tests.unit.events.test_empty_file_ends_empty import _graph, _processor
 
+if TYPE_CHECKING:
+    from app.events.processor import Processor
 
-async def _run(content: bytes) -> tuple[MagicMock, MagicMock]:
+
+async def _run(content: bytes) -> tuple[Processor, MagicMock]:
     graph = _graph("c.json", "json", "application/json")
     proc = _processor(graph)
     proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
@@ -35,7 +39,7 @@ async def test_bytes_that_are_not_text_still_fail_the_file() -> None:
         await _run(b"\x00\x01\x02\xff" * 64)
 
 
-async def _run_html(page: bytes, parser_error: Exception | None):
+async def _run_html(page: bytes, parser_error: Exception | None) -> tuple[Processor, MagicMock, list[Any]]:
     graph = _graph("p.html", "html", "text/html")
     proc = _processor(graph)
     proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
@@ -68,7 +72,7 @@ async def test_a_record_that_is_gone_is_not_turned_into_text() -> None:
         await _run_html(b"<p>x</p>", RecordDeletedError("rec-1"))
 
 
-async def _run_msg(content: bytes):
+async def _run_msg(content: bytes) -> tuple[Processor, list[Any]]:
     from unittest.mock import patch
 
     from app.services.parsing.interface import UnreadableFileError
@@ -109,14 +113,15 @@ async def test_in_process_html_pool_stops_are_not_read_as_text(stop: str) -> Non
 
 @pytest.mark.asyncio
 async def test_in_process_structured_worker_stop_is_not_read_as_text() -> None:
-    from app.modules.parsers.parse_pool import ParseWorkerError
     from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.parsers.parse_pool import ParseWorkerError
 
     graph = _graph("c.json", "json", "application/json")
     proc = _processor(graph)
     proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
     proc.parsers["json"] = MagicMock(parse=AsyncMock(side_effect=ParseWorkerError("Processing timed out", "timed_out")))
-    with pytest.raises(Exception):  # noqa: B017,PT011
+    with pytest.raises(DocumentProcessingError):
         async for _ in proc.process_structured_document(
             recordName="c.json", recordId="rec-1", file_content=b'{"a": 1}', virtual_record_id="vr-1", extension="json",
         ):
@@ -137,3 +142,19 @@ async def test_a_clean_in_process_dispatch_clears_the_note_a_fallback_left() -> 
     ep.update_record_fields.reset_mock()
     await ep._clear_text_fallback_note({"_key": "r", "indexingNote": "Indexed before the 500-page limit"})
     ep.update_record_fields.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_in_process_html_fallback_decodes_in_the_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers import parse_pool
+
+    seen: list[dict[str, object]] = []
+    real_submit = parse_pool.submit
+
+    async def spy(fn: Any, *args: object, **kwargs: object) -> object:  # noqa: ANN401
+        seen.append(dict(kwargs))
+        return await real_submit(fn, *args, **kwargs)
+
+    monkeypatch.setattr(parse_pool, "submit", spy)
+    await _run_html(b"<p>stored on your computer</p>", RuntimeError("reader failed"))
+    assert seen and seen[0]["size"] == len(b"<p>stored on your computer</p>")

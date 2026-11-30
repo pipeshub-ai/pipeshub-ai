@@ -62,7 +62,9 @@ async def test_a_base64_image_inside_a_string_does_not_fail_block_validation() -
     import base64
     import logging
 
-    from app.modules.transformers.block_container_validator import BlockContainerValidator
+    from app.modules.transformers.block_container_validator import (
+        BlockContainerValidator,
+    )
 
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 12).decode()
     body = json.dumps({"ddljson": {"alt_text": "Doodle for the day", "data_uri": f"data:image/png;base64,{png}", "n": 1}})

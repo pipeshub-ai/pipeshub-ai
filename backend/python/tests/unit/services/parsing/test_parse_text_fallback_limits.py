@@ -6,11 +6,13 @@ reaches a TEXT block.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
-import gc
 import gzip
 import logging
 import random
+import time
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,10 +21,15 @@ from fastapi.testclient import TestClient
 from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError
 from app.modules.transformers.block_container_validator import BlockContainerValidator
-from app.services.parsing.interface import ParseError, ParseErrorCode, ParserProvider
+from app.services.parsing.interface import ParserProvider
 from app.services.parsing.registry import ParserRegistry
 from app.services.parsing.text_fallback import text_fallback_stats
 from tests.support.parsing_app import build_app
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from httpx import Response
 
 _GATE = "app.api.routes.parsing.acquire_gate_with_backpressure"
 SEEDS = (918273, 55501)
@@ -44,7 +51,7 @@ def _registry(**typed: object) -> ParserRegistry:
     return registry
 
 
-def _post(registry: ParserRegistry, name: str, body: bytes, ext: str):
+def _post(registry: ParserRegistry, name: str, body: bytes, ext: str) -> Response:
     client = TestClient(build_app(registry))
     with patch(_GATE, AsyncMock(return_value=True)):
         return client.post(
@@ -177,67 +184,109 @@ def test_fallbacks_are_counted_by_parser_and_extension(caplog: pytest.LogCapture
     assert any("rate=" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
 
 
-# ---- QA-G57-8 --------------------------------------------------------------------------------------------------
+# ---- QA-G57-8 / 14 ---------------------------------------------------------------------------------------------
+
+async def _ticks_during(work: Callable[[], Awaitable[object]]) -> tuple[int, float]:
+    """How many 1 ms heartbeats the loop got while *work* ran, and for how long (seconds)."""
+    count = 0
+    running = True
+
+    async def heartbeat() -> None:
+        nonlocal count
+        while running:
+            await asyncio.sleep(0.001)
+            count += 1
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0.01)
+    count = 0
+    started = time.monotonic()
+    try:
+        await work()
+    finally:
+        running = False
+        elapsed = time.monotonic() - started
+        await beat
+    return count, elapsed
+
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(300)
-async def test_a_64_mb_fallback_does_not_stall_the_event_loop() -> None:
-    import asyncio
-    import time
+async def test_a_64_mb_fallback_in_a_worker_process_leaves_the_event_loop_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop gets at least half the heartbeats it gets idle for as long: counts, so a busy host moves both. The
+    work runs in another process, as the parsing service's pool runs it; without a governor the pool would use a
+    thread of this process, where the collections of its large heap pause the loop whatever the code does."""
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
 
-    from app.api.routes.parsing import _parse_or_read_as_text
+    from app.modules.parsers import parse_pool
+    from app.services.parsing.text_fallback import read_as_text
 
     line = b'{"key": "value value value value", "n": 1 "oops"}\n'
     body = line * (64 * 1024 * 1024 // len(line))
-    # The first call pays for lazy imports and model building (seconds in a cold test process); measure the second.
-    await _parse_or_read_as_text(
-        ParserRegistry(), JSONParser(), line * 10, "warm.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
-    )
-    # A full collection of this test process's large heap is a stall of its own, whatever the code under test does.
-    gc.collect()
-    gc.freeze()
-    gaps: list[float] = []
-    stop = False
+    executor = ProcessPoolExecutor(1, mp_context=get_context("spawn"))
 
-    async def beat() -> None:
-        last = time.monotonic()
-        while not stop:
-            await asyncio.sleep(0.01)
-            now = time.monotonic()
-            gaps.append(now - last)
-            last = now
+    async def in_another_process(fn: Callable[..., Any], *args: object, **kwargs: object) -> object:
+        return await asyncio.get_running_loop().run_in_executor(executor, fn, *args)
 
-    task = asyncio.create_task(beat())
-    await asyncio.sleep(0.05)
-    result = await _parse_or_read_as_text(
-        ParserRegistry(), JSONParser(), body, "big.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
-    )
-    stop = True
-    await task
-    gc.unfreeze()
-    assert result.metadata["indexed_as_text"] is True
-    assert max(gaps) < 0.1, f"longest loop gap {max(gaps):.2f}s"
+    monkeypatch.setattr(parse_pool, "submit", in_another_process)
+    await in_another_process(len, b"start the worker")
+
+    async def read() -> None:
+        result = await read_as_text(
+            body, "big.json", fmt="json", extension="json", provider=ParserProvider.DEFAULT, rejection=ValueError("x"),
+        )
+        assert result is not None and result.metadata["indexed_as_text"] is True
+
+    try:
+        ticks, elapsed = await _ticks_during(read)
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+    idle, _ = await _ticks_during(lambda: asyncio.sleep(elapsed))
+    assert ticks >= 0.5 * idle, f"{ticks} heartbeats while reading, {idle} idle for as long"
+
+
+def test_the_text_is_cut_in_slices_so_no_single_call_sees_the_whole_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a thread (no pool) the GIL-holding scans are bounded by the slice, about 1 MiB of text a call."""
+    from app.services.parsing import text_fallback
+
+    seen: list[int] = []
+    real = text_fallback.strip_base64_images
+    monkeypatch.setattr(text_fallback, "strip_base64_images", lambda piece: seen.append(len(piece)) or real(piece))
+    body = b'{"a": 1 "b": 2}\n' * (5 * 65536)
+    container = text_fallback.text_blocks(body)
+    assert container is not None and container.blocks
+    assert len(seen) >= 5 and max(seen) <= 1024 * 1024 + 64
+    assert sum(seen) == len(body)
+    assert [b.index for b in container.blocks] == list(range(len(container.blocks)))
 
 
 @pytest.mark.asyncio
-async def test_a_large_fallback_is_charged_to_the_parse_pool_by_size(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("size", [100, 5_000_000])
+async def test_the_fallback_always_goes_to_the_parse_pool_charged_by_size(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
     from app.api.routes import parsing as route
     from app.modules.parsers import parse_pool
 
     seen: dict[str, object] = {}
 
-    async def fake_submit(fn, *args, **kwargs):  # noqa: ANN001, ANN202
+    async def fake_submit(fn: Callable[..., Any], *args: object, **kwargs: object) -> object:
         seen.update(kwargs)
         return fn(*args)
 
-    monkeypatch.setattr(parse_pool, "should_offload", lambda size: True)
     monkeypatch.setattr(parse_pool, "submit", fake_submit)
-    body = b'{"a": 1 "b": 2}\n' * 2000
+    body = (b'{"a": 1 "b": 2}\n' * (size // 16 + 1))[:size]
     result = await route._parse_or_read_as_text(
         ParserRegistry(), JSONParser(), body, "a.json", {}, fmt="json", extension="json", provider=ParserProvider.DEFAULT,
     )
     assert result.metadata["indexed_as_text"] is True
     assert seen["size"] == len(body) and seen["label"] == "a.json"
+
+
+def test_the_text_formats_come_from_the_registry() -> None:
+    from app.services.parsing.text_fallback import TEXT_FALLBACK_FORMATS
+
+    assert {"json", "yaml", "html", "md", "mdx", "txt", "csv", "tsv", "msg", "code"} <= TEXT_FALLBACK_FORMATS
+    assert not {"pdf", "docx", "xlsx", "pptx", "png"} & TEXT_FALLBACK_FORMATS
 
 
 # ---- QA-G57-9 --------------------------------------------------------------------------------------------------
@@ -268,7 +317,10 @@ def test_a_docling_content_refusal_falls_back(fmt: str) -> None:
 
 
 def test_other_document_processing_errors_are_not_content_refusals() -> None:
-    from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError, PasswordProtectedError
+    from app.exceptions.indexing_exceptions import (
+        MultimodalModelNotConfiguredError,
+        PasswordProtectedError,
+    )
 
     for exc in (PasswordProtectedError("locked"), MultimodalModelNotConfiguredError("no model")):
         response = _post(_registry(html=_Raises(exc)), "a.html", b"<p>text</p>", "html")
@@ -289,3 +341,19 @@ def test_a_file_that_is_mostly_invalid_utf8_is_still_refused() -> None:
     rnd = random.Random(7)
     body = b'{"a": 1 "b": 2}\n' * 6000 + bytes(rnd.randrange(0x80, 0x100) for _ in range(5000))
     assert _post(_registry(), "tail.json", body, "json").status_code == 422
+
+
+# ---- QA-G57-15 -------------------------------------------------------------------------------------------------
+
+def test_a_binary_tail_on_a_large_text_file_is_refused_whatever_its_share() -> None:
+    rnd = random.Random(5)
+    body = b'{"a": 1 "b": 2}\n' * 65536 + bytes(rnd.randrange(1, 256) for _ in range(5000))
+    assert len(body) > 1_000_000
+    assert _post(_registry(), "big-tail.json", body, "json").status_code == 422
+
+
+def test_a_few_stray_bytes_in_a_large_text_file_are_read() -> None:
+    body = b'{"a": 1 "b": 2}\n' * 65536 + b"caf\xe9 \xe8 \xf1\n" + b'{"c": 1 "d"}\n' * 100
+    response = _post(_registry(), "big-stray.json", body, "json")
+    assert response.status_code == 200
+    assert _text(response).count("\ufffd") == 3

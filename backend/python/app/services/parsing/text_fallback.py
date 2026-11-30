@@ -11,12 +11,12 @@ about the file and keep the answers they always had (a retry, or the worker's ve
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import threading
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
+from app.config import file_types
 from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import BlocksContainer
@@ -34,15 +34,20 @@ from app.services.parsing.interface import (
 from app.services.resource_governor.kinds import ParseKind
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
 INDEXED_AS_TEXT_KEY = "indexed_as_text"
 INDEXING_NOTE_KEY = "indexing_note"
 
-# Formats whose files are text in the first place (``msg`` is not, but a stray one is read as text when it decodes).
-TEXT_FALLBACK_FORMATS = frozenset({"json", "yaml", "html", "msg", "csv", "tsv", "md", "mdx", "txt", "code"})
+# Formats whose files are text in the first place (``msg`` is not, but a stray one is read as text when it decodes),
+# taken from the registry: the types the text and structured-data routes parse.
+_TEXT_ROUTES = frozenset({
+    file_types.Route.JSON, file_types.Route.YAML, file_types.Route.HTML, file_types.Route.MSG, file_types.Route.CSV,
+    file_types.Route.TSV, file_types.Route.MD, file_types.Route.MDX, file_types.Route.TXT, file_types.Route.CODE,
+})
+TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in _TEXT_ROUTES and ft.format)
 
 _NOTE_SUFFIX = "so it is indexed as plain text."
 
@@ -155,20 +160,32 @@ def _line_slices(text: str) -> Iterator[str]:
         start = end
 
 
+def decoded_text(content: bytes) -> str | None:
+    """*content* decoded as text with base64 images left out, or None when it is not text (picklable, for a worker)."""
+    text = decode_whole_text(content)
+    return None if text is None else strip_base64_images(text)
+
+
+async def _in_worker(fn: Callable[..., Any], content: bytes, label: str) -> Any:  # noqa: ANN401
+    """``fn(content)`` in a parse worker process, charged by the file's size. The parsing service always has a pool;
+    where there is none (a test, a process without a governor) the pool runs it in a thread."""
+    return await parse_pool.submit(fn, content, label=label, size=len(content), kind=ParseKind.TEXT)
+
+
+async def read_text(content: bytes, label: str) -> str | None:
+    """*content* as text with base64 images left out, decoded off the event loop, or None when it is not text."""
+    return await _in_worker(decoded_text, content, label)
+
+
 async def read_as_text(
     content: bytes, record_name: str, *, fmt: str, extension: str, provider: ParserProvider, rejection: BaseException,
 ) -> ParseResult | None:
     """The plain-text reading of *content*, or None when it is not text.
 
-    Decoding, scanning and splitting a large file is CPU work: past the pool's threshold it runs in a parse worker
-    charged by the file's size (as the other text readers are), else in a thread, never on the event loop.
+    Decoding, scanning and splitting a file is CPU work and allocates the blocks (a collection of the generational GC
+    can pause a thread of the same process for 0.3 s), so it always runs in a parse worker, never on the event loop.
     """
-    if parse_pool.should_offload(len(content)):
-        container = await parse_pool.submit(
-            text_blocks, content, label=record_name, size=len(content), kind=ParseKind.TEXT,
-        )
-    else:
-        container = await asyncio.to_thread(text_blocks, content)
+    container = await _in_worker(text_blocks, content, record_name)
     if container is None:
         return None
     record_text_fallback(fmt, extension, rejection)
