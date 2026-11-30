@@ -3055,10 +3055,18 @@ const throwUnlessHealthy = (
     const reason = (): string =>
       healthCheckFailureMessage(response?.data, fallback);
     // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
-    // as `error.reasonCode`. The text of `details.reason` is already in the message.
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
     const code = (response?.data as { details?: { error_code?: unknown } } | undefined)
       ?.details?.error_code;
-    const metadata = typeof code === 'string' ? { reasonCode: code } : undefined;
+    const detailReason = (response?.data as { details?: { reason?: unknown } } | undefined)
+      ?.details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
     // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
     // the admin's settings, and passed on they would read as the admin's session ending.
     if (status >= 400 && status < 500 && status !== 401 && status !== 403) {

@@ -8081,6 +8081,7 @@ describe('ConfigurationManager Controller', () => {
         const error = next.firstCall.args[0]
         expect(error.message).to.equal(reason)
         expect(error.metadata?.reasonCode).to.equal('budget_exceeded')
+        expect(error.metadata?.reason).to.equal('budget exceeded')
       })
     }
 

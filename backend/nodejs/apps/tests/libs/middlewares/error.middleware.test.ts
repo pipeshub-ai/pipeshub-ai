@@ -439,6 +439,32 @@ describe('ErrorMiddleware', () => {
       expect(response.error.message).to.equal('Invalid input')
     })
 
+    it('relays the reason a model check refused with, as its own field, capped', () => {
+      const error = new BadRequestError('The gateway refused the test call.', { reasonCode: 'budget_exceeded', reason: 'budget exceeded: 100.0048 >= 100.0000 dollars' })
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const response = res.json.firstCall.args[0]
+      expect(response.error.reason).to.equal('budget exceeded: 100.0048 >= 100.0000 dollars')
+      expect(response.error.reasonCode).to.equal('budget_exceeded')
+
+      const long = new BadRequestError('x', { reason: 'y'.repeat(2000) })
+      const res2 = createMockResponse()
+      handler(long, createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error.reason).to.have.length(300)
+    })
+
+    it('does not relay a reason that is not text, or one on a failure of our own plumbing', () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('x', { reason: { nested: 'object' } }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reason')
+
+      const res2 = createMockResponse()
+      handler(new KafkaError('broker host kafka-1:9092 refused', { reason: 'kafka-1:9092' } as any), createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error).to.not.have.property('reason')
+    })
+
     it('should respond with 401 for UnauthorizedError', () => {
       const error = new UnauthorizedError('Not authorized')
       const req = createMockRequest()
