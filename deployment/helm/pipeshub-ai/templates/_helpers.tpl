@@ -1719,6 +1719,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: sandbox-broker-component-key
                   optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
+                  optional: true
             
             # Public endpoints
             - name: CONNECTOR_PUBLIC_BACKEND
