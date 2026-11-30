@@ -60,8 +60,8 @@ def _arango(doc: dict, coll: str) -> dict:
 
 def _check_type_edge(collection: str, from_coll: str) -> None:
     """An ``isOfType`` edge starts at a record. The record listings probe these edges by (org, collection, record key, ``from_coll = 'records'``) so that
-    the primary key bounds the probe on a store with no statistics; an edge from another collection would not be found by them. No constraint of
-    the schema pins it, so the writers of edges do."""
+    the primary key bounds the probe on a store with no statistics; an edge from another collection would not be found by them. The schema pins it too (graph_0028: a
+    CHECK, NOT VALID, so it judges the rows written from now on); the writers refuse first, with a message that names the cause."""
     if collection == "isOfType" and from_coll != "records":
         raise ValueError(f"an isOfType edge starts at a record, not at a {from_coll!r}")
 
