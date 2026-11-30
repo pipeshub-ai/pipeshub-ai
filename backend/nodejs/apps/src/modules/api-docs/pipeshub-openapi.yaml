@@ -106,6 +106,7 @@ tags:
       **Who authorizes vs. client credentials**
       - **Authorization code:** Any authenticated user in the workspace may complete consent for a valid `client_id`; issued tokens represent **that user**.
       - **Client credentials:** Access tokens represent the **service account the app is pointed at**, never the caller. An app that allows this grant must name one at creation, and only an administrator may choose it. Apps created before that rule, and never bound, still represent the **OAuth app creator** — the fallback this rule exists to remove.
+      - **Agents and chat need a person:** agents and the assistant answer as the person asking, so a token with no person behind it (a `client_credentials` token, or a service account's own token) gets `403` on every route that runs an agent or a chat turn, starts or continues a run, or creates, resumes or runs a schedule. An integration that chats uses a personal access token or a user's OAuth token; a delegated token acts as its person and is accepted.
 
       **Scopes**
       - `GET /oauth-clients/scopes` returns scopes grouped by category for the **signed-in user's role**.
@@ -793,6 +794,10 @@ components:
         The prefix is display-only, added for secret-scanner detectability; the
         gateway strips it before verifying the token, so send it exactly as
         issued, prefix included.
+
+        A `401` refuses the token: get a new one. A `5xx` while PipesHub checks
+        the token (`500`, `503` with `Retry-After` when the store sends it,
+        `504`) is not a refusal: keep the token and retry.
     scopedToken:
       type: http
       scheme: bearer
@@ -846,6 +851,10 @@ components:
         Supports authorization_code (with PKCE) and client_credentials flows.
         OAuth tokens are Bearer JWTs — use the same Authorization header as regular tokens.
         For **client_credentials**, machine JWTs may use `userId === client_id`; the Node gateway resolves the application's token identity — the service account it is pointed at, or its creator for an application registered before that was required — see **OAuth Provider** tag.
+
+        A `401` refuses the token: get a new one. A `5xx` while PipesHub checks
+        the token (`500`, `503` with `Retry-After` when the store sends it,
+        `504`) is not a refusal: keep the token and retry.
       flows:
         authorizationCode:
           authorizationUrl: /api/v1/oauth2/authorize
@@ -2009,6 +2018,52 @@ components:
         vendorSignIn: { type: boolean, description: "Whether this server can carry a person's own vendor sign-in in a coding engine (Claude in Claude Code): a live worker advertises `vendor_signin` (the sign-in add-on, EGRESS_CONNECT_TUNNELS, and the signed host list; SIGNGAP). False: personal accounts cannot be turned on and such a person's tasks run on the org's model access" }
         choice: { type: string, description: "`org_default`, `none` or an engine kind" }
         autoRoute: { type: boolean, description: "Whether a chat turn that may use a coding engine hands work bigger than a chat reply (research across many sources, planning, long reports, many tool calls) to it on its own (DEEPROUTE). The org's switch, on by default; absent from a Node older than DEEPROUTE" }
+        setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+    CodingEngineSetup:
+      type: object
+      additionalProperties: false
+      description: "Every check coding engines need on this server and org (ENGINE-SETUP), as the AI settings page and the operator's engine-readiness CLI show them. Answered by GET only; absent from a PUT"
+      required: [ready, readyEngines, checks]
+      properties:
+        ready: { type: boolean, description: "True only when engine_sandbox, engine_runs and labs are ok and at least one engine is ok on isolation, images and models (readyEngines is not empty)" }
+        readyEngines:
+          type: array
+          maxItems: 32
+          description: "The engines ok on every per-engine check, in release order; the org's, not narrowed by the caller's groups"
+          items: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+        checks:
+          type: array
+          maxItems: 16
+          description: "In this order: engine_sandbox, engine_runs, isolation, images, models, labs"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, state]
+            properties:
+              id:
+                type: string
+                enum: [engine_sandbox, engine_runs, isolation, images, models, labs]
+                description: "engine_sandbox: the broker reports an engine sandbox (engineSandbox). engine_runs: a live worker runs engines (executor_engine). isolation: the broker offers a runtime at each engine's floor (gVisor). images: each engine's image is there and its profile signed (enginesUnavailable, enginesUntrusted). models: the org's models may reach each engine. labs: the org's Labs Agent harness switch"
+              state: { type: string, enum: [ok, action_needed, unknown], description: "unknown: the source could not be read or has not said yet" }
+              engines:
+                type: array
+                maxItems: 32
+                description: "isolation, images and models only: each engine's own state; the check's is the worst of them"
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [kind, state]
+                  properties:
+                    kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
+                    state: { type: string, enum: [ok, action_needed, unknown] }
+              fix:
+                type: object
+                additionalProperties: false
+                description: "Present only while the check is action_needed. server_command only for an org admin and the operator's CLI; anyone else gets a doc_link in its place"
+                required: [kind, value]
+                properties:
+                  kind: { type: string, enum: [server_command, app_link, doc_link] }
+                  value: { type: string, minLength: 1, maxLength: 512 }
     EngineSignInView:
       type: object
       description: The caller's own Claude account in Claude Code (SIGNIN); never a token
@@ -3341,6 +3396,13 @@ components:
       additionalProperties: false
       properties:
         text: { type: string, minLength: 1, maxLength: 160, description: At most 160 characters (code points) }
+    AgentHarnessTurnMemories:
+      type: object
+      required: [saved, waiting, settling]
+      properties:
+        saved: { type: integer, minimum: 0, description: Kept as memories }
+        waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
+        settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -60117,8 +60179,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent, or the caller cannot read it }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent, or the caller cannot read it" }
         '409': { description: Another version was published at the same moment; try again }
   /agents/{agentKey}/versions/{version}:
     get:
@@ -60148,7 +60210,7 @@ paths:
                       definition: { type: object, additionalProperties: true, description: The agent's definition as published }
         '401': { description: Not authenticated }
         '403': { description: The token lacks agent:read }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
   /agents/{agentKey}/versions/{version}/rollback:
     post:
       tags:
@@ -60189,8 +60251,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '401': { description: Not authenticated }
-        '403': { description: The caller cannot edit the agent, or the token lacks agent:write }
-        '404': { description: No such agent or version, or the caller cannot read the agent }
+        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published at the same moment; try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
   /agents/{agentKey}/export:
@@ -67105,7 +67167,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: The token lacks a required scope, or the caller may not use this connector, or the
+            source refused the account the connector uses during the connection test. Nothing was turned on.
           content:
             application/json:
               schema:
@@ -67117,18 +67180,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A Local FS desktop refusal, or the connector is locked
+          description: A Local FS desktop refusal, or the connector is locked. Also, with nothing turned on, the
+            connection to the source has expired or been revoked (reconnect it from Connector Settings), or the
+            server may not reach the source's address (a self-hosted URL that does not resolve or is not allowed);
+            the message says which.
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: The source rate-limited the connection test; nothing was turned on. Try again after
+            `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              description: Seconds the source asked to wait, when it said.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '504':
-          description: The connector service did not answer in time. The change may still have
-            been made; read the connector before sending a flip again.
+          description: The connector service did not answer in time, or the source timed out during the
+            connection test (nothing was turned on). The two cannot be told apart; both can be retried. After the
+            gateway's own timeout the change may still have been made; read the connector before sending a
+            flip again.
           content:
             application/json:
               schema:
@@ -67714,7 +67796,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks a required scope, or the caller may not use this connector
+          description: The token lacks a required scope, or the caller may not use this connector, or the
+            connected service refused the account the connector uses
           content:
             application/json:
               schema:
@@ -67725,16 +67808,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            The connected service could not be queried.
-
+        '409':
+          description: The connection to the connected service has expired or been revoked (reconnect it from
+            Connector Settings), the server may not reach the service's address, or the connector says why it
+            cannot list these options; the message says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: The connected service rate-limited the request. Try again after `Retry-After` seconds
+            when it is sent.
+          headers:
+            Retry-After:
+              description: Seconds the connected service asked to wait, when it said.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          $ref: '#/components/responses/UpstreamFailure'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
+        '504':
+          description: The connected service timed out. The request can be retried.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Service Configuration (internal) --------------------
   /connectors/getTokenFromCode:
@@ -68275,6 +68380,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/{toolsetId}/status:
     get:
       tags:
@@ -69085,6 +69192,14 @@ paths:
         '503':
           description: |-
             Connector service is unreachable (connection refused or fetch failed).
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -69204,6 +69319,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -69315,6 +69432,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -69416,6 +69535,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -69587,6 +69708,9 @@ paths:
             be stored and the agent stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -69692,6 +69816,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances:
     get:
       tags:
@@ -69786,6 +69912,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - Toolset Instances
@@ -69953,6 +70081,14 @@ paths:
             configuration saved just before may remain and keeps its name, so retrying with the same inline OAuth
             credentials answers `409` until that configuration is linked (`oauthConfigId`) or deleted; any other
             create can be retried after the `Retry-After` seconds.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70037,6 +70173,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -70194,6 +70332,14 @@ paths:
             retry after the `Retry-After` seconds updates it in place. When it had none, that save created
             a new configuration that no instance links to: retry with its `oauthConfigId`, or delete it
             first, or a retry with the same `authConfig` creates another one.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70296,6 +70442,14 @@ paths:
             Administrators only: the store holding the instance list did not answer while it was read or
             re-read for the write, so the instance stays, with its users' sign-ins and its rules, and no other
             instance is changed. Safe to retry after the `Retry-After` seconds.
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5).
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -70402,6 +70556,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/credentials:
     put:
       tags:
@@ -70504,6 +70660,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -70659,6 +70817,9 @@ paths:
             be stored and the caller stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, with `Retry-After`, when the config store could not answer a read the request depends on (the
+            instance list, the caller's personal instance, an OAuth app list or a sign-in); a toolset or app that really
+            is missing keeps its own answer.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -70760,6 +70921,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/status:
     get:
       tags:
@@ -70846,6 +71009,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/instances/{instanceId}/github/repositories:
     get:
       tags:
@@ -70895,6 +71060,8 @@ paths:
           description: The caller is not signed in to this instance
         '502':
           description: GitHub could not be reached or refused the sign-in
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   /toolsets/instances/{instanceId}/github/branches:
     get:
@@ -70937,6 +71104,8 @@ paths:
           description: The caller is not signed in to this instance
         '502':
           description: GitHub could not be reached or refused the sign-in
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   /toolsets/instances/{instanceId}/tool-rules:
     get:
@@ -71010,6 +71179,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -71092,6 +71263,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/oauth-configs/{toolsetType}:
     get:
       tags:
@@ -71165,6 +71338,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /toolsets/oauth-configs/{toolsetType}/{oauthConfigId}:
     put:
       tags:
@@ -71281,6 +71456,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -71363,6 +71540,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- MCP Servers --------------------
   # Proxied to the connectors service (`backend/python/app/api/routes/mcp_servers.py`).
@@ -71466,6 +71645,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/catalog/{typeId}:
     get:
       tags:
@@ -71526,6 +71707,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/popular:
     get:
       tags:
@@ -71607,6 +71790,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/my-mcp-servers:
     get:
       tags:
@@ -71690,6 +71875,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/logos:
     get:
       tags:
@@ -71744,6 +71931,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances:
     get:
       tags:
@@ -71797,6 +71986,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - MCP Server Instances
@@ -71890,6 +72081,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}:
     get:
       tags:
@@ -71950,6 +72143,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -72062,6 +72257,8 @@ paths:
             store (or, with `CONTROL_PLANE_CREDENTIALS` on, the credential service) kept one of them or could not
             answer: the instance was not changed, though some credentials may already be removed. Retry after `Retry-After` seconds. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -72142,6 +72339,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/logo:
     put:
       tags:
@@ -72245,6 +72444,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Server Instances
@@ -72304,6 +72505,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/tools:
     get:
       tags:
@@ -72403,6 +72606,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/my-tool-rules:
     get:
       tags:
@@ -72461,6 +72666,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -72530,6 +72737,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -72609,6 +72818,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/credentials:
     put:
       tags:
@@ -72686,6 +72897,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Server Credentials
@@ -72755,6 +72968,8 @@ paths:
             deleted: the config store kept it or could not answer, so it may still be stored and the caller stays
             connected. Retry after `Retry-After` seconds; a retry that finds nothing stored answers 200. The body's
             detail is "We couldn't reach PipesHub's database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -72829,6 +73044,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/reauthenticate:
     post:
       tags:
@@ -72898,6 +73115,8 @@ paths:
             it or could not answer, so it may still be stored and the caller stays connected. Retry after `Retry-After`
             seconds; a retry that finds nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -72991,6 +73210,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/oauth/refresh:
     post:
       tags:
@@ -73071,6 +73292,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/instances/{instanceId}/oauth-config:
     get:
       tags:
@@ -73146,6 +73369,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - MCP Server OAuth
@@ -73251,6 +73476,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/oauth/discover:
     post:
       tags:
@@ -73338,6 +73565,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/oauth/callback:
     get:
       tags:
@@ -73401,6 +73630,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}:
     get:
       tags:
@@ -73481,6 +73712,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -73561,6 +73794,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -73644,6 +73879,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - MCP Servers for Agents
@@ -73714,6 +73951,8 @@ paths:
             be stored and the agent stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -73795,6 +74034,8 @@ paths:
             it or could not answer, so it may still be stored and the agent stays connected. Retry after `Retry-After`
             seconds; a retry that finds nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's
             database just now. Please try again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the MCP setting,
+            the instance or its credential.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -73880,6 +74121,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Local repositories --------------------
   /local-repos:
@@ -74258,6 +74501,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances:
     get:
       tags:
@@ -74301,6 +74546,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     post:
       tags:
         - API Toolsets
@@ -74363,6 +74610,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -74407,6 +74656,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     put:
       tags:
         - API Toolsets
@@ -74481,6 +74732,8 @@ paths:
             answer: the toolset and its OAuth app were not changed (some credentials may already be gone). Retry after
             `Retry-After` seconds. The body's detail is "We couldn't reach PipesHub's database just now. Please try
             again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74549,6 +74802,8 @@ paths:
             not answer ("We couldn't reach PipesHub's database just now. Please try again in a few seconds.", with
             `Retry-After`). The record goes last, so the delete can be sent again; the toolset may already be gone when
             only the store's reply to its delete was lost.
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74611,6 +74866,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}/credentials:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -74670,6 +74927,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -74715,6 +74974,8 @@ paths:
             be stored and the caller stays connected. Retry after `Retry-After` seconds; a retry that finds nothing
             stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try again
             in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74787,6 +75048,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -74839,6 +75102,8 @@ paths:
             be stored and members stay connected through it. Retry after `Retry-After` seconds; a retry that finds
             nothing stored answers 200. The body's detail is "We couldn't reach PipesHub's database just now. Please try
             again in a few seconds."
+            Also sent, before anything is changed, when the config store could not answer the read of the API Toolsets
+            setting.
           headers:
             Retry-After:
               description: Seconds to wait before retrying (5).
@@ -74905,6 +75170,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/instances/{instanceId}/test:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -74999,6 +75266,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
         '504':
           description: |
             The connectors service did not answer within 150 seconds (`HTTP_GATEWAY_TIMEOUT`).
@@ -75056,6 +75325,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /api-toolsets/oauth/callback:
     get:
       tags:
@@ -75102,6 +75373,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
 
   # -------------------- Skills --------------------
           content:
@@ -85916,6 +86189,33 @@ paths:
         '403': { description: OAuth token lacks conversation:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
+  /conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getChatHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:read]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks conversation:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
     get:
       tags: [Conversations]
@@ -87027,7 +87327,7 @@ paths:
       operationId: getAgentHarnessRunCost
       security:
         - bearerAuth: []
-        - oauth2: [conversation:read]
+        - oauth2: [agent:read]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -87045,7 +87345,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -87265,6 +87565,34 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
+        '401': { description: Missing or invalid user token }
+        '403': { description: OAuth token lacks agent:read }
+        '404': { description: "Session or run was not found, or the caller did not start the run" }
+
+  /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
+    get:
+      tags: [Agent Conversations]
+      summary: What a run's turn saved to the caller's memories (the run's owner only)
+      operationId: getAgentHarnessRunMemories
+      description: |
+        Counts of the memories the run's turn proposed, from any source and any run of the turn
+        (ADR-MEM-03 D2): `saved` were kept, `waiting` wait for review on the Memories page, and
+        `settling` were proposed but not yet settled by the run's ending (read again shortly).
+        Discarded proposals are deleted and not counted. Only the person who started the run reads
+        it: anyone else gets 404.
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The turn's memory counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:read }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
@@ -87818,6 +88146,46 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or refused worker credential }
+
+  /agent-harness/internal/engine-readiness:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Read the coding-engine setup checks for the operator's engine-readiness CLI
+      operationId: internalAgentHarnessEngineReadiness
+      x-internal: true
+      description: |
+        ENGINE-SETUP: what `node dist/scripts/engine-readiness.js` prints, read inside the app
+        container with the deployment's worker credential, which the CLI reads from the
+        configuration store itself. `setup` is the one `GET …/model-accounts/coding-engine` answers
+        an org admin, with `server_command` fixes; `engines` gives each engine's own reason, and is
+        left out when the org's models cannot be read. `orgId` names the org; without it, the
+        install's oldest org. `fresh=1` asks the sandbox broker again. Served on the internal
+        listener only (`AGENT_HARNESS_INTERNAL_PORT`).
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: query, required: false, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+        - { name: fresh, in: query, required: false, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200':
+          description: The org's setup checks
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgId, setup]
+                properties:
+                  orgId: { type: string }
+                  setup: { $ref: '#/components/schemas/CodingEngineSetup' }
+                  engines:
+                    type: array
+                    description: "The org's engines as CodingEngineView lists them, each with why it cannot be used now"
+                    items: { type: object }
+        '400': { description: A query parameter this route does not take }
+        '401': { description: Missing or refused worker credential }
+        '404': { description: This install has no organization yet }
+        '503': { description: "Coding engines are not configured here, or the org's engine profile cannot be read" }
 
   /agent-harness/internal/runs/claim:
     post:
@@ -89456,16 +89824,25 @@ paths:
         prefix: `ENGINE_UNAVAILABLE`, or the vendor rule's, such as `OFFERING_NOT_PERMITTED`, for
         the org's configured models), the org's default engine, and the caller's own choice
         (ENGPICK). A default-chat Agent-mode turn hands code and file work to the engine chosen.
+        It also answers `setup` (ENGINE-SETUP): every check coding engines need on this server and
+        org (`engine_sandbox`, `engine_runs`, `isolation`, `images`, `models`, `labs`), each `ok`,
+        `action_needed` or `unknown` (its source could not be read: never ok, never "not
+        installed"), and `ready`. Only an org admin's answer carries `server_command` fixes;
+        anyone else's has a guide in their place. The broker's answer is reused for 30 s; an
+        admin's `fresh=1` asks it again, and anyone else's `fresh=1` is read as without it.
       security:
         - bearerAuth: []
         - oauth2: [user:read]
+      parameters:
+        - { name: fresh, in: query, required: false, description: "`1`: an org admin's re-check, which asks the sandbox broker again instead of reusing its last answer. Ignored for anyone else", schema: { type: string, enum: ['1'] } }
       responses:
         '200':
-          description: The allowed engines, the org's default and the caller's choice
+          description: The allowed engines, the org's default, the caller's choice and the setup checks
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CodingEngineView'
+        '400': { description: "A query parameter other than `fresh`, or `fresh` other than `1`" }
         '401': { description: Not authenticated }
         '403': { description: The token lacks user:read }
         '503': { description: "Coding engines are not configured here, or the engine profile, models or vendor rules cannot be read" }
@@ -89671,6 +90048,53 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
         '503': { description: Memory is not configured on this deployment }
+  /agent-harness/internal/runs/{runId}/memories/search:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Search the run's person's memories (recall_memories)
+      operationId: internalAgentHarnessSearchMemories
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
+        first, the memories the run could be given that `q` matches (BM25 over each memory's words),
+        under the same gates as recall read now: the org's policy and the person's own switch, no
+        personal memory in a shared conversation, and each memory's label passing for the run's person
+        with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
+        deployment cannot act as a run's person.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: q, in: query, required: true, description: "What to look for, in words", schema: { type: string, minLength: 1, maxLength: 500 } }
+      responses:
+        '200':
+          description: The memories found, possibly none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memories]
+                properties:
+                  memories:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [memoryId, scope, kind, content, label]
+                      properties:
+                        memoryId: { type: string }
+                        scope: { type: string, enum: [user, session, agent] }
+                        kind: { type: string, enum: [fact, preference] }
+                        content: { type: string }
+                        label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+        '400': { description: Invalid query }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: Run not found }
+        '409': { description: The attempt is not the run's current attempt }
+        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
   /agent-harness/internal/runs/{runId}/memories:
     get:
       tags: [Agent Harness Internal]
@@ -91589,7 +92013,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -91733,7 +92157,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID`: a one-off, a paused or an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -92362,11 +92786,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/McpTransportError'
         '503':
-          description: The organization's MCP access settings could not be read (`id` null, code `-32000`)
+          description: |
+            The organization's MCP access settings could not be read (`id` null, code `-32000`).
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry, after `Retry-After` when present (`ErrorResponse`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; present when the store sends one.
+              schema:
+                type: string
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/McpTransportError'
+                oneOf:
+                  - $ref: '#/components/schemas/McpTransportError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (the store timed out).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '406':
           description: Not Acceptable - the `Accept` header does not list both `application/json` and `text/event-stream`
           content:
@@ -92430,6 +92875,10 @@ paths:
           description: |
             Internal server error.
 
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (for example, the document store is down).
+
             A form-encoded body larger than 100 KB or with more than 1000 fields is answered `413` by the app-wide body parser, also before authentication. A JSON body larger than 5 MB is answered `413` instead (`/mcp` has its own JSON parser, which runs before the app-wide one).
           content:
             application/json:
@@ -92461,6 +92910,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/McpTransportError'
+        '503':
+          description: |
+            The organization's MCP access settings could not be read (`id` null, code `-32000`).
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry, after `Retry-After` when present (`ErrorResponse`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; present when the store sends one.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/McpTransportError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (the store timed out).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '405':
           description: This server offers no SSE stream; send messages with `POST /mcp`
           headers:
@@ -92559,6 +93035,10 @@ paths:
         '500':
           description: |
             Internal server error.
+
+            The bearer token could not be checked just now (a store did not answer). Nothing
+            says the token is bad: no `WWW-Authenticate` is sent and the address is not counted
+            as sending bad tokens; keep the token and retry (for example, the document store is down).
 
             A form-encoded body larger than 100 KB or with more than 1000 fields is answered `413` by the app-wide body parser, also before authentication. A JSON body larger than 5 MB is answered `413` instead (`/mcp` has its own JSON parser, which runs before the app-wide one).
           content:

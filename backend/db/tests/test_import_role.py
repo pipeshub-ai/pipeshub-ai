@@ -30,7 +30,7 @@ WRITTEN = sorted(
     "harness.runs harness.run_events harness.session_counters harness.next_runs harness.session_events harness.stream_counters "
     "harness.journal_payloads harness.session_forks harness.sandbox_snapshots harness.command_receipts harness.admission_receipts "
     "harness.admission_quotas harness.budget_accounts harness.budget_reservations "
-    "harness.engine_signins harness.memories harness.schedules harness.schedule_firings harness.schedule_counters "
+    "harness.engine_signins harness.memories harness.memory_tombstones harness.schedules harness.schedule_firings harness.schedule_counters "
     "harness.inbox_preferences harness.run_end_notices harness.session_erasures harness.agent_erasures "
     "harness.principal_erasures harness.erasure_backfill_items harness.erasure_backfill_markers harness.cp_org_heads harness.cp_policy_layers "
     "harness.cp_policy_history harness.cp_migration_ledger harness.cp_catalog_items harness.cp_installations harness.cp_installation_history "

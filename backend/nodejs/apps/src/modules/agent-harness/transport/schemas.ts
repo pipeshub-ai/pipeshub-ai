@@ -900,6 +900,10 @@ export const chatRunFollowupsSchema = z.object({
   query: followupsWaitQuery,
 });
 
+export const runMemoriesSchema = z.object({ params: publicRunParams });
+
+export const chatRunMemoriesSchema = z.object({ params: publicChatRunParams });
+
 const publicSessionParams = publicRunParams.omit({ runId: true });
 const publicChatSessionParams = publicSessionParams.omit({ agentKey: true });
 const pathRevision = z.coerce
