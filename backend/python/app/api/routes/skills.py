@@ -785,7 +785,9 @@ async def _build_manager(
         graph, org_id, user_key, services["retrieval_service"], visibility=visibility, rights=rights,
         is_admin=is_admin,
     )
-    store = GraphSkillStore(graph, org_id, user_key, visibility=visibility, rights=rights)
+    from app.edition_services import skill_store
+
+    store = skill_store(graph, org_id, user_key, visibility=visibility, rights=rights)
     return manager, {**services, **user_context, "userKey": user_key, "teams": teams, "rights": rights, "store": store}
 
 
