@@ -669,7 +669,7 @@ class TestUserDeleted:
         order: list[str] = []
         svc._unlink_source_accounts = AsyncMock(side_effect=lambda _key: order.append("unlink"))
 
-        async def notified(_org: str) -> None:
+        async def notified(_org: str, **_people: object) -> None:
             order.append("notify")
 
         with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock(side_effect=notified)):
