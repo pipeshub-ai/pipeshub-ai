@@ -217,10 +217,10 @@ INTEGRATION_HELPERS = (
 MATRIX_PYTHON = (
     f"{PYTHON}/app/**",
     f"{INTEGRATION}/**",
-    f"{COMPOSE}/docker-compose.integration.messaging.yml",
-    f"{COMPOSE}/docker-compose.integration.vector-db.yml",
-    f"{COMPOSE}/docker-compose.integration.graph-db.yml",
-    f"{COMPOSE}/docker-compose.integration.kv.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.messaging.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.vector-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.graph-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.kv.yml",
     ".github/workflows/backend-matrix.yml",
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
@@ -251,7 +251,7 @@ CHECKS["redis_cluster"] = (
     NODE_APP
     + PYTHON_APP
     + (
-        f"{COMPOSE}/docker-compose.integration.redis-cluster.yml",
+        f"{COMPOSE}/integration/docker-compose.integration.redis-cluster.yml",
         ".github/workflows/unit-test.yml",
     )
 )
