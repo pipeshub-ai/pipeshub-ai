@@ -122,9 +122,14 @@ def test_the_traps_bite_a_checkout_of_the_same_repository_gives_other_bytes(tmp_
     assert (out / "crlf.html").read_bytes().count(b"\r\n") == 4
     assert (out / "ident.txt").read_bytes().startswith(b"$Id: ")
     assert (out / "utf16.txt").read_bytes() == FILES["utf16.txt"].decode().encode("utf-16-le")
+    env = {"PATH": os.environ["PATH"]}
+    # the commit by branch, not "HEAD": on a host whose default branch is not the one the repository was pushed to, HEAD names nothing
+    commit = subprocess.run(
+        ["git", f"--git-dir={served.bare}", "for-each-ref", "--count=1", "--format=%(objectname)", "refs/heads"],
+        capture_output=True, check=True, env=env, text=True,
+    ).stdout.strip()
     archive = subprocess.run(
-        ["git", f"--git-dir={served.bare}", "archive", "--format=tar", "HEAD"], capture_output=True, check=True,
-        env={"PATH": os.environ["PATH"]},
+        ["git", f"--git-dir={served.bare}", "archive", "--format=tar", commit], capture_output=True, check=True, env=env,
     ).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         assert "ignored.txt" not in tar.getnames(), "export-ignore acts on archives"

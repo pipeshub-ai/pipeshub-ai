@@ -215,6 +215,7 @@ INTEGRATION_HELPERS = (
 # (Node, frontend, docs) skips them, since none of them runs Node.
 MATRIX_PYTHON = (
     f"{PYTHON}/app/**",
+    f"{PYTHON}/harness_core/repos/**",  # the git primitives of the GitHub connector's git mode (also in the workflow's trigger paths)
     f"{INTEGRATION}/**",
     f"{COMPOSE}/integration/docker-compose.integration.messaging.yml",
     f"{COMPOSE}/integration/docker-compose.integration.vector-db.yml",

@@ -447,7 +447,8 @@ class ChattyHost(GitHttpHost):
             await response.write(band(1, b"PACK" + struct.pack(">II", 2, 1) + bytes(head)))
             for _ in range(self.chunks):
                 await response.write(band(1, z.compress(os.urandom(60000)) + z.flush(zlib.Z_SYNC_FLUSH)))
-            while True:  # noqa: ASYNC110 - holds the connection until the client closes it
+            while True:  # holds the connection; a progress-band byte each tick makes a closed client raise, as the other modes do
+                await response.write(band(2, b"\r"))
                 await asyncio.sleep(0.1)
         n = 0
         while True:

@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2063,
- "claimedTestFiles": 4050,
- "claimedTests": 43653,
+ "claimedTestFiles": 4051,
+ "claimedTests": 43655,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 37,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 16,
-  "unit": 3314
+  "unit": 3315
  },
  "components": [
   {
@@ -22940,15 +22940,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 513,
-   "tests": 4644,
+   "files": 514,
+   "tests": 4646,
    "filesByLevel": {
     "e2e-browser": 77,
-    "unit": 436
+    "unit": 437
    },
    "testsByLevel": {
     "e2e-browser": 327,
-    "unit": 4317
+    "unit": 4319
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -23433,6 +23433,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/streaming-ask-flush.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/streaming-durable.test.ts",
