@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-COMPOSE = Path(__file__).resolve().parents[5] / "deployment/docker-compose/docker-compose.integration.messaging.yml"
+COMPOSE = Path(__file__).resolve().parents[5] / "deployment/docker-compose/integration/docker-compose.integration.messaging.yml"
 
 
 def _services() -> dict:
@@ -37,7 +37,7 @@ def test_the_start_order_script_finds_the_compose_file_it_brings_up() -> None:
     starts a broker."""
     import re
 
-    script = COMPOSE.parents[2] / "backend/python/tests/integration/messaging/check_start_order.sh"
+    script = COMPOSE.parents[3] / "backend/python/tests/integration/messaging/check_start_order.sh"
     path = re.search(r"^compose=\$here/(\S+)$", script.read_text(encoding="utf-8"), re.MULTILINE)
     assert path is not None
     assert (script.parent / path.group(1)).resolve() == COMPOSE
