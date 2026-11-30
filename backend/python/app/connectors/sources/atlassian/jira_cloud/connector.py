@@ -3003,6 +3003,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._org_gate_to_open = None
         self._org_gate_open_keys = set()
         self._org_gate_kept_until = 0
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            # Without a licence key no scheme was read (every project came back with no grants) and the edge stays as
+            # stored: zeroing its confirmation would make the first licensed sync close it before any project is read.
+            return
         # A selected project left out (its key not looked up, not found, or not built) keeps its stored grants unasked.
         written_in_full = (written_in_full and not self._unresolved_selected_keys and not self._skipped_project_keys
                            and not self._missing_selected_keys)
@@ -3131,8 +3135,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _expire_org_gate(self) -> None:
         """First on every sync, whether or not it reaches the gate: a confirmation ANONYMOUS_GATE_MAX_AGE_MS old closes
-        it, and a closing notice the owner was not sent yet is sent."""
-        if self.scope != ConnectorScope.TEAM.value:
+        it, and a closing notice the owner was not sent yet is sent. Without a licence key the edge stays as stored
+        (``withdraw_team_app_edge`` changes nothing), so its confirmation is left as saved too."""
+        if self.scope != ConnectorScope.TEAM.value or await self.data_entities_processor.skips_permission_writes(self.connector_id):
             return
         try:
             state = (await self.issues_sync_point.read_sync_point(ANONYMOUS_GATE_KEY)) or {}
