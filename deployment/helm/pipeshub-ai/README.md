@@ -384,7 +384,10 @@ there.
 ```bash
 NS=pipeshub REL=pipeshub-ai
 FLAGS=(-f my-values.yaml)   # the -f files and --set values you install with
-running="$(kubectl -n "$NS" get statefulset "$REL-qdrant" \
+# A run stopped after helm upgrade but before its rollout finished has the next template applied already: wait for
+# it, so the release read below is the one the pods run, not one they have yet to reach.
+running="$(kubectl -n "$NS" rollout status "statefulset/$REL-qdrant" --timeout=2h >&2 &&
+  kubectl -n "$NS" get statefulset "$REL-qdrant" \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="qdrant")].image}')"
 from="$(printf '%s' "$running" | sed -n 's/.*:v\{0,1\}1\.\([0-9]*\)\..*/\1/p')"
 echo "running $running (minor ${from:?not a Qdrant 1.x tag})"
@@ -425,7 +428,9 @@ Two checks keep a release from skipping a step:
   `--record-opened`, ready while `/readyz` answers 200) records in `/qdrant/storage/.pipeshub-qdrant-opened` the
   release that finished opening it. The probe writes the record before it reports the pod ready, so once
   `kubectl rollout status` returns, the release is recorded and the next step may start (except in recovery mode,
-  below, which reports ready and records nothing). The guard refuses an image older than the started release (an older patch
+  below, which reports ready and records nothing). Qdrant 1.16.3 answers `/readyz` before it has moved the storage
+  off RocksDB, which 1.17.1 needs finished, so on 1.16 the probe also waits until no segment holds RocksDB data (an
+  `.sst` file or a non-empty RocksDB log): the pod stays not ready, and the loop's `rollout status` waits, until then. The guard refuses an image older than the started release (an older patch
   included), more than one minor newer, or one minor newer than a release that started and never became ready
   (its migration may be half done); the pod then stays in `Init:CrashLoopBackOff` and
   `kubectl logs <pod> -c qdrant-storage-guard` says why. The StatefulSet updates one pod at a time and waits for it,

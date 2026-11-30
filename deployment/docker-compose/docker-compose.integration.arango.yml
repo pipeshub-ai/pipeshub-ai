@@ -823,24 +823,61 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        rocksdb_state() {
+          [ -d "$$storage/collections" ] || { echo none; return 0; }
+          found="$$(find "$$storage/collections" -path '*/segments/*' \( -name '*.sst' -o -name 'MANIFEST-*' \) -print)" || return 2
+          state=none
+          old_ifs="$$IFS"
+          IFS="$$(printf '\n.')"
+          IFS="$${IFS%.}"
+          set -f
+          for path in $$found; do
+            case "$$path" in
+              *.sst) state=data ;;
+              *)
+                logs="$$(find "$${path%/*}" -maxdepth 1 -name '[0-9]*.log' -size +0c -print)" || { state=error; break; }
+                [ -z "$$logs" ] || state=data
+                ;;
+            esac
+          done
+          set +f
+          IFS="$$old_ifs"
+          [ "$$state" != error ] || return 2
+          echo "$$state"
+        }
         record_opened() {
+          release="$${1:-$$(qdrant_release)}"
+          is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
             _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
-          started="$$(first_line "$$marker")"
-          [ -n "$$started" ] && [ "$$(first_line "$$opened")" != "$$started" ] || return 0
-          printf '%s\n' "$$started" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
+          [ "$$(first_line "$$marker")" = "$$release" ] || return 0
+          if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ]; then
+            [ "$$(rocksdb_state)" = none ] || return 1
+          fi
+          [ "$$(first_line "$$opened")" != "$$release" ] || return 0
+          printf '%s\n' "$$release" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
         }
         if [ "$${1:-}" = "--record-opened" ]; then
           record_opened
           exit
         fi
         has_collections() {
-          [ -d "$$storage/collections" ] && [ -n "$$(ls -A "$$storage/collections" 2>/dev/null)" ]
+          [ -e "$$storage/collections" ] || return 1
+          entries="$$(ls -A "$$storage/collections")" || refuse "Could not read $$storage/collections, so whether this volume holds collections is unknown."
+          [ -n "$$entries" ]
         }
-        image="$$(./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+        image="$$(qdrant_release)"
         is_release "$$image" || refuse "./qdrant --version did not name a Qdrant release."
+        mkdir -p "$$storage"
+        lock="$$storage/.pipeshub-qdrant-guard.lock"
+        if ! mkdir "$$lock" 2>/dev/null; then
+          [ -n "$$(find "$$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$$lock" 2>/dev/null && mkdir "$$lock" 2>/dev/null \
+            || refuse "Another Qdrant start is checking this volume ($$lock). Start this one again once it has started."
+        fi
+        trap 'rmdir "$$lock" 2>/dev/null' EXIT
         recorded=""
         finished=true
         if [ -f "$$marker" ]; then
@@ -853,6 +890,8 @@ services:
             is_release "$$recorded" || refuse "PIPESHUB_QDRANT_STORAGE_VERSION='$$recorded' is not a Qdrant release (for example 1.19.2)."
           elif [ "$$(major "$$image")" -ne 1 ] || [ "$$(minor "$$image")" -gt 16 ]; then
             step_hint "This volume has collections but no $$marker, so it was last opened by a release before the marker: Qdrant 1.15 as PipesHub shipped it, which Qdrant $$image cannot open. If you know a later release opened it, set PIPESHUB_QDRANT_STORAGE_VERSION to that release."
+          else
+            recorded="1.15"
           fi
         fi
         if [ -n "$$recorded" ] && has_collections; then
@@ -872,14 +911,15 @@ services:
             refuse "Qdrant $$recorded started on this volume but never finished opening it (the last release that did: $$(first_line "$$opened" | grep . || echo none recorded)), so its migration may be incomplete and Qdrant $$image must not open it yet. Start Qdrant $$recorded again until it is ready, then upgrade."
           fi
         fi
-        mkdir -p "$$storage"
         { printf '%s\n' "$$image" >"$$marker.tmp" && mv -f "$$marker.tmp" "$$marker"; } || refuse "Could not write $$marker."
+        rmdir "$$lock" 2>/dev/null || true
+        trap - EXIT
         say "volume last opened by $${recorded:-no recorded release}; starting Qdrant $$image."
         [ "$$#" -gt 0 ] || exit 0
         qdrant_pid=$$$$
         (
           while kill -0 "$$qdrant_pid" 2>/dev/null; do
-            record_opened && exit 0
+            record_opened "$$image" && exit 0
             sleep "$${PIPESHUB_QDRANT_OPENED_POLL_SECS:-5}"
           done
         ) </dev/null >/dev/null 2>&1 &

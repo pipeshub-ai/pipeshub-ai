@@ -144,6 +144,69 @@ def test_an_unmarked_volume_opens_with_the_releases_that_read_1_15(tmp_path: Pat
     assert _recorded(storage) == image
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_an_unmarked_volume_refuses_a_release_older_than_1_15(tmp_path: Path, shell: str) -> None:
+    """It is taken for 1.15, so an older release is a downgrade like any other."""
+    out, storage = _guard(tmp_path, "1.14.0", shell=shell)
+    assert out.returncode == 78 and "Qdrant 1.15 last opened this volume" in out.stderr
+    assert _recorded(storage) is None
+
+
+def _failing(tmp_path: Path, tool: str, when: str) -> dict[str, str]:
+    """A PATH whose ``tool`` fails (no output, status 2) when its arguments contain ``when``, and otherwise runs it."""
+    bin_dir = tmp_path / f"fail-{tool}"
+    bin_dir.mkdir(exist_ok=True)
+    real = shutil.which(tool)
+    wrapper = bin_dir / tool
+    wrapper.write_text(f'#!/bin/sh\ncase "$*" in *{when}*) exit 2 ;; esac\nexec {real} "$@"\n')
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("marker", [None, "1.19.2"])
+def test_a_collections_directory_that_cannot_be_read_refuses_before_any_record(tmp_path: Path,
+                                                                                marker: str | None) -> None:
+    """Taken as empty, any release would start and be recorded on a volume that may hold 1.15 collections."""
+    out, storage = _guard(tmp_path, "1.20.2", marker=marker, env=_failing(tmp_path, "ls", "collections"))
+    assert out.returncode == 78 and "Could not read" in out.stderr
+    assert _recorded(storage) == marker
+
+
+def test_a_start_while_another_checks_the_volume_is_refused(tmp_path: Path) -> None:
+    work = _qdrant_dir(tmp_path, "1.20.2")
+    storage = tmp_path / "storage"
+    (storage / "collections" / "records").mkdir(parents=True)
+    (storage / MARKER).write_text("1.19.2\n")
+    (storage / OPENED).write_text("1.19.2\n")
+    (storage / ".pipeshub-qdrant-guard.lock").mkdir()
+    env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage)}
+    out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
+    assert out.returncode == 78 and "Another Qdrant start is checking this volume" in out.stderr
+    assert _recorded(storage) == "1.19.2"
+    assert (storage / ".pipeshub-qdrant-guard.lock").is_dir()  # the other start's lock is left to it
+
+
+def test_a_lock_left_by_a_killed_start_is_taken_over_and_released(tmp_path: Path) -> None:
+    work = _qdrant_dir(tmp_path, "1.20.2")
+    storage = tmp_path / "storage"
+    (storage / "collections" / "records").mkdir(parents=True)
+    (storage / MARKER).write_text("1.19.2\n")
+    (storage / OPENED).write_text("1.19.2\n")
+    lock = storage / ".pipeshub-qdrant-guard.lock"
+    lock.mkdir()
+    os.utime(lock, (0, 0))
+    env = {"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage)}
+    out = subprocess.run(["sh", str(GUARD)], cwd=work, env=env, capture_output=True, text=True, check=False, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage) == "1.20.2" and not lock.exists()
+
+
+@pytest.mark.parametrize("image", ["1.20.2", "1.14.0"])
+def test_the_lock_is_released_whether_the_start_passes_or_is_refused(tmp_path: Path, image: str) -> None:
+    _, storage = _guard(tmp_path, image, marker="1.19.2", opened="1.19.2")
+    assert not (storage / ".pipeshub-qdrant-guard.lock").exists()
+
+
 def test_the_override_names_the_release_of_an_unmarked_volume(tmp_path: Path) -> None:
     """The operator says 1.19.2 opened it: that is a finished open, so the next minor may start."""
     out, storage = _guard(tmp_path, "1.20.2", env={"PIPESHUB_QDRANT_STORAGE_VERSION": "1.19.2"})
@@ -226,8 +289,13 @@ class _Readyz:
         self.server.shutdown()
 
 
-def _record_opened(storage: Path, port: str, **env: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["sh", str(GUARD), "--record-opened"], capture_output=True, text=True, check=False,
+def _record_opened(storage: Path, port: str, release: str | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    """The chart's readiness probe, in a container whose ./qdrant is ``release`` (by default the marker's release)."""
+    if release is None:
+        release = (storage / MARKER).read_text().strip() if (storage / MARKER).exists() else "1.20.2"
+    home = storage.parent / f"probe-{release}"
+    work = home / "qdrant" if home.exists() else _qdrant_dir(home.mkdir() or home, release)
+    return subprocess.run(["sh", str(GUARD), "--record-opened"], cwd=work, capture_output=True, text=True, check=False,
                           timeout=20, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
                                            "QDRANT__SERVICE__HTTP_PORT": port, **env})
 
@@ -321,6 +389,70 @@ def test_a_start_records_its_release_as_finished_once_qdrant_is_ready(tmp_path: 
         guard.communicate(timeout=30)
         readyz.close()
     assert guard.returncode == 0
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_the_recorder_records_its_own_release_not_a_later_start(tmp_path: Path) -> None:
+    """Another start wrote 1.20.2 after this Qdrant (1.19.2) started: 1.20.2 has finished nothing, so nothing is
+    recorded for it, and this Qdrant's release is no longer the volume's latest start."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.20.2\n")
+    (storage / OPENED).write_text("1.18.3\n")
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port, release="1.19.2")
+    finally:
+        ready.close()
+    assert out.returncode == 0, out.stderr
+    assert _recorded(storage, OPENED) == "1.18.3"
+
+
+def _segment(storage: Path, collection: str, files: dict[str, str]) -> None:
+    seg = storage / "collections" / collection / "0" / "segments" / "s1"
+    seg.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (seg / name).write_text(content)
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+@pytest.mark.parametrize(("files", "drained"), [
+    ({"000001.sst": "x"}, False),
+    ({"MANIFEST-000001": "x", "000003.log": "entry"}, False),
+    ({"MANIFEST-000001": "x", "000003.log": ""}, True),
+    ({}, True),
+])
+def test_1_16_is_finished_and_ready_only_once_rocksdb_holds_no_data(tmp_path: Path, files: dict[str, str],
+                                                                    drained: bool) -> None:
+    """1.16 answers /readyz before it has moved the storage off RocksDB, which 1.17 needs finished: until then it is
+    neither recorded as finished nor ready, so the chart's rollout waits too. A collection whose name has a space."""
+    storage = tmp_path / "storage"
+    _segment(storage, "docs one", files)
+    (storage / MARKER).write_text("1.16.3\n")
+    (storage / OPENED).write_text("1.15.5\n")
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port)
+    finally:
+        ready.close()
+    assert (out.returncode == 0) is drained, out.stderr
+    assert _recorded(storage, OPENED) == ("1.16.3" if drained else "1.15.5")
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
+def test_a_rocksdb_scan_that_fails_is_not_taken_as_drained(tmp_path: Path) -> None:
+    """The scan of one segment's RocksDB logs fails: that is not "no data", so 1.16 is not finished."""
+    storage = tmp_path / "storage"
+    _segment(storage, "docs", {"MANIFEST-000001": "x", "000003.log": ""})
+    (storage / MARKER).write_text("1.16.3\n")
+    (storage / OPENED).write_text("1.15.5\n")
+    ready = _Readyz(200)
+    try:
+        out = _record_opened(storage, ready.port, **_failing(tmp_path, "find", "-maxdepth"))
+    finally:
+        ready.close()
+    assert out.returncode != 0
+    assert _recorded(storage, OPENED) == "1.15.5"
 
 
 # --- the copies every start path runs ---------------------------------------------------------------------------
@@ -436,3 +568,24 @@ def test_the_chart_readme_steps_through_the_same_releases() -> None:
     assert re.findall(r"v(\d+\.\d+\.\d+)-unprivileged@", section) == [*steps, _server()]
     image = yaml.safe_load((CHART / "values.yaml").read_text())["qdrant"]["image"]
     assert f"{image['tag']}@{image['digest']}" in section
+
+
+def test_the_chart_readme_loop_waits_for_a_pending_rollout_before_it_reads_the_release() -> None:
+    """A run stopped after helm upgrade applied the next template, before its rollout finished, would otherwise read
+    that template's release on a rerun, skip the step its pods have not reached, and submit the one after."""
+    readme = (CHART / "README.md").read_text()
+    loop = readme[readme.index("## Upgrading Qdrant"):]
+    loop = loop[loop.index("```bash"):loop.index("```", loop.index("```bash") + 3)]
+    wait = loop.index('rollout status "statefulset/$REL-qdrant"')
+    read = loop.index("get statefulset")
+    assert wait < read and "&&" in loop[wait:read]
+
+
+def test_the_store_lane_accepts_the_image_the_integration_compose_pins() -> None:
+    """Compose pulls tag@digest, which leaves no plain tag on the host, so the lane must look for that reference."""
+    lane = (REPO / "backend" / "python" / "tests" / "integration" / "store_lane.py").read_text()
+    candidates = re.search(r'"qdrant": \(([^)]*)\)', lane).group(1)
+    pinned = yaml.safe_load((COMPOSE_DIR / "docker-compose.integration.vector-db.yml").read_text())
+    image = next(svc["image"] for svc in pinned["services"].values() if str(svc.get("image", "")).startswith("qdrant/"))
+    assert f'"{image}"' in candidates
+    assert f'"qdrant/qdrant:v{_server()}"' in candidates

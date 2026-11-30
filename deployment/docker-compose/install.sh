@@ -3933,9 +3933,25 @@ stop_qdrant_probe() {
   docker rm -f "$(qdrant_probe_name)" >/dev/null 2>&1 || true
 }
 
+# When run_qdrant_step must give up (SECONDS); empty outside a step. Each probe request gets at most what is left of it,
+# and at most QDRANT_PROBE_REQUEST_SECS, so a Qdrant that accepts a connection and never answers cannot hold the step.
+QDRANT_STEP_DEADLINE=""
+QDRANT_PROBE_REQUEST_SECS=30
+qdrant_probe_request_secs() {
+  local left="$QDRANT_PROBE_REQUEST_SECS"
+  if [[ -n "$QDRANT_STEP_DEADLINE" ]]; then
+    left=$(( QDRANT_STEP_DEADLINE - SECONDS ))
+    (( left <= QDRANT_PROBE_REQUEST_SECS )) || left="$QDRANT_PROBE_REQUEST_SECS"
+  fi
+  (( left > 0 )) || return 1
+  printf '%s' "$left"
+}
+
 # HTTP on the probe's own loopback: the image has bash but no curl, and the probe has no network.
 qdrant_probe_http() {
-  docker exec "$(qdrant_probe_name)" bash -c \
+  local secs
+  secs="$(qdrant_probe_request_secs)" || return 1
+  docker exec "$(qdrant_probe_name)" timeout "$secs" bash -c \
     'exec 3<>/dev/tcp/127.0.0.1/6333 &&
      printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" \
        "$1" "$2" "${#3}" "$3" >&3 && cat <&3' \
@@ -3943,44 +3959,87 @@ qdrant_probe_http() {
 }
 qdrant_probe_get() { qdrant_probe_http GET "$1"; }
 
-# "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded.
+# A collection name as one URL path segment: a name may hold spaces and other characters a path does not carry as is.
+qdrant_url_segment() { # args: name
+  local LC_ALL=C s="$1" out="" c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9._~-]) out+="$c" ;;
+      *) printf -v c '%%%02X' "'$c"; out+="$c" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# "collection points" per line, sorted, by exact count; fails while a collection is red or not yet loaded. Names are
+# read whole, one per line (Qdrant allows spaces in one), and sent as one path segment each.
 qdrant_probe_counts() {
-  local body names name status count out=""
+  local body names name path status count out=""
   body="$(qdrant_probe_get /collections)" || return 1
   [[ "$body" == *'"status":"ok"'* ]] || return 1
   names="$(printf '%s' "$body" | grep -o '"name":"[^"]*"' | cut -d'"' -f4 || true)"
-  for name in $names; do
-    status="$(qdrant_probe_get "/collections/${name}" | grep -o '"result":{"status":"[a-z]*"' | cut -d'"' -f6)"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    path="$(qdrant_url_segment "$name")"
+    status="$(qdrant_probe_get "/collections/${path}" | grep -o '"result":{"status":"[a-z]*"' | cut -d'"' -f6)"
     [[ -n "$status" && "$status" != "red" ]] || return 1
-    count="$(qdrant_probe_http POST "/collections/${name}/points/count" '{"exact":true}' \
+    count="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}' \
       | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)"
     [[ -n "$count" ]] || return 1
     out+="${name} ${count}"$'\n'
-  done
+  done <<<"$names"
   printf '%s' "$out" | sort
 }
 
-# RocksDB still holds data while a segment has an .sst file or a non-empty RocksDB log. 1.16 leaves (and, opening a
-# segment a newer release built, creates) an empty RocksDB directory with neither, so its files alone mean nothing.
-# Returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the probe could not be inspected: an exec that
-# failed printed nothing, and that is not "none" (1.17 cannot open storage 1.16 has not moved off RocksDB).
+# The storage guard's rocksdb_state (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh), word for word, so the
+# installer and the guard finish 1.16 by one rule; the installer tests keep the two equal.
+QDRANT_ROCKSDB_STATE="$(cat <<'ROCKSDB'
+rocksdb_state() {
+  [ -d "$storage/collections" ] || { echo none; return 0; }
+  found="$(find "$storage/collections" -path '*/segments/*' \( -name '*.sst' -o -name 'MANIFEST-*' \) -print)" || return 2
+  state=none
+  old_ifs="$IFS"
+  IFS="$(printf '\n.')"
+  IFS="${IFS%.}"
+  set -f
+  for path in $found; do
+    case "$path" in
+      *.sst) state=data ;;
+      *)
+        logs="$(find "${path%/*}" -maxdepth 1 -name '[0-9]*.log' -size +0c -print)" || { state=error; break; }
+        [ -z "$logs" ] || state=data
+        ;;
+    esac
+  done
+  set +f
+  IFS="$old_ifs"
+  [ "$state" != error ] || return 2
+  echo "$state"
+}
+ROCKSDB
+)"
+
+# Runs it in the probe: returns 0 while RocksDB holds data, 1 once it holds none, and 2 when the storage could not be
+# inspected (the exec, or any scan in it, failed), which is not "none": 1.17 cannot open storage 1.16 has not moved off
+# RocksDB.
 qdrant_probe_rocksdb_state() {
-  local found
-  found="$(docker exec "$(qdrant_probe_name)" sh -ec '
-    [ -d /qdrant/storage/collections ] || exit 0
-    find /qdrant/storage/collections -path "*/segments/*" -name "*.sst" -print
-    find /qdrant/storage/collections -path "*/segments/*" -name "MANIFEST-*" \
-      -exec sh -c '"'"'find "$(dirname "$1")" -maxdepth 1 -name "[0-9]*.log" -size +0c -print'"'"' _ {} \;' \
-    2>/dev/null)" || return 2
-  [[ -n "$found" ]] && return 0
-  return 1
+  local state
+  state="$(docker exec "$(qdrant_probe_name)" sh -c "${QDRANT_ROCKSDB_STATE}"'
+storage=/qdrant/storage
+rocksdb_state' 2>/dev/null)" || return 2
+  case "$state" in
+    data) return 0 ;;
+    none) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 # Opens the volume with one release, without a network or an API key, until every collection has loaded. On 1.16
 # that includes its move off RocksDB, which 1.17 needs finished. The volume records the release before it opens
 # it: a step cut short may already have converted the storage, so a rerun must not go back to the release before.
 run_qdrant_step() { # args: volume version [image]
-  local volume="$1" version="$2" image="${3:-qdrant/qdrant:v$2}" probe i rocksdb
+  local volume="$1" version="$2" image="${3:-qdrant/qdrant:v$2}" probe rocksdb
   probe="$(qdrant_probe_name)"
   stop_qdrant_probe
   info "Opening the Qdrant volume with Qdrant ${version}..."
@@ -3990,7 +4049,9 @@ run_qdrant_step() { # args: volume version [image]
     --ulimit nofile=50000:50000 --memory "${QDRANT_MEMORY_LIMIT:-6G}" \
     -v "${volume}:/qdrant/storage" "$image" ./qdrant >/dev/null \
     || die "Could not start ${image}. On an air-gapped host, docker load it first."
-  for (( i = 0; i < QDRANT_STEP_READY_SECS; i += 5 )); do
+  # A wall-clock deadline: the time the probe requests take counts, and each is cut off at what is left of it.
+  QDRANT_STEP_DEADLINE=$(( SECONDS + QDRANT_STEP_READY_SECS ))
+  while (( SECONDS < QDRANT_STEP_DEADLINE )); do
     [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
     if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
       rocksdb=1
@@ -4003,11 +4064,13 @@ run_qdrant_step() { # args: volume version [image]
         # The caller counts on the probe still running; Qdrant ignores the record file.
         qdrant_volume_write "$volume" "$image" "$QDRANT_OPENED" "$version" \
           || die "Could not record on ${volume} that Qdrant ${version} finished opening it; run install.sh again."
+        QDRANT_STEP_DEADLINE=""
         return 0
       fi
     fi
     sleep 5
   done
+  QDRANT_STEP_DEADLINE=""
   docker logs --tail 40 "$probe" 2>&1 || true
   stop_qdrant_probe
   return 1
@@ -4123,22 +4186,8 @@ upgrade_qdrant_storage_locked() {
 
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
-  info "Stopping the app and Qdrant while the storage is upgraded..."
-  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
-    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
-  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
-  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
-  # no running container of any project that mounts the volume.
-  stop_qdrant_probe
-  local holders
-  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=qdrant"
-                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-                  --filter "label=com.docker.compose.service=pipeshub-ai"
-                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
-  [[ -z "${holders// /}" ]] \
-    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
-
+  # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
+  # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
     -sk /qdrant/storage 2>/dev/null | cut -f1)" || need=""
   mkdir -p "$MONGO_BACKUP_DIR"
@@ -4155,6 +4204,22 @@ upgrade_qdrant_storage_locked() {
     read -r reply
     [[ "${reply:-Y}" =~ ^[Nn] ]] && { do_backup=false; backup=""; }
   fi
+  info "Stopping the app and Qdrant while the storage is upgraded..."
+  "${compose_cmd[@]}" stop pipeshub-ai qdrant >/dev/null 2>&1 \
+    || die "Could not stop PipesHub and Qdrant (docker compose -p ${PROJECT_NAME} stop); nothing was changed."
+  # An interrupted run can leave its own probe running on the volume, which Compose does not manage. The copy and
+  # every step below must be of a volume nothing has open: no running container of this project's app or Qdrant, and
+  # no running container of any project that mounts the volume.
+  stop_qdrant_probe
+  local holders
+  holders="$( { docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=qdrant"
+                docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+                  --filter "label=com.docker.compose.service=pipeshub-ai"
+                docker ps -q --filter "volume=${volume}"; } 2>/dev/null | sort -u | tr '\n' ' ')"
+  [[ -z "${holders// /}" ]] \
+    || die "Containers still running on ${volume} after docker compose stop (${holders% }); stop them (docker ps --filter volume=${volume}) and run install.sh again. Nothing was changed."
+
   # Agreed to go on: an unmarked volume gets the release this walk starts from, just before it is copied, so the copy
   # says what it holds and, restored, its own record wins over .env. Not as a finished open: that release may be a
   # guess (1.15.5), so the walk opens it again first, here and after a restore. Not before the prompts: a run stopped
@@ -4589,7 +4654,6 @@ fi
 
 ensure_mongo_root_user
 migrate_mongo_to_replset
-upgrade_qdrant_storage
 
 # Baseline before anything starts, so the post-start checks below can tell a
 # crash loop from restarts this run had nothing to do with.
@@ -4608,6 +4672,8 @@ if $_USE_BUILD; then
   # A local build has no registry digest or release signature to pin.
   env_file_set PIPESHUB_APP_PINNED ""
   env_file_set PIPESHUB_SANDBOX_PINNED ""
+  # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded.
+  upgrade_qdrant_storage
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -4653,6 +4719,9 @@ else
     fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
+  # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
+  # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded).
+  upgrade_qdrant_storage
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
